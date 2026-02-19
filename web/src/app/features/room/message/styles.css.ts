@@ -36,6 +36,12 @@ export const MessageQuickReaction = style({
   minWidth: toRem(32),
 });
 
+export const MessageInlineReaction = style({
+  minWidth: toRem(24),
+  height: toRem(24),
+  padding: 0,
+});
+
 export const MessageMenuGroup = style({
   padding: config.space.S100,
 });

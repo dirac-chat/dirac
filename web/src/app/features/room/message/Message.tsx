@@ -88,6 +88,7 @@ type MessageQuickReactionsProps = {
 export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
   ({ onReaction, ...props }, ref) => {
     const mx = useMatrixClient();
+    const useAuthentication = useMediaAuthentication();
     const recentEmojis = useRecentEmoji(mx, 4);
 
     if (recentEmojis.length === 0) return <span />;
@@ -101,20 +102,35 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
           {...props}
           ref={ref}
         >
-          {recentEmojis.map((emoji) => (
-            <IconButton
-              key={emoji.unicode}
-              className={css.MessageQuickReaction}
-              size="300"
-              variant="SurfaceVariant"
-              radii="Pill"
-              title={emoji.shortcode}
-              aria-label={emoji.shortcode}
-              onClick={() => onReaction(emoji.unicode, emoji.shortcode)}
-            >
-              <Text size="T500">{emoji.unicode}</Text>
-            </IconButton>
-          ))}
+          {recentEmojis.map((emoji) => {
+            const isCustom = 'url' in emoji;
+            const key = isCustom ? emoji.url : emoji.unicode;
+            const customUrl = isCustom
+              ? mxcUrlToHttp(mx, emoji.url, useAuthentication)
+              : undefined;
+            return (
+              <IconButton
+                key={key}
+                className={css.MessageQuickReaction}
+                size="300"
+                variant="SurfaceVariant"
+                radii="Pill"
+                title={emoji.shortcode}
+                aria-label={emoji.shortcode}
+                onClick={() => onReaction(key, emoji.shortcode)}
+              >
+                {isCustom && customUrl ? (
+                  <img
+                    src={customUrl}
+                    alt={emoji.shortcode}
+                    style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <Text size="T500">{!isCustom ? emoji.unicode : emoji.shortcode}</Text>
+                )}
+              </IconButton>
+            );
+          })}
         </Box>
         <Line size="300" />
       </>
@@ -722,13 +738,40 @@ export const Message = as<'div', MessageProps>(
   ) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const recentEmojis = useRecentEmoji(mx, 3);
     const senderId = mEvent.getSender() ?? '';
+    const myUserId = mx.getUserId();
+    const isMentioned = (() => {
+      if (!myUserId || senderId === myUserId) return false;
+      const content = mEvent.getContent();
+      if (content['m.mentions']?.user_ids?.includes(myUserId)) return true;
+      const body = content.formatted_body || content.body || '';
+      return body.includes(myUserId);
+    })();
 
     const [hover, setHover] = useState(false);
     const { hoverProps } = useHover({ onHoverChange: setHover });
     const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+
+    const handleDoubleClick: MouseEventHandler = useCallback(
+      (evt) => {
+        // Don't trigger reply when double-clicking buttons, links, or interactive elements
+        const target = evt.target as HTMLElement;
+        if (target.closest('button, a, [role="button"]')) return;
+        const eventId = mEvent.getId();
+        if (!eventId || edit) return;
+        // Clear text selection caused by double-click
+        window.getSelection()?.removeAllRanges();
+        // Trigger reply by setting data-event-id on currentTarget temporarily
+        const el = evt.currentTarget as HTMLElement;
+        el.setAttribute('data-event-id', eventId);
+        onReplyClick(evt as any);
+        el.removeAttribute('data-event-id');
+      },
+      [mEvent, onReplyClick, edit]
+    );
 
     const senderDisplayName =
       getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
@@ -798,6 +841,7 @@ export const Message = as<'div', MessageProps>(
           className={css.MessageAvatar}
           as="button"
           size="300"
+          radii="Pill"
           data-user-id={senderId}
           onClick={onUserClick}
         >
@@ -885,16 +929,47 @@ export const Message = as<'div', MessageProps>(
         space={messageSpacing}
         collapse={collapse}
         highlight={highlight}
+        mention={isMentioned}
         selected={!!menuAnchor || !!emojiBoardAnchor}
         {...props}
         {...hoverProps}
         {...focusWithinProps}
+        onDoubleClick={handleDoubleClick}
         ref={ref}
       >
         {!edit && (hover || !!menuAnchor || !!emojiBoardAnchor) && (
           <div className={css.MessageOptionsBase}>
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
+                {canSendReaction && recentEmojis.map((emoji) => {
+                  const isCustom = 'url' in emoji;
+                  const key = isCustom ? emoji.url : emoji.unicode;
+                  const customUrl = isCustom
+                    ? mxcUrlToHttp(mx, emoji.url, useAuthentication)
+                    : undefined;
+                  return (
+                    <IconButton
+                      key={key}
+                      className={css.MessageInlineReaction}
+                      variant="SurfaceVariant"
+                      size="300"
+                      radii="300"
+                      title={emoji.shortcode}
+                      aria-label={`React with ${emoji.shortcode}`}
+                      onClick={() => onReactionToggle(mEvent.getId()!, key, emoji.shortcode)}
+                    >
+                      {isCustom && customUrl ? (
+                        <img
+                          src={customUrl}
+                          alt={emoji.shortcode}
+                          style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                        />
+                      ) : (
+                        <Text size="T300">{!isCustom ? emoji.unicode : emoji.shortcode}</Text>
+                      )}
+                    </IconButton>
+                  );
+                })}
                 {canSendReaction && (
                   <PopOut
                     position="Bottom"

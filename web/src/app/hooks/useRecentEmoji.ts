@@ -3,8 +3,12 @@ import { ClientEvent, MatrixClient, MatrixEvent } from 'matrix-js-sdk';
 import { getRecentEmojis } from '../plugins/recent-emoji';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { IEmoji } from '../plugins/emoji';
+import { PackImageReader } from '../plugins/custom-emoji';
 
-export const useRecentEmoji = (mx: MatrixClient, limit?: number): IEmoji[] => {
+export const useRecentEmoji = (
+  mx: MatrixClient,
+  limit?: number
+): Array<IEmoji | PackImageReader> => {
   const [recentEmoji, setRecentEmoji] = useState(() => getRecentEmojis(mx, limit));
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { IPreviewUrlResponse } from 'matrix-js-sdk';
-import { Box, Icon, IconButton, Icons, Scroll, Spinner, Text, as, color, config } from 'folds';
+import { Box, Icon, IconButton, Icons, Modal, Overlay, OverlayBackdrop, OverlayCenter, Scroll, Spinner, Text, as, color, config } from 'folds';
+import FocusTrap from 'focus-trap-react';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription, UrlPreviewImg } from './UrlPreview';
@@ -12,15 +13,91 @@ import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { ImageViewer } from '../image-viewer/ImageViewer';
+import { ModalWide } from '../../styles/Modal.css';
+import { stopPropagation } from '../../utils/keyboard';
 
 const linkStyles = { color: color.Success.Main };
+
+/**
+ * Rewrite URLs to alternative frontends that provide better embed metadata.
+ * Only affects the URL sent to the preview API, not the displayed link.
+ */
+function getPreviewUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'x.com' || u.hostname === 'www.x.com'
+      || u.hostname === 'twitter.com' || u.hostname === 'www.twitter.com') {
+      u.hostname = 'fxtwitter.com';
+      return u.href;
+    }
+  } catch {
+    // invalid URL, return as-is
+  }
+  return url;
+}
+
+function isTwitterUrl(url: string): boolean {
+  return /^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i.test(url);
+}
+
+function TwitterEmbed({
+  url,
+  prev,
+  mx,
+  useAuthentication,
+  onImageClick,
+}: {
+  url: string;
+  prev: IPreviewUrlResponse;
+  mx: any;
+  useAuthentication: boolean;
+  onImageClick: (src: string) => void;
+}) {
+  const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
+  return (
+    <UrlPreviewContent>
+      <Text
+        style={linkStyles}
+        truncate
+        as="a"
+        href={url}
+        target="_blank"
+        rel="no-referrer"
+        size="T200"
+        priority="300"
+      >
+        {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
+      </Text>
+      {prev['og:title'] && (
+        <Text truncate priority="400">
+          <b>{prev['og:title']}</b>
+        </Text>
+      )}
+      {prev['og:description'] && (
+        <Text size="T200" priority="300">
+          <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
+        </Text>
+      )}
+      {fullImgUrl && (
+        <img
+          src={fullImgUrl}
+          alt={prev['og:title']}
+          onClick={() => onImageClick(fullImgUrl)}
+          style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
+        />
+      )}
+    </UrlPreviewContent>
+  );
+}
 
 export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   ({ url, ts, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const [imgViewer, setImgViewer] = useState<string | null>(null);
     const [previewStatus, loadPreview] = useAsyncCallback(
-      useCallback(() => mx.getUrlPreview(url, ts), [url, ts, mx])
+      useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
 
     useEffect(() => {
@@ -31,6 +108,76 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     const renderContent = (prev: IPreviewUrlResponse) => {
       const imgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, 256, 256, 'scale', false);
+      const imgType = prev['og:image:type'];
+      const isImageOnly = imgUrl && !prev['og:description'] && (
+        typeof imgType === 'string' && imgType.startsWith('image/') ||
+        /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url)
+      );
+
+      // Twitter/X embed
+      if (isTwitterUrl(url)) {
+        return <TwitterEmbed url={url} prev={prev} mx={mx} useAuthentication={useAuthentication} onImageClick={setImgViewer} />;
+      }
+
+      // YouTube embed
+      const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/);
+      if (ytMatch) {
+        const videoId = ytMatch[1];
+        return (
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="no-referrer"
+              size="T200"
+              priority="300"
+            >
+              YouTube | {prev['og:title'] || tryDecodeURIComponent(url)}
+            </Text>
+            {prev['og:title'] && (
+              <Text truncate priority="400">
+                <b>{prev['og:title']}</b>
+              </Text>
+            )}
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${videoId}`}
+              title={prev['og:title'] || 'YouTube video'}
+              style={{ width: '100%', aspectRatio: '16/9', border: 'none', borderRadius: '4px', marginTop: '4px' }}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+            />
+          </UrlPreviewContent>
+        );
+      }
+
+      if (isImageOnly) {
+        const fullImgOnlyUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
+        return (
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="no-referrer"
+              size="T200"
+              priority="300"
+            >
+              {tryDecodeURIComponent(url)}
+            </Text>
+            <img
+              src={fullImgOnlyUrl || imgUrl}
+              alt={prev['og:title']}
+              onClick={() => setImgViewer(fullImgOnlyUrl || imgUrl || '')}
+              style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
+            />
+          </UrlPreviewContent>
+        );
+      }
 
       return (
         <>
@@ -52,24 +199,54 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             <Text truncate priority="400">
               <b>{prev['og:title']}</b>
             </Text>
-            <Text size="T200" priority="300">
-              <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
-            </Text>
+            {prev['og:description'] && (
+              <Text size="T200" priority="300">
+                <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
+              </Text>
+            )}
           </UrlPreviewContent>
         </>
       );
     };
 
     return (
-      <UrlPreview {...props} ref={ref}>
-        {previewStatus.status === AsyncStatus.Success ? (
-          renderContent(previewStatus.data)
-        ) : (
-          <Box grow="Yes" alignItems="Center" justifyContent="Center">
-            <Spinner variant="Secondary" size="400" />
-          </Box>
+      <>
+        {imgViewer && (
+          <Overlay open backdrop={<OverlayBackdrop />}>
+            <OverlayCenter>
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  onDeactivate: () => setImgViewer(null),
+                  clickOutsideDeactivates: true,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <Modal
+                  className={ModalWide}
+                  size="500"
+                  onContextMenu={(evt: any) => evt.stopPropagation()}
+                >
+                  <ImageViewer
+                    src={imgViewer}
+                    alt={url}
+                    requestClose={() => setImgViewer(null)}
+                  />
+                </Modal>
+              </FocusTrap>
+            </OverlayCenter>
+          </Overlay>
         )}
-      </UrlPreview>
+        <UrlPreview {...props} ref={ref}>
+          {previewStatus.status === AsyncStatus.Success ? (
+            renderContent(previewStatus.data)
+          ) : (
+            <Box grow="Yes" alignItems="Center" justifyContent="Center">
+              <Spinner variant="Secondary" size="400" />
+            </Box>
+          )}
+        </UrlPreview>
+      </>
     );
   }
 );

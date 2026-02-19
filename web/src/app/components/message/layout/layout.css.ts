@@ -71,6 +71,13 @@ const SelectedVariant = styleVariants({
   },
 });
 
+const MentionVariant = styleVariants({
+  true: {
+    backgroundColor: 'rgba(250, 166, 26, 0.15)',
+    borderLeft: '3px solid rgba(250, 166, 26, 0.8)',
+  },
+});
+
 const AutoCollapse = style({
   selectors: {
     [`&+&`]: {
@@ -100,6 +107,7 @@ export const MessageBase = recipe({
     },
     highlight: HighlightVariant,
     selected: SelectedVariant,
+    mention: MentionVariant,
   },
   defaultVariants: {
     space: '400',

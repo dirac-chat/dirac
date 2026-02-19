@@ -40,12 +40,24 @@ export function MBadEncrypted() {
 
 type RedactedContentProps = {
   reason?: string;
+  cachedBody?: string;
+  cachedMsgtype?: string;
 };
-export function RedactedContent({ reason }: RedactedContentProps) {
+export function RedactedContent({ reason, cachedBody, cachedMsgtype }: RedactedContentProps) {
+  const label = cachedMsgtype && cachedMsgtype !== 'm.text'
+    ? `[${cachedMsgtype.replace('m.', '')}] ${cachedBody ?? ''}`
+    : cachedBody;
   return (
-    <Text>
-      <MessageDeletedContent reason={reason} />
-    </Text>
+    <Box direction="Column" gap="100">
+      {label && (
+        <Text style={{ color: '#e53935', textDecoration: 'line-through', opacity: 0.8 }}>
+          {label}
+        </Text>
+      )}
+      <Text>
+        <MessageDeletedContent reason={reason} />
+      </Text>
+    </Box>
   );
 }
 
@@ -195,7 +207,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
   if (typeof mxcUrl !== 'string') {
     return <BrokenContent />;
   }
-  const height = scaleYDimension(imgInfo?.w || 400, 400, imgInfo?.h || 400);
+  const height = scaleYDimension(imgInfo?.w || 300, 300, imgInfo?.h || 300);
 
   return (
     <Attachment outlined={outlined}>
@@ -245,7 +257,7 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
     return <BrokenContent />;
   }
 
-  const height = scaleYDimension(videoInfo.w || 400, 400, videoInfo.h || 400);
+  const height = scaleYDimension(videoInfo.w || 300, 300, videoInfo.h || 300);
 
   const filename = content.filename ?? content.body ?? 'Video';
 
