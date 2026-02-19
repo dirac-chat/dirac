@@ -1,7 +1,7 @@
 {
-  "name": "Cinny",
-  "short_name": "Cinny",
-  "description": "Yet another matrix client",
+  "name": "Dirac",
+  "short_name": "Dirac",
+  "description": "A Matrix chat client",
   "dir": "auto",
   "lang": "en-US",
   "display": "standalone",

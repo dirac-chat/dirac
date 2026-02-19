@@ -1,7 +1,7 @@
 {
-  "name": "cinny",
+  "name": "dirac",
   "version": "4.10.3",
-  "description": "Yet another matrix client",
+  "description": "A Matrix chat client",
   "main": "index.js",
   "type": "module",
   "engines": {

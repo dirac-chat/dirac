@@ -1,7 +1,7 @@
 import { useAtomValue } from 'jotai';
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
+import { MatrixEventEvent, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
 import { roomToUnreadAtom, unreadEqual, unreadInfoToUnread } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
 import LogoUnreadSVG from '../../../../public/res/svg/cinny-unread.svg';
@@ -105,7 +105,9 @@ function InviteNotifications() {
 
   const playSound = useCallback(() => {
     const audioElement = audioRef.current;
-    audioElement?.play();
+    if (!audioElement) return;
+    audioElement.currentTime = 0;
+    audioElement.play().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -174,7 +176,9 @@ function MessageNotifications() {
 
   const playSound = useCallback(() => {
     const audioElement = audioRef.current;
-    audioElement?.play();
+    if (!audioElement) return;
+    audioElement.currentTime = 0;
+    audioElement.play().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -186,7 +190,6 @@ function MessageNotifications() {
       data
     ) => {
       if (mx.getSyncState() !== 'SYNCING') return;
-      if (document.hasFocus() && (selectedRoomId === room?.roomId || notificationSelected)) return;
       if (
         !room ||
         !data.liveEvent ||
@@ -200,6 +203,50 @@ function MessageNotifications() {
       const sender = mEvent.getSender();
       const eventId = mEvent.getId();
       if (!sender || !eventId || mEvent.getSender() === mx.getUserId()) return;
+
+      const myUserId = mx.getUserId();
+
+      // Check mentions in content (works for unencrypted messages)
+      const checkMention = (content: Record<string, any>): boolean => {
+        if (!myUserId) return false;
+        return !!(
+          content?.['m.mentions']?.user_ids?.includes(myUserId) ||
+          content?.body?.includes(myUserId) ||
+          content?.formatted_body?.includes(myUserId)
+        );
+      };
+
+      const isWindowFocused = document.hasFocus();
+      const isFocusedInRoom = isWindowFocused && (selectedRoomId === room?.roomId || notificationSelected);
+
+      // For mentions: play sound if window is not focused
+      // For encrypted messages, content may not be available yet
+      if (mEvent.isEncrypted() && !mEvent.isDecryptionFailure()) {
+        const handleDecrypted = () => {
+          mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
+          const decryptedContent = mEvent.getContent();
+          if (checkMention(decryptedContent) && !document.hasFocus()) {
+            playSound();
+          }
+        };
+        const currentContent = mEvent.getContent();
+        if (currentContent?.body) {
+          if (checkMention(currentContent) && !isWindowFocused) {
+            playSound();
+          }
+        } else {
+          mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
+        }
+      } else {
+        const content = mEvent.getContent();
+        if (checkMention(content) && !isWindowFocused) {
+          playSound();
+        }
+      }
+
+      // Skip desktop notification + regular sound if focused in the room
+      if (isFocusedInRoom) return;
+
       const unreadInfo = getUnreadInfo(room);
       const cachedUnreadInfo = unreadCacheRef.current.get(room.roomId);
       unreadCacheRef.current.set(room.roomId, unreadInfo);

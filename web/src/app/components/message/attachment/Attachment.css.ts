@@ -9,7 +9,7 @@ export const Attachment = recipe({
     borderRadius: config.radii.R400,
     overflow: 'hidden',
     maxWidth: '100%',
-    width: toRem(400),
+    width: toRem(300),
   },
   variants: {
     outlined: {
@@ -30,8 +30,8 @@ export const AttachmentBox = style([
   DefaultReset,
   {
     maxWidth: '100%',
-    maxHeight: toRem(600),
-    width: toRem(400),
+    maxHeight: toRem(400),
+    width: toRem(300),
     overflow: 'hidden',
   },
 ]);

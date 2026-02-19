@@ -31,6 +31,69 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     const renderContent = (prev: IPreviewUrlResponse) => {
       const imgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, 256, 256, 'scale', false);
+      const imgType = prev['og:image:type'];
+      const isImageOnly = imgUrl && !prev['og:description'] && (
+        typeof imgType === 'string' && imgType.startsWith('image/') ||
+        /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url)
+      );
+
+      // YouTube embed
+      const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/);
+      if (ytMatch) {
+        const videoId = ytMatch[1];
+        return (
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="no-referrer"
+              size="T200"
+              priority="300"
+            >
+              YouTube | {prev['og:title'] || tryDecodeURIComponent(url)}
+            </Text>
+            {prev['og:title'] && (
+              <Text truncate priority="400">
+                <b>{prev['og:title']}</b>
+              </Text>
+            )}
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${videoId}`}
+              title={prev['og:title'] || 'YouTube video'}
+              style={{ width: '100%', aspectRatio: '16/9', border: 'none', borderRadius: '4px', marginTop: '4px' }}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+            />
+          </UrlPreviewContent>
+        );
+      }
+
+      if (isImageOnly) {
+        return (
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="no-referrer"
+              size="T200"
+              priority="300"
+            >
+              {tryDecodeURIComponent(url)}
+            </Text>
+            <img
+              src={imgUrl}
+              alt={prev['og:title']}
+              style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto' }}
+            />
+          </UrlPreviewContent>
+        );
+      }
 
       return (
         <>
@@ -52,9 +115,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             <Text truncate priority="400">
               <b>{prev['og:title']}</b>
             </Text>
-            <Text size="T200" priority="300">
-              <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
-            </Text>
+            {prev['og:description'] && (
+              <Text size="T200" priority="300">
+                <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
+              </Text>
+            )}
           </UrlPreviewContent>
         </>
       );

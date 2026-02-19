@@ -17,9 +17,9 @@ export const UrlPreview = style([
 export const UrlPreviewImg = style([
   DefaultReset,
   {
-    width: toRem(100),
-    height: toRem(100),
-    objectFit: 'cover',
+    maxWidth: toRem(100),
+    maxHeight: toRem(100),
+    objectFit: 'contain',
     objectPosition: 'center',
     flexShrink: 0,
     overflow: 'hidden',
@@ -37,7 +37,7 @@ export const UrlPreviewDescription = style([
   DefaultReset,
   {
     display: '-webkit-box',
-    WebkitLineClamp: 2,
+    WebkitLineClamp: 6,
     WebkitBoxOrient: 'vertical',
     overflow: 'hidden',
   },

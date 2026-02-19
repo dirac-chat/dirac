@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Icon, IconButton, Icons, Text, as } from 'folds';
+import { Avatar, Box, Icon, IconButton, Icons, Text, as } from 'folds';
 import { Room } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import { useSetAtom } from 'jotai';
@@ -10,6 +10,8 @@ import { getMxIdLocalPart } from '../../utils/matrix';
 import * as css from './RoomViewTyping.css';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
+import { UserAvatar } from '../../components/user-avatar';
+import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 
 export type RoomViewTypingProps = {
   room: Room;
@@ -20,16 +22,29 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
     const mx = useMatrixClient();
     const typingMembers = useRoomTypingMember(room.roomId);
 
-    const typingNames = typingMembers
+    const useAuthentication = useMediaAuthentication();
+
+    const typingUsers = typingMembers
       .filter((receipt) => receipt.userId !== mx.getUserId())
-      .map(
-        (receipt) => getMemberDisplayName(room, receipt.userId) ?? getMxIdLocalPart(receipt.userId)
-      )
+      .map((receipt) => {
+        const member = room.getMember(receipt.userId);
+        const avatarMxc = member?.getMxcAvatarUrl();
+        const avatarUrl = avatarMxc
+          ? mx.mxcUrlToHttp(avatarMxc, 48, 48, 'crop', undefined, false, useAuthentication) ?? undefined
+          : undefined;
+        return {
+          userId: receipt.userId,
+          name: getMemberDisplayName(room, receipt.userId) ?? getMxIdLocalPart(receipt.userId),
+          avatarUrl,
+        };
+      })
       .reverse();
 
-    if (typingNames.length === 0) {
+    if (typingUsers.length === 0) {
       return null;
     }
+
+    const typingNames = typingUsers.map((u) => u.name);
 
     const handleDropAll = () => {
       // some homeserver does not timeout typing status
@@ -53,6 +68,20 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
           ref={ref}
         >
           <TypingIndicator />
+          <Box shrink="No" gap="0" style={{ marginRight: '-4px' }}>
+            {typingUsers.slice(0, 3).map((u) => (
+              <Avatar key={u.userId} size="200" radii="Pill" style={{ marginRight: '-4px' }}>
+                <UserAvatar
+                  userId={u.userId}
+                  src={u.avatarUrl}
+                  alt={u.name}
+                  renderFallback={() => (
+                    <Icon size="50" src={Icons.User} filled />
+                  )}
+                />
+              </Avatar>
+            ))}
+          </Box>
           <Text className={css.TypingText} size="T300" truncate>
             {typingNames.length === 1 && (
               <>

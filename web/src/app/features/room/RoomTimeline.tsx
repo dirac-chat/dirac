@@ -76,6 +76,7 @@ import {
   canEditEvent,
   decryptAllTimelineEvent,
   getEditedEvent,
+  getEventEdits,
   getEventReactions,
   getLatestEditableEvt,
   getMemberDisplayName,
@@ -126,6 +127,7 @@ import { useAccessiblePowerTagColors, useGetMemberPowerTag } from '../../hooks/u
 import { useTheme } from '../../hooks/useTheme';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
+import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -1092,22 +1094,73 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             hour24Clock={hour24Clock}
             dateFormatString={dateFormatString}
           >
-            {mEvent.isRedacted() ? (
-              <RedactedContent reason={mEvent.getUnsigned().redacted_because?.content.reason} />
-            ) : (
-              <RenderMessageContent
-                displayName={senderDisplayName}
-                msgType={mEvent.getContent().msgtype ?? ''}
-                ts={mEvent.getTs()}
-                edited={!!editedEvent}
-                getContent={getContent}
-                mediaAutoLoad={mediaAutoLoad}
-                urlPreview={showUrlPreview}
-                htmlReactParserOptions={htmlReactParserOptions}
-                linkifyOpts={linkifyOpts}
-                outlineAttachment={messageLayout === MessageLayout.Bubble}
-              />
-            )}
+            {(() => {
+              if (mEvent.isRedacted()) {
+                const cached = getCachedMessage(mEventId);
+                return (
+                  <RedactedContent
+                    reason={mEvent.getUnsigned().redacted_because?.content.reason}
+                    cachedBody={cached?.body}
+                    cachedMsgtype={cached?.msgtype}
+                  />
+                );
+              }
+              const origContent = mEvent.getOriginalContent();
+              if (mEventId && origContent) {
+                cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
+              }
+              // Collect all previous versions for edited messages
+              let previousBodies: string[] = [];
+              if (editedEvent) {
+                const currentBody = getContent<IContent>()?.body;
+                const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
+                if (edits) {
+                  const allEdits = edits.getRelations()
+                    .filter((e) => e.getSender() === mEvent.getSender())
+                    .sort((a, b) => a.getTs() - b.getTs());
+                  // Original message body
+                  const origBody = origContent?.body;
+                  if (origBody && origBody !== currentBody) previousBodies.push(origBody);
+                  // Each intermediate edit
+                  allEdits.forEach((e) => {
+                    const body = e.getContent()?.['m.new_content']?.body;
+                    if (body && body !== currentBody && !previousBodies.includes(body)) {
+                      previousBodies.push(body);
+                    }
+                  });
+                }
+              }
+              return (
+                <>
+                  {previousBodies.map((body, i) => (
+                    <Text
+                      key={i}
+                      size="T300"
+                      style={{
+                        color: 'var(--color-text-300, gray)',
+                        textDecoration: 'line-through',
+                        opacity: 0.6,
+                        marginBottom: '2px',
+                      }}
+                    >
+                      {body}
+                    </Text>
+                  ))}
+                  <RenderMessageContent
+                    displayName={senderDisplayName}
+                    msgType={mEvent.getContent().msgtype ?? ''}
+                    ts={mEvent.getTs()}
+                    edited={!!editedEvent}
+                    getContent={getContent}
+                    mediaAutoLoad={mediaAutoLoad}
+                    urlPreview={showUrlPreview}
+                    htmlReactParserOptions={htmlReactParserOptions}
+                    linkifyOpts={linkifyOpts}
+                    outlineAttachment={messageLayout === MessageLayout.Bubble}
+                  />
+                </>
+              );
+            })()}
           </Message>
         );
       },
@@ -1176,7 +1229,10 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
           >
             <EncryptedContent mEvent={mEvent}>
               {() => {
-                if (mEvent.isRedacted()) return <RedactedContent />;
+                if (mEvent.isRedacted()) {
+                  const cached = getCachedMessage(mEventId);
+                  return <RedactedContent cachedBody={cached?.body} cachedMsgtype={cached?.msgtype} />;
+                }
                 if (mEvent.getType() === MessageEvent.Sticker)
                   return (
                     <MSticker
@@ -1200,19 +1256,57 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
                   const senderId = mEvent.getSender() ?? '';
                   const senderDisplayName =
                     getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
+                  const origContent = mEvent.getOriginalContent();
+                  if (mEventId && origContent) {
+                    cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
+                  }
+                  let previousBodies: string[] = [];
+                  if (editedEvent) {
+                    const currentBody = getContent<IContent>()?.body;
+                    const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
+                    if (edits) {
+                      const allEdits = edits.getRelations()
+                        .filter((e) => e.getSender() === mEvent.getSender())
+                        .sort((a, b) => a.getTs() - b.getTs());
+                      const origBody = origContent?.body;
+                      if (origBody && origBody !== currentBody) previousBodies.push(origBody);
+                      allEdits.forEach((e) => {
+                        const body = e.getContent()?.['m.new_content']?.body;
+                        if (body && body !== currentBody && !previousBodies.includes(body)) {
+                          previousBodies.push(body);
+                        }
+                      });
+                    }
+                  }
                   return (
-                    <RenderMessageContent
-                      displayName={senderDisplayName}
-                      msgType={mEvent.getContent().msgtype ?? ''}
-                      ts={mEvent.getTs()}
-                      edited={!!editedEvent}
-                      getContent={getContent}
-                      mediaAutoLoad={mediaAutoLoad}
-                      urlPreview={showUrlPreview}
-                      htmlReactParserOptions={htmlReactParserOptions}
-                      linkifyOpts={linkifyOpts}
-                      outlineAttachment={messageLayout === MessageLayout.Bubble}
-                    />
+                    <>
+                      {previousBodies.map((body, i) => (
+                        <Text
+                          key={i}
+                          size="T300"
+                          style={{
+                            color: 'var(--color-text-300, gray)',
+                            textDecoration: 'line-through',
+                            opacity: 0.6,
+                            marginBottom: '2px',
+                          }}
+                        >
+                          {body}
+                        </Text>
+                      ))}
+                      <RenderMessageContent
+                        displayName={senderDisplayName}
+                        msgType={mEvent.getContent().msgtype ?? ''}
+                        ts={mEvent.getTs()}
+                        edited={!!editedEvent}
+                        getContent={getContent}
+                        mediaAutoLoad={mediaAutoLoad}
+                        urlPreview={showUrlPreview}
+                        htmlReactParserOptions={htmlReactParserOptions}
+                        linkifyOpts={linkifyOpts}
+                        outlineAttachment={messageLayout === MessageLayout.Bubble}
+                      />
+                    </>
                   );
                 }
                 if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
@@ -1278,7 +1372,11 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             dateFormatString={dateFormatString}
           >
             {mEvent.isRedacted() ? (
-              <RedactedContent reason={mEvent.getUnsigned().redacted_because?.content.reason} />
+              <RedactedContent
+                reason={mEvent.getUnsigned().redacted_because?.content.reason}
+                cachedBody={getCachedMessage(mEventId)?.body}
+                cachedMsgtype={getCachedMessage(mEventId)?.msgtype}
+              />
             ) : (
               <MSticker
                 content={mEvent.getContent()}
@@ -1585,7 +1683,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
     if (eventSender && ignoredUsersSet.has(eventSender)) {
       return null;
     }
-    if (mEvent.isRedacted() && !showHiddenEvents) {
+    if (mEvent.isRedacted() && !showHiddenEvents && !getCachedMessage(mEventId)) {
       return null;
     }
 

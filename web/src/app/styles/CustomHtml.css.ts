@@ -158,9 +158,9 @@ export const Mention = recipe({
   variants: {
     highlight: {
       true: {
-        backgroundColor: color.Success.Container,
-        color: color.Success.OnContainer,
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.Success.ContainerLine}`,
+        backgroundColor: 'rgba(250, 166, 26, 0.3)',
+        color: 'inherit',
+        boxShadow: `0 0 0 ${config.borderWidth.B300} rgba(250, 166, 26, 0.5)`,
       },
     },
     focus: {
