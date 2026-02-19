@@ -21,6 +21,20 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
 
+    const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
+      if (zoom === 1) {
+        setZoom(2);
+      } else {
+        setZoom(1);
+      }
+      onMouseDown(e);
+    };
+
+    const handleWheel: React.WheelEventHandler = (e) => {
+      if (e.deltaY < 0) zoomIn();
+      else if (e.deltaY > 0) zoomOut();
+    };
+
     const handleDownload = async () => {
       const fileContent = await downloadMedia(src, mx.getAccessToken());
       FileSaver.saveAs(fileContent, alt);
@@ -90,7 +104,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             }}
             src={src}
             alt={alt}
-            onMouseDown={onMouseDown}
+            onMouseDown={handleImageMouseDown}
+            onWheel={handleWheel}
           />
         </Box>
       </Box>

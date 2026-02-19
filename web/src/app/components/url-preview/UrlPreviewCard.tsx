@@ -96,6 +96,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const [imgViewer, setImgViewer] = useState<string | null>(null);
+    const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
@@ -179,9 +180,40 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         );
       }
 
+      const fullSizeImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication);
+      const videoUrl = prev['og:video'] || prev['og:video:url'];
+      const videoType = prev['og:video:type'];
+      const description = prev['og:description'] || '';
+      const isLongText = description.length > 150;
+
+      const iframeHtml = videoUrl ? `
+        <html>
+          <head>
+            <meta name="referrer" content="no-referrer" />
+            <style>
+              body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+              video { width: 100%; height: 100%; object-fit: contain; }
+            </style>
+          </head>
+          <body>
+            <video controls playsinline name="media">
+              <source src="${videoUrl}" type="${videoType || 'video/mp4'}">
+            </video>
+          </body>
+        </html>
+      ` : '';
+
       return (
         <>
-          {imgUrl && <UrlPreviewImg src={imgUrl} alt={prev['og:title']} title={prev['og:title']} />}
+          {imgUrl && !videoUrl && (
+            <UrlPreviewImg
+              src={imgUrl}
+              alt={prev['og:title']}
+              title={prev['og:title']}
+              onClick={() => setImgViewer(fullSizeImgUrl || imgUrl)}
+              style={{ cursor: 'pointer' }}
+            />
+          )}
           <UrlPreviewContent>
             <Text
               style={linkStyles}
@@ -199,10 +231,51 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             <Text truncate priority="400">
               <b>{prev['og:title']}</b>
             </Text>
-            {prev['og:description'] && (
-              <Text size="T200" priority="300">
-                <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
-              </Text>
+            {description && (
+              <Box direction="Column">
+                <Text size="T200" priority="300">
+                  <UrlPreviewDescription
+                    style={isExpanded ? { WebkitLineClamp: 'unset', maxHeight: 'none' } : undefined}
+                  >
+                    {description}
+                  </UrlPreviewDescription>
+                </Text>
+                {isLongText && !isExpanded && (
+                  <Text
+                    as="span"
+                    onClick={(e: React.MouseEvent) => {
+                      e.preventDefault();
+                      setIsExpanded(true);
+                    }}
+                    style={{
+                      color: color.Primary.Main,
+                      cursor: 'pointer',
+                      marginTop: '4px',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Read more
+                  </Text>
+                )}
+              </Box>
+            )}
+            {videoUrl && (
+              <iframe
+                srcDoc={iframeHtml}
+                title="Video player"
+                style={{
+                  width: '100%',
+                  aspectRatio: '16/9',
+                  maxHeight: '400px',
+                  border: 'none',
+                  borderRadius: '4px',
+                  marginTop: '4px',
+                  backgroundColor: '#000',
+                }}
+                allow="fullscreen; encrypted-media; picture-in-picture"
+                allowFullScreen
+              />
             )}
           </UrlPreviewContent>
         </>
