@@ -1,13 +1,13 @@
 {
-  "name": "cinny",
+  "name": "dirac",
   "version": "4.10.3",
-  "description": "Yet another matrix client",
+  "description": "A Matrix chat client",
   "main": "index.js",
   "engines": {
     "node": ">=16.0.0"
   },
   "scripts": {
-    "tauri": "cp config.json cinny/ && tauri",
+    "tauri": "node -e \"require('fs').copyFileSync('config.json','web/config.json')\" && tauri",
     "release": "node scripts/release.mjs"
   },
   "keywords": [],
