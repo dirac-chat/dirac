@@ -124,9 +124,29 @@ function TwitterEmbed({
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
 }) {
+  const videoUrl = prev['og:video'] || prev['og:video:url'];
+  const videoType = prev['og:video:type'];
   const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
   const [imgErrored, setImgErrored] = useState(false);
+
+  const iframeHtml = videoUrl ? `
+    <html>
+      <head>
+        <meta name="referrer" content="no-referrer" />
+        <style>
+          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+          video { width: 100%; height: 100%; object-fit: contain; }
+        </style>
+      </head>
+      <body>
+        <video controls playsinline name="media">
+          <source src="${videoUrl}" type="${videoType || 'video/mp4'}">
+        </video>
+      </body>
+    </html>
+  ` : '';
+
   return (
     <UrlPreviewContent>
       <Text
@@ -151,7 +171,23 @@ function TwitterEmbed({
           <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
         </Text>
       )}
-      {imgSrc && !imgErrored && (
+      {videoUrl ? (
+        <iframe
+          srcDoc={iframeHtml}
+          title="Video player"
+          style={{
+            width: '100%',
+            aspectRatio: '16/9',
+            maxHeight: '400px',
+            border: 'none',
+            borderRadius: '4px',
+            marginTop: '4px',
+            backgroundColor: '#000',
+          }}
+          allow="fullscreen; encrypted-media; picture-in-picture"
+          allowFullScreen
+        />
+      ) : imgSrc && !imgErrored ? (
         <img
           src={imgSrc}
           alt={prev['og:title']}
@@ -159,7 +195,7 @@ function TwitterEmbed({
           onError={() => setImgErrored(true)}
           style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
         />
-      )}
+      ) : null}
     </UrlPreviewContent>
   );
 }
