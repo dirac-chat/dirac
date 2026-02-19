@@ -49,12 +49,7 @@
       }
     },
     "updater": {
-      "active": true,
-      "endpoints": [
-          "https://github.com/cinnyapp/cinny-desktop/releases/download/tauri/release.json"
-      ],
-      "dialog": true,
-      "pubkey": ""
+      "active": false
     },
     "allowlist": {
       "all": true
