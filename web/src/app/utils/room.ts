@@ -439,7 +439,8 @@ export const getLatestEditableEvt = (
 
 export const reactionOrEditEvent = (mEvent: MatrixEvent) =>
   mEvent.getRelation()?.rel_type === RelationType.Annotation ||
-  mEvent.getRelation()?.rel_type === RelationType.Replace;
+  mEvent.getRelation()?.rel_type === RelationType.Replace ||
+  mEvent.getRelation()?.rel_type === RelationType.Reference;
 
 export const getMentionContent = (userIds: string[], room: boolean): IMentions => {
   const mMentions: IMentions = {};

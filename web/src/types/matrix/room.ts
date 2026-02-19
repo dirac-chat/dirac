@@ -46,7 +46,15 @@ export enum MessageEvent {
   Sticker = 'm.sticker',
   RoomRedaction = 'm.room.redaction',
   Reaction = 'm.reaction',
+  PollStart = 'org.matrix.msc3381.poll.start',
+  PollResponse = 'org.matrix.msc3381.poll.response',
+  PollEnd = 'org.matrix.msc3381.poll.end',
 }
+
+// Stable poll event type strings (polls can arrive as either stable or unstable)
+export const StablePollStart = 'm.poll.start';
+export const StablePollResponse = 'm.poll.response';
+export const StablePollEnd = 'm.poll.end';
 
 export enum RoomType {
   Space = 'm.space',

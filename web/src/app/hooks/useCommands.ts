@@ -159,6 +159,7 @@ export enum Command {
   UnFlip = 'unflip',
   Delete = 'delete',
   Acl = 'acl',
+  Poll = 'poll',
 }
 
 export type CommandContent = {
@@ -530,6 +531,11 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
 
           await mx.sendStateEvent(room.roomId, StateEvent.RoomServerAcl as any, aclContent);
         },
+      },
+      [Command.Poll]: {
+        name: Command.Poll,
+        description: 'Create a poll',
+        exe: async () => undefined,
       },
     }),
     [mx, room, navigateRoom]
