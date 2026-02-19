@@ -44,6 +44,7 @@ function useAuthenticatedImgSrc(
     downloadMedia(httpUrl, accessToken)
       .then((blob) => {
         if (revoked) return;
+        if (blob.size === 0) return;
         objectUrl = URL.createObjectURL(blob);
         setBlobUrl(objectUrl);
       })
@@ -94,12 +95,14 @@ function AuthImg({
   onResolvedClick?: (resolvedSrc: string) => void;
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
-  if (!blobSrc) return null;
+  const [errored, setErrored] = useState(false);
+  if (!blobSrc || errored) return null;
   return (
     <img
       {...imgProps}
       src={blobSrc}
       onClick={onResolvedClick ? () => onResolvedClick(blobSrc) : undefined}
+      onError={() => setErrored(true)}
     />
   );
 }
@@ -123,6 +126,7 @@ function TwitterEmbed({
 }) {
   const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
+  const [imgErrored, setImgErrored] = useState(false);
   return (
     <UrlPreviewContent>
       <Text
@@ -147,11 +151,12 @@ function TwitterEmbed({
           <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
         </Text>
       )}
-      {imgSrc && (
+      {imgSrc && !imgErrored && (
         <img
           src={imgSrc}
           alt={prev['og:title']}
           onClick={() => onImageClick(imgSrc)}
+          onError={() => setImgErrored(true)}
           style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
         />
       )}
