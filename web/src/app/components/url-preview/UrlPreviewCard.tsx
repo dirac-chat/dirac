@@ -4,20 +4,61 @@ import { Box, Icon, IconButton, Icons, Modal, Overlay, OverlayBackdrop, OverlayC
 import FocusTrap from 'focus-trap-react';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { UrlPreview, UrlPreviewContent, UrlPreviewDescription, UrlPreviewImg } from './UrlPreview';
+import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import {
   getIntersectionObserverEntry,
   useIntersectionObserver,
 } from '../../hooks/useIntersectionObserver';
 import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
-import { mxcUrlToHttp } from '../../utils/matrix';
+import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer } from '../image-viewer/ImageViewer';
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 
 const linkStyles = { color: color.Success.Main };
+
+/**
+ * Hook to load an image via fetch with auth headers, returning a blob URL.
+ * For authenticated media endpoints, <img src> can't send Bearer tokens,
+ * so we fetch manually and create a blob URL.
+ */
+function useAuthenticatedImgSrc(
+  httpUrl: string | null,
+  useAuthentication: boolean,
+  accessToken: string | null
+): string | null {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!httpUrl) return undefined;
+    if (!useAuthentication) {
+      setBlobUrl(httpUrl);
+      return undefined;
+    }
+
+    let revoked = false;
+    let objectUrl: string | undefined;
+
+    downloadMedia(httpUrl, accessToken)
+      .then((blob) => {
+        if (revoked) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!revoked) setBlobUrl(httpUrl);
+      });
+
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [httpUrl, useAuthentication, accessToken]);
+
+  return blobUrl;
+}
 
 /**
  * Rewrite URLs to alternative frontends that provide better embed metadata.
@@ -35,6 +76,32 @@ function getPreviewUrl(url: string): string {
     // invalid URL, return as-is
   }
   return url;
+}
+
+/**
+ * Img element that fetches authenticated media via Bearer token and displays as blob URL.
+ * onResolvedClick receives the resolved (blob) URL instead of the original src.
+ */
+function AuthImg({
+  src,
+  useAuthentication: useAuth,
+  accessToken,
+  onResolvedClick,
+  ...imgProps
+}: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick'> & {
+  useAuthentication: boolean;
+  accessToken: string | null;
+  onResolvedClick?: (resolvedSrc: string) => void;
+}) {
+  const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
+  if (!blobSrc) return null;
+  return (
+    <img
+      {...imgProps}
+      src={blobSrc}
+      onClick={onResolvedClick ? () => onResolvedClick(blobSrc) : undefined}
+    />
+  );
 }
 
 function isTwitterUrl(url: string): boolean {
@@ -55,6 +122,7 @@ function TwitterEmbed({
   onImageClick: (src: string) => void;
 }) {
   const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
+  const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
   return (
     <UrlPreviewContent>
       <Text
@@ -79,11 +147,11 @@ function TwitterEmbed({
           <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
         </Text>
       )}
-      {fullImgUrl && (
+      {imgSrc && (
         <img
-          src={fullImgUrl}
+          src={imgSrc}
           alt={prev['og:title']}
-          onClick={() => onImageClick(fullImgUrl)}
+          onClick={() => onImageClick(imgSrc)}
           style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
         />
       )}
@@ -170,10 +238,12 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             >
               {tryDecodeURIComponent(url)}
             </Text>
-            <img
-              src={fullImgOnlyUrl || imgUrl}
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={fullImgOnlyUrl || imgUrl || undefined}
               alt={prev['og:title']}
-              onClick={() => setImgViewer(fullImgOnlyUrl || imgUrl || '')}
+              onResolvedClick={setImgViewer}
               style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
             />
           </UrlPreviewContent>
@@ -206,12 +276,14 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       return (
         <>
           {imgUrl && !videoUrl && (
-            <UrlPreviewImg
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
               src={imgUrl}
               alt={prev['og:title']}
               title={prev['og:title']}
-              onClick={() => setImgViewer(fullSizeImgUrl || imgUrl)}
-              style={{ cursor: 'pointer' }}
+              onResolvedClick={setImgViewer}
+              style={{ cursor: 'pointer', maxWidth: '100px', maxHeight: '100px', objectFit: 'contain', objectPosition: 'center', flexShrink: 0, overflow: 'hidden' }}
             />
           )}
           <UrlPreviewContent>
