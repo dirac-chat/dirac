@@ -111,6 +111,22 @@ function isTwitterUrl(url: string): boolean {
   return /^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i.test(url);
 }
 
+function normalizeUrlLike(value: string): string {
+  return tryDecodeURIComponent(value)
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/+$/, '');
+}
+
+function hasUsefulTitle(title: string | undefined, url: string): boolean {
+  if (typeof title !== 'string') return false;
+  const trimmedTitle = title.trim();
+  if (!trimmedTitle) return false;
+  return normalizeUrlLike(trimmedTitle) !== normalizeUrlLike(url);
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -128,7 +144,11 @@ function TwitterEmbed({
   const videoType = prev['og:video:type'];
   const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
+  const description = typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
+  const usefulTitle = hasUsefulTitle(prev['og:title'], url);
   const [imgErrored, setImgErrored] = useState(false);
+
+  if (!videoUrl && !imgSrc && !description && !usefulTitle) return null;
 
   const iframeHtml = videoUrl ? `
     <html>
@@ -161,14 +181,14 @@ function TwitterEmbed({
       >
         {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
       </Text>
-      {prev['og:title'] && (
+      {usefulTitle && (
         <Text truncate priority="400">
           <b>{prev['og:title']}</b>
         </Text>
       )}
-      {prev['og:description'] && (
+      {description && (
         <Text size="T200" priority="300">
-          <UrlPreviewDescription>{prev['og:description']}</UrlPreviewDescription>
+          <UrlPreviewDescription>{description}</UrlPreviewDescription>
         </Text>
       )}
       {videoUrl ? (
@@ -218,8 +238,12 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     const renderContent = (prev: IPreviewUrlResponse) => {
       const imgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, 256, 256, 'scale', false);
+      const videoUrl = prev['og:video'] || prev['og:video:url'];
+      const videoType = prev['og:video:type'];
+      const description = typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
+      const usefulTitle = hasUsefulTitle(prev['og:title'], url);
       const imgType = prev['og:image:type'];
-      const isImageOnly = imgUrl && !prev['og:description'] && (
+      const isImageOnly = imgUrl && !description && (
         typeof imgType === 'string' && imgType.startsWith('image/') ||
         /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url)
       );
@@ -291,10 +315,8 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         );
       }
 
-      const fullSizeImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication);
-      const videoUrl = prev['og:video'] || prev['og:video:url'];
-      const videoType = prev['og:video:type'];
-      const description = prev['og:description'] || '';
+      if (!imgUrl && !videoUrl && !description && !usefulTitle) return null;
+
       const isLongText = description.length > 150;
 
       const iframeHtml = videoUrl ? `
@@ -341,9 +363,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
               {tryDecodeURIComponent(url)}
             </Text>
-            <Text truncate priority="400">
-              <b>{prev['og:title']}</b>
-            </Text>
+            {usefulTitle && (
+              <Text truncate priority="400">
+                <b>{prev['og:title']}</b>
+              </Text>
+            )}
             {description && (
               <Box direction="Column">
                 <Text size="T200" priority="300">
