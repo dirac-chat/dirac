@@ -1231,7 +1231,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   room={room}
                   timelineSet={timelineSet}
                   replyEventId={replyEventId}
-                  threadRootId={threadMode ? undefined : threadRootId}
+                  threadRootId={threadRootId}
+                  showThreadIndicator={!threadMode}
                   onClick={handleOpenReply}
                   getMemberPowerTag={getMemberPowerTag}
                   accessibleTagColors={accessiblePowerTagColors}
@@ -1351,7 +1352,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   room={room}
                   timelineSet={timelineSet}
                   replyEventId={replyEventId}
-                  threadRootId={threadMode ? undefined : threadRootId}
+                  threadRootId={threadRootId}
+                  showThreadIndicator={!threadMode}
                   onClick={handleOpenReply}
                   getMemberPowerTag={getMemberPowerTag}
                   accessibleTagColors={accessiblePowerTagColors}
