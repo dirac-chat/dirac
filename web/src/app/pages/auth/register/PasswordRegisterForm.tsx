@@ -30,6 +30,7 @@ import {
 import { useUIACompleted, useUIAFlow, useUIAParams } from '../../../hooks/useUIAFlows';
 import { AsyncState, AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
+import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { RegisterError, RegisterResult, register, useRegisterComplete } from './registerUtil';
 import { FieldError } from '../FiledError';
 import {
@@ -83,6 +84,7 @@ const pickStages = (uiaFlows: UIAFlow[], formData: FormData): string[] => {
 
 type RegisterUIAFlowProps = {
   formData: FormData;
+  displayName: string;
   flow: UIAFlow;
   authData: IAuthData;
   registerEmailState: AsyncState<RequestEmailTokenResponse, MatrixError>;
@@ -91,6 +93,7 @@ type RegisterUIAFlowProps = {
 };
 function RegisterUIAFlow({
   formData,
+  displayName,
   flow,
   authData,
   registerEmailState,
@@ -109,10 +112,10 @@ function RegisterUIAFlow({
         auth: authDict,
         password,
         username,
-        initial_device_display_name: 'Dirac',
+        initial_device_display_name: displayName,
       });
     },
-    [onRegister, formData]
+    [onRegister, formData, displayName]
   );
 
   const handleCancel = useCallback(() => {
@@ -184,6 +187,8 @@ export function PasswordRegisterForm({
   defaultEmail,
   defaultRegisterToken,
 }: PasswordRegisterFormProps) {
+  const clientConfig = useClientConfig();
+  const displayName = clientDisplayName(clientConfig);
   const serverDiscovery = useAutoDiscoveryInfo();
   const baseUrl = serverDiscovery['m.homeserver'].base_url;
   const mx = useMemo(() => createClient({ baseUrl }), [baseUrl]);
@@ -250,7 +255,7 @@ export function PasswordRegisterForm({
       auth: {
         session: authData.session,
       },
-      initial_device_display_name: 'Dirac',
+      initial_device_display_name: displayName,
     });
   };
 
@@ -401,6 +406,7 @@ export function PasswordRegisterForm({
         ongoingAuthData && (
           <RegisterUIAFlow
             formData={formData}
+            displayName={displayName}
             flow={ongoingFlow}
             authData={ongoingAuthData}
             registerEmail={registerEmail}
