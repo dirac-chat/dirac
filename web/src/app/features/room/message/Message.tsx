@@ -742,6 +742,9 @@ export type MessageProps = {
     startThread?: boolean
   ) => void;
   onEditId?: (eventId?: string) => void;
+  canToggleHiddenContent?: boolean;
+  hiddenContentVisible?: boolean;
+  onToggleHiddenContent?: (eventId: string) => void;
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
@@ -774,6 +777,9 @@ export const Message = as<'div', MessageProps>(
       onReplyClick,
       onReactionToggle,
       onEditId,
+      canToggleHiddenContent,
+      hiddenContentVisible,
+      onToggleHiddenContent,
       reply,
       reactions,
       hideReadReceipts,
@@ -1196,6 +1202,35 @@ export const Message = as<'div', MessageProps>(
                                 truncate
                               >
                                 Edit Message
+                              </Text>
+                            </MenuItem>
+                          )}
+                          {canToggleHiddenContent && onToggleHiddenContent && (
+                            <MenuItem
+                              size="300"
+                              after={
+                                <Icon
+                                  size="100"
+                                  src={hiddenContentVisible ? Icons.EyeBlind : Icons.Eye}
+                                />
+                              }
+                              radii="300"
+                              onClick={() => {
+                                const eventId = mEvent.getId();
+                                if (!eventId) return;
+                                onToggleHiddenContent(eventId);
+                                closeMenu();
+                              }}
+                            >
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                {hiddenContentVisible
+                                  ? 'Hide Hidden Content'
+                                  : 'Show Hidden Content'}
                               </Text>
                             </MenuItem>
                           )}

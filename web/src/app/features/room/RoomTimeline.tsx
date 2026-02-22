@@ -240,6 +240,38 @@ type Timeline = {
   range: ItemRange;
 };
 
+const getPreviousMessageBodies = (
+  mEvent: MatrixEvent,
+  mEventId: string,
+  timelineSet: EventTimelineSet,
+  currentBody: unknown
+): string[] => {
+  if (typeof currentBody !== 'string') return [];
+
+  const previousBodies: string[] = [];
+  const origBody = mEvent.getOriginalContent()?.body;
+
+  if (typeof origBody === 'string' && origBody !== currentBody) {
+    previousBodies.push(origBody);
+  }
+
+  const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
+  if (!edits) return previousBodies;
+
+  edits
+    .getRelations()
+    .filter((e) => e.getSender() === mEvent.getSender())
+    .sort((a, b) => a.getTs() - b.getTs())
+    .forEach((e) => {
+      const body = e.getContent()?.['m.new_content']?.body;
+      if (typeof body === 'string' && body !== currentBody && !previousBodies.includes(body)) {
+        previousBodies.push(body);
+      }
+    });
+
+  return previousBodies;
+};
+
 const useEventTimelineLoader = (
   mx: MatrixClient,
   room: Room,
@@ -478,6 +510,23 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
   const canSendReaction = permissions.event(MessageEvent.Reaction, mx.getSafeUserId());
   const canPinEvent = permissions.stateEvent(StateEvent.RoomPinnedEvents, mx.getSafeUserId());
   const [editId, setEditId] = useState<string>();
+  const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
+
+  const isHiddenContentVisible = useCallback(
+    (targetEventId: string) => visibleHiddenContent.has(targetEventId),
+    [visibleHiddenContent]
+  );
+  const handleHiddenContentToggle = useCallback((targetEventId: string) => {
+    setVisibleHiddenContent((current) => {
+      const next = new Set(current);
+      if (next.has(targetEventId)) {
+        next.delete(targetEventId);
+      } else {
+        next.add(targetEventId);
+      }
+      return next;
+    });
+  }, []);
 
   const roomToParents = useAtomValue(roomToParentsAtom);
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
@@ -1020,11 +1069,19 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
   );
   const { t } = useTranslation();
 
-  const renderPollStart = (mEventId: string, mEvent: MatrixEvent, item: number, timelineSet: EventTimelineSet, collapse: boolean) => {
+  const renderPollStart = (
+    mEventId: string,
+    mEvent: MatrixEvent,
+    item: number,
+    timelineSet: EventTimelineSet,
+    collapse: boolean
+  ) => {
     const reactionRelations = getEventReactions(timelineSet, mEventId);
     const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
     const hasReactions = reactions && reactions.length > 0;
     const highlighted = focusItem?.index === item && focusItem.highlight;
+    const hiddenContentVisible = isHiddenContentVisible(mEventId);
+    const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
 
     return (
       <Message
@@ -1046,6 +1103,9 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         onUsernameClick={handleUsernameClick}
         onReplyClick={handleReplyClick}
         onReactionToggle={handleReactionToggle}
+        canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
+        hiddenContentVisible={hiddenContentVisible}
+        onToggleHiddenContent={handleHiddenContentToggle}
         reactions={
           reactionRelations && (
             <Reactions
@@ -1069,8 +1129,8 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         {mEvent.isRedacted() ? (
           <RedactedContent
             reason={mEvent.getUnsigned().redacted_because?.content.reason}
-            cachedBody={getCachedMessage(mEventId)?.body}
-            cachedMsgtype={getCachedMessage(mEventId)?.msgtype}
+            cachedBody={hiddenContentVisible ? cached?.body : undefined}
+            cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
           />
         ) : (
           <PollContent mEvent={mEvent} mx={mx} roomId={room.roomId} />
@@ -1097,6 +1157,15 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         const senderId = mEvent.getSender() ?? '';
         const senderDisplayName =
           getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
+        const hiddenContentVisible = isHiddenContentVisible(mEventId);
+        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
+        const currentBody = getContent<IContent>()?.body;
+        const previousBodies =
+          !mEvent.isRedacted() && editedEvent
+            ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
+            : [];
+        const canToggleHiddenContent =
+          !!(cached?.body || cached?.msgtype) || previousBodies.length > 0;
 
         return (
           <Message
@@ -1120,6 +1189,9 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             onReplyClick={handleReplyClick}
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
+            canToggleHiddenContent={canToggleHiddenContent}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reply={
               replyEventId && (
                 <Reply
@@ -1156,12 +1228,11 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
           >
             {(() => {
               if (mEvent.isRedacted()) {
-                const cached = getCachedMessage(mEventId);
                 return (
                   <RedactedContent
                     reason={mEvent.getUnsigned().redacted_because?.content.reason}
-                    cachedBody={cached?.body}
-                    cachedMsgtype={cached?.msgtype}
+                    cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                    cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
                   />
                 );
               }
@@ -1169,43 +1240,23 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
               if (mEventId && origContent) {
                 cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
               }
-              // Collect all previous versions for edited messages
-              let previousBodies: string[] = [];
-              if (editedEvent) {
-                const currentBody = getContent<IContent>()?.body;
-                const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
-                if (edits) {
-                  const allEdits = edits.getRelations()
-                    .filter((e) => e.getSender() === mEvent.getSender())
-                    .sort((a, b) => a.getTs() - b.getTs());
-                  // Original message body
-                  const origBody = origContent?.body;
-                  if (origBody && origBody !== currentBody) previousBodies.push(origBody);
-                  // Each intermediate edit
-                  allEdits.forEach((e) => {
-                    const body = e.getContent()?.['m.new_content']?.body;
-                    if (body && body !== currentBody && !previousBodies.includes(body)) {
-                      previousBodies.push(body);
-                    }
-                  });
-                }
-              }
               return (
                 <>
-                  {previousBodies.map((body, i) => (
-                    <Text
-                      key={i}
-                      size="T300"
-                      style={{
-                        color: 'var(--color-text-300, gray)',
-                        textDecoration: 'line-through',
-                        opacity: 0.6,
-                        marginBottom: '2px',
-                      }}
-                    >
-                      {body}
-                    </Text>
-                  ))}
+                  {hiddenContentVisible &&
+                    previousBodies.map((body) => (
+                      <Text
+                        key={body}
+                        size="T300"
+                        style={{
+                          color: 'var(--color-text-300, gray)',
+                          textDecoration: 'line-through',
+                          opacity: 0.6,
+                          marginBottom: '2px',
+                        }}
+                      >
+                        {body}
+                      </Text>
+                    ))}
                   <RenderMessageContent
                     displayName={senderDisplayName}
                     msgType={mEvent.getContent().msgtype ?? ''}
@@ -1230,6 +1281,10 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const highlighted = focusItem?.index === item && focusItem.highlight;
+        const hiddenContentVisible = isHiddenContentVisible(mEventId);
+        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
+        const canToggleHiddenContent =
+          !!(cached?.body || cached?.msgtype) || !!mEvent.replacingEvent();
 
         return (
           <Message
@@ -1253,6 +1308,9 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             onReplyClick={handleReplyClick}
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
+            canToggleHiddenContent={canToggleHiddenContent}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reply={
               replyEventId && (
                 <Reply
@@ -1290,8 +1348,13 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             <EncryptedContent mEvent={mEvent}>
               {() => {
                 if (mEvent.isRedacted()) {
-                  const cached = getCachedMessage(mEventId);
-                  return <RedactedContent cachedBody={cached?.body} cachedMsgtype={cached?.msgtype} />;
+                  return (
+                    <RedactedContent
+                      reason={mEvent.getUnsigned().redacted_because?.content.reason}
+                      cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                      cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
+                    />
+                  );
                 }
                 if (mEvent.getType() === MessageEvent.Sticker)
                   return (
@@ -1320,40 +1383,27 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
                   if (mEventId && origContent) {
                     cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
                   }
-                  let previousBodies: string[] = [];
-                  if (editedEvent) {
-                    const currentBody = getContent<IContent>()?.body;
-                    const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
-                    if (edits) {
-                      const allEdits = edits.getRelations()
-                        .filter((e) => e.getSender() === mEvent.getSender())
-                        .sort((a, b) => a.getTs() - b.getTs());
-                      const origBody = origContent?.body;
-                      if (origBody && origBody !== currentBody) previousBodies.push(origBody);
-                      allEdits.forEach((e) => {
-                        const body = e.getContent()?.['m.new_content']?.body;
-                        if (body && body !== currentBody && !previousBodies.includes(body)) {
-                          previousBodies.push(body);
-                        }
-                      });
-                    }
-                  }
+                  const currentBody = getContent<IContent>()?.body;
+                  const previousBodies = editedEvent
+                    ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
+                    : [];
                   return (
                     <>
-                      {previousBodies.map((body, i) => (
-                        <Text
-                          key={i}
-                          size="T300"
-                          style={{
-                            color: 'var(--color-text-300, gray)',
-                            textDecoration: 'line-through',
-                            opacity: 0.6,
-                            marginBottom: '2px',
-                          }}
-                        >
-                          {body}
-                        </Text>
-                      ))}
+                      {hiddenContentVisible &&
+                        previousBodies.map((body) => (
+                          <Text
+                            key={body}
+                            size="T300"
+                            style={{
+                              color: 'var(--color-text-300, gray)',
+                              textDecoration: 'line-through',
+                              opacity: 0.6,
+                              marginBottom: '2px',
+                            }}
+                          >
+                            {body}
+                          </Text>
+                        ))}
                       <RenderMessageContent
                         displayName={senderDisplayName}
                         msgType={mEvent.getContent().msgtype ?? ''}
@@ -1395,6 +1445,8 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
         const hasReactions = reactions && reactions.length > 0;
         const highlighted = focusItem?.index === item && focusItem.highlight;
+        const hiddenContentVisible = isHiddenContentVisible(mEventId);
+        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
 
         return (
           <Message
@@ -1416,6 +1468,9 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             onUsernameClick={handleUsernameClick}
             onReplyClick={handleReplyClick}
             onReactionToggle={handleReactionToggle}
+            canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reactions={
               reactionRelations && (
                 <Reactions
@@ -1439,8 +1494,8 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             {mEvent.isRedacted() ? (
               <RedactedContent
                 reason={mEvent.getUnsigned().redacted_because?.content.reason}
-                cachedBody={getCachedMessage(mEventId)?.body}
-                cachedMsgtype={getCachedMessage(mEventId)?.msgtype}
+                cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
               />
             ) : (
               <MSticker
