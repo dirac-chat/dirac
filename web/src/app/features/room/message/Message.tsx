@@ -49,8 +49,10 @@ import {
 import {
   canEditEvent,
   getEventEdits,
+  getLatestEdit,
   getMemberAvatarMxc,
   getMemberDisplayName,
+  trimReplyFromBody,
 } from '../../../utils/room';
 import {
   getCanonicalAliasOrRoomId,
@@ -366,6 +368,56 @@ export const MessageCopyLinkItem = as<
     </MenuItem>
   );
 });
+
+const getMessageTextForCopy = (room: Room, mEvent: MatrixEvent): string | undefined => {
+  let content = mEvent.getContent<Record<string, unknown>>();
+  const evtId = mEvent.getId();
+  const evtTimeline = evtId ? room.getTimelineForEvent(evtId) : undefined;
+  const edits =
+    evtTimeline &&
+    getEventEdits(evtTimeline.getTimelineSet(), evtId, mEvent.getType())?.getRelations();
+
+  if (edits) {
+    const latestEdit = getLatestEdit(mEvent, edits);
+    const editedContent = latestEdit?.getContent()?.['m.new_content'];
+    if (editedContent && typeof editedContent === 'object') {
+      content = editedContent as Record<string, unknown>;
+    }
+  }
+
+  const { body } = content;
+  if (typeof body !== 'string') return undefined;
+  const text = trimReplyFromBody(body);
+  return text.length > 0 ? text : undefined;
+};
+
+type MessageCopyTextItemProps = {
+  room: Room;
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+export function MessageCopyTextItem({ room, mEvent, onClose }: MessageCopyTextItemProps) {
+  const text = getMessageTextForCopy(room, mEvent);
+  if (!text) return null;
+
+  const handleCopy = () => {
+    copyToClipboard(text);
+    onClose?.();
+  };
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Message} />}
+      radii="300"
+      onClick={handleCopy}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Copy Text
+      </Text>
+    </MenuItem>
+  );
+}
 
 export const MessagePinItem = as<
   'button',
@@ -1161,6 +1213,7 @@ export const Message = as<'div', MessageProps>(
                               onClose={closeMenu}
                             />
                           )}
+                          <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
@@ -1330,6 +1383,7 @@ export const Event = as<'div', EventProps>(
                               onClose={closeMenu}
                             />
                           )}
+                          <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                         </Box>
                         {((!mEvent.isRedacted() && canDelete && !stateEvent) ||
