@@ -1,6 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { IPreviewUrlResponse } from 'matrix-js-sdk';
-import { Box, Icon, IconButton, Icons, Modal, Overlay, OverlayBackdrop, OverlayCenter, Scroll, Spinner, Text, as, color, config } from 'folds';
+import {
+  Box,
+  Icon,
+  IconButton,
+  Icons,
+  Modal,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
+  Scroll,
+  Spinner,
+  Text,
+  as,
+  color,
+  config,
+} from 'folds';
 import FocusTrap from 'focus-trap-react';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -68,8 +83,12 @@ function useAuthenticatedImgSrc(
 function getPreviewUrl(url: string): string {
   try {
     const u = new URL(url);
-    if (u.hostname === 'x.com' || u.hostname === 'www.x.com'
-      || u.hostname === 'twitter.com' || u.hostname === 'www.twitter.com') {
+    if (
+      u.hostname === 'x.com' ||
+      u.hostname === 'www.x.com' ||
+      u.hostname === 'twitter.com' ||
+      u.hostname === 'www.twitter.com'
+    ) {
       u.hostname = 'fxtwitter.com';
       return u.href;
     }
@@ -140,17 +159,20 @@ function TwitterEmbed({
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
 }) {
+  const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const videoUrl = prev['og:video'] || prev['og:video:url'];
   const videoType = prev['og:video:type'];
-  const fullImgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
+  const fullImgUrl = ogImage
+    ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
+    : null;
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
-  const description = typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
+  const description =
+    typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
   const usefulTitle = hasUsefulTitle(prev['og:title'], url);
   const [imgErrored, setImgErrored] = useState(false);
 
-  if (!videoUrl && !imgSrc && !description && !usefulTitle) return null;
-
-  const iframeHtml = videoUrl ? `
+  const iframeHtml = videoUrl
+    ? `
     <html>
       <head>
         <meta name="referrer" content="no-referrer" />
@@ -165,7 +187,8 @@ function TwitterEmbed({
         </video>
       </body>
     </html>
-  ` : '';
+  `
+    : '';
 
   return (
     <UrlPreviewContent>
@@ -213,12 +236,27 @@ function TwitterEmbed({
           alt={prev['og:title']}
           onClick={() => onImageClick(imgSrc)}
           onError={() => setImgErrored(true)}
-          style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
+          style={{
+            maxWidth: '100%',
+            maxHeight: '400px',
+            borderRadius: '4px',
+            marginTop: '4px',
+            objectFit: 'contain',
+            objectPosition: 'left top',
+            width: 'auto',
+            height: 'auto',
+            cursor: 'pointer',
+          }}
         />
       ) : null}
     </UrlPreviewContent>
   );
 }
+
+type UrlPreviewRenderContent = {
+  withoutContainer: boolean;
+  node: React.ReactNode;
+};
 
 export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   ({ url, ts, ...props }, ref) => {
@@ -236,90 +274,124 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     if (previewStatus.status === AsyncStatus.Error) return null;
 
-    const renderContent = (prev: IPreviewUrlResponse) => {
-      const imgUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, 256, 256, 'scale', false);
+    const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
+      const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
+      const hasImage = ogImage.length > 0;
+      const imgUrl = hasImage
+        ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
+        : null;
       const videoUrl = prev['og:video'] || prev['og:video:url'];
       const videoType = prev['og:video:type'];
-      const description = typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
+      const description =
+        typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
       const usefulTitle = hasUsefulTitle(prev['og:title'], url);
       const imgType = prev['og:image:type'];
-      const isImageOnly = imgUrl && !description && (
-        typeof imgType === 'string' && imgType.startsWith('image/') ||
-        /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url)
-      );
+      const isImageOnly =
+        hasImage &&
+        !videoUrl &&
+        !description &&
+        !usefulTitle &&
+        ((typeof imgType === 'string' && imgType.startsWith('image/')) ||
+          /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url));
 
       // Twitter/X embed
       if (isTwitterUrl(url)) {
-        return <TwitterEmbed url={url} prev={prev} mx={mx} useAuthentication={useAuthentication} onImageClick={setImgViewer} />;
+        if (!videoUrl && !hasImage && !description && !usefulTitle) return null;
+        return {
+          withoutContainer: false,
+          node: (
+            <TwitterEmbed
+              url={url}
+              prev={prev}
+              mx={mx}
+              useAuthentication={useAuthentication}
+              onImageClick={setImgViewer}
+            />
+          ),
+        };
       }
 
       // YouTube embed
-      const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/);
+      const ytMatch = url.match(
+        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
+      );
       if (ytMatch) {
         const videoId = ytMatch[1];
-        return (
-          <UrlPreviewContent>
-            <Text
-              style={linkStyles}
-              truncate
-              as="a"
-              href={url}
-              target="_blank"
-              rel="no-referrer"
-              size="T200"
-              priority="300"
-            >
-              YouTube | {prev['og:title'] || tryDecodeURIComponent(url)}
-            </Text>
-            {prev['og:title'] && (
-              <Text truncate priority="400">
-                <b>{prev['og:title']}</b>
+        return {
+          withoutContainer: false,
+          node: (
+            <UrlPreviewContent>
+              <Text
+                style={linkStyles}
+                truncate
+                as="a"
+                href={url}
+                target="_blank"
+                rel="no-referrer"
+                size="T200"
+                priority="300"
+              >
+                YouTube | {prev['og:title'] || tryDecodeURIComponent(url)}
               </Text>
-            )}
-            <iframe
-              src={`https://www.youtube-nocookie.com/embed/${videoId}`}
-              title={prev['og:title'] || 'YouTube video'}
-              style={{ width: '100%', aspectRatio: '16/9', border: 'none', borderRadius: '4px', marginTop: '4px' }}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </UrlPreviewContent>
-        );
+              {prev['og:title'] && (
+                <Text truncate priority="400">
+                  <b>{prev['og:title']}</b>
+                </Text>
+              )}
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${videoId}`}
+                title={prev['og:title'] || 'YouTube video'}
+                style={{
+                  width: '100%',
+                  aspectRatio: '16/9',
+                  border: 'none',
+                  borderRadius: '4px',
+                  marginTop: '4px',
+                }}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </UrlPreviewContent>
+          ),
+        };
       }
 
       if (isImageOnly) {
-        const fullImgOnlyUrl = mxcUrlToHttp(mx, prev['og:image'] || '', useAuthentication, undefined, undefined, undefined, false);
-        return (
-          <UrlPreviewContent>
-            <Text
-              style={linkStyles}
-              truncate
-              as="a"
-              href={url}
-              target="_blank"
-              rel="no-referrer"
-              size="T200"
-              priority="300"
-            >
-              {tryDecodeURIComponent(url)}
-            </Text>
+        const fullImgOnlyUrl = hasImage
+          ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
+          : null;
+        return {
+          withoutContainer: true,
+          node: (
             <AuthImg
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
               src={fullImgOnlyUrl || imgUrl || undefined}
-              alt={prev['og:title']}
+              alt={prev['og:title'] || tryDecodeURIComponent(url)}
+              title={prev['og:title'] || tryDecodeURIComponent(url)}
               onResolvedClick={setImgViewer}
-              style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '4px', marginTop: '4px', objectFit: 'contain', objectPosition: 'left top', width: 'auto', height: 'auto', cursor: 'pointer' }}
+              style={{
+                display: 'block',
+                maxWidth: '300px',
+                maxHeight: '400px',
+                borderRadius: '8px',
+                objectFit: 'contain',
+                objectPosition: 'left top',
+                width: 'auto',
+                height: 'auto',
+                cursor: 'pointer',
+              }}
             />
-          </UrlPreviewContent>
-        );
+          ),
+        };
       }
 
-      if (!imgUrl && !videoUrl && !description && !usefulTitle) return null;
+      if (!hasImage && !videoUrl && !description && !usefulTitle) return null;
 
       const isLongText = description.length > 150;
 
-      const iframeHtml = videoUrl ? `
+      const iframeHtml = videoUrl
+        ? `
         <html>
           <head>
             <meta name="referrer" content="no-referrer" />
@@ -334,94 +406,107 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             </video>
           </body>
         </html>
-      ` : '';
+      `
+        : '';
 
-      return (
-        <>
-          {imgUrl && !videoUrl && (
-            <AuthImg
-              useAuthentication={useAuthentication}
-              accessToken={mx.getAccessToken()}
-              src={imgUrl}
-              alt={prev['og:title']}
-              title={prev['og:title']}
-              onResolvedClick={setImgViewer}
-              style={{ cursor: 'pointer', maxWidth: '100px', maxHeight: '100px', objectFit: 'contain', objectPosition: 'center', flexShrink: 0, overflow: 'hidden' }}
-            />
-          )}
-          <UrlPreviewContent>
-            <Text
-              style={linkStyles}
-              truncate
-              as="a"
-              href={url}
-              target="_blank"
-              rel="no-referrer"
-              size="T200"
-              priority="300"
-            >
-              {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
-              {tryDecodeURIComponent(url)}
-            </Text>
-            {usefulTitle && (
-              <Text truncate priority="400">
-                <b>{prev['og:title']}</b>
-              </Text>
-            )}
-            {description && (
-              <Box direction="Column">
-                <Text size="T200" priority="300">
-                  <UrlPreviewDescription
-                    style={isExpanded ? { WebkitLineClamp: 'unset', maxHeight: 'none' } : undefined}
-                  >
-                    {description}
-                  </UrlPreviewDescription>
-                </Text>
-                {isLongText && !isExpanded && (
-                  <Text
-                    as="span"
-                    onClick={(e: React.MouseEvent) => {
-                      e.preventDefault();
-                      setIsExpanded(true);
-                    }}
-                    style={{
-                      color: color.Primary.Main,
-                      cursor: 'pointer',
-                      marginTop: '4px',
-                      fontSize: '0.8rem',
-                      fontWeight: 600,
-                    }}
-                  >
-                    Read more
-                  </Text>
-                )}
-              </Box>
-            )}
-            {videoUrl && (
-              <iframe
-                srcDoc={iframeHtml}
-                title="Video player"
+      return {
+        withoutContainer: false,
+        node: (
+          <>
+            {imgUrl && !videoUrl && (
+              <AuthImg
+                useAuthentication={useAuthentication}
+                accessToken={mx.getAccessToken()}
+                src={imgUrl}
+                alt={prev['og:title']}
+                title={prev['og:title']}
+                onResolvedClick={setImgViewer}
                 style={{
-                  width: '100%',
-                  aspectRatio: '16/9',
-                  maxHeight: '400px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  marginTop: '4px',
-                  backgroundColor: '#000',
+                  cursor: 'pointer',
+                  maxWidth: '100px',
+                  maxHeight: '100px',
+                  objectFit: 'contain',
+                  objectPosition: 'center',
+                  flexShrink: 0,
+                  overflow: 'hidden',
                 }}
-                allow="fullscreen; encrypted-media; picture-in-picture"
-                allowFullScreen
               />
             )}
-          </UrlPreviewContent>
-        </>
-      );
+            <UrlPreviewContent>
+              <Text
+                style={linkStyles}
+                truncate
+                as="a"
+                href={url}
+                target="_blank"
+                rel="no-referrer"
+                size="T200"
+                priority="300"
+              >
+                {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
+                {tryDecodeURIComponent(url)}
+              </Text>
+              {usefulTitle && (
+                <Text truncate priority="400">
+                  <b>{prev['og:title']}</b>
+                </Text>
+              )}
+              {description && (
+                <Box direction="Column">
+                  <Text size="T200" priority="300">
+                    <UrlPreviewDescription
+                      style={
+                        isExpanded ? { WebkitLineClamp: 'unset', maxHeight: 'none' } : undefined
+                      }
+                    >
+                      {description}
+                    </UrlPreviewDescription>
+                  </Text>
+                  {isLongText && !isExpanded && (
+                    <Text
+                      as="span"
+                      onClick={(e: React.MouseEvent) => {
+                        e.preventDefault();
+                        setIsExpanded(true);
+                      }}
+                      style={{
+                        color: color.Primary.Main,
+                        cursor: 'pointer',
+                        marginTop: '4px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Read more
+                    </Text>
+                  )}
+                </Box>
+              )}
+              {videoUrl && (
+                <iframe
+                  srcDoc={iframeHtml}
+                  title="Video player"
+                  style={{
+                    width: '100%',
+                    aspectRatio: '16/9',
+                    maxHeight: '400px',
+                    border: 'none',
+                    borderRadius: '4px',
+                    marginTop: '4px',
+                    backgroundColor: '#000',
+                  }}
+                  allow="fullscreen; encrypted-media; picture-in-picture"
+                  allowFullScreen
+                />
+              )}
+            </UrlPreviewContent>
+          </>
+        ),
+      };
     };
 
-    const previewContent = previewStatus.status === AsyncStatus.Success
-      ? renderContent(previewStatus.data)
-      : null;
+    const previewContent =
+      previewStatus.status === AsyncStatus.Success ? renderContent(previewStatus.data) : null;
 
     if (previewStatus.status === AsyncStatus.Success && !previewContent) return null;
 
@@ -443,25 +528,25 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                   size="500"
                   onContextMenu={(evt: any) => evt.stopPropagation()}
                 >
-                  <ImageViewer
-                    src={imgViewer}
-                    alt={url}
-                    requestClose={() => setImgViewer(null)}
-                  />
+                  <ImageViewer src={imgViewer} alt={url} requestClose={() => setImgViewer(null)} />
                 </Modal>
               </FocusTrap>
             </OverlayCenter>
           </Overlay>
         )}
-        <UrlPreview {...props} ref={ref}>
-          {previewStatus.status === AsyncStatus.Success ? (
-            previewContent
-          ) : (
-            <Box grow="Yes" alignItems="Center" justifyContent="Center">
-              <Spinner variant="Secondary" size="400" />
-            </Box>
-          )}
-        </UrlPreview>
+        {previewStatus.status === AsyncStatus.Success && previewContent?.withoutContainer ? (
+          previewContent.node
+        ) : (
+          <UrlPreview {...props} ref={ref}>
+            {previewStatus.status === AsyncStatus.Success ? (
+              previewContent?.node
+            ) : (
+              <Box grow="Yes" alignItems="Center" justifyContent="Center">
+                <Spinner variant="Secondary" size="400" />
+              </Box>
+            )}
+          </UrlPreview>
+        )}
       </>
     );
   }
