@@ -31,26 +31,47 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
     if (!room) return undefined;
 
     let disposed = false;
-    setLoading(true);
-    room
-      .fetchRoomThreads()
-      .catch(() => {
+    let fetchInFlight = false;
+
+    const ensureThreadsLoaded = async () => {
+      if (fetchInFlight) return;
+      fetchInFlight = true;
+      setLoading(true);
+      try {
+        await room.createThreadsTimelineSets();
+        await room.fetchRoomThreads();
+      } catch {
         // ignore for now
-      })
-      .finally(() => {
+      } finally {
+        fetchInFlight = false;
         if (!disposed) {
           setLoading(false);
           refresh();
         }
-      });
+      }
+    };
+
+    ensureThreadsLoaded().catch(() => {
+      // ignore for now
+    });
 
     const handleTimeline = (_event: MatrixEvent, eventRoom?: Room) => {
       if (!eventRoom || eventRoom.roomId !== room.roomId) return;
+      if (room.getThreads().length === 0) {
+        ensureThreadsLoaded().catch(() => {
+          // ignore for now
+        });
+      }
       refresh();
     };
 
     const handleTimelineRefresh = (eventRoom: Room) => {
       if (eventRoom.roomId !== room.roomId) return;
+      if (room.getThreads().length === 0) {
+        ensureThreadsLoaded().catch(() => {
+          // ignore for now
+        });
+      }
       refresh();
     };
 

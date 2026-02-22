@@ -279,6 +279,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
+    const ensureThreadExists = useCallback(
+      (targetThreadId?: string) => {
+        if (!targetThreadId || room.getThread(targetThreadId)) return;
+        const rootEvent = room.findEventById(targetThreadId);
+        if (!rootEvent) return;
+        room.createThread(targetThreadId, rootEvent, [], false);
+      },
+      [room]
+    );
+
     const handleSendUpload = async (uploads: UploadSuccess[]) => {
       const contentsPromises = uploads.map(async (upload) => {
         const fileItem = selectedFiles.find((f) => f.file === upload.file);
@@ -319,6 +329,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       });
       const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
+        ensureThreadExists(targetThreadId);
         onThreadSent?.(targetThreadId);
       }
       if (replyDraft) setReplyDraft(undefined);
@@ -412,6 +423,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
+        ensureThreadExists(targetThreadId);
         onThreadSent?.(targetThreadId);
       }
       resetEditor(editor);
@@ -428,6 +440,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       isMarkdown,
       commands,
       threadRootId,
+      ensureThreadExists,
       onThreadSent,
     ]);
 

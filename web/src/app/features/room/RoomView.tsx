@@ -91,8 +91,16 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
     const maxRetries = 8;
 
     const tryResolve = () => {
+      const rootEvent = room.findEventById(selectedThreadId);
+      if (!room.getThread(selectedThreadId) && rootEvent) {
+        room.createThread(selectedThreadId, rootEvent, [], false);
+        refresh();
+        return;
+      }
+
       room
-        .fetchRoomThreads()
+        .createThreadsTimelineSets()
+        .then(() => room.fetchRoomThreads())
         .catch(() => {
           // ignore
         })
