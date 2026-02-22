@@ -255,11 +255,26 @@ export function PollContent({ mEvent, mx, roomId }: PollContentProps) {
   }
 
   const showResults = isEnded || !isUndisclosed;
+  const wrappingTextStyle: React.CSSProperties = {
+    minWidth: 64,
+    overflowWrap: 'anywhere',
+    wordBreak: 'break-word',
+  };
 
   return (
-    <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
-      <Box direction="Row" gap="200" alignItems="Center">
-        <Text size="H6" priority="500">
+    <Box
+      direction="Column"
+      gap="200"
+      style={{
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
+        padding: config.space.S200,
+      }}
+    >
+      <Box direction="Row" gap="200" alignItems="Center" style={{ minWidth: 0 }}>
+        <Text size="H6" priority="500" style={wrappingTextStyle}>
           <b>{question}</b>
         </Text>
       </Box>
@@ -324,15 +339,15 @@ export function PollContent({ mEvent, mx, roomId }: PollContentProps) {
                 direction="Row"
                 justifyContent="SpaceBetween"
                 alignItems="Center"
-                style={{ position: 'relative', zIndex: 1 }}
+                style={{ position: 'relative', zIndex: 1, minWidth: 0 }}
               >
-                <Box direction="Row" gap="200" alignItems="Center">
+                <Box direction="Row" gap="200" alignItems="Center" style={{ minWidth: 0, flexGrow: 1 }}>
                   {isMyVote && (
                     <Text size="T200" style={{ color: color.Primary.Main }}>
                       &#10003;
                     </Text>
                   )}
-                  <Text size="T300" priority="400">
+                  <Text size="T300" priority="400" style={wrappingTextStyle}>
                     {answerText}
                   </Text>
                 </Box>
