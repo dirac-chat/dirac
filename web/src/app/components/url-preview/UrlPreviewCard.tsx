@@ -146,6 +146,15 @@ function hasUsefulTitle(title: string | undefined, url: string): boolean {
   return normalizeUrlLike(trimmedTitle) !== normalizeUrlLike(url);
 }
 
+function toPositiveNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -360,28 +369,42 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         const fullImgOnlyUrl = hasImage
           ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
           : null;
+        const imgWidth = toPositiveNumber(prev['og:image:width']);
+        const imgHeight = toPositiveNumber(prev['og:image:height']);
+        const hasImageDimensions = imgWidth !== null && imgHeight !== null;
         return {
           withoutContainer: true,
           node: (
-            <AuthImg
-              useAuthentication={useAuthentication}
-              accessToken={mx.getAccessToken()}
-              src={fullImgOnlyUrl || imgUrl || undefined}
-              alt={prev['og:title'] || tryDecodeURIComponent(url)}
-              title={prev['og:title'] || tryDecodeURIComponent(url)}
-              onResolvedClick={setImgViewer}
+            <Box
+              shrink="No"
               style={{
-                display: 'block',
-                maxWidth: '300px',
+                width: '300px',
+                maxWidth: '100%',
                 maxHeight: '400px',
                 borderRadius: '8px',
-                objectFit: 'contain',
-                objectPosition: 'left top',
-                width: 'auto',
-                height: 'auto',
-                cursor: 'pointer',
+                overflow: 'hidden',
+                lineHeight: 0,
+                ...(hasImageDimensions ? { aspectRatio: `${imgWidth} / ${imgHeight}` } : {}),
               }}
-            />
+            >
+              <AuthImg
+                useAuthentication={useAuthentication}
+                accessToken={mx.getAccessToken()}
+                src={fullImgOnlyUrl || imgUrl || undefined}
+                alt={prev['og:title'] || tryDecodeURIComponent(url)}
+                title={prev['og:title'] || tryDecodeURIComponent(url)}
+                onResolvedClick={setImgViewer}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  height: hasImageDimensions ? '100%' : 'auto',
+                  maxHeight: hasImageDimensions ? undefined : '400px',
+                  objectFit: hasImageDimensions ? 'cover' : 'contain',
+                  objectPosition: 'top',
+                  cursor: 'pointer',
+                }}
+              />
+            </Box>
           ),
         };
       }
