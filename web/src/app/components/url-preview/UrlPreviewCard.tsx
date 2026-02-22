@@ -34,6 +34,118 @@ import { stopPropagation } from '../../utils/keyboard';
 
 const linkStyles = { color: color.Success.Main };
 
+type TwitterProfile = {
+  name?: string;
+  screenName?: string;
+  description?: string;
+  avatarUrl?: string;
+};
+
+function isTemplatePlaceholder(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || !trimmed.includes('{') || !trimmed.includes('}')) return false;
+
+  const withoutTokens = trimmed
+    .replace(/\{[^{}]+\}/g, '')
+    .replace(/[\s.,!?()[\]{}\-_/\\|:;'"+=*`~]+/g, '');
+
+  return withoutTokens.length === 0;
+}
+
+function getPreviewText(prev: IPreviewUrlResponse, keys: string[]): string {
+  const found = keys
+    .map((key) => prev[key])
+    .find((value): value is string => {
+      if (typeof value !== 'string') return false;
+      const trimmed = value.trim();
+      return Boolean(trimmed) && !isTemplatePlaceholder(trimmed);
+    });
+
+  return found?.trim() ?? '';
+}
+
+function isTwitterStatusPath(pathname: string): boolean {
+  return /^\/(?:i\/web\/)?status\/\d+/i.test(pathname) || /^\/[^/]+\/status\/\d+/i.test(pathname);
+}
+
+function isTwitterHost(hostname: string): boolean {
+  return (
+    hostname === 'x.com' ||
+    hostname === 'www.x.com' ||
+    hostname === 'twitter.com' ||
+    hostname === 'www.twitter.com'
+  );
+}
+
+function getTwitterProfileHandle(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!isTwitterHost(u.hostname)) return null;
+
+    const pathname = u.pathname.replace(/\/+$/, '');
+    if (!pathname || pathname === '/' || isTwitterStatusPath(pathname)) return null;
+
+    const firstSegment = pathname.split('/').filter(Boolean)[0];
+    if (!firstSegment) return null;
+
+    const cleaned = firstSegment.replace(/^@/, '');
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(cleaned)) return null;
+
+    const reservedRoutes = new Set([
+      'compose',
+      'explore',
+      'hashtag',
+      'home',
+      'i',
+      'intent',
+      'login',
+      'messages',
+      'notifications',
+      'search',
+      'settings',
+      'share',
+      'signup',
+    ]);
+
+    if (reservedRoutes.has(cleaned.toLowerCase())) return null;
+    return cleaned;
+  } catch {
+    return null;
+  }
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null) return null;
+  return value as Record<string, unknown>;
+}
+
+function getSafeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || isTemplatePlaceholder(trimmed)) return '';
+  return trimmed;
+}
+
+function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): TwitterProfile | null {
+  const root = asObject(payload);
+  const user = root ? asObject(root.user) : null;
+  if (!user) return null;
+
+  const name = getSafeText(user.name);
+  const screenName = getSafeText(user.screen_name) || fallbackHandle;
+  const description = getSafeText(user.description);
+  const avatarUrl = getSafeText(user.avatar_url);
+
+  if (!name && !description && !avatarUrl && !screenName) return null;
+
+  return {
+    name: name || undefined,
+    screenName: screenName || undefined,
+    description: description || undefined,
+    avatarUrl: avatarUrl || undefined,
+  };
+}
+
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
@@ -83,12 +195,8 @@ function useAuthenticatedImgSrc(
 function getPreviewUrl(url: string): string {
   try {
     const u = new URL(url);
-    if (
-      u.hostname === 'x.com' ||
-      u.hostname === 'www.x.com' ||
-      u.hostname === 'twitter.com' ||
-      u.hostname === 'www.twitter.com'
-    ) {
+    // Use fxTwitter only for status URLs; profile pages can return unresolved placeholders.
+    if (isTwitterHost(u.hostname) && isTwitterStatusPath(u.pathname)) {
       u.hostname = 'fxtwitter.com';
       return u.href;
     }
@@ -143,6 +251,7 @@ function hasUsefulTitle(title: string | undefined, url: string): boolean {
   if (typeof title !== 'string') return false;
   const trimmedTitle = title.trim();
   if (!trimmedTitle) return false;
+  if (isTemplatePlaceholder(trimmedTitle)) return false;
   return normalizeUrlLike(trimmedTitle) !== normalizeUrlLike(url);
 }
 
@@ -161,23 +270,40 @@ function TwitterEmbed({
   mx,
   useAuthentication,
   onImageClick,
+  profile,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
   mx: any;
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
+  profile: TwitterProfile | null;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const videoUrl = prev['og:video'] || prev['og:video:url'];
   const videoType = prev['og:video:type'];
-  const fullImgUrl = ogImage
-    ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
-    : null;
-  const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
+  const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+  const profileName = profile?.name?.trim();
+  const profileScreenName = profile?.screenName?.trim();
+  let profileTitle = '';
+  if (profileName && profileScreenName) {
+    profileTitle = `${profileName} (@${profileScreenName})`;
+  } else if (profileName) {
+    profileTitle = profileName;
+  } else if (profileScreenName) {
+    profileTitle = `@${profileScreenName}`;
+  }
+  const previewTitle = profileTitle || defaultTitle;
   const description =
-    typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
-  const usefulTitle = hasUsefulTitle(prev['og:title'], url);
+    profile?.description || getPreviewText(prev, ['og:description', 'twitter:description', 'description']);
+  let fullImgUrl: string | null = null;
+  if (profile?.avatarUrl) {
+    fullImgUrl = profile.avatarUrl;
+  } else if (ogImage) {
+    fullImgUrl = mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false);
+  }
+  const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
+  const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
 
   const iframeHtml = videoUrl
@@ -215,7 +341,7 @@ function TwitterEmbed({
       </Text>
       {usefulTitle && (
         <Text truncate priority="400">
-          <b>{prev['og:title']}</b>
+          <b>{previewTitle}</b>
         </Text>
       )}
       {description && (
@@ -242,7 +368,7 @@ function TwitterEmbed({
       ) : imgSrc && !imgErrored ? (
         <img
           src={imgSrc}
-          alt={prev['og:title']}
+          alt={previewTitle}
           onClick={() => onImageClick(imgSrc)}
           onError={() => setImgErrored(true)}
           style={{
@@ -271,6 +397,8 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   ({ url, ts, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const profileHandle = getTwitterProfileHandle(url);
+    const [profile, setProfile] = useState<TwitterProfile | null>(null);
     const [imgViewer, setImgViewer] = useState<string | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
@@ -280,6 +408,29 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     useEffect(() => {
       loadPreview();
     }, [loadPreview]);
+
+    useEffect(() => {
+      if (!profileHandle) {
+        setProfile(null);
+        return undefined;
+      }
+
+      let disposed = false;
+
+      fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (disposed) return;
+          setProfile(parseFxTwitterProfile(data, profileHandle));
+        })
+        .catch(() => {
+          if (!disposed) setProfile(null);
+        });
+
+      return () => {
+        disposed = true;
+      };
+    }, [profileHandle]);
 
     if (previewStatus.status === AsyncStatus.Error) return null;
 
@@ -291,9 +442,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         : null;
       const videoUrl = prev['og:video'] || prev['og:video:url'];
       const videoType = prev['og:video:type'];
-      const description =
-        typeof prev['og:description'] === 'string' ? prev['og:description'].trim() : '';
-      const usefulTitle = hasUsefulTitle(prev['og:title'], url);
+      const description = getPreviewText(prev, [
+        'og:description',
+        'twitter:description',
+        'description',
+      ]);
+      const previewTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+      const usefulTitle = hasUsefulTitle(previewTitle, url);
       const imgType = prev['og:image:type'];
       const isImageOnly =
         hasImage &&
@@ -305,7 +460,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
       // Twitter/X embed
       if (isTwitterUrl(url)) {
-        if (!videoUrl && !hasImage && !description && !usefulTitle) return null;
+        const hasProfileContent = Boolean(
+          profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
+        );
+        if (!videoUrl && !hasImage && !description && !usefulTitle && !hasProfileContent) return null;
         return {
           withoutContainer: false,
           node: (
@@ -315,6 +473,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               mx={mx}
               useAuthentication={useAuthentication}
               onImageClick={setImgViewer}
+              profile={profile}
             />
           ),
         };
@@ -340,16 +499,16 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 size="T200"
                 priority="300"
               >
-                YouTube | {prev['og:title'] || tryDecodeURIComponent(url)}
+                YouTube | {previewTitle || tryDecodeURIComponent(url)}
               </Text>
-              {prev['og:title'] && (
+              {previewTitle && (
                 <Text truncate priority="400">
-                  <b>{prev['og:title']}</b>
+                  <b>{previewTitle}</b>
                 </Text>
               )}
               <iframe
                 src={`https://www.youtube-nocookie.com/embed/${videoId}`}
-                title={prev['og:title'] || 'YouTube video'}
+                title={previewTitle || 'YouTube video'}
                 style={{
                   width: '100%',
                   aspectRatio: '16/9',
@@ -391,8 +550,8 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 useAuthentication={useAuthentication}
                 accessToken={mx.getAccessToken()}
                 src={fullImgOnlyUrl || imgUrl || undefined}
-                alt={prev['og:title'] || tryDecodeURIComponent(url)}
-                title={prev['og:title'] || tryDecodeURIComponent(url)}
+                alt={previewTitle || tryDecodeURIComponent(url)}
+                title={previewTitle || tryDecodeURIComponent(url)}
                 onResolvedClick={setImgViewer}
                 style={{
                   display: 'block',
@@ -441,8 +600,8 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 useAuthentication={useAuthentication}
                 accessToken={mx.getAccessToken()}
                 src={imgUrl}
-                alt={prev['og:title']}
-                title={prev['og:title']}
+                alt={previewTitle}
+                title={previewTitle}
                 onResolvedClick={setImgViewer}
                 style={{
                   cursor: 'pointer',
@@ -471,7 +630,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               </Text>
               {usefulTitle && (
                 <Text truncate priority="400">
-                  <b>{prev['og:title']}</b>
+                  <b>{previewTitle}</b>
                 </Text>
               )}
               {description && (
