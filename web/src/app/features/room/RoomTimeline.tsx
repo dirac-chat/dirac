@@ -480,6 +480,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
   const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
   const showUrlPreview = room.hasEncryptionStateEvent() ? encUrlPreview : urlPreview;
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -513,8 +514,11 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
   const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
 
   const isHiddenContentVisible = useCallback(
-    (targetEventId: string) => visibleHiddenContent.has(targetEventId),
-    [visibleHiddenContent]
+    (targetEventId: string) =>
+      showRedactedContent
+        ? !visibleHiddenContent.has(targetEventId)
+        : visibleHiddenContent.has(targetEventId),
+    [visibleHiddenContent, showRedactedContent]
   );
   const handleHiddenContentToggle = useCallback((targetEventId: string) => {
     setVisibleHiddenContent((current) => {
@@ -527,6 +531,10 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    setVisibleHiddenContent(new Set());
+  }, [showRedactedContent]);
 
   const roomToParents = useAtomValue(roomToParentsAtom);
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
