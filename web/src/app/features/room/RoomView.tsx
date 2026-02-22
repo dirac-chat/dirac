@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
 import { EventType, Room } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
@@ -16,12 +16,15 @@ import { RoomInput } from './RoomInput';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
+import { ThreadRootHeader } from './ThreadRootHeader';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { editableActiveElement } from '../../utils/dom';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { useSelectedThread } from '../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -73,6 +76,36 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const canMessage = permissions.event(EventType.RoomMessage, mx.getSafeUserId());
+  const selectedThreadId = useSelectedThread();
+  const selectedThread = selectedThreadId ? room.getThread(selectedThreadId) : null;
+  const threadMode = !!selectedThread;
+  const { openThread, clearThread } = useRoomThreadNavigation();
+  const [, setThreadRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let disposed = false;
+    if (selectedThreadId && !selectedThread) {
+      room
+        .fetchRoomThreads()
+        .catch(() => {
+          // ignore
+        })
+        .finally(() => {
+          if (disposed) return;
+
+          if (room.getThread(selectedThreadId)) {
+            setThreadRefreshTick((v) => v + 1);
+            return;
+          }
+
+          clearThread({ replace: true });
+        });
+    }
+
+    return () => {
+      disposed = true;
+    };
+  }, [room, selectedThread, selectedThreadId, clearThread]);
 
   useKeyDown(
     window,
@@ -94,15 +127,19 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
   return (
     <Page ref={roomViewRef}>
       <RoomViewHeader />
+      {threadMode && selectedThread && (
+        <ThreadRootHeader thread={selectedThread} onBack={clearThread} />
+      )}
       <Box grow="Yes" direction="Column">
         <RoomTimeline
-          key={roomId}
+          key={`${roomId}:${selectedThread?.id ?? 'main'}`}
           room={room}
-          eventId={eventId}
+          eventId={threadMode ? undefined : eventId}
+          thread={selectedThread}
           roomInputRef={roomInputRef}
           editor={editor}
         />
-        <RoomViewTyping room={room} />
+        {!threadMode && <RoomViewTyping room={room} />}
       </Box>
       <Box shrink="No" direction="Column">
         <div style={{ padding: `0 ${config.space.S400}` }}>
@@ -119,6 +156,8 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
                   room={room}
                   editor={editor}
                   roomId={roomId}
+                  threadRootId={selectedThread?.id}
+                  onThreadSent={openThread}
                   fileDropContainerRef={roomViewRef}
                   ref={roomInputRef}
                 />
@@ -135,7 +174,8 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
             </>
           )}
         </div>
-        {hideActivity ? <RoomViewFollowingPlaceholder /> : <RoomViewFollowing room={room} />}
+        {!threadMode &&
+          (hideActivity ? <RoomViewFollowingPlaceholder /> : <RoomViewFollowing room={room} />)}
       </Box>
     </Page>
   );

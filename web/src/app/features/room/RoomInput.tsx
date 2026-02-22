@@ -124,9 +124,11 @@ interface RoomInputProps {
   fileDropContainerRef: RefObject<HTMLElement>;
   roomId: string;
   room: Room;
+  threadRootId?: string;
+  onThreadSent?: (threadRootId: string) => void;
 }
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
-  ({ editor, fileDropContainerRef, roomId, room }, ref) => {
+  ({ editor, fileDropContainerRef, roomId, room, threadRootId, onThreadSent }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
@@ -295,7 +297,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       });
       handleCancelUpload(uploads);
       const contents = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
-      contents.forEach((content, index) => {
+      contents.forEach((baseContent, index) => {
+        const content = { ...baseContent };
         // Attach reply relation to the first file only
         if (index === 0 && replyDraft) {
           content['m.relates_to'] = {
@@ -308,9 +311,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             content['m.relates_to'].rel_type = RelationType.Thread;
             content['m.relates_to'].is_falling_back = false;
           }
+        } else if (threadRootId) {
+          content['m.relates_to'] = {
+            event_id: threadRootId,
+            rel_type: RelationType.Thread,
+            is_falling_back: false,
+          };
         }
         mx.sendMessage(roomId, content as any);
       });
+      const targetThreadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
+      if (targetThreadId && targetThreadId !== threadRootId) {
+        onThreadSent?.(targetThreadId);
+      }
       if (replyDraft) setReplyDraft(undefined);
     };
 
@@ -395,13 +411,37 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           content['m.relates_to'].rel_type = RelationType.Thread;
           content['m.relates_to'].is_falling_back = false;
         }
+      } else if (threadRootId) {
+        content['m.relates_to'] = {
+          event_id: threadRootId,
+          rel_type: RelationType.Thread,
+          is_falling_back: false,
+        };
       }
       mx.sendMessage(roomId, content as any);
+      const targetThreadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
+      if (targetThreadId && targetThreadId !== threadRootId) {
+        onThreadSent?.(targetThreadId);
+      }
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);
       sendTypingStatus(false);
-    }, [mx, roomId, editor, replyDraft, sendTypingStatus, setReplyDraft, isMarkdown, commands]);
+    }, [
+      mx,
+      roomId,
+      editor,
+      replyDraft,
+      sendTypingStatus,
+      setReplyDraft,
+      isMarkdown,
+      commands,
+      threadRootId,
+      onThreadSent,
+    ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
