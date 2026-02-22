@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
-import { EventType, Room } from 'matrix-js-sdk';
+import { EventType, Room, RoomEvent, ThreadEvent } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useStateEvent } from '../../hooks/useStateEvent';
@@ -83,8 +83,14 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
   const [, setThreadRefreshTick] = useState(0);
 
   useEffect(() => {
+    if (!selectedThreadId || selectedThread) return undefined;
+
     let disposed = false;
-    if (selectedThreadId && !selectedThread) {
+    let retries = 0;
+    const refresh = () => setThreadRefreshTick((v) => v + 1);
+    const maxRetries = 8;
+
+    const tryResolve = () => {
       room
         .fetchRoomThreads()
         .catch(() => {
@@ -92,20 +98,56 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
         })
         .finally(() => {
           if (disposed) return;
-
           if (room.getThread(selectedThreadId)) {
-            setThreadRefreshTick((v) => v + 1);
-            return;
+            refresh();
           }
-
-          clearThread({ replace: true });
         });
-    }
+    };
+
+    const handleThreadUpdate = () => {
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+      }
+    };
+
+    const handleTimeline = () => {
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+      }
+    };
+
+    tryResolve();
+    const pollTimer = window.setInterval(() => {
+      if (disposed) return;
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+        window.clearInterval(pollTimer);
+        return;
+      }
+      retries += 1;
+      if (retries > maxRetries) {
+        window.clearInterval(pollTimer);
+        return;
+      }
+      tryResolve();
+    }, 1250);
+
+    room.on(ThreadEvent.New, handleThreadUpdate);
+    room.on(ThreadEvent.Update, handleThreadUpdate);
+    room.on(ThreadEvent.NewReply, handleThreadUpdate);
+    room.on(ThreadEvent.Delete, handleThreadUpdate);
+    room.on(RoomEvent.Timeline, handleTimeline);
 
     return () => {
       disposed = true;
+      window.clearInterval(pollTimer);
+      room.removeListener(ThreadEvent.New, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Update, handleThreadUpdate);
+      room.removeListener(ThreadEvent.NewReply, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Delete, handleThreadUpdate);
+      room.removeListener(RoomEvent.Timeline, handleTimeline);
     };
-  }, [room, selectedThread, selectedThreadId, clearThread]);
+  }, [room, selectedThread, selectedThreadId]);
 
   useKeyDown(
     window,

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { NotificationCountType, Room, RoomEvent, Thread } from 'matrix-js-sdk';
+import {
+  MatrixEvent,
+  NotificationCountType,
+  Room,
+  RoomEvent,
+  Thread,
+  ThreadEvent,
+} from 'matrix-js-sdk';
 import { getThreadLatestTs, getThreadPreview, getThreadTitle } from '../utils/threadPreview';
 
 export type RoomThreadListItem = {
@@ -37,8 +44,7 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
         }
       });
 
-    const handleTimeline = (...args: any[]) => {
-      const eventRoom: Room | undefined = args[1];
+    const handleTimeline = (_event: MatrixEvent, eventRoom?: Room) => {
       if (!eventRoom || eventRoom.roomId !== room.roomId) return;
       refresh();
     };
@@ -48,20 +54,31 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
       refresh();
     };
 
-    const handleUnread = (_unread?: any, threadId?: string) => {
+    const handleUnread = (_unread?: unknown, threadId?: string) => {
       if (!threadId) return;
+      refresh();
+    };
+    const handleThreadUpdate = () => {
       refresh();
     };
 
     room.on(RoomEvent.Timeline, handleTimeline);
     room.on(RoomEvent.TimelineRefresh, handleTimelineRefresh);
     room.on(RoomEvent.UnreadNotifications, handleUnread);
+    room.on(ThreadEvent.New, handleThreadUpdate);
+    room.on(ThreadEvent.Update, handleThreadUpdate);
+    room.on(ThreadEvent.NewReply, handleThreadUpdate);
+    room.on(ThreadEvent.Delete, handleThreadUpdate);
 
     return () => {
       disposed = true;
       room.removeListener(RoomEvent.Timeline, handleTimeline);
       room.removeListener(RoomEvent.TimelineRefresh, handleTimelineRefresh);
       room.removeListener(RoomEvent.UnreadNotifications, handleUnread);
+      room.removeListener(ThreadEvent.New, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Update, handleThreadUpdate);
+      room.removeListener(ThreadEvent.NewReply, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Delete, handleThreadUpdate);
     };
   }, [room, refresh]);
 
