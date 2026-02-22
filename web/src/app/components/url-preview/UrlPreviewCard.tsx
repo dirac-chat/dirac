@@ -126,6 +126,20 @@ function getSafeText(value: unknown): string {
   return trimmed;
 }
 
+function getHighResTwitterAvatarUrl(url: string): string {
+  try {
+    const parsedUrl = new URL(url);
+    parsedUrl.pathname = parsedUrl.pathname
+      .replace(/_normal(\.[^./]+)$/i, '_400x400$1')
+      .replace(/_bigger(\.[^./]+)$/i, '_400x400$1');
+    return parsedUrl.toString();
+  } catch {
+    return url
+      .replace(/_normal(\.[^./?]+)(\?.*)?$/i, '_400x400$1$2')
+      .replace(/_bigger(\.[^./?]+)(\?.*)?$/i, '_400x400$1$2');
+  }
+}
+
 function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): TwitterProfile | null {
   const root = asObject(payload);
   const user = root ? asObject(root.user) : null;
@@ -134,7 +148,8 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
   const name = getSafeText(user.name);
   const screenName = getSafeText(user.screen_name) || fallbackHandle;
   const description = getSafeText(user.description);
-  const avatarUrl = getSafeText(user.avatar_url);
+  const avatarUrlRaw = getSafeText(user.avatar_url);
+  const avatarUrl = avatarUrlRaw ? getHighResTwitterAvatarUrl(avatarUrlRaw) : '';
 
   if (!name && !description && !avatarUrl && !screenName) return null;
 
@@ -271,6 +286,7 @@ function TwitterEmbed({
   useAuthentication,
   onImageClick,
   profile,
+  isProfileLink,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
@@ -278,6 +294,7 @@ function TwitterEmbed({
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
   profile: TwitterProfile | null;
+  isProfileLink: boolean;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const videoUrl = prev['og:video'] || prev['og:video:url'];
@@ -324,6 +341,58 @@ function TwitterEmbed({
     </html>
   `
     : '';
+
+  if (isProfileLink && !videoUrl) {
+    return (
+      <UrlPreviewContent>
+        <Text
+          style={linkStyles}
+          truncate
+          as="a"
+          href={url}
+          target="_blank"
+          rel="no-referrer"
+          size="T200"
+          priority="300"
+        >
+          {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
+        </Text>
+        <Box alignItems="Start" gap="200" style={{ marginTop: config.space.S100 }}>
+          {imgSrc && !imgErrored && (
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={imgSrc}
+              alt={previewTitle || 'X profile avatar'}
+              onResolvedClick={onImageClick}
+              onError={() => setImgErrored(true)}
+              style={{
+                width: '56px',
+                height: '56px',
+                borderRadius: '999px',
+                objectFit: 'cover',
+                objectPosition: 'center',
+                flexShrink: 0,
+                cursor: 'pointer',
+              }}
+            />
+          )}
+          <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+            {usefulTitle && (
+              <Text truncate priority="400">
+                <b>{previewTitle}</b>
+              </Text>
+            )}
+            {description && (
+              <Text size="T200" priority="300">
+                <UrlPreviewDescription>{description}</UrlPreviewDescription>
+              </Text>
+            )}
+          </Box>
+        </Box>
+      </UrlPreviewContent>
+    );
+  }
 
   return (
     <UrlPreviewContent>
@@ -474,6 +543,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               useAuthentication={useAuthentication}
               onImageClick={setImgViewer}
               profile={profile}
+              isProfileLink={Boolean(profileHandle)}
             />
           ),
         };
