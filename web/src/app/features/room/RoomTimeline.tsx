@@ -23,6 +23,7 @@ import {
   RoomEvent,
   RoomEventHandlerMap,
   Thread,
+  ThreadEvent,
 } from 'matrix-js-sdk';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import classNames from 'classnames';
@@ -31,6 +32,7 @@ import { Editor } from 'slate';
 import to from 'await-to-js';
 import { useAtomValue, useSetAtom } from 'jotai';
 import {
+  Avatar,
   Badge,
   Box,
   Chip,
@@ -48,7 +50,12 @@ import {
 import { isKeyHotkey } from 'is-hotkey';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { useTranslation } from 'react-i18next';
-import { eventWithShortcode, factoryEventSentBy, getMxIdLocalPart } from '../../utils/matrix';
+import {
+  eventWithShortcode,
+  factoryEventSentBy,
+  getMxIdLocalPart,
+  mxcUrlToHttp,
+} from '../../utils/matrix';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useVirtualPaginator, ItemRange } from '../../hooks/useVirtualPaginator';
 import { useAlive } from '../../hooks/useAlive';
@@ -80,6 +87,7 @@ import {
   getEventEdits,
   getEventReactions,
   getLatestEditableEvt,
+  getMemberAvatarMxc,
   getMemberDisplayName,
   getReactionContent,
   isThreadFallbackRelation,
@@ -136,6 +144,9 @@ import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { PollContent } from '../../components/message/PollContent';
+import { UserAvatar } from '../../components/user-avatar';
+import { getThreadPreview } from '../../utils/threadPreview';
+import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -552,6 +563,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const threadMode = !!thread;
   const activeTimelineSet = thread ? thread.getUnfilteredTimelineSet() : room.getUnfilteredTimelineSet();
   const { navigateRoom } = useRoomNavigate();
+  const { openThread } = useRoomThreadNavigation();
   const mentionClickHandler = useMentionClickHandler(room.roomId);
   const spoilerClickHandler = useSpoilerClickHandler();
   const openUserRoomProfile = useOpenUserRoomProfile();
@@ -679,6 +691,26 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       scrollToBottomRef.current.smooth = false;
     }, [alive, room, activeTimelineSet])
   );
+
+  useEffect(() => {
+    if (threadMode) return undefined;
+
+    const handleThreadRefresh = () => {
+      setTimeline((ct) => ({ ...ct }));
+    };
+
+    room.on(ThreadEvent.Update, handleThreadRefresh);
+    room.on(ThreadEvent.NewReply, handleThreadRefresh);
+    room.on(ThreadEvent.New, handleThreadRefresh);
+    room.on(ThreadEvent.Delete, handleThreadRefresh);
+
+    return () => {
+      room.removeListener(ThreadEvent.Update, handleThreadRefresh);
+      room.removeListener(ThreadEvent.NewReply, handleThreadRefresh);
+      room.removeListener(ThreadEvent.New, handleThreadRefresh);
+      room.removeListener(ThreadEvent.Delete, handleThreadRefresh);
+    };
+  }, [room, threadMode]);
 
   useLiveEventArrive(
     room,
@@ -1101,6 +1133,64 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
   const { t } = useTranslation();
 
+  const renderThreadSummary = useCallback(
+    (eventIdToCheck: string) => {
+      if (threadMode) return undefined;
+      const msgThread = room.getThread(eventIdToCheck);
+      if (!msgThread) return undefined;
+
+      const replyCount = msgThread.length;
+      if (replyCount < 1) return undefined;
+      const latestReply = msgThread.lastReply() ?? msgThread.replyToEvent ?? undefined;
+      const latestSender = latestReply?.getSender();
+      const latestSenderName =
+        latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
+      const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
+      const latestPreview = getThreadPreview(msgThread);
+      const latestLine = latestSenderName ? `${latestSenderName} ${latestPreview}` : latestPreview;
+
+      return (
+        <Box style={{ marginTop: config.space.S200 }}>
+          <Chip
+            as="button"
+            variant="SurfaceVariant"
+            radii="400"
+            onClick={(evt) => {
+              evt.stopPropagation();
+              openThread(msgThread.id);
+            }}
+          >
+            <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+              <Icon src={Icons.Thread} size="100" />
+              <Text size="T200" priority="300">
+                {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
+              </Text>
+              {latestSender && (
+                <Avatar size="200" radii="Pill">
+                  <UserAvatar
+                    userId={latestSender}
+                    src={
+                      latestSenderAvatarMxc
+                        ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
+                          undefined
+                        : undefined
+                    }
+                    alt={latestSenderName ?? latestSender}
+                    renderFallback={() => <Icon size="100" src={Icons.User} filled />}
+                  />
+                </Avatar>
+              )}
+              <Text size="T200" priority="300" truncate>
+                {latestLine}
+              </Text>
+            </Box>
+          </Chip>
+        </Box>
+      );
+    },
+    [threadMode, room, mx, useAuthentication, openThread]
+  );
+
   const renderPollStart = (
     mEventId: string,
     mEvent: MatrixEvent,
@@ -1114,6 +1204,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     const highlighted = focusItem?.index === item && focusItem.highlight;
     const hiddenContentVisible = isHiddenContentVisible(mEventId);
     const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
+    const threadSummary = renderThreadSummary(mEventId);
 
     return (
       <Message
@@ -1150,6 +1241,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             />
           )
         }
+        threadSummary={threadSummary}
         hideReadReceipts={hideActivity}
         showDeveloperTools={showDeveloperTools}
         memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
@@ -1199,6 +1291,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             : [];
         const canToggleHiddenContent =
           !!(cached?.body || cached?.msgtype) || previousBodies.length > 0;
+        const threadSummary = renderThreadSummary(mEventId);
 
         return (
           <Message
@@ -1252,6 +1345,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 />
               )
             }
+            threadSummary={threadSummary}
             hideReadReceipts={hideActivity}
             showDeveloperTools={showDeveloperTools}
             memberPowerTag={getMemberPowerTag(senderId)}
@@ -1320,6 +1414,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
         const canToggleHiddenContent =
           !!(cached?.body || cached?.msgtype) || !!mEvent.replacingEvent();
+        const threadSummary = renderThreadSummary(mEventId);
 
         return (
           <Message
@@ -1373,6 +1468,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 />
               )
             }
+            threadSummary={threadSummary}
             hideReadReceipts={hideActivity}
             showDeveloperTools={showDeveloperTools}
             memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
@@ -1483,6 +1579,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const highlighted = focusItem?.index === item && focusItem.highlight;
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
+        const threadSummary = renderThreadSummary(mEventId);
 
         return (
           <Message
@@ -1519,6 +1616,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 />
               )
             }
+            threadSummary={threadSummary}
             hideReadReceipts={hideActivity}
             showDeveloperTools={showDeveloperTools}
             memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
