@@ -419,6 +419,12 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       );
     };
 
+    const previewContent = previewStatus.status === AsyncStatus.Success
+      ? renderContent(previewStatus.data)
+      : null;
+
+    if (previewStatus.status === AsyncStatus.Success && !previewContent) return null;
+
     return (
       <>
         {imgViewer && (
@@ -449,7 +455,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         )}
         <UrlPreview {...props} ref={ref}>
           {previewStatus.status === AsyncStatus.Success ? (
-            renderContent(previewStatus.data)
+            previewContent
           ) : (
             <Box grow="Yes" alignItems="Center" justifyContent="Center">
               <Spinner variant="Secondary" size="400" />
