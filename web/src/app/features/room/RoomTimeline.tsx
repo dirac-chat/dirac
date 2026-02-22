@@ -1934,7 +1934,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     const mEventId = mEvent?.getId();
 
     if (!mEvent || !mEventId) return null;
-    if (threadMode && thread?.id === mEventId) return null;
 
     const eventSender = mEvent.getSender();
     if (eventSender && ignoredUsersSet.has(eventSender)) {
