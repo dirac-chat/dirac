@@ -32,7 +32,9 @@ import React, {
 } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { useHover, useFocusWithin } from 'react-aria';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
+import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
+import FileSaver from 'file-saver';
+import { MatrixEvent, MsgType, Room } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
 import { RoomPinnedEventsEventContent } from 'matrix-js-sdk/lib/types';
@@ -49,15 +51,21 @@ import {
 import {
   canEditEvent,
   getEventEdits,
+  getLatestEdit,
   getMemberAvatarMxc,
   getMemberDisplayName,
+  trimReplyFromBody,
 } from '../../../utils/room';
 import {
   getCanonicalAliasOrRoomId,
+  decryptFile,
+  downloadEncryptedMedia,
+  downloadMedia,
   getMxIdLocalPart,
   isRoomAlias,
   mxcUrlToHttp,
 } from '../../../utils/matrix';
+import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
@@ -75,6 +83,7 @@ import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
 import { getViaServers } from '../../../plugins/via-servers';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
+import { IImageContent } from '../../../../types/matrix/common';
 import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
@@ -366,6 +375,129 @@ export const MessageCopyLinkItem = as<
     </MenuItem>
   );
 });
+
+const getMessageTextForCopy = (room: Room, mEvent: MatrixEvent): string | undefined => {
+  let content = mEvent.getContent<Record<string, unknown>>();
+  const evtId = mEvent.getId();
+  const evtTimeline = evtId ? room.getTimelineForEvent(evtId) : undefined;
+  const edits =
+    evtTimeline &&
+    getEventEdits(evtTimeline.getTimelineSet(), evtId, mEvent.getType())?.getRelations();
+
+  if (edits) {
+    const latestEdit = getLatestEdit(mEvent, edits);
+    const editedContent = latestEdit?.getContent()?.['m.new_content'];
+    if (editedContent && typeof editedContent === 'object') {
+      content = editedContent as Record<string, unknown>;
+    }
+  }
+
+  const { body } = content;
+  if (typeof body !== 'string') return undefined;
+  const text = trimReplyFromBody(body);
+  return text.length > 0 ? text : undefined;
+};
+
+type MessageImageAttachment = {
+  body: string;
+  mimeType: string;
+  url: string;
+  encInfo?: EncryptedAttachmentInfo;
+};
+const getMessageImageAttachment = (mEvent: MatrixEvent): MessageImageAttachment | undefined => {
+  if (mEvent.isRedacted()) return undefined;
+
+  const content = mEvent.getContent<IImageContent>();
+  if (content.msgtype !== MsgType.Image) return undefined;
+
+  const url = content.file?.url ?? content.url;
+  if (typeof url !== 'string') return undefined;
+
+  return {
+    body: content.filename ?? content.body ?? 'Image',
+    mimeType: content.info?.mimetype ?? FALLBACK_MIMETYPE,
+    url,
+    encInfo: content.file,
+  };
+};
+
+type MessageCopyTextItemProps = {
+  room: Room;
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+export function MessageCopyTextItem({ room, mEvent, onClose }: MessageCopyTextItemProps) {
+  const text = getMessageTextForCopy(room, mEvent);
+  if (!text) return null;
+
+  const handleCopy = () => {
+    copyToClipboard(text);
+    onClose?.();
+  };
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Message} />}
+      radii="300"
+      onClick={handleCopy}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Copy Text
+      </Text>
+    </MenuItem>
+  );
+}
+
+type MessageDownloadImageItemProps = {
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+export function MessageDownloadImageItem({ mEvent, onClose }: MessageDownloadImageItemProps) {
+  const mx = useMatrixClient();
+  const useAuthentication = useMediaAuthentication();
+  const imageAttachment = getMessageImageAttachment(mEvent);
+
+  if (!imageAttachment) return null;
+
+  const handleDownload = () => {
+    onClose?.();
+    const downloadImage = async () => {
+      try {
+        const mediaUrl = mxcUrlToHttp(mx, imageAttachment.url, useAuthentication);
+        if (!mediaUrl) throw new Error('Invalid media URL');
+
+        const fileContent = imageAttachment.encInfo
+          ? await downloadEncryptedMedia(
+              mediaUrl,
+              (encBuf) => decryptFile(encBuf, imageAttachment.mimeType, imageAttachment.encInfo),
+              mx.getAccessToken()
+            )
+          : await downloadMedia(mediaUrl, mx.getAccessToken());
+
+        const fileURL = URL.createObjectURL(fileContent);
+        FileSaver.saveAs(fileURL, imageAttachment.body);
+      } catch {
+        // no-op
+      }
+    };
+
+    downloadImage().catch(() => undefined);
+  };
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Download} />}
+      radii="300"
+      onClick={handleDownload}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Download Image
+      </Text>
+    </MenuItem>
+  );
+}
 
 export const MessagePinItem = as<
   'button',
@@ -690,6 +822,9 @@ export type MessageProps = {
     startThread?: boolean
   ) => void;
   onEditId?: (eventId?: string) => void;
+  canToggleHiddenContent?: boolean;
+  hiddenContentVisible?: boolean;
+  onToggleHiddenContent?: (eventId: string) => void;
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
@@ -722,6 +857,9 @@ export const Message = as<'div', MessageProps>(
       onReplyClick,
       onReactionToggle,
       onEditId,
+      canToggleHiddenContent,
+      hiddenContentVisible,
+      onToggleHiddenContent,
       reply,
       reactions,
       hideReadReceipts,
@@ -1147,6 +1285,35 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
+                          {canToggleHiddenContent && onToggleHiddenContent && (
+                            <MenuItem
+                              size="300"
+                              after={
+                                <Icon
+                                  size="100"
+                                  src={hiddenContentVisible ? Icons.EyeBlind : Icons.Eye}
+                                />
+                              }
+                              radii="300"
+                              onClick={() => {
+                                const eventId = mEvent.getId();
+                                if (!eventId) return;
+                                onToggleHiddenContent(eventId);
+                                closeMenu();
+                              }}
+                            >
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                {hiddenContentVisible
+                                  ? 'Hide Hidden Content'
+                                  : 'Show Hidden Content'}
+                              </Text>
+                            </MenuItem>
+                          )}
                           {!hideReadReceipts && (
                             <MessageReadReceiptItem
                               room={room}
@@ -1161,6 +1328,8 @@ export const Message = as<'div', MessageProps>(
                               onClose={closeMenu}
                             />
                           )}
+                          <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                          <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
@@ -1330,6 +1499,7 @@ export const Event = as<'div', EventProps>(
                               onClose={closeMenu}
                             />
                           )}
+                          <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                         </Box>
                         {((!mEvent.isRedacted() && canDelete && !stateEvent) ||

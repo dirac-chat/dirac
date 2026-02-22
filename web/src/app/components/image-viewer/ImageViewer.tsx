@@ -22,15 +22,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
 
     const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
-      if (zoom === 1) {
-        setZoom(2);
-      } else {
-        setZoom(1);
-      }
       onMouseDown(e);
+    };
+    const handleImageDoubleClick: React.MouseEventHandler<HTMLImageElement> = () => {
+      setZoom((z) => (z === 1 ? 2 : 1));
     };
 
     const handleWheel: React.WheelEventHandler = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
       if (e.deltaY < 0) zoomIn();
       else if (e.deltaY > 0) zoomOut();
     };
@@ -95,6 +96,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           className={css.ImageViewerContent}
           justifyContent="Center"
           alignItems="Center"
+          onWheel={handleWheel}
         >
           <img
             className={css.ImageViewerImg}
@@ -105,7 +107,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             src={src}
             alt={alt}
             onMouseDown={handleImageMouseDown}
-            onWheel={handleWheel}
+            onDoubleClick={handleImageDoubleClick}
           />
         </Box>
       </Box>
