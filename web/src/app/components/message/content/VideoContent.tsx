@@ -41,6 +41,7 @@ type RenderVideoProps = {
   autoPlay: boolean;
   muted: boolean;
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
+  loop: boolean;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -73,6 +74,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
+    const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
@@ -168,6 +170,8 @@ export const VideoContent = as<'div', VideoContentProps>(
                   setAutoPlayMuted(false);
                 }
               },
+              loop:
+                typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
               controls: true,
             })}
           </Box>
