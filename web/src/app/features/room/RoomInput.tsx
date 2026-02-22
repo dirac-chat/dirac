@@ -297,6 +297,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       });
       handleCancelUpload(uploads);
       const contents = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
+      const threadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
       contents.forEach((baseContent, index) => {
         const content = { ...baseContent };
         // Attach reply relation to the first file only
@@ -306,24 +310,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               event_id: replyDraft.eventId,
             },
           };
-          if (replyDraft.relation?.rel_type === RelationType.Thread) {
-            content['m.relates_to'].event_id = replyDraft.relation.event_id;
-            content['m.relates_to'].rel_type = RelationType.Thread;
-            content['m.relates_to'].is_falling_back = false;
-          }
-        } else if (threadRootId) {
-          content['m.relates_to'] = {
-            event_id: threadRootId,
-            rel_type: RelationType.Thread,
-            is_falling_back: false,
-          };
         }
-        mx.sendMessage(roomId, content as any);
+        if (threadId) {
+          mx.sendMessage(roomId, threadId, content as any);
+        } else {
+          mx.sendMessage(roomId, content as any);
+        }
       });
-      const targetThreadId =
-        replyDraft?.relation?.rel_type === RelationType.Thread
-          ? replyDraft.relation.event_id
-          : threadRootId;
+      const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
         onThreadSent?.(targetThreadId);
       }
@@ -400,29 +394,23 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.format = 'org.matrix.custom.html';
         content.formatted_body = formattedBody;
       }
+      const threadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
       if (replyDraft) {
         content['m.relates_to'] = {
           'm.in_reply_to': {
             event_id: replyDraft.eventId,
           },
         };
-        if (replyDraft.relation?.rel_type === RelationType.Thread) {
-          content['m.relates_to'].event_id = replyDraft.relation.event_id;
-          content['m.relates_to'].rel_type = RelationType.Thread;
-          content['m.relates_to'].is_falling_back = false;
-        }
-      } else if (threadRootId) {
-        content['m.relates_to'] = {
-          event_id: threadRootId,
-          rel_type: RelationType.Thread,
-          is_falling_back: false,
-        };
       }
-      mx.sendMessage(roomId, content as any);
-      const targetThreadId =
-        replyDraft?.relation?.rel_type === RelationType.Thread
-          ? replyDraft.relation.event_id
-          : threadRootId;
+      if (threadId) {
+        mx.sendMessage(roomId, threadId, content as any);
+      } else {
+        mx.sendMessage(roomId, content as any);
+      }
+      const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
         onThreadSent?.(targetThreadId);
       }
