@@ -176,7 +176,7 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
         <RoomTimeline
           key={`${roomId}:${selectedThread?.id ?? 'main'}`}
           room={room}
-          eventId={threadMode ? undefined : eventId}
+          eventId={eventId}
           thread={selectedThread}
           roomInputRef={roomInputRef}
           editor={editor}

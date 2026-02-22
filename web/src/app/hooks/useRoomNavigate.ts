@@ -24,6 +24,13 @@ export const useRoomNavigate = () => {
   const spaceSelectedId = useSelectedSpace();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
 
+  const withThreadParam = useCallback((path: string, threadRootId?: string): string => {
+    if (!threadRootId) return path;
+    const searchParams = new URLSearchParams();
+    searchParams.set('thread', threadRootId);
+    return `${path}?${searchParams.toString()}`;
+  }, []);
+
   const navigateSpace = useCallback(
     (roomId: string) => {
       const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, roomId);
@@ -33,7 +40,7 @@ export const useRoomNavigate = () => {
   );
 
   const navigateRoom = useCallback(
-    (roomId: string, eventId?: string, opts?: NavigateOptions) => {
+    (roomId: string, eventId?: string, opts?: NavigateOptions, threadRootId?: string) => {
       const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
@@ -49,20 +56,23 @@ export const useRoomNavigate = () => {
         const pSpaceIdOrAlias = getCanonicalAliasOrRoomId(mx, parentSpace);
 
         navigate(
-          getSpaceRoomPath(pSpaceIdOrAlias, openSpaceTimeline ? roomId : roomIdOrAlias, eventId),
+          withThreadParam(
+            getSpaceRoomPath(pSpaceIdOrAlias, openSpaceTimeline ? roomId : roomIdOrAlias, eventId),
+            threadRootId
+          ),
           opts
         );
         return;
       }
 
       if (mDirects.has(roomId)) {
-        navigate(getDirectRoomPath(roomIdOrAlias, eventId), opts);
+        navigate(withThreadParam(getDirectRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
         return;
       }
 
-      navigate(getHomeRoomPath(roomIdOrAlias, eventId), opts);
+      navigate(withThreadParam(getHomeRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
     },
-    [mx, navigate, spaceSelectedId, roomToParents, mDirects, developerTools]
+    [mx, navigate, spaceSelectedId, roomToParents, mDirects, developerTools, withThreadParam]
   );
 
   return {

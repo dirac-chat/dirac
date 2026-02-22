@@ -880,12 +880,11 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
 
   useEffect(() => {
-    if (threadMode) return;
     if (eventId) {
       setTimeline(getEmptyTimeline());
       loadEventTimeline(eventId);
     }
-  }, [eventId, loadEventTimeline, threadMode]);
+  }, [eventId, loadEventTimeline]);
 
   // Scroll to bottom on initial timeline load
   useLayoutEffect(() => {
@@ -968,7 +967,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   }, [scrollToElement, editId]);
 
   const handleJumpToLatest = () => {
-    if (eventId) {
+    if (eventId && !threadMode) {
       navigateRoom(room.roomId, undefined, { replace: true });
     }
     setTimeline(getInitialTimeline(room, activeTimelineSet));
