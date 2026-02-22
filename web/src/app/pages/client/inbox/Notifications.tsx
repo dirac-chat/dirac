@@ -453,6 +453,8 @@ function RoomNotificationsGroupComp({
           const replyEventId = relation?.['m.in_reply_to']?.event_id;
           const threadRootId =
             relation?.rel_type === RelationType.Thread ? relation.event_id : undefined;
+          const isThreadFallback = !!threadRootId && relation?.is_falling_back === true;
+          const showReply = !!replyEventId && !isThreadFallback;
 
           const memberPowerTag = getMemberPowerTag(event.sender);
           const tagColor = memberPowerTag?.color
@@ -523,7 +525,7 @@ function RoomNotificationsGroupComp({
                     </Chip>
                   </Box>
                 </Box>
-                {replyEventId && (
+                {showReply && (
                   <Reply
                     room={room}
                     replyEventId={replyEventId}

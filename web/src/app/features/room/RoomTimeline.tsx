@@ -82,6 +82,7 @@ import {
   getLatestEditableEvt,
   getMemberDisplayName,
   getReactionContent,
+  isThreadFallbackRelation,
   isMembershipChanged,
   reactionOrEditEvent,
 } from '../../utils/room';
@@ -1180,6 +1181,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
+        const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
         const highlighted = focusItem?.index === item && focusItem.highlight;
 
         const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
@@ -1225,7 +1227,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             hiddenContentVisible={hiddenContentVisible}
             onToggleHiddenContent={handleHiddenContentToggle}
             reply={
-              replyEventId && (
+              showReply && (
                 <Reply
                   room={room}
                   timelineSet={timelineSet}
@@ -1312,6 +1314,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
+        const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
         const highlighted = focusItem?.index === item && focusItem.highlight;
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
@@ -1344,7 +1347,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             hiddenContentVisible={hiddenContentVisible}
             onToggleHiddenContent={handleHiddenContentToggle}
             reply={
-              replyEventId && (
+              showReply && (
                 <Reply
                   room={room}
                   timelineSet={timelineSet}

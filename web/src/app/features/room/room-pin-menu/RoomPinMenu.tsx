@@ -47,6 +47,7 @@ import {
   getEditedEvent,
   getMemberAvatarMxc,
   getMemberDisplayName,
+  isThreadFallbackRelation,
   getStateEvent,
 } from '../../../utils/room';
 import { GetContentCallback, MessageEvent, StateEvent } from '../../../../types/matrix/room';
@@ -227,7 +228,7 @@ function PinnedMessage({
         </Box>
         {renderOptions()}
       </Box>
-      {pinnedEvent.replyEventId && (
+      {pinnedEvent.replyEventId && !isThreadFallbackRelation(pinnedEvent) && (
         <Reply
           room={room}
           replyEventId={pinnedEvent.replyEventId}
