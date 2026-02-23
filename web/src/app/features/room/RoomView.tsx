@@ -199,7 +199,7 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
           roomInputRef={roomInputRef}
           editor={editor}
         />
-        {!threadMode && <RoomViewTyping room={room} />}
+        <RoomViewTyping room={room} />
       </Box>
       <Box shrink="No" direction="Column">
         <div style={{ padding: `0 ${config.space.S400}` }}>
