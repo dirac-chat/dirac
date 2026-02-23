@@ -45,6 +45,9 @@ type RenderMessageContentProps = {
   linkifyOpts: Opts;
   outlineAttachment?: boolean;
 };
+
+const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
+
 export function RenderMessageContent({
   displayName,
   msgType,
@@ -91,6 +94,10 @@ export function RenderMessageContent({
     }
     return null;
   };
+  const shouldAutoPlayVideo = (duration?: number): boolean =>
+    !!mediaAutoLoad &&
+    typeof duration === 'number' &&
+    duration < VIDEO_AUTOPLAY_LIMIT_MS;
 
   const renderFile = () => (
     <>
@@ -213,17 +220,18 @@ export function RenderMessageContent({
             <VideoContent
               body={body}
               info={info}
+              autoPlay={shouldAutoPlayVideo(info.duration)}
               {...props}
               renderThumbnail={
                 mediaAutoLoad
                   ? () => (
-                      <ThumbnailContent
-                        info={info}
-                        renderImage={(src) => (
-                          <Image alt={body} title={body} src={src} loading="lazy" />
-                        )}
-                      />
-                    )
+                    <ThumbnailContent
+                      info={info}
+                      renderImage={(src) => (
+                        <Image alt={body} title={body} src={src} loading="lazy" />
+                      )}
+                    />
+                  )
                   : undefined
               }
               renderVideo={(p) => <Video {...p} />}

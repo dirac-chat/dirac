@@ -39,6 +39,9 @@ type RenderVideoProps = {
   onLoadedMetadata: () => void;
   onError: () => void;
   autoPlay: boolean;
+  muted: boolean;
+  onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
+  loop: boolean;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -71,6 +74,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
+    const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
@@ -78,6 +82,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
+    const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async () => {
@@ -109,6 +114,13 @@ export const VideoContent = as<'div', VideoContentProps>(
     useEffect(() => {
       if (autoPlay) loadSrc();
     }, [autoPlay, loadSrc]);
+
+    useEffect(() => {
+      if (srcState.status === AsyncStatus.Success) {
+        // Every new autoplay load session starts muted.
+        setAutoPlayMuted(!!autoPlay);
+      }
+    }, [autoPlay, srcState]);
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
@@ -152,6 +164,14 @@ export const VideoContent = as<'div', VideoContentProps>(
               onLoadedMetadata: handleLoad,
               onError: handleError,
               autoPlay: true,
+              muted: autoPlayMuted,
+              onVolumeChange: (evt) => {
+                if (autoPlayMuted && !evt.currentTarget.muted) {
+                  setAutoPlayMuted(false);
+                }
+              },
+              loop:
+                typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
               controls: true,
             })}
           </Box>

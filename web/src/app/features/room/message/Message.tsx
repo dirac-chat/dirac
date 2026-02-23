@@ -828,6 +828,7 @@ export type MessageProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
+  threadSummary?: ReactNode;
   hideReadReceipts?: boolean;
   showDeveloperTools?: boolean;
   memberPowerTag?: MemberPowerTag;
@@ -862,6 +863,7 @@ export const Message = as<'div', MessageProps>(
       onToggleHiddenContent,
       reply,
       reactions,
+      threadSummary,
       hideReadReceipts,
       showDeveloperTools,
       memberPowerTag,
@@ -1016,6 +1018,7 @@ export const Message = as<'div', MessageProps>(
           children
         )}
         {reactions}
+        {threadSummary}
       </Box>
     );
 

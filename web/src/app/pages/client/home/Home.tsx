@@ -39,6 +39,7 @@ import {
 } from '../../pathUtils';
 import { getCanonicalAliasOrRoomId } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import {
   useHomeCreateSelected,
   useHomeSearchSelected,
@@ -46,7 +47,7 @@ import {
 import { useHomeRooms } from './useHomeRooms';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem } from '../../../features/room-nav';
+import { RoomNavCategoryButton, RoomNavItem, RoomThreadsCategory } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
@@ -65,6 +66,7 @@ import {
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 
 type HomeMenuProps = {
   requestClose: () => void;
@@ -194,6 +196,7 @@ function HomeEmpty() {
 }
 
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('home', 'room');
+const THREAD_CATEGORY_ID = makeNavCategoryId('home', 'threads');
 export function Home() {
   const mx = useMatrixClient();
   useNavToActivePathMapper('home');
@@ -204,6 +207,7 @@ export function Home() {
   const navigate = useNavigate();
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const createRoomSelected = useHomeCreateSelected();
   const searchSelected = useHomeSearchSelected();
   const noRoomToDisplay = rooms.length === 0;
@@ -231,6 +235,10 @@ export function Home() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
+  const { openThread } = useRoomThreadNavigation();
+  const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
+  const threadRoom =
+    selectedRoom && rooms.includes(selectedRoom.roomId) ? selectedRoom : undefined;
 
   return (
     <PageNav>
@@ -354,6 +362,14 @@ export function Home() {
                 })}
               </div>
             </NavCategory>
+            <RoomThreadsCategory
+              room={threadRoom}
+              selectedThreadId={selectedThreadId}
+              categoryId={THREAD_CATEGORY_ID}
+              closed={closedCategories.has(THREAD_CATEGORY_ID)}
+              onCategoryClick={handleCategoryClick}
+              onThreadClick={openThread}
+            />
           </Box>
         </PageNavContent>
       )}
