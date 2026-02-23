@@ -796,6 +796,27 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     }, [room, liveTimelineLinked, activeTimelineSet])
   );
 
+  useEffect(() => {
+    const handleTimelineReset: EventTimelineSetHandlerMap[RoomEvent.TimelineReset] = (
+      eventRoom,
+      timelineSet
+    ) => {
+      if (eventRoom?.roomId !== room.roomId) return;
+      if (timelineSet !== activeTimelineSet) return;
+
+      setTimeline(getInitialTimeline(room, activeTimelineSet));
+      if (threadMode) {
+        scrollToBottomRef.current.count += 1;
+        scrollToBottomRef.current.smooth = false;
+      }
+    };
+
+    room.on(RoomEvent.TimelineReset, handleTimelineReset);
+    return () => {
+      room.removeListener(RoomEvent.TimelineReset, handleTimelineReset);
+    };
+  }, [room, activeTimelineSet, threadMode]);
+
   // Stay at bottom when room editor resize
   useResizeObserver(
     useMemo(() => {
