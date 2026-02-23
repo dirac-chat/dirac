@@ -25,6 +25,7 @@ import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -80,7 +81,16 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
   const selectedThread = selectedThreadId ? room.getThread(selectedThreadId) : null;
   const threadMode = !!selectedThread;
   const { openThread, clearThread } = useRoomThreadNavigation();
+  const { navigateRoom } = useRoomNavigate();
   const [, setThreadRefreshTick] = useState(0);
+
+  const handleThreadBack = useCallback(() => {
+    if (!selectedThread) {
+      clearThread();
+      return;
+    }
+    navigateRoom(room.roomId, selectedThread.id, { replace: true });
+  }, [selectedThread, clearThread, navigateRoom, room.roomId]);
 
   useEffect(() => {
     if (!selectedThreadId || selectedThread) return undefined;
@@ -178,7 +188,7 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
     <Page ref={roomViewRef}>
       <RoomViewHeader />
       {threadMode && selectedThread && (
-        <ThreadRootHeader thread={selectedThread} onBack={clearThread} />
+        <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
       )}
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <RoomTimeline
