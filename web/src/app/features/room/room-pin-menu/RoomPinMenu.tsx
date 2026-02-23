@@ -47,6 +47,7 @@ import {
   getEditedEvent,
   getMemberAvatarMxc,
   getMemberDisplayName,
+  isThreadFallbackRelation,
   getStateEvent,
 } from '../../../utils/room';
 import { GetContentCallback, MessageEvent, StateEvent } from '../../../../types/matrix/room';
@@ -91,7 +92,7 @@ type PinnedMessageProps = {
   room: Room;
   eventId: string;
   renderContent: RenderMatrixEvent<[MatrixEvent, string, GetContentCallback]>;
-  onOpen: (roomId: string, eventId: string) => void;
+  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   canPinEvent: boolean;
   getMemberPowerTag: GetMemberPowerTag;
   accessibleTagColors: Map<string, string>;
@@ -131,7 +132,11 @@ function PinnedMessage({
     evt.stopPropagation();
     const evtId = evt.currentTarget.getAttribute('data-event-id');
     if (!evtId) return;
-    onOpen(room.roomId, evtId);
+    const threadRootId =
+      pinnedEvent?.threadRootId ??
+      (room.getThread(eventId) ? eventId : undefined) ??
+      (room.getThread(evtId) ? evtId : undefined);
+    onOpen(room.roomId, evtId, threadRootId);
   };
 
   const handleUnpinClick: MouseEventHandler = (evt) => {
@@ -227,7 +232,7 @@ function PinnedMessage({
         </Box>
         {renderOptions()}
       </Box>
-      {pinnedEvent.replyEventId && (
+      {pinnedEvent.replyEventId && !isThreadFallbackRelation(pinnedEvent) && (
         <Reply
           room={room}
           replyEventId={pinnedEvent.replyEventId}
@@ -444,8 +449,8 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       }
     );
 
-    const handleOpen = (roomId: string, eventId: string) => {
-      navigateRoom(roomId, eventId);
+    const handleOpen = (roomId: string, eventId: string, threadRootId?: string) => {
+      navigateRoom(roomId, eventId, undefined, threadRootId);
       requestClose();
     };
 

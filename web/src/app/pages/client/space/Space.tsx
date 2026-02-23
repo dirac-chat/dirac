@@ -41,13 +41,18 @@ import {
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
 import { getCanonicalAliasOrRoomId, isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import {
   useSpaceLobbySelected,
   useSpaceSearchSelected,
 } from '../../../hooks/router/useSelectedSpace';
 import { useSpace } from '../../../hooks/useSpace';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem } from '../../../features/room-nav';
+import {
+  RoomNavCategoryButton,
+  RoomNavItem,
+  RoomThreadsCategory,
+} from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
@@ -84,6 +89,7 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { BreakWord } from '../../../styles/Text.css';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 
 type SpaceMenuProps = {
   room: Room;
@@ -389,6 +395,7 @@ export function Space() {
   const tombstoneEvent = useStateEvent(space, StateEvent.RoomTombstone);
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
   const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
 
@@ -434,9 +441,13 @@ export function Space() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
+  const { openThread } = useRoomThreadNavigation();
 
   const getToLink = (roomId: string) =>
     getSpaceRoomPath(spaceIdOrAlias, getCanonicalAliasOrRoomId(mx, roomId));
+  const threadCategoryId = makeNavCategoryId(space.roomId, 'threads');
+  const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
+  const threadRoom = selectedRoom && !selectedRoom.isSpaceRoom() ? selectedRoom : undefined;
 
   return (
     <PageNav>
@@ -532,6 +543,14 @@ export function Space() {
               );
             })}
           </NavCategory>
+          <RoomThreadsCategory
+            room={threadRoom}
+            selectedThreadId={selectedThreadId}
+            categoryId={threadCategoryId}
+            closed={closedCategories.has(threadCategoryId)}
+            onCategoryClick={handleCategoryClick}
+            onThreadClick={openThread}
+          />
         </Box>
       </PageNavContent>
     </PageNav>

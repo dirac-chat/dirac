@@ -383,6 +383,17 @@ export const getReactionContent = (eventId: string, key: string, shortcode?: str
   shortcode,
 });
 
+export const isThreadFallbackRelation = (mEvent: MatrixEvent): boolean => {
+  const relation = mEvent.getWireContent()['m.relates_to'] as
+    | {
+        rel_type?: string;
+        is_falling_back?: boolean;
+      }
+    | undefined;
+
+  return relation?.rel_type === RelationType.Thread && relation?.is_falling_back === true;
+};
+
 export const getEventReactions = (timelineSet: EventTimelineSet, eventId: string) =>
   timelineSet.relations.getChildEventsForEvent(
     eventId,
