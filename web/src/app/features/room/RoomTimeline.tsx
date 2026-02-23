@@ -122,7 +122,7 @@ import {
   StateEvent,
   StablePollStart,
 } from '../../../types/matrix/room';
-import { IImageInfo } from '../../../types/matrix/common';
+import { IImageContent, IImageInfo, IThumbnailContent } from '../../../types/matrix/common';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -1291,7 +1291,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     (latestReply: MatrixEvent | undefined, previewImageSize: number) => {
       if (!mediaAutoLoad) return null;
       if (!latestReply) return null;
-      const latestContent = latestReply.getContent<Record<string, unknown>>();
+      const latestContent = latestReply.getContent<IImageContent>();
       if (latestContent?.msgtype !== MsgType.Image) return null;
 
       const info =
@@ -1330,10 +1330,22 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         return <ThumbnailContent info={info} renderImage={renderThumb} />;
       }
 
-      if (typeof latestContent.url === 'string') {
+      const mediaMxcUrl = latestContent.file?.url ?? latestContent.url;
+
+      if (latestContent.file && typeof latestContent.file.url === 'string') {
+        const fallbackInfo: IThumbnailContent = {
+          thumbnail_file: latestContent.file,
+          thumbnail_info: {
+            mimetype: typeof info?.mimetype === 'string' ? info.mimetype : 'image/jpeg',
+          },
+        };
+        return <ThumbnailContent info={fallbackInfo} renderImage={renderThumb} />;
+      }
+
+      if (typeof mediaMxcUrl === 'string') {
         const thumbSrc = mxcUrlToHttp(
           mx,
-          latestContent.url,
+          mediaMxcUrl,
           useAuthentication,
           previewImageSize,
           previewImageSize,
