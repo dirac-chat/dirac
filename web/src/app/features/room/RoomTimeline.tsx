@@ -18,6 +18,7 @@ import {
   EventTimelineSetHandlerMap,
   IContent,
   MatrixClient,
+  MatrixEventEvent,
   MatrixEvent,
   MsgType,
   NotificationCountType,
@@ -723,22 +724,72 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   useEffect(() => {
     if (threadMode) return undefined;
 
-    const handleThreadRefresh = () => {
+    const trackedDecryptionListeners = new Map<
+      string,
+      {
+        mEvent: MatrixEvent;
+        listener: () => void;
+      }
+    >();
+
+    const watchPreviewEventDecryption = (mEvent?: MatrixEvent | null) => {
+      if (!mEvent) return;
+      const mEventId = mEvent.getId();
+      if (!mEventId) return;
+      if (mEvent.getType() !== 'm.room.encrypted' && !mEvent.isDecryptionFailure()) return;
+      if (!trackedDecryptionListeners.has(mEventId)) {
+        const handleDecrypted = () => {
+          mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
+          trackedDecryptionListeners.delete(mEventId);
+          setTimeline((ct) => ({ ...ct }));
+        };
+        trackedDecryptionListeners.set(mEventId, { mEvent, listener: handleDecrypted });
+        mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
+      }
+      mx.decryptEventIfNeeded(mEvent)
+        .then(() => {
+          setTimeline((ct) => ({ ...ct }));
+        })
+        .catch(() => {
+          // ignore decryption failures for timeline previews
+        });
+    };
+
+    const watchThreadPreviewDecryption = (msgThread?: Thread | null) => {
+      if (!msgThread) return;
+      watchPreviewEventDecryption(msgThread.rootEvent);
+      watchPreviewEventDecryption(msgThread.lastReply() ?? msgThread.replyToEvent);
+    };
+
+    room.getThreads().forEach(watchThreadPreviewDecryption);
+
+    const handleThreadRefresh = (msgThread: Thread) => {
+      watchThreadPreviewDecryption(msgThread);
+      setTimeline((ct) => ({ ...ct }));
+    };
+
+    const handleThreadNewReply = (msgThread: Thread, mEvent: MatrixEvent) => {
+      watchThreadPreviewDecryption(msgThread);
+      watchPreviewEventDecryption(mEvent);
       setTimeline((ct) => ({ ...ct }));
     };
 
     room.on(ThreadEvent.Update, handleThreadRefresh);
-    room.on(ThreadEvent.NewReply, handleThreadRefresh);
+    room.on(ThreadEvent.NewReply, handleThreadNewReply);
     room.on(ThreadEvent.New, handleThreadRefresh);
     room.on(ThreadEvent.Delete, handleThreadRefresh);
 
     return () => {
+      trackedDecryptionListeners.forEach(({ mEvent, listener }) => {
+        mEvent.removeListener(MatrixEventEvent.Decrypted, listener);
+      });
+      trackedDecryptionListeners.clear();
       room.removeListener(ThreadEvent.Update, handleThreadRefresh);
-      room.removeListener(ThreadEvent.NewReply, handleThreadRefresh);
+      room.removeListener(ThreadEvent.NewReply, handleThreadNewReply);
       room.removeListener(ThreadEvent.New, handleThreadRefresh);
       room.removeListener(ThreadEvent.Delete, handleThreadRefresh);
     };
-  }, [room, threadMode]);
+  }, [room, threadMode, mx]);
 
   useLiveEventArrive(
     room,
