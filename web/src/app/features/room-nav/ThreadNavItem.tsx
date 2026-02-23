@@ -2,16 +2,27 @@ import React from 'react';
 import { Avatar, Box, Icon, Icons, Text } from 'folds';
 import { NavButton, NavItem, NavItemContent } from '../../components/nav';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
+import { UserAvatar } from '../../components/user-avatar';
 
 type ThreadNavItemProps = {
   title: string;
   preview: string;
   selected: boolean;
   unread: number;
+  latestSenderId?: string;
+  latestSenderAvatarSrc?: string;
   onClick: () => void;
 };
 
-export function ThreadNavItem({ title, preview, selected, unread, onClick }: ThreadNavItemProps) {
+export function ThreadNavItem({
+  title,
+  preview,
+  selected,
+  unread,
+  latestSenderId,
+  latestSenderAvatarSrc,
+  onClick,
+}: ThreadNavItemProps) {
   return (
     <NavItem
       variant="Background"
@@ -40,6 +51,16 @@ export function ThreadNavItem({ title, preview, selected, unread, onClick }: Thr
                 {preview}
               </Text>
             </Box>
+            {latestSenderId && (
+              <Avatar size="200" radii="Pill">
+                <UserAvatar
+                  userId={latestSenderId}
+                  src={latestSenderAvatarSrc}
+                  alt={latestSenderId}
+                  renderFallback={() => <Icon size="100" src={Icons.User} filled />}
+                />
+              </Avatar>
+            )}
             {unread > 0 && (
               <UnreadBadgeCenter>
                 <UnreadBadge highlight={false} count={unread} />
