@@ -1,5 +1,5 @@
 import React from 'react';
-import { Avatar, Box, Icon, Icons, Text } from 'folds';
+import { Avatar, Box, Icon, Icons, Text, toRem } from 'folds';
 import { NavButton, NavItem, NavItemContent } from '../../components/nav';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { UserAvatar } from '../../components/user-avatar';
@@ -23,6 +23,9 @@ export function ThreadNavItem({
   latestSenderAvatarSrc,
   onClick,
 }: ThreadNavItemProps) {
+  const previewLineHeight = 1.2;
+  const previewMaxHeight = toRem(28);
+
   return (
     <NavItem
       variant="Background"
@@ -30,37 +33,60 @@ export function ThreadNavItem({
       highlight={unread > 0}
       aria-selected={selected}
       title={title}
+      style={{ minHeight: toRem(54) }}
     >
       <NavButton onClick={onClick}>
         <NavItemContent>
-          <Box as="span" grow="Yes" alignItems="Center" gap="200">
-            <Avatar size="200" radii="400">
-              <Icon src={Icons.Thread} size="100" filled={selected} />
-            </Avatar>
-            <Box as="span" grow="Yes" direction="Column" style={{ minWidth: 0 }}>
-              <Text
-                as="span"
-                size="T300"
-                priority={unread > 0 ? '400' : '300'}
-                truncate
-                style={{ lineHeight: 1.2 }}
-              >
-                {title}
-              </Text>
-              <Text as="span" size="T200" priority="300" truncate style={{ lineHeight: 1.2 }}>
-                {preview}
-              </Text>
-            </Box>
-            {latestSenderId && (
-              <Avatar size="200" radii="Pill">
+          <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+            <Avatar size="300" radii="Pill">
+              {latestSenderId ? (
                 <UserAvatar
                   userId={latestSenderId}
                   src={latestSenderAvatarSrc}
                   alt={latestSenderId}
                   renderFallback={() => <Icon size="100" src={Icons.User} filled />}
                 />
-              </Avatar>
-            )}
+              ) : (
+                <Icon src={Icons.Thread} size="100" filled={selected} />
+              )}
+            </Avatar>
+            <Box as="span" grow="Yes" direction="Column" gap="100" style={{ minWidth: 0 }}>
+              <Box as="span" alignItems="Center" gap="100" style={{ minWidth: 0 }}>
+                <Icon src={Icons.Thread} size="50" />
+                <Text
+                  as="span"
+                  size="T300"
+                  priority={unread > 0 ? '400' : '300'}
+                  truncate
+                  style={{ lineHeight: 1.2 }}
+                >
+                  {title}
+                </Text>
+              </Box>
+              <Box
+                as="span"
+                style={{
+                  minWidth: 0,
+                  maxHeight: previewMaxHeight,
+                  overflow: 'hidden',
+                  minHeight: previewMaxHeight,
+                }}
+              >
+                <Text
+                  as="span"
+                  size="T200"
+                  priority="300"
+                  style={{
+                    lineHeight: previewLineHeight,
+                    whiteSpace: 'normal',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {preview}
+                </Text>
+              </Box>
+            </Box>
             {unread > 0 && (
               <UnreadBadgeCenter>
                 <UnreadBadge highlight={false} count={unread} />
