@@ -19,6 +19,7 @@ import {
   IContent,
   MatrixClient,
   MatrixEvent,
+  MsgType,
   NotificationCountType,
   Room,
   RoomEvent,
@@ -120,6 +121,7 @@ import {
   StateEvent,
   StablePollStart,
 } from '../../../types/matrix/room';
+import { IImageInfo } from '../../../types/matrix/common';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -148,6 +150,7 @@ import { PollContent } from '../../components/message/PollContent';
 import { UserAvatar } from '../../components/user-avatar';
 import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
+import { ThumbnailContent } from '../../components/message/content/ThumbnailContent';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -1233,6 +1236,58 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
   const { t } = useTranslation();
 
+  const renderThreadSummaryImage = useCallback(
+    (latestReply?: MatrixEvent) => {
+      if (!latestReply) return null;
+      const latestContent = latestReply.getContent<Record<string, unknown>>();
+      if (latestContent?.msgtype !== MsgType.Image) return null;
+
+      const info =
+        latestContent.info && typeof latestContent.info === 'object'
+          ? (latestContent.info as IImageInfo)
+          : undefined;
+      const hasThumbnail =
+        typeof info?.thumbnail_url === 'string' ||
+        (info?.thumbnail_file && typeof info.thumbnail_file.url === 'string');
+
+      const renderThumb = (src: string) => (
+        <Box
+          shrink="No"
+          style={{
+            width: 24,
+            height: 24,
+            borderRadius: 6,
+            overflow: 'hidden',
+          }}
+        >
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              display: 'block',
+            }}
+          />
+        </Box>
+      );
+
+      if (hasThumbnail && info) {
+        return <ThumbnailContent info={info} renderImage={renderThumb} />;
+      }
+
+      if (typeof latestContent.url === 'string') {
+        const thumbSrc = mxcUrlToHttp(mx, latestContent.url, useAuthentication, 24, 24, 'crop');
+        return thumbSrc ? renderThumb(thumbSrc) : null;
+      }
+
+      return null;
+    },
+    [mx, useAuthentication]
+  );
+
   const renderThreadSummary = useCallback(
     (eventIdToCheck: string) => {
       if (threadMode) return undefined;
@@ -1248,6 +1303,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
       const latestPreview = getThreadPreview(msgThread);
       const latestLine = latestSenderName ? `${latestSenderName} ${latestPreview}` : latestPreview;
+      const latestImage = renderThreadSummaryImage(latestReply);
 
       return (
         <Box style={{ marginTop: config.space.S200 }}>
@@ -1280,6 +1336,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   />
                 </Avatar>
               )}
+              {latestImage}
               <Text size="T200" priority="300" truncate>
                 {latestLine}
               </Text>
@@ -1288,7 +1345,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         </Box>
       );
     },
-    [threadMode, room, mx, useAuthentication, openThread]
+    [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage]
   );
 
   const renderPollStart = (
