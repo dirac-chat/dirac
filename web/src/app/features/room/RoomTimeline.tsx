@@ -365,9 +365,9 @@ const useTimelinePagination = (
         range:
           offsetRange > 0
             ? {
-              start: currentTimeline.range.start + offsetRange,
-              end: currentTimeline.range.end + offsetRange,
-            }
+                start: currentTimeline.range.start + offsetRange,
+                end: currentTimeline.range.end + offsetRange,
+              }
             : { ...currentTimeline.range },
       }));
     };
@@ -386,7 +386,7 @@ const useTimelinePagination = (
       if (
         !paginationToken &&
         getTimelinesEventsCount(lTimelines) !==
-        getTimelinesEventsCount(getLinkedTimelines(timelineToPaginate))
+          getTimelinesEventsCount(getLinkedTimelines(timelineToPaginate))
       ) {
         recalibratePagination(lTimelines, timelinesEventsCount, backwards);
         return;
@@ -584,7 +584,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const roomToParents = useAtomValue(roomToParentsAtom);
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const threadMode = !!thread;
-  const activeTimelineSet = thread ? thread.getUnfilteredTimelineSet() : room.getUnfilteredTimelineSet();
+  const activeTimelineSet = thread
+    ? thread.getUnfilteredTimelineSet()
+    : room.getUnfilteredTimelineSet();
   const { navigateRoom } = useRoomNavigate();
   const { openThread } = useRoomThreadNavigation();
   const mentionClickHandler = useMentionClickHandler(room.roomId);
@@ -640,10 +642,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const [focusItem, setFocusItem] = useState<
     | {
-      index: number;
-      scrollTo: boolean;
-      highlight: boolean;
-    }
+        index: number;
+        scrollTo: boolean;
+        highlight: boolean;
+      }
     | undefined
   >();
   const alive = useAlive();
@@ -815,7 +817,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     useCallback(
       (mEvt: MatrixEvent) => {
         if (threadMode) {
-          if (thread?.id && atBottomRef.current && document.hasFocus() && mEvt.getSender() !== mx.getUserId()) {
+          if (
+            thread?.id &&
+            atBottomRef.current &&
+            document.hasFocus() &&
+            mEvt.getSender() !== mx.getUserId()
+          ) {
             requestAnimationFrame(() =>
               markAsRead(mx, room.roomId, hideActivity, {
                 threadId: thread.id,
@@ -865,7 +872,16 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           setUnreadInfo(getContextUnreadInfo());
         }
       },
-      [mx, room, unreadInfo, hideActivity, threadMode, thread, getContextUnreadInfo, refreshThreadPreviews]
+      [
+        mx,
+        room,
+        unreadInfo,
+        hideActivity,
+        threadMode,
+        thread,
+        getContextUnreadInfo,
+        refreshThreadPreviews,
+      ]
     )
   );
 
@@ -1060,8 +1076,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           document.activeElement?.getAttribute('data-editable-name') === 'RoomInput' &&
           isEmptyEditor(editor)
         ) {
-          const editableEvt = getLatestEditableEvt(getLiveTimeline(room, activeTimelineSet), (mEvt) =>
-            canEditEvent(mx, mEvt)
+          const editableEvt = getLatestEditableEvt(
+            getLiveTimeline(room, activeTimelineSet),
+            (mEvt) => canEditEvent(mx, mEvt)
           );
           const editableEvtId = editableEvt?.getId();
           if (!editableEvtId) return;
@@ -1140,7 +1157,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   useEffect(() => {
     if (threadMode) {
       if (!thread?.id) return;
-      const threadUnreadTotal = room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Total);
+      const threadUnreadTotal = room.getThreadUnreadNotificationCount(
+        thread.id,
+        NotificationCountType.Total
+      );
       const threadUnreadHighlight = room.getThreadUnreadNotificationCount(
         thread.id,
         NotificationCountType.Highlight
@@ -1420,10 +1440,16 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const latestReply = msgThread.lastReply() ?? msgThread.replyToEvent ?? undefined;
       const latestSender = latestReply?.getSender();
       const latestSenderName =
-        latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
-      const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
+        latestSender &&
+        (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
+      const latestSenderAvatarMxc = latestSender
+        ? getMemberAvatarMxc(room, latestSender)
+        : undefined;
       const latestPreview = getThreadPreview(msgThread, 180);
-      const threadUnread = room.getThreadUnreadNotificationCount(msgThread.id, NotificationCountType.Total);
+      const threadUnread = room.getThreadUnreadNotificationCount(
+        msgThread.id,
+        NotificationCountType.Total
+      );
       const hasThreadUnread = threadUnread > 0;
       const threadIconSrc = hasThreadUnread ? Icons.ThreadUnread : Icons.Thread;
       const threadIconColor = hasThreadUnread ? color.Success.Main : undefined;
@@ -1484,8 +1510,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         userId={latestSender}
                         src={
                           latestSenderAvatarMxc
-                            ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
-                            undefined
+                            ? mxcUrlToHttp(
+                                mx,
+                                latestSenderAvatarMxc,
+                                useAuthentication,
+                                32,
+                                32,
+                                'crop'
+                              ) ?? undefined
                             : undefined
                         }
                         alt={latestSenderName ?? latestSender}
@@ -1557,6 +1589,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         data-message-item={item}
         data-message-id={mEventId}
         room={room}
+        thread={thread}
         mEvent={mEvent}
         messageSpacing={messageSpacing}
         messageLayout={messageLayout}
@@ -1644,6 +1677,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             messageSpacing={messageSpacing}
             messageLayout={messageLayout}
@@ -1711,7 +1745,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
               }
               const origContent = mEvent.getOriginalContent();
               if (mEventId && origContent) {
-                cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
+                cacheMessage(
+                  mEventId,
+                  origContent.body ?? '',
+                  mEvent.getSender() ?? '',
+                  mEvent.getTs(),
+                  origContent.msgtype
+                );
               }
               return (
                 <>
@@ -1767,6 +1807,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             messageSpacing={messageSpacing}
             messageLayout={messageLayout}
@@ -1858,7 +1899,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
                   const origContent = mEvent.getOriginalContent();
                   if (mEventId && origContent) {
-                    cacheMessage(mEventId, origContent.body ?? '', mEvent.getSender() ?? '', mEvent.getTs(), origContent.msgtype);
+                    cacheMessage(
+                      mEventId,
+                      origContent.body ?? '',
+                      mEvent.getSender() ?? '',
+                      mEvent.getTs(),
+                      origContent.msgtype
+                    );
                   }
                   const currentBody = getContent<IContent>()?.body;
                   const previousBodies = editedEvent
@@ -1932,6 +1979,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             messageSpacing={messageSpacing}
             messageLayout={messageLayout}
@@ -2017,6 +2065,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             highlight={highlighted}
             messageSpacing={messageSpacing}
@@ -2059,6 +2108,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             highlight={highlighted}
             messageSpacing={messageSpacing}
@@ -2102,6 +2152,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             highlight={highlighted}
             messageSpacing={messageSpacing}
@@ -2145,6 +2196,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             data-message-item={item}
             data-message-id={mEventId}
             room={room}
+            thread={thread}
             mEvent={mEvent}
             highlight={highlighted}
             messageSpacing={messageSpacing}
@@ -2190,6 +2242,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           data-message-item={item}
           data-message-id={mEventId}
           room={room}
+          thread={thread}
           mEvent={mEvent}
           highlight={highlighted}
           messageSpacing={messageSpacing}
@@ -2240,6 +2293,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           data-message-item={item}
           data-message-id={mEventId}
           room={room}
+          thread={thread}
           mEvent={mEvent}
           highlight={highlighted}
           messageSpacing={messageSpacing}
@@ -2307,14 +2361,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     const eventJSX = reactionOrEditEvent(mEvent)
       ? null
       : renderMatrixEvent(
-        mEvent.getType(),
-        typeof mEvent.getStateKey() === 'string',
-        mEventId,
-        mEvent,
-        item,
-        timelineSet,
-        collapsed
-      );
+          mEvent.getType(),
+          typeof mEvent.getStateKey() === 'string',
+          mEventId,
+          mEvent,
+          item,
+          timelineSet,
+          collapsed
+        );
     prevEvent = mEvent;
     isPrevRendered = !!eventJSX;
 
@@ -2396,8 +2450,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           {!threadMode && !canPaginateBack && rangeAtStart && getItems().length > 0 && (
             <div
               style={{
-                padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)
-                  }`,
+                padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
+                  messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)
+                }`,
               }}
             >
               <RoomIntro room={room} />

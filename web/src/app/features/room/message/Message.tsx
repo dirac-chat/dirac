@@ -34,7 +34,7 @@ import FocusTrap from 'focus-trap-react';
 import { useHover, useFocusWithin } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import FileSaver from 'file-saver';
-import { MatrixEvent, MsgType, Room } from 'matrix-js-sdk';
+import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
 import { RoomPinnedEventsEventContent } from 'matrix-js-sdk/lib/types';
@@ -114,9 +114,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
           {recentEmojis.map((emoji) => {
             const isCustom = 'url' in emoji;
             const key = isCustom ? emoji.url : emoji.unicode;
-            const customUrl = isCustom
-              ? mxcUrlToHttp(mx, emoji.url, useAuthentication)
-              : undefined;
+            const customUrl = isCustom ? mxcUrlToHttp(mx, emoji.url, useAuthentication) : undefined;
             return (
               <IconButton
                 key={key}
@@ -212,10 +210,11 @@ export const MessageReadReceiptItem = as<
   'button',
   {
     room: Room;
+    thread?: Thread | null;
     eventId: string;
     onClose?: () => void;
   }
->(({ room, eventId, onClose, ...props }, ref) => {
+>(({ room, thread, eventId, onClose, ...props }, ref) => {
   const [open, setOpen] = useState(false);
 
   const handleClose = () => {
@@ -236,7 +235,12 @@ export const MessageReadReceiptItem = as<
             }}
           >
             <Modal variant="Surface" size="300">
-              <EventReaders room={room} eventId={eventId} requestClose={handleClose} />
+              <EventReaders
+                room={room}
+                thread={thread}
+                eventId={eventId}
+                requestClose={handleClose}
+              />
             </Modal>
           </FocusTrap>
         </OverlayCenter>
@@ -804,6 +808,7 @@ export const MessageReportItem = as<
 
 export type MessageProps = {
   room: Room;
+  thread?: Thread | null;
   mEvent: MatrixEvent;
   collapse: boolean;
   highlight: boolean;
@@ -842,6 +847,7 @@ export const Message = as<'div', MessageProps>(
     {
       className,
       room,
+      thread,
       mEvent,
       collapse,
       highlight,
@@ -1082,35 +1088,36 @@ export const Message = as<'div', MessageProps>(
           <div className={css.MessageOptionsBase}>
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
-                {canSendReaction && recentEmojis.map((emoji) => {
-                  const isCustom = 'url' in emoji;
-                  const key = isCustom ? emoji.url : emoji.unicode;
-                  const customUrl = isCustom
-                    ? mxcUrlToHttp(mx, emoji.url, useAuthentication)
-                    : undefined;
-                  return (
-                    <IconButton
-                      key={key}
-                      className={css.MessageInlineReaction}
-                      variant="SurfaceVariant"
-                      size="300"
-                      radii="300"
-                      title={emoji.shortcode}
-                      aria-label={`React with ${emoji.shortcode}`}
-                      onClick={() => onReactionToggle(mEvent.getId()!, key, emoji.shortcode)}
-                    >
-                      {isCustom && customUrl ? (
-                        <img
-                          src={customUrl}
-                          alt={emoji.shortcode}
-                          style={{ width: '1em', height: '1em', objectFit: 'contain' }}
-                        />
-                      ) : (
-                        <Text size="T300">{!isCustom ? emoji.unicode : emoji.shortcode}</Text>
-                      )}
-                    </IconButton>
-                  );
-                })}
+                {canSendReaction &&
+                  recentEmojis.map((emoji) => {
+                    const isCustom = 'url' in emoji;
+                    const key = isCustom ? emoji.url : emoji.unicode;
+                    const customUrl = isCustom
+                      ? mxcUrlToHttp(mx, emoji.url, useAuthentication)
+                      : undefined;
+                    return (
+                      <IconButton
+                        key={key}
+                        className={css.MessageInlineReaction}
+                        variant="SurfaceVariant"
+                        size="300"
+                        radii="300"
+                        title={emoji.shortcode}
+                        aria-label={`React with ${emoji.shortcode}`}
+                        onClick={() => onReactionToggle(mEvent.getId()!, key, emoji.shortcode)}
+                      >
+                        {isCustom && customUrl ? (
+                          <img
+                            src={customUrl}
+                            alt={emoji.shortcode}
+                            style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                          />
+                        ) : (
+                          <Text size="T300">{!isCustom ? emoji.unicode : emoji.shortcode}</Text>
+                        )}
+                      </IconButton>
+                    );
+                  })}
                 {canSendReaction && (
                   <PopOut
                     position="Bottom"
@@ -1320,6 +1327,7 @@ export const Message = as<'div', MessageProps>(
                           {!hideReadReceipts && (
                             <MessageReadReceiptItem
                               room={room}
+                              thread={thread}
                               eventId={mEvent.getId() ?? ''}
                               onClose={closeMenu}
                             />
@@ -1401,6 +1409,7 @@ export const Message = as<'div', MessageProps>(
 
 export type EventProps = {
   room: Room;
+  thread?: Thread | null;
   mEvent: MatrixEvent;
   highlight: boolean;
   canDelete?: boolean;
@@ -1413,6 +1422,7 @@ export const Event = as<'div', EventProps>(
     {
       className,
       room,
+      thread,
       mEvent,
       highlight,
       canDelete,
@@ -1491,6 +1501,7 @@ export const Event = as<'div', EventProps>(
                           {!hideReadReceipts && (
                             <MessageReadReceiptItem
                               room={room}
+                              thread={thread}
                               eventId={mEvent.getId() ?? ''}
                               onClose={closeMenu}
                             />
