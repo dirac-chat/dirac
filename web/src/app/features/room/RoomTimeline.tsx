@@ -296,6 +296,38 @@ const getPreviousMessageBodies = (
   return previousBodies;
 };
 
+const getPreviousMessageBodies = (
+  mEvent: MatrixEvent,
+  mEventId: string,
+  timelineSet: EventTimelineSet,
+  currentBody: unknown
+): string[] => {
+  if (typeof currentBody !== 'string') return [];
+
+  const previousBodies: string[] = [];
+  const origBody = mEvent.getOriginalContent()?.body;
+
+  if (typeof origBody === 'string' && origBody !== currentBody) {
+    previousBodies.push(origBody);
+  }
+
+  const edits = getEventEdits(timelineSet, mEventId, mEvent.getType());
+  if (!edits) return previousBodies;
+
+  edits
+    .getRelations()
+    .filter((e) => e.getSender() === mEvent.getSender())
+    .sort((a, b) => a.getTs() - b.getTs())
+    .forEach((e) => {
+      const body = e.getContent()?.['m.new_content']?.body;
+      if (typeof body === 'string' && body !== currentBody && !previousBodies.includes(body)) {
+        previousBodies.push(body);
+      }
+    });
+
+  return previousBodies;
+};
+
 const useEventTimelineLoader = (
   mx: MatrixClient,
   room: Room,
@@ -521,6 +553,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const showUrlPreview = room.hasEncryptionStateEvent() ? encUrlPreview : urlPreview;
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
+  const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -551,6 +584,30 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const canSendReaction = permissions.event(MessageEvent.Reaction, mx.getSafeUserId());
   const canPinEvent = permissions.stateEvent(StateEvent.RoomPinnedEvents, mx.getSafeUserId());
   const [editId, setEditId] = useState<string>();
+  const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
+
+  const isHiddenContentVisible = useCallback(
+    (targetEventId: string) =>
+      showRedactedContent
+        ? !visibleHiddenContent.has(targetEventId)
+        : visibleHiddenContent.has(targetEventId),
+    [visibleHiddenContent, showRedactedContent]
+  );
+  const handleHiddenContentToggle = useCallback((targetEventId: string) => {
+    setVisibleHiddenContent((current) => {
+      const next = new Set(current);
+      if (next.has(targetEventId)) {
+        next.delete(targetEventId);
+      } else {
+        next.add(targetEventId);
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setVisibleHiddenContent(new Set());
+  }, [showRedactedContent]);
   const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
 
   const isHiddenContentVisible = useCallback(
@@ -1272,7 +1329,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     src={
                       latestSenderAvatarMxc
                         ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
-                          undefined
+                        undefined
                         : undefined
                     }
                     alt={latestSenderName ?? latestSender}
@@ -1329,6 +1386,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
         hiddenContentVisible={hiddenContentVisible}
         onToggleHiddenContent={handleHiddenContentToggle}
+        canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
+        hiddenContentVisible={hiddenContentVisible}
+        onToggleHiddenContent={handleHiddenContentToggle}
         reactions={
           reactionRelations && (
             <Reactions
@@ -1353,6 +1413,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         {mEvent.isRedacted() ? (
           <RedactedContent
             reason={mEvent.getUnsigned().redacted_because?.content.reason}
+            cachedBody={hiddenContentVisible ? cached?.body : undefined}
+            cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
             cachedBody={hiddenContentVisible ? cached?.body : undefined}
             cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
           />
@@ -1418,6 +1480,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             canToggleHiddenContent={canToggleHiddenContent}
             hiddenContentVisible={hiddenContentVisible}
             onToggleHiddenContent={handleHiddenContentToggle}
+            canToggleHiddenContent={canToggleHiddenContent}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reply={
               showReply && (
                 <Reply
@@ -1461,6 +1526,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     reason={mEvent.getUnsigned().redacted_because?.content.reason}
                     cachedBody={hiddenContentVisible ? cached?.body : undefined}
                     cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
+                    cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                    cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
                   />
                 );
               }
@@ -1470,6 +1537,21 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
               }
               return (
                 <>
+                  {hiddenContentVisible &&
+                    previousBodies.map((body) => (
+                      <Text
+                        key={body}
+                        size="T300"
+                        style={{
+                          color: 'var(--color-text-300, gray)',
+                          textDecoration: 'line-through',
+                          opacity: 0.6,
+                          marginBottom: '2px',
+                        }}
+                      >
+                        {body}
+                      </Text>
+                    ))}
                   {hiddenContentVisible &&
                     previousBodies.map((body) => (
                       <Text
@@ -1541,6 +1623,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             canToggleHiddenContent={canToggleHiddenContent}
             hiddenContentVisible={hiddenContentVisible}
             onToggleHiddenContent={handleHiddenContentToggle}
+            canToggleHiddenContent={canToggleHiddenContent}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reply={
               showReply && (
                 <Reply
@@ -1587,6 +1672,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                       cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
                     />
                   );
+                  return (
+                    <RedactedContent
+                      reason={mEvent.getUnsigned().redacted_because?.content.reason}
+                      cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                      cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
+                    />
+                  );
                 }
                 if (mEvent.getType() === MessageEvent.Sticker)
                   return (
@@ -1619,8 +1711,27 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   const previousBodies = editedEvent
                     ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
                     : [];
+                  const currentBody = getContent<IContent>()?.body;
+                  const previousBodies = editedEvent
+                    ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
+                    : [];
                   return (
                     <>
+                      {hiddenContentVisible &&
+                        previousBodies.map((body) => (
+                          <Text
+                            key={body}
+                            size="T300"
+                            style={{
+                              color: 'var(--color-text-300, gray)',
+                              textDecoration: 'line-through',
+                              opacity: 0.6,
+                              marginBottom: '2px',
+                            }}
+                          >
+                            {body}
+                          </Text>
+                        ))}
                       {hiddenContentVisible &&
                         previousBodies.map((body) => (
                           <Text
@@ -1704,6 +1815,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
             hiddenContentVisible={hiddenContentVisible}
             onToggleHiddenContent={handleHiddenContentToggle}
+            canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
+            hiddenContentVisible={hiddenContentVisible}
+            onToggleHiddenContent={handleHiddenContentToggle}
             reactions={
               reactionRelations && (
                 <Reactions
@@ -1728,6 +1842,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             {mEvent.isRedacted() ? (
               <RedactedContent
                 reason={mEvent.getUnsigned().redacted_because?.content.reason}
+                cachedBody={hiddenContentVisible ? cached?.body : undefined}
+                cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
                 cachedBody={hiddenContentVisible ? cached?.body : undefined}
                 cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
               />
