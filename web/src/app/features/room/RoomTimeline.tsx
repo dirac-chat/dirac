@@ -717,6 +717,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     useCallback(
       (mEvt: MatrixEvent) => {
         if (threadMode) {
+          if (thread?.id && atBottomRef.current && document.hasFocus() && mEvt.getSender() !== mx.getUserId()) {
+            requestAnimationFrame(() =>
+              markAsRead(mx, room.roomId, hideActivity, {
+                threadId: thread.id,
+              })
+            );
+          }
           setTimeline((ct) => ({ ...ct }));
           return;
         }
@@ -753,7 +760,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           setUnreadInfo(getRoomUnreadInfo(room, activeTimelineSet));
         }
       },
-      [mx, room, unreadInfo, hideActivity, threadMode, activeTimelineSet]
+      [mx, room, unreadInfo, hideActivity, threadMode, activeTimelineSet, thread]
     )
   );
 
@@ -841,7 +848,16 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
 
   const tryAutoMarkAsRead = useCallback(() => {
-    if (threadMode) return;
+    if (threadMode) {
+      if (thread?.id) {
+        requestAnimationFrame(() =>
+          markAsRead(mx, room.roomId, hideActivity, {
+            threadId: thread.id,
+          })
+        );
+      }
+      return;
+    }
     const readUptoEventId = readUptoEventIdRef.current;
     if (!readUptoEventId) {
       requestAnimationFrame(() => markAsRead(mx, room.roomId, hideActivity));
@@ -852,7 +868,16 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     if (latestTimeline === getLiveTimeline(room, activeTimelineSet)) {
       requestAnimationFrame(() => markAsRead(mx, room.roomId, hideActivity));
     }
-  }, [mx, room, hideActivity, threadMode, activeTimelineSet]);
+  }, [mx, room, hideActivity, threadMode, activeTimelineSet, thread]);
+
+  useEffect(() => {
+    if (!threadMode || !thread?.id) return;
+    requestAnimationFrame(() =>
+      markAsRead(mx, room.roomId, hideActivity, {
+        threadId: thread.id,
+      })
+    );
+  }, [mx, room.roomId, hideActivity, threadMode, thread?.id]);
 
   const debounceSetAtBottom = useDebounce(
     useCallback((entry: IntersectionObserverEntry) => {
@@ -1036,7 +1061,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   };
 
   const handleMarkAsRead = () => {
-    markAsRead(mx, room.roomId, hideActivity);
+    markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
   };
 
   const handleOpenReply: MouseEventHandler = useCallback(
