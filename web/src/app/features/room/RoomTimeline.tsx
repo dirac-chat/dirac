@@ -1388,11 +1388,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             }}
           >
             <Box alignItems="Center" gap="300" style={{ minWidth: 0, height: '100%' }}>
-              {latestImage && (
-                <Box shrink="No" style={{ marginLeft: toRem(-5) }}>
-                  {latestImage}
-                </Box>
-              )}
               <Box
                 grow="Yes"
                 direction="Column"
@@ -1416,7 +1411,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         src={
                           latestSenderAvatarMxc
                             ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
-                              undefined
+                            undefined
                             : undefined
                         }
                         alt={latestSenderName ?? latestSender}
@@ -1448,6 +1443,11 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   {latestPreview}
                 </Text>
               </Box>
+              {latestImage && (
+                <Box shrink="No" style={{ marginRight: toRem(-6) }}>
+                  {latestImage}
+                </Box>
+              )}
             </Box>
           </Chip>
         </Box>
