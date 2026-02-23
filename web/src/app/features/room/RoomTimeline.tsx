@@ -1289,6 +1289,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const renderThreadSummaryImage = useCallback(
     (latestReply?: MatrixEvent) => {
+      if (!mediaAutoLoad) return null;
       if (!latestReply) return null;
       const latestContent = latestReply.getContent<Record<string, unknown>>();
       if (latestContent?.msgtype !== MsgType.Image) return null;
@@ -1336,7 +1337,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
       return null;
     },
-    [mx, useAuthentication]
+    [mx, useAuthentication, mediaAutoLoad]
   );
 
   const renderThreadSummary = useCallback(
