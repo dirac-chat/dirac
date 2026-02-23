@@ -101,7 +101,7 @@ import {
 import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
-import { Reactions, Message, Event, EncryptedContent } from './message';
+import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
 import { RoomIntro } from '../../components/room-intro';
@@ -263,6 +263,26 @@ type RoomTimelineProps = {
 };
 
 const PAGINATION_LIMIT = 80;
+const IMAGE_COMPACTION_WINDOW_MINUTES = 5;
+
+type ImageCompactionEntry = {
+  item: number;
+  mEvent: MatrixEvent;
+  eventId: string;
+  senderId: string;
+  ts: number;
+};
+
+type ImageCompactionGroup = {
+  headEventId: string;
+  entries: ImageCompactionEntry[];
+  memberEventIds: string[];
+};
+
+type ImageCompactionModel = {
+  headByEventId: Map<string, ImageCompactionGroup>;
+  memberEventIds: Set<string>;
+};
 
 type Timeline = {
   linkedTimelines: EventTimeline[];
@@ -555,6 +575,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const canDeleteOwn = permissions.event(MessageEvent.RoomRedaction, mx.getSafeUserId());
   const canSendReaction = permissions.event(MessageEvent.Reaction, mx.getSafeUserId());
   const canPinEvent = permissions.stateEvent(StateEvent.RoomPinnedEvents, mx.getSafeUserId());
+  const canDeleteMessage = useCallback(
+    (mEvent: MatrixEvent) => canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId()),
+    [canRedact, canDeleteOwn, mx]
+  );
   const [editId, setEditId] = useState<string>();
   const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
 
@@ -1568,6 +1592,268 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage]
   );
 
+  const getReactionRelations = useCallback(
+    (targetEventId: string) => getEventReactions(activeTimelineSet, targetEventId),
+    [activeTimelineSet]
+  );
+
+  const imageCompactionModel = useMemo<ImageCompactionModel>(() => {
+    const headByEventId = new Map<string, ImageCompactionGroup>();
+    const memberEventIds = new Set<string>();
+    const ownUserId = mx.getUserId();
+    const readUptoEventId = unreadInfo?.readUptoEventId;
+    const items = getItems();
+    let currentGroup: ImageCompactionEntry[] = [];
+
+    const flushCurrentGroup = () => {
+      if (currentGroup.length < 2) {
+        currentGroup = [];
+        return;
+      }
+      const [head, ...members] = currentGroup;
+      const group: ImageCompactionGroup = {
+        headEventId: head.eventId,
+        entries: currentGroup,
+        memberEventIds: members.map((entry) => entry.eventId),
+      };
+      headByEventId.set(head.eventId, group);
+      members.forEach((entry) => {
+        memberEventIds.add(entry.eventId);
+      });
+      currentGroup = [];
+    };
+
+    items.forEach((item) => {
+      const [eventTimeline, baseIndex] = getTimelineAndBaseIndex(timeline.linkedTimelines, item);
+      const timelineSet = eventTimeline?.getTimelineSet();
+
+      if (!eventTimeline || !timelineSet) {
+        flushCurrentGroup();
+        return;
+      }
+
+      const mEvent = getTimelineEvent(eventTimeline, getTimelineRelativeIndex(item, baseIndex));
+      const currentEventId = mEvent?.getId();
+      const senderId = mEvent?.getSender();
+      if (!mEvent || !currentEventId || !senderId) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (reactionOrEditEvent(mEvent)) return;
+
+      if (ignoredUsersSet.has(senderId)) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (mEvent.isRedacted() && !showHiddenEvents && !getCachedMessage(currentEventId)) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (mEvent.getType() !== MessageEvent.RoomMessage) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (editId === currentEventId) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (mEvent.replyEventId || isThreadFallbackRelation(mEvent)) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (getEditedEvent(currentEventId, mEvent, timelineSet)) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if ((room.getThread(currentEventId)?.length ?? 0) > 0) {
+        flushCurrentGroup();
+        return;
+      }
+
+      const reactions = getReactionRelations(currentEventId)?.getSortedAnnotationsByKey();
+      if (reactions && reactions.length > 0) {
+        flushCurrentGroup();
+        return;
+      }
+
+      const content = mEvent.getContent<IImageContent>();
+      if (content.msgtype !== MsgType.Image || content.file) {
+        flushCurrentGroup();
+        return;
+      }
+
+      if (content.filename && content.filename !== content.body) {
+        flushCurrentGroup();
+        return;
+      }
+
+      const currentEntry: ImageCompactionEntry = {
+        item,
+        mEvent,
+        eventId: currentEventId,
+        senderId,
+        ts: mEvent.getTs(),
+      };
+
+      if (currentGroup.length === 0) {
+        currentGroup = [currentEntry];
+        return;
+      }
+
+      const lastEntry = currentGroup[currentGroup.length - 1];
+      const crossesUnreadDivider =
+        !!readUptoEventId && lastEntry.eventId === readUptoEventId && senderId !== ownUserId;
+      const canGroupWithLast =
+        lastEntry.senderId === currentEntry.senderId &&
+        inSameDay(lastEntry.ts, currentEntry.ts) &&
+        minuteDifference(lastEntry.ts, currentEntry.ts) <= IMAGE_COMPACTION_WINDOW_MINUTES &&
+        !crossesUnreadDivider;
+
+      if (canGroupWithLast) {
+        currentGroup.push(currentEntry);
+        return;
+      }
+
+      flushCurrentGroup();
+      currentGroup = [currentEntry];
+    });
+
+    flushCurrentGroup();
+
+    return {
+      headByEventId,
+      memberEventIds,
+    };
+  }, [
+    editId,
+    mx,
+    unreadInfo?.readUptoEventId,
+    getItems,
+    timeline.linkedTimelines,
+    ignoredUsersSet,
+    showHiddenEvents,
+    room,
+    getReactionRelations,
+  ]);
+
+  const renderCompactedImageMessageGroup = useCallback(
+    (
+      mEventId: string,
+      mEvent: MatrixEvent,
+      item: number,
+      collapse: boolean,
+      group: ImageCompactionGroup
+    ) => {
+      const reactionRelations = getReactionRelations(mEventId);
+      const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
+      const hasReactions = reactions && reactions.length > 0;
+      const highlighted =
+        !!focusItem?.highlight && !!group.entries.find((entry) => entry.item === focusItem.index);
+
+      const senderId = mEvent.getSender() ?? '';
+      const threadSummary = renderThreadSummary(mEventId);
+
+      return (
+        <Message
+          key={mEvent.getId()}
+          data-message-item={item}
+          data-message-id={mEventId}
+          room={room}
+          thread={thread}
+          mEvent={mEvent}
+          messageSpacing={messageSpacing}
+          messageLayout={messageLayout}
+          collapse={collapse}
+          highlight={highlighted}
+          edit={editId === mEventId}
+          canDelete={canDeleteMessage(mEvent)}
+          canSendReaction={canSendReaction}
+          canPinEvent={canPinEvent}
+          imagePackRooms={imagePackRooms}
+          relations={hasReactions ? reactionRelations : undefined}
+          onUserClick={handleUserClick}
+          onUsernameClick={handleUsernameClick}
+          onReplyClick={handleReplyClick}
+          onReactionToggle={handleReactionToggle}
+          onEditId={handleEdit}
+          reactions={
+            reactionRelations && (
+              <Reactions
+                style={{ marginTop: config.space.S200 }}
+                room={room}
+                relations={reactionRelations}
+                mEventId={mEventId}
+                canSendReaction={canSendReaction}
+                onReactionToggle={handleReactionToggle}
+              />
+            )
+          }
+          threadSummary={threadSummary}
+          hideReadReceipts={hideActivity}
+          showDeveloperTools={showDeveloperTools}
+          memberPowerTag={getMemberPowerTag(senderId)}
+          accessibleTagColors={accessiblePowerTagColors}
+          legacyUsernameColor={legacyUsernameColor || direct}
+          hour24Clock={hour24Clock}
+          dateFormatString={dateFormatString}
+        >
+          <CompactedImageGroup
+            room={room}
+            thread={thread}
+            events={group.entries.map((entry) => entry.mEvent)}
+            canSendReaction={canSendReaction}
+            canPinEvent={canPinEvent}
+            hideReadReceipts={hideActivity}
+            showDeveloperTools={showDeveloperTools}
+            canDeleteEvent={canDeleteMessage}
+            getRelations={getReactionRelations}
+            onReplyClick={handleReplyClick}
+            onReactionToggle={handleReactionToggle}
+            onEditId={handleEdit}
+            onOpenEvent={(targetEventId) => {
+              handleOpenEvent(targetEventId, false);
+            }}
+          />
+        </Message>
+      );
+    },
+    [
+      canDeleteMessage,
+      canPinEvent,
+      canSendReaction,
+      dateFormatString,
+      direct,
+      editId,
+      focusItem,
+      getMemberPowerTag,
+      getReactionRelations,
+      handleEdit,
+      handleOpenEvent,
+      handleReactionToggle,
+      handleReplyClick,
+      handleUserClick,
+      handleUsernameClick,
+      hideActivity,
+      hour24Clock,
+      imagePackRooms,
+      legacyUsernameColor,
+      messageLayout,
+      messageSpacing,
+      room,
+      renderThreadSummary,
+      showDeveloperTools,
+      thread,
+      accessiblePowerTagColors,
+    ]
+  );
+
   const renderPollStart = (
     mEventId: string,
     mEvent: MatrixEvent,
@@ -2358,9 +2644,25 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       prevEvent.getType() === mEvent.getType() &&
       minuteDifference(prevEvent.getTs(), mEvent.getTs()) < 2;
 
-    const eventJSX = reactionOrEditEvent(mEvent)
-      ? null
-      : renderMatrixEvent(
+    if (imageCompactionModel.memberEventIds.has(mEventId)) {
+      prevEvent = mEvent;
+      isPrevRendered = true;
+      return null;
+    }
+
+    const compactedImageGroup = imageCompactionModel.headByEventId.get(mEventId);
+    let eventJSX = null;
+    if (!reactionOrEditEvent(mEvent) && timelineSet) {
+      if (compactedImageGroup) {
+        eventJSX = renderCompactedImageMessageGroup(
+          mEventId,
+          mEvent,
+          item,
+          collapsed,
+          compactedImageGroup
+        );
+      } else {
+        eventJSX = renderMatrixEvent(
           mEvent.getType(),
           typeof mEvent.getStateKey() === 'string',
           mEventId,
@@ -2369,6 +2671,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           timelineSet,
           collapsed
         );
+      }
+    }
     prevEvent = mEvent;
     isPrevRendered = !!eventJSX;
 
