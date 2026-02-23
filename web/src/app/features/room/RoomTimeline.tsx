@@ -1688,12 +1688,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         return;
       }
 
-      const reactions = getReactionRelations(currentEventId)?.getSortedAnnotationsByKey();
-      if (reactions && reactions.length > 0) {
-        flushCurrentGroup();
-        return;
-      }
-
       const content = mEvent.getContent<IImageContent>();
       if (content.msgtype !== MsgType.Image) {
         flushCurrentGroup();
@@ -1752,7 +1746,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     ignoredUsersSet,
     showHiddenEvents,
     room,
-    getReactionRelations,
   ]);
 
   const renderCompactedImageMessageGroup = useCallback(
