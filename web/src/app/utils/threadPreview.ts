@@ -15,19 +15,21 @@ const getEventTextSnippet = (mEvent?: MatrixEvent): string | undefined => {
 
   if (eType === 'm.room.message') {
     const body = typeof content.body === 'string' ? trimReplyFromBody(content.body) : undefined;
+    const filename = typeof content.filename === 'string' ? content.filename : undefined;
     const msgType = content.msgtype;
+    const textBody = typeof body === 'string' && body.trim().length > 0 ? body : undefined;
+    const fileLabel = filename?.trim().length ? filename : textBody;
 
-    if (typeof body === 'string' && body.trim().length > 0) {
-      if (msgType === MsgType.Text || msgType === MsgType.Emote || msgType === MsgType.Notice) {
-        return trimSnippet(body);
-      }
+    if (msgType === MsgType.Text || msgType === MsgType.Emote || msgType === MsgType.Notice) {
+      if (textBody) return trimSnippet(textBody);
+      return undefined;
     }
 
-    if (msgType === MsgType.Image) return 'Image';
-    if (msgType === MsgType.Video) return 'Video';
-    if (msgType === MsgType.Audio) return 'Audio';
-    if (msgType === MsgType.File) return 'File';
-    if (typeof body === 'string' && body.trim().length > 0) return trimSnippet(body);
+    if (msgType === MsgType.Image) return fileLabel ? trimSnippet(fileLabel) : 'Image';
+    if (msgType === MsgType.Video) return fileLabel ? trimSnippet(fileLabel) : 'Video';
+    if (msgType === MsgType.Audio) return fileLabel ? trimSnippet(fileLabel) : 'Audio';
+    if (msgType === MsgType.File) return fileLabel ? trimSnippet(fileLabel) : 'File';
+    if (textBody) return trimSnippet(textBody);
     return undefined;
   }
 
