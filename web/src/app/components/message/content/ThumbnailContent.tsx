@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { IThumbnailContent } from '../../../../types/matrix/common';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -13,16 +13,22 @@ export type ThumbnailContentProps = {
 export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const thumbInfo = info.thumbnail_info;
+  const thumbMxcUrl = info.thumbnail_file?.url ?? info.thumbnail_url;
+  const encInfo = info.thumbnail_file;
+  const mimeType = thumbInfo?.mimetype ?? FALLBACK_MIMETYPE;
+  const encInfoKey = useMemo(
+    () => (encInfo ? JSON.stringify(encInfo) : ''),
+    [encInfo]
+  );
+  const requestKey = `${thumbMxcUrl ?? ''}|${mimeType}|${useAuthentication ? 'auth' : 'anon'}|${encInfoKey}`;
+  const [resolved, setResolved] = useState<{ key: string; src: string }>();
 
   const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
     useCallback(async () => {
-      const thumbInfo = info.thumbnail_info;
-      const thumbMxcUrl = info.thumbnail_file?.url ?? info.thumbnail_url;
-      const encInfo = info.thumbnail_file;
       if (typeof thumbMxcUrl !== 'string') {
         throw new Error('Failed to load thumbnail');
       }
-      const mimeType = thumbInfo?.mimetype ?? FALLBACK_MIMETYPE;
 
       const mediaUrl = mxcUrlToHttp(mx, thumbMxcUrl, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
@@ -39,12 +45,26 @@ export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
         return URL.createObjectURL(fileContent);
       }
       return mediaUrl;
-    }, [mx, info, useAuthentication])
+    }, [mx, thumbMxcUrl, useAuthentication, mimeType, encInfo])
   );
 
   useEffect(() => {
+    if (!thumbMxcUrl) return;
+    if (resolved?.key === requestKey) return;
     loadThumbSrc();
-  }, [loadThumbSrc]);
+  }, [thumbMxcUrl, loadThumbSrc, requestKey, resolved?.key]);
 
-  return thumbSrcState.status === AsyncStatus.Success ? renderImage(thumbSrcState.data) : null;
+  useEffect(() => {
+    if (thumbSrcState.status !== AsyncStatus.Success) return;
+    setResolved((current) => {
+      if (current?.key === requestKey && current.src === thumbSrcState.data) return current;
+      return {
+        key: requestKey,
+        src: thumbSrcState.data,
+      };
+    });
+  }, [thumbSrcState.status, thumbSrcState.data, requestKey]);
+
+  const src = resolved?.key === requestKey ? resolved.src : undefined;
+  return src ? renderImage(src) : null;
 }
