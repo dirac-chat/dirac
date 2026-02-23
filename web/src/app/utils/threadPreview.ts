@@ -7,7 +7,7 @@ const trimSnippet = (value: string, max = 80): string => {
   return `${cleaned.slice(0, max - 1)}…`;
 };
 
-const getEventTextSnippet = (mEvent?: MatrixEvent): string | undefined => {
+const getEventTextSnippet = (mEvent?: MatrixEvent, max = 80): string | undefined => {
   if (!mEvent || mEvent.isRedacted()) return undefined;
 
   const eType = mEvent.getType();
@@ -21,15 +21,15 @@ const getEventTextSnippet = (mEvent?: MatrixEvent): string | undefined => {
     const fileLabel = filename?.trim().length ? filename : textBody;
 
     if (msgType === MsgType.Text || msgType === MsgType.Emote || msgType === MsgType.Notice) {
-      if (textBody) return trimSnippet(textBody);
+      if (textBody) return trimSnippet(textBody, max);
       return undefined;
     }
 
-    if (msgType === MsgType.Image) return fileLabel ? trimSnippet(fileLabel) : 'Image';
-    if (msgType === MsgType.Video) return fileLabel ? trimSnippet(fileLabel) : 'Video';
-    if (msgType === MsgType.Audio) return fileLabel ? trimSnippet(fileLabel) : 'Audio';
-    if (msgType === MsgType.File) return fileLabel ? trimSnippet(fileLabel) : 'File';
-    if (textBody) return trimSnippet(textBody);
+    if (msgType === MsgType.Image) return fileLabel ? trimSnippet(fileLabel, max) : 'Image';
+    if (msgType === MsgType.Video) return fileLabel ? trimSnippet(fileLabel, max) : 'Video';
+    if (msgType === MsgType.Audio) return fileLabel ? trimSnippet(fileLabel, max) : 'Audio';
+    if (msgType === MsgType.File) return fileLabel ? trimSnippet(fileLabel, max) : 'File';
+    if (textBody) return trimSnippet(textBody, max);
     return undefined;
   }
 
@@ -54,8 +54,8 @@ export const getThreadTitle = (thread: Thread): string => {
   return 'Encrypted thread';
 };
 
-export const getThreadPreview = (thread: Thread): string => {
-  const latestSnippet = getEventTextSnippet(getThreadLatestEvent(thread));
+export const getThreadPreview = (thread: Thread, max = 80): string => {
+  const latestSnippet = getEventTextSnippet(getThreadLatestEvent(thread), max);
   return latestSnippet ?? 'Encrypted message';
 };
 

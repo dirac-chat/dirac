@@ -1360,9 +1360,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const latestSenderName =
         latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
       const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
-      const latestPreview = getThreadPreview(msgThread);
+      const latestPreview = getThreadPreview(msgThread, 180);
       const threadSummaryHeightPx = 88;
       const threadSummaryVPaddingPx = 10;
+      const threadSummaryMaxWidth = toRem(560);
       const threadSummaryHeight = toRem(threadSummaryHeightPx);
       const latestImage = renderThreadSummaryImage(
         latestReply,
@@ -1379,6 +1380,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             style={{
               height: threadSummaryHeight,
               minHeight: threadSummaryHeight,
+              width: 'fit-content',
+              maxWidth: `min(100%, ${threadSummaryMaxWidth})`,
               alignItems: 'stretch',
               overflow: 'hidden',
             }}
@@ -1425,23 +1428,29 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     </Text>
                   )}
                 </Box>
-                <Text
-                  size="T200"
-                  priority="300"
+                <Box
                   style={{
                     marginTop: config.space.S200,
-                    lineHeight: config.lineHeight.T200,
+                    minWidth: 0,
                     minHeight: `calc(${config.lineHeight.T200} * 2)`,
                     maxHeight: `calc(${config.lineHeight.T200} * 2)`,
                     overflow: 'hidden',
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    wordBreak: 'break-word',
                   }}
                 >
-                  {latestPreview}
-                </Text>
+                  <Text
+                    as="div"
+                    size="T200"
+                    priority="300"
+                    style={{
+                      lineHeight: config.lineHeight.T200,
+                      whiteSpace: 'normal',
+                      overflowWrap: 'anywhere',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {latestPreview}
+                  </Text>
+                </Box>
               </Box>
               {latestImage && (
                 <Box shrink="No" style={{ marginRight: toRem(-6) }}>
