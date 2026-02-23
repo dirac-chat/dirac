@@ -234,7 +234,11 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
             </>
           )}
         </div>
-        {(hideActivity || threadMode ? <RoomViewFollowingPlaceholder /> : <RoomViewFollowing room={room} />)}
+        {hideActivity ? (
+          <RoomViewFollowingPlaceholder />
+        ) : (
+          <RoomViewFollowing room={room} thread={selectedThread} />
+        )}
       </Box>
     </Page>
   );
