@@ -1673,7 +1673,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         return;
       }
 
-      if (mEvent.replyEventId || isThreadFallbackRelation(mEvent)) {
+      if (!threadMode && (mEvent.replyEventId || isThreadFallbackRelation(mEvent))) {
         flushCurrentGroup();
         return;
       }
@@ -1683,7 +1683,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         return;
       }
 
-      if ((room.getThread(currentEventId)?.length ?? 0) > 0) {
+      if (!threadMode && (room.getThread(currentEventId)?.length ?? 0) > 0) {
         flushCurrentGroup();
         return;
       }
@@ -1746,6 +1746,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     ignoredUsersSet,
     showHiddenEvents,
     room,
+    threadMode,
   ]);
 
   const renderCompactedImageMessageGroup = useCallback(
