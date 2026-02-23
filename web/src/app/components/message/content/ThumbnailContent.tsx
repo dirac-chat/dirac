@@ -9,8 +9,9 @@ import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 export type ThumbnailContentProps = {
   info: IThumbnailContent;
   renderImage: (src: string) => ReactNode;
+  renderLoading?: () => ReactNode;
 };
-export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
+export function ThumbnailContent({ info, renderImage, renderLoading }: ThumbnailContentProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const thumbInfo = info.thumbnail_info;
@@ -65,6 +66,14 @@ export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
     });
   }, [thumbSrcState.status, thumbSrcState.data, requestKey]);
 
-  const src = resolved?.key === requestKey ? resolved.src : undefined;
-  return src ? renderImage(src) : null;
+  const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
+  if (resolvedForCurrent) return renderImage(resolvedForCurrent);
+
+  const hasPrevious = !!resolved && resolved.key !== requestKey;
+  const inProgress = thumbSrcState.status === AsyncStatus.Loading || thumbSrcState.status === AsyncStatus.Idle;
+
+  if (inProgress && renderLoading) return renderLoading();
+  if (hasPrevious) return renderImage(resolved.src);
+
+  return null;
 }

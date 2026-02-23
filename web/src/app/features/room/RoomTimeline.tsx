@@ -44,6 +44,7 @@ import {
   Icons,
   Line,
   Scroll,
+  Spinner,
   Text,
   as,
   color,
@@ -1325,9 +1326,30 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           />
         </Box>
       );
+      const renderThumbLoading = () => (
+        <Box
+          shrink="No"
+          alignItems="Center"
+          justifyContent="Center"
+          style={{
+            width: previewImageSize,
+            height: previewImageSize,
+            borderRadius: 6,
+            overflow: 'hidden',
+          }}
+        >
+          <Spinner size="100" variant="Secondary" />
+        </Box>
+      );
 
       if (hasThumbnail && info) {
-        return <ThumbnailContent info={info} renderImage={renderThumb} />;
+        return (
+          <ThumbnailContent
+            info={info}
+            renderImage={renderThumb}
+            renderLoading={renderThumbLoading}
+          />
+        );
       }
 
       const mediaMxcUrl = latestContent.file?.url ?? latestContent.url;
@@ -1339,7 +1361,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             mimetype: typeof info?.mimetype === 'string' ? info.mimetype : 'image/jpeg',
           },
         };
-        return <ThumbnailContent info={fallbackInfo} renderImage={renderThumb} />;
+        return (
+          <ThumbnailContent
+            info={fallbackInfo}
+            renderImage={renderThumb}
+            renderLoading={renderThumbLoading}
+          />
+        );
       }
 
       if (typeof mediaMxcUrl === 'string') {
