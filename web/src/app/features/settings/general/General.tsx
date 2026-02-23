@@ -900,6 +900,10 @@ function Messages() {
     settingsAtom,
     'showRedactedContent'
   );
+  const [compactImageAttachmentMessages, setCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'compactImageAttachmentMessages'
+  );
 
   return (
     <Box direction="Column" gap="100">
@@ -986,6 +990,19 @@ function Messages() {
               variant="Primary"
               value={showRedactedContent}
               onChange={setShowRedactedContent}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Compact Consecutive Image Attachments"
+          description="Combine nearby image-only messages from the same user into a compact horizontal row."
+          after={
+            <Switch
+              variant="Primary"
+              value={compactImageAttachmentMessages}
+              onChange={setCompactImageAttachmentMessages}
             />
           }
         />

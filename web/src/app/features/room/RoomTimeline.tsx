@@ -547,6 +547,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
+  const [compactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'compactImageAttachmentMessages'
+  );
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -1598,6 +1602,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
 
   const imageCompactionModel = useMemo<ImageCompactionModel>(() => {
+    if (!compactImageAttachmentMessages) {
+      return {
+        headByEventId: new Map<string, ImageCompactionGroup>(),
+        memberEventIds: new Set<string>(),
+      };
+    }
+
     const headByEventId = new Map<string, ImageCompactionGroup>();
     const memberEventIds = new Set<string>();
     const ownUserId = mx.getUserId();
@@ -1732,6 +1743,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       memberEventIds,
     };
   }, [
+    compactImageAttachmentMessages,
     editId,
     mx,
     unreadInfo?.readUptoEventId,
@@ -2641,13 +2653,15 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       prevEvent.getType() === mEvent.getType() &&
       minuteDifference(prevEvent.getTs(), mEvent.getTs()) < 2;
 
-    if (imageCompactionModel.memberEventIds.has(mEventId)) {
+    if (compactImageAttachmentMessages && imageCompactionModel.memberEventIds.has(mEventId)) {
       prevEvent = mEvent;
       isPrevRendered = true;
       return null;
     }
 
-    const compactedImageGroup = imageCompactionModel.headByEventId.get(mEventId);
+    const compactedImageGroup = compactImageAttachmentMessages
+      ? imageCompactionModel.headByEventId.get(mEventId)
+      : undefined;
     let eventJSX = null;
     if (!reactionOrEditEvent(mEvent) && timelineSet) {
       if (compactedImageGroup) {
