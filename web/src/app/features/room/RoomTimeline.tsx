@@ -1684,7 +1684,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       }
 
       const content = mEvent.getContent<IImageContent>();
-      if (content.msgtype !== MsgType.Image || content.file) {
+      if (content.msgtype !== MsgType.Image) {
         flushCurrentGroup();
         return;
       }

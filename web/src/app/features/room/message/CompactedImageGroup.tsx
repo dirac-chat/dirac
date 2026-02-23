@@ -12,15 +12,17 @@ import {
   MenuItem,
   PopOut,
   RectCords,
+  Spinner,
   Text,
 } from 'folds';
-import { IImageContent } from '../../../../types/matrix/common';
+import { IImageContent, IImageInfo, IThumbnailContent } from '../../../../types/matrix/common';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { canEditEvent } from '../../../utils/room';
 import { mxcUrlToHttp } from '../../../utils/matrix';
 import { stopPropagation } from '../../../utils/keyboard';
 import { UrlPreviewHolder } from '../../../components/url-preview';
+import { ThumbnailContent } from '../../../components/message/content/ThumbnailContent';
 import {
   MessageAllReactionItem,
   MessageCopyLinkItem,
@@ -94,6 +96,10 @@ function CompactedImageTile({
   const eventId = mEvent.getId();
   const content = mEvent.getContent<IImageContent>();
   const isThreadedMessage = mEvent.threadRootId !== undefined;
+  const info =
+    content.info && typeof content.info === 'object'
+      ? (content.info as IImageInfo & IThumbnailContent)
+      : undefined;
 
   const thumbnailSrc = useMemo(() => {
     const mxcUrl = content.url;
@@ -101,11 +107,51 @@ function CompactedImageTile({
     return mxcUrlToHttp(mx, mxcUrl, useAuthentication, 208, 208, 'crop') ?? undefined;
   }, [mx, useAuthentication, content.url]);
 
+  const thumbnailInfo = useMemo<IThumbnailContent | undefined>(() => {
+    if (typeof info?.thumbnail_url === 'string') return info;
+    if (typeof info?.thumbnail_file?.url === 'string') return info;
+    if (typeof content.file?.url === 'string') {
+      return {
+        thumbnail_file: content.file,
+        thumbnail_info: {
+          mimetype: typeof info?.mimetype === 'string' ? info.mimetype : 'image/jpeg',
+        },
+      };
+    }
+    return undefined;
+  }, [content.file, info]);
+
   if (!eventId || content.msgtype !== MsgType.Image) return null;
 
   const closeMenu = () => {
     setMenuAnchor(undefined);
   };
+
+  let tileMedia = (
+    <div className={css.TileFallback}>
+      <Icon src={Icons.Image} size="300" />
+    </div>
+  );
+
+  if (thumbnailInfo) {
+    tileMedia = (
+      <ThumbnailContent
+        info={thumbnailInfo}
+        renderImage={(src) => (
+          <img className={css.TileImg} src={src} alt={content.body || 'Image'} loading="lazy" />
+        )}
+        renderLoading={() => (
+          <div className={css.TileFallback}>
+            <Spinner size="200" variant="Secondary" />
+          </div>
+        )}
+      />
+    );
+  } else if (thumbnailSrc) {
+    tileMedia = (
+      <img className={css.TileImg} src={thumbnailSrc} alt={content.body || 'Image'} loading="lazy" />
+    );
+  }
 
   return (
     <div className={css.Tile}>
@@ -115,13 +161,7 @@ function CompactedImageTile({
         onClick={() => onOpenEvent(eventId)}
         aria-label={content.body || 'Open image message'}
       >
-        {thumbnailSrc ? (
-          <img className={css.TileImg} src={thumbnailSrc} alt={content.body || 'Image'} loading="lazy" />
-        ) : (
-          <div className={css.TileFallback}>
-            <Icon src={Icons.Image} size="300" />
-          </div>
-        )}
+        {tileMedia}
       </button>
       <div className={css.TileOptions}>
         <PopOut
