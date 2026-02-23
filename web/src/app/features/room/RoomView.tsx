@@ -180,7 +180,7 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
       {threadMode && selectedThread && (
         <ThreadRootHeader thread={selectedThread} onBack={clearThread} />
       )}
-      <Box grow="Yes" direction="Column">
+      <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <RoomTimeline
           key={`${roomId}:${selectedThread?.id ?? 'main'}`}
           room={room}

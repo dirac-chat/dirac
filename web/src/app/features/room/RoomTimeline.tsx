@@ -2227,7 +2227,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   };
 
   return (
-    <Box grow="Yes" style={{ position: 'relative' }}>
+    <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
       {unreadInfo?.readUptoEventId && !unreadInfo?.inLiveTimeline && (
         <TimelineFloat position="Top">
           <Chip
