@@ -1288,7 +1288,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const { t } = useTranslation();
 
   const renderThreadSummaryImage = useCallback(
-    (latestReply?: MatrixEvent) => {
+    (latestReply: MatrixEvent | undefined, previewImageSize: number) => {
       if (!mediaAutoLoad) return null;
       if (!latestReply) return null;
       const latestContent = latestReply.getContent<Record<string, unknown>>();
@@ -1306,8 +1306,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         <Box
           shrink="No"
           style={{
-            width: 24,
-            height: 24,
+            width: previewImageSize,
+            height: previewImageSize,
             borderRadius: 6,
             overflow: 'hidden',
           }}
@@ -1331,7 +1331,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       }
 
       if (typeof latestContent.url === 'string') {
-        const thumbSrc = mxcUrlToHttp(mx, latestContent.url, useAuthentication, 24, 24, 'crop');
+        const thumbSrc = mxcUrlToHttp(
+          mx,
+          latestContent.url,
+          useAuthentication,
+          previewImageSize,
+          previewImageSize,
+          'crop'
+        );
         return thumbSrc ? renderThumb(thumbSrc) : null;
       }
 
@@ -1354,48 +1361,83 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
       const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
       const latestPreview = getThreadPreview(msgThread);
-      const latestImage = renderThreadSummaryImage(latestReply);
+      const threadSummaryHeightPx = 88;
+      const threadSummaryVPaddingPx = 10;
+      const threadSummaryHeight = toRem(threadSummaryHeightPx);
+      const latestImage = renderThreadSummaryImage(
+        latestReply,
+        threadSummaryHeightPx - threadSummaryVPaddingPx * 2
+      );
 
       return (
         <Box style={{ marginTop: config.space.S200 }}>
           <Chip
             as="button"
             variant="SurfaceVariant"
+            size="500"
             radii="400"
+            style={{
+              height: threadSummaryHeight,
+              minHeight: threadSummaryHeight,
+              alignItems: 'stretch',
+              overflow: 'hidden',
+            }}
             onClick={(evt) => {
               evt.stopPropagation();
               openThread(msgThread.id);
             }}
           >
-            <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-              <Icon src={Icons.Thread} size="100" />
-              <Text size="T200" priority="300">
-                {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
-              </Text>
-              {latestSender && (
-                <Avatar size="200" radii="Pill">
-                  <UserAvatar
-                    userId={latestSender}
-                    src={
-                      latestSenderAvatarMxc
-                        ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
-                          undefined
-                        : undefined
-                    }
-                    alt={latestSenderName ?? latestSender}
-                    renderFallback={() => <Icon size="100" src={Icons.User} filled />}
-                  />
-                </Avatar>
+            <Box alignItems="Center" gap="300" style={{ minWidth: 0, height: '100%' }}>
+              {latestImage && (
+                <Box shrink="No" style={{ marginLeft: toRem(-5) }}>
+                  {latestImage}
+                </Box>
               )}
-              {latestSenderName && (
-                <Text size="T200" priority="300" style={{ whiteSpace: 'nowrap' }}>
-                  {latestSenderName}
-                </Text>
-              )}
-              {latestImage}
-              <Text size="T200" priority="300" truncate>
-                {latestPreview}
-              </Text>
+              <Box
+                grow="Yes"
+                direction="Column"
+                style={{
+                  minWidth: 0,
+                  height: '100%',
+                  paddingTop: toRem(threadSummaryVPaddingPx),
+                  paddingBottom: toRem(threadSummaryVPaddingPx),
+                  boxSizing: 'border-box',
+                }}
+              >
+                <Box alignItems="Center" gap="200" style={{ minHeight: config.lineHeight.T200 }}>
+                  <Icon src={Icons.Thread} size="100" />
+                  <Text size="T200" priority="300" truncate>
+                    {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
+                  </Text>
+                </Box>
+                <Box direction="Column" gap="100" style={{ minWidth: 0, marginTop: config.space.S200 }}>
+                  <Box alignItems="Center" gap="200" style={{ minHeight: config.lineHeight.T200 }}>
+                    {latestSender && (
+                      <Avatar size="200" radii="Pill">
+                        <UserAvatar
+                          userId={latestSender}
+                          src={
+                            latestSenderAvatarMxc
+                              ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
+                              undefined
+                              : undefined
+                          }
+                          alt={latestSenderName ?? latestSender}
+                          renderFallback={() => <Icon size="100" src={Icons.User} filled />}
+                        />
+                      </Avatar>
+                    )}
+                    {latestSenderName && (
+                      <Text size="T200" priority="300" truncate>
+                        {latestSenderName}
+                      </Text>
+                    )}
+                  </Box>
+                  <Text size="T200" priority="300" truncate style={{ minHeight: config.lineHeight.T200 }}>
+                    {latestPreview}
+                  </Text>
+                </Box>
+              </Box>
             </Box>
           </Chip>
         </Box>
