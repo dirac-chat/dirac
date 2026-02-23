@@ -102,8 +102,19 @@ function CompactedImageTile({
     setMenuAnchor(undefined);
   };
 
+  const handleTileContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
+    evt.preventDefault();
+    evt.stopPropagation();
+    setMenuAnchor({
+      x: evt.clientX,
+      y: evt.clientY,
+      width: 0,
+      height: 0,
+    });
+  };
+
   return (
-    <div className={css.Tile}>
+    <div className={css.Tile} onContextMenu={handleTileContextMenu}>
       <MImage
         content={content}
         outlined={outlineAttachment}
