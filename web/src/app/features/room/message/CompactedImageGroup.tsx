@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useMemo, useState } from 'react';
+import React, { MouseEventHandler, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
@@ -12,17 +12,17 @@ import {
   MenuItem,
   PopOut,
   RectCords,
-  Spinner,
   Text,
 } from 'folds';
-import { IImageContent, IImageInfo, IThumbnailContent } from '../../../../types/matrix/common';
+import { IImageContent } from '../../../../types/matrix/common';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { canEditEvent } from '../../../utils/room';
-import { mxcUrlToHttp } from '../../../utils/matrix';
 import { stopPropagation } from '../../../utils/keyboard';
 import { UrlPreviewHolder } from '../../../components/url-preview';
-import { ThumbnailContent } from '../../../components/message/content/ThumbnailContent';
+import { MImage } from '../../../components/message';
+import { ImageContent } from '../../../components/message/content';
+import { Image } from '../../../components/media';
+import { ImageViewer } from '../../../components/image-viewer';
 import {
   MessageAllReactionItem,
   MessageCopyLinkItem,
@@ -53,7 +53,7 @@ export type CompactedImageGroupProps = {
   ) => void;
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
-  onOpenEvent: (eventId: string) => void;
+  outlineAttachment?: boolean;
 };
 
 type CompactedImageTileProps = {
@@ -72,7 +72,7 @@ type CompactedImageTileProps = {
   ) => void;
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
-  onOpenEvent: (eventId: string) => void;
+  outlineAttachment?: boolean;
 };
 
 function CompactedImageTile({
@@ -88,38 +88,13 @@ function CompactedImageTile({
   onReplyClick,
   onReactionToggle,
   onEditId,
-  onOpenEvent,
+  outlineAttachment,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const eventId = mEvent.getId();
   const content = mEvent.getContent<IImageContent>();
   const isThreadedMessage = mEvent.threadRootId !== undefined;
-  const info =
-    content.info && typeof content.info === 'object'
-      ? (content.info as IImageInfo & IThumbnailContent)
-      : undefined;
-
-  const thumbnailSrc = useMemo(() => {
-    const mxcUrl = content.url;
-    if (typeof mxcUrl !== 'string') return undefined;
-    return mxcUrlToHttp(mx, mxcUrl, useAuthentication, 208, 208, 'crop') ?? undefined;
-  }, [mx, useAuthentication, content.url]);
-
-  const thumbnailInfo = useMemo<IThumbnailContent | undefined>(() => {
-    if (typeof info?.thumbnail_url === 'string') return info;
-    if (typeof info?.thumbnail_file?.url === 'string') return info;
-    if (typeof content.file?.url === 'string') {
-      return {
-        thumbnail_file: content.file,
-        thumbnail_info: {
-          mimetype: typeof info?.mimetype === 'string' ? info.mimetype : 'image/jpeg',
-        },
-      };
-    }
-    return undefined;
-  }, [content.file, info]);
 
   if (!eventId || content.msgtype !== MsgType.Image) return null;
 
@@ -127,42 +102,20 @@ function CompactedImageTile({
     setMenuAnchor(undefined);
   };
 
-  let tileMedia = (
-    <div className={css.TileFallback}>
-      <Icon src={Icons.Image} size="300" />
-    </div>
-  );
-
-  if (thumbnailInfo) {
-    tileMedia = (
-      <ThumbnailContent
-        info={thumbnailInfo}
-        renderImage={(src) => (
-          <img className={css.TileImg} src={src} alt={content.body || 'Image'} loading="lazy" />
-        )}
-        renderLoading={() => (
-          <div className={css.TileFallback}>
-            <Spinner size="200" variant="Secondary" />
-          </div>
-        )}
-      />
-    );
-  } else if (thumbnailSrc) {
-    tileMedia = (
-      <img className={css.TileImg} src={thumbnailSrc} alt={content.body || 'Image'} loading="lazy" />
-    );
-  }
-
   return (
     <div className={css.Tile}>
-      <button
-        className={css.TileButton}
-        type="button"
-        onClick={() => onOpenEvent(eventId)}
-        aria-label={content.body || 'Open image message'}
-      >
-        {tileMedia}
-      </button>
+      <MImage
+        content={content}
+        outlined={outlineAttachment}
+        renderImageContent={(props) => (
+          <ImageContent
+            {...props}
+            autoPlay
+            renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
+            renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
+          />
+        )}
+      />
       <div className={css.TileOptions}>
         <PopOut
           anchor={menuAnchor}
@@ -298,7 +251,7 @@ export function CompactedImageGroup({
   onReplyClick,
   onReactionToggle,
   onEditId,
-  onOpenEvent,
+  outlineAttachment,
 }: CompactedImageGroupProps) {
   return (
     <UrlPreviewHolder className={css.GroupRoot}>
@@ -320,7 +273,7 @@ export function CompactedImageGroup({
             onReplyClick={onReplyClick}
             onReactionToggle={onReactionToggle}
             onEditId={onEditId}
-            onOpenEvent={onOpenEvent}
+            outlineAttachment={outlineAttachment}
           />
         );
       })}

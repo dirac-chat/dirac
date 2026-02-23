@@ -1817,9 +1817,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             onReplyClick={handleReplyClick}
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
-            onOpenEvent={(targetEventId) => {
-              handleOpenEvent(targetEventId, false);
-            }}
+            outlineAttachment={messageLayout === MessageLayout.Bubble}
           />
         </Message>
       );
@@ -1835,7 +1833,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       getMemberPowerTag,
       getReactionRelations,
       handleEdit,
-      handleOpenEvent,
       handleReactionToggle,
       handleReplyClick,
       handleUserClick,
