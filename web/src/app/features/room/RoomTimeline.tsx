@@ -605,6 +605,24 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
   const [unreadInfo, setUnreadInfo] = useState(() => getContextUnreadInfo(true));
   const readUptoEventIdRef = useRef<string>();
+  const threadPreviewRefreshRafRef = useRef<number>();
+  const [, setThreadPreviewTick] = useState(0);
+  const refreshThreadPreviews = useCallback(() => {
+    if (threadPreviewRefreshRafRef.current !== undefined) return;
+    threadPreviewRefreshRafRef.current = requestAnimationFrame(() => {
+      threadPreviewRefreshRafRef.current = undefined;
+      setThreadPreviewTick((current) => current + 1);
+    });
+  }, []);
+  useEffect(
+    () => () => {
+      if (threadPreviewRefreshRafRef.current !== undefined) {
+        cancelAnimationFrame(threadPreviewRefreshRafRef.current);
+        threadPreviewRefreshRafRef.current = undefined;
+      }
+    },
+    []
+  );
   if (unreadInfo) {
     readUptoEventIdRef.current = unreadInfo.readUptoEventId;
   }
@@ -742,14 +760,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const handleDecrypted = () => {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
           trackedDecryptionListeners.delete(mEventId);
-          setTimeline((ct) => ({ ...ct }));
+          refreshThreadPreviews();
         };
         trackedDecryptionListeners.set(mEventId, { mEvent, listener: handleDecrypted });
         mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
       }
       mx.decryptEventIfNeeded(mEvent)
         .then(() => {
-          setTimeline((ct) => ({ ...ct }));
+          refreshThreadPreviews();
         })
         .catch(() => {
           // ignore decryption failures for timeline previews
@@ -766,13 +784,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
     const handleThreadRefresh = (msgThread: Thread) => {
       watchThreadPreviewDecryption(msgThread);
-      setTimeline((ct) => ({ ...ct }));
+      refreshThreadPreviews();
     };
 
     const handleThreadNewReply = (msgThread: Thread, mEvent: MatrixEvent) => {
       watchThreadPreviewDecryption(msgThread);
       watchPreviewEventDecryption(mEvent);
-      setTimeline((ct) => ({ ...ct }));
+      refreshThreadPreviews();
     };
 
     room.on(ThreadEvent.Update, handleThreadRefresh);
@@ -790,7 +808,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       room.removeListener(ThreadEvent.New, handleThreadRefresh);
       room.removeListener(ThreadEvent.Delete, handleThreadRefresh);
     };
-  }, [room, threadMode, mx]);
+  }, [room, threadMode, mx, refreshThreadPreviews]);
 
   useLiveEventArrive(
     room,
@@ -808,6 +826,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             setUnreadInfo(getContextUnreadInfo());
           }
           setTimeline((ct) => ({ ...ct }));
+          return;
+        }
+        if (mEvt.threadRootId || isThreadFallbackRelation(mEvt)) {
+          refreshThreadPreviews();
           return;
         }
         // if user is at bottom of timeline
@@ -843,7 +865,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           setUnreadInfo(getContextUnreadInfo());
         }
       },
-      [mx, room, unreadInfo, hideActivity, threadMode, thread, getContextUnreadInfo]
+      [mx, room, unreadInfo, hideActivity, threadMode, thread, getContextUnreadInfo, refreshThreadPreviews]
     )
   );
 
