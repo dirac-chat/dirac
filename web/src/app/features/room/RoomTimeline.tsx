@@ -19,6 +19,7 @@ import {
   IContent,
   MatrixClient,
   MatrixEvent,
+  NotificationCountType,
   Room,
   RoomEvent,
   RoomEventHandlerMap,
@@ -487,6 +488,23 @@ const getRoomUnreadInfo = (room: Room, timelineSet: EventTimelineSet, scrollTo =
   };
 };
 
+const getThreadUnreadInfo = (
+  room: Room,
+  thread: Thread,
+  timelineSet: EventTimelineSet,
+  scrollTo = false
+) => {
+  const readUptoEventId = thread.getEventReadUpTo(room.client.getUserId() ?? '');
+  if (!readUptoEventId) return undefined;
+  const evtTimeline = getEventTimeline(room, readUptoEventId, timelineSet);
+  const latestTimeline = evtTimeline && getFirstLinkedTimeline(evtTimeline, Direction.Forward);
+  return {
+    readUptoEventId,
+    inLiveTimeline: latestTimeline === getLiveTimeline(room, timelineSet),
+    scrollTo,
+  };
+};
+
 export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: RoomTimelineProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -571,9 +589,16 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const imagePackRooms: Room[] = useImagePackRooms(room.roomId, roomToParents);
 
-  const [unreadInfo, setUnreadInfo] = useState(() =>
-    threadMode ? undefined : getRoomUnreadInfo(room, activeTimelineSet, true)
+  const getContextUnreadInfo = useCallback(
+    (scrollTo = false) => {
+      if (threadMode && thread) {
+        return getThreadUnreadInfo(room, thread, activeTimelineSet, scrollTo);
+      }
+      return getRoomUnreadInfo(room, activeTimelineSet, scrollTo);
+    },
+    [threadMode, thread, room, activeTimelineSet]
   );
+  const [unreadInfo, setUnreadInfo] = useState(() => getContextUnreadInfo(true));
   const readUptoEventIdRef = useRef<string>();
   if (unreadInfo) {
     readUptoEventIdRef.current = unreadInfo.readUptoEventId;
@@ -724,6 +749,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
               })
             );
           }
+          if (!unreadInfo && mEvt.getSender() !== mx.getUserId()) {
+            setUnreadInfo(getContextUnreadInfo());
+          }
           setTimeline((ct) => ({ ...ct }));
           return;
         }
@@ -740,7 +768,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           }
 
           if (!document.hasFocus() && !unreadInfo) {
-            setUnreadInfo(getRoomUnreadInfo(room, activeTimelineSet));
+            setUnreadInfo(getContextUnreadInfo());
           }
 
           scrollToBottomRef.current.count += 1;
@@ -757,10 +785,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         }
         setTimeline((ct) => ({ ...ct }));
         if (!unreadInfo) {
-          setUnreadInfo(getRoomUnreadInfo(room, activeTimelineSet));
+          setUnreadInfo(getContextUnreadInfo());
         }
       },
-      [mx, room, unreadInfo, hideActivity, threadMode, activeTimelineSet, thread]
+      [mx, room, unreadInfo, hideActivity, threadMode, thread, getContextUnreadInfo]
     )
   );
 
@@ -878,6 +906,17 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       })
     );
   }, [mx, room.roomId, hideActivity, threadMode, thread?.id]);
+
+  useEffect(() => {
+    const handleReceipt: RoomEventHandlerMap[RoomEvent.Receipt] = (_mEvent, eventRoom) => {
+      if (!eventRoom || eventRoom.roomId !== room.roomId) return;
+      setUnreadInfo(getContextUnreadInfo());
+    };
+    room.on(RoomEvent.Receipt, handleReceipt);
+    return () => {
+      room.removeListener(RoomEvent.Receipt, handleReceipt);
+    };
+  }, [room, getContextUnreadInfo]);
 
   const debounceSetAtBottom = useDebounce(
     useCallback((entry: IntersectionObserverEntry) => {
@@ -1022,11 +1061,22 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   // Remove unreadInfo on mark as read
   useEffect(() => {
-    if (threadMode) return;
+    if (threadMode) {
+      if (!thread?.id) return;
+      const threadUnreadTotal = room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Total);
+      const threadUnreadHighlight = room.getThreadUnreadNotificationCount(
+        thread.id,
+        NotificationCountType.Highlight
+      );
+      if (threadUnreadTotal <= 0 && threadUnreadHighlight <= 0) {
+        setUnreadInfo(undefined);
+      }
+      return;
+    }
     if (!unread) {
       setUnreadInfo(undefined);
     }
-  }, [unread, threadMode]);
+  }, [unread, threadMode, thread?.id, room]);
 
   // scroll out of view msg editor in view.
   useEffect(() => {
@@ -1061,6 +1111,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   };
 
   const handleMarkAsRead = () => {
+    if (threadMode && thread?.id) {
+      markAsRead(mx, room.roomId, hideActivity, { threadId: thread.id });
+      return;
+    }
     markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
   };
 
