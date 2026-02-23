@@ -1409,34 +1409,44 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   <Text size="T200" priority="300" truncate>
                     {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
                   </Text>
-                </Box>
-                <Box direction="Column" gap="100" style={{ minWidth: 0, marginTop: config.space.S200 }}>
-                  <Box alignItems="Center" gap="200" style={{ minHeight: config.lineHeight.T200 }}>
-                    {latestSender && (
-                      <Avatar size="200" radii="Pill">
-                        <UserAvatar
-                          userId={latestSender}
-                          src={
-                            latestSenderAvatarMxc
-                              ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
+                  {latestSender && (
+                    <Avatar size="200" radii="Pill">
+                      <UserAvatar
+                        userId={latestSender}
+                        src={
+                          latestSenderAvatarMxc
+                            ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 32, 32, 'crop') ??
                               undefined
-                              : undefined
-                          }
-                          alt={latestSenderName ?? latestSender}
-                          renderFallback={() => <Icon size="100" src={Icons.User} filled />}
-                        />
-                      </Avatar>
-                    )}
-                    {latestSenderName && (
-                      <Text size="T200" priority="300" truncate>
-                        {latestSenderName}
-                      </Text>
-                    )}
-                  </Box>
-                  <Text size="T200" priority="300" truncate style={{ minHeight: config.lineHeight.T200 }}>
-                    {latestPreview}
-                  </Text>
+                            : undefined
+                        }
+                        alt={latestSenderName ?? latestSender}
+                        renderFallback={() => <Icon size="100" src={Icons.User} filled />}
+                      />
+                    </Avatar>
+                  )}
+                  {latestSenderName && (
+                    <Text size="T200" priority="300" truncate style={{ flexShrink: 0 }}>
+                      {latestSenderName}
+                    </Text>
+                  )}
                 </Box>
+                <Text
+                  size="T200"
+                  priority="300"
+                  style={{
+                    marginTop: config.space.S200,
+                    lineHeight: config.lineHeight.T200,
+                    minHeight: `calc(${config.lineHeight.T200} * 2)`,
+                    maxHeight: `calc(${config.lineHeight.T200} * 2)`,
+                    overflow: 'hidden',
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {latestPreview}
+                </Text>
               </Box>
             </Box>
           </Chip>
