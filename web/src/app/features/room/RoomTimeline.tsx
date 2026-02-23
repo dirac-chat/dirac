@@ -1373,6 +1373,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
       const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
       const latestPreview = getThreadPreview(msgThread, 180);
+      const threadUnread = room.getThreadUnreadNotificationCount(msgThread.id, NotificationCountType.Total);
+      const hasThreadUnread = threadUnread > 0;
+      const threadIconSrc = hasThreadUnread ? Icons.ThreadUnread : Icons.Thread;
+      const threadIconColor = hasThreadUnread ? color.Success.Main : undefined;
       const threadSummaryHeightPx = 88;
       const threadSummaryVPaddingPx = 10;
       const threadSummaryMaxWidth = toRem(560);
@@ -1415,7 +1419,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 }}
               >
                 <Box alignItems="Center" gap="200" style={{ minHeight: config.lineHeight.T200 }}>
-                  <Icon src={Icons.Thread} size="100" />
+                  <Icon
+                    src={threadIconSrc}
+                    size="100"
+                    style={threadIconColor ? { color: threadIconColor } : undefined}
+                    aria-label={hasThreadUnread ? `${threadUnread} unread in thread` : undefined}
+                  />
                   <Text size="T200" priority="300" truncate>
                     {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
                   </Text>
