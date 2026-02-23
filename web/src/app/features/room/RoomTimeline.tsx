@@ -1758,8 +1758,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       group: ImageCompactionGroup
     ) => {
       const reactionRelations = getReactionRelations(mEventId);
-      const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
-      const hasReactions = reactions && reactions.length > 0;
+      const hasReactions = !!reactionRelations?.getSortedAnnotationsByKey()?.length;
       const highlighted =
         !!focusItem?.highlight && !!group.entries.find((entry) => entry.item === focusItem.index);
 
@@ -1789,18 +1788,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           onReplyClick={handleReplyClick}
           onReactionToggle={handleReactionToggle}
           onEditId={handleEdit}
-          reactions={
-            reactionRelations && (
-              <Reactions
-                style={{ marginTop: config.space.S200 }}
-                room={room}
-                relations={reactionRelations}
-                mEventId={mEventId}
-                canSendReaction={canSendReaction}
-                onReactionToggle={handleReactionToggle}
-              />
-            )
-          }
           threadSummary={threadSummary}
           hideReadReceipts={hideActivity}
           showDeveloperTools={showDeveloperTools}

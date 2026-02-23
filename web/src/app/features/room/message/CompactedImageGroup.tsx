@@ -35,6 +35,7 @@ import {
   MessageReportItem,
   MessageSourceCodeItem,
 } from './Message';
+import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
 
 export type CompactedImageGroupProps = {
@@ -127,6 +128,16 @@ function CompactedImageTile({
           />
         )}
       />
+      {relations && (
+        <Reactions
+          className={css.TileReactions}
+          room={room}
+          relations={relations}
+          mEventId={eventId}
+          canSendReaction={canSendReaction}
+          onReactionToggle={onReactionToggle}
+        />
+      )}
       <div className={css.TileOptions}>
         <PopOut
           anchor={menuAnchor}

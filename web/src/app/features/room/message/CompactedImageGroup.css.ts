@@ -1,5 +1,5 @@
 import { style } from '@vanilla-extract/css';
-import { config } from 'folds';
+import { config, toRem } from 'folds';
 
 export const GroupRoot = style({
   marginTop: config.space.S200,
@@ -9,6 +9,12 @@ export const GroupRoot = style({
 export const Tile = style({
   position: 'relative',
   flexShrink: 0,
+  width: toRem(300),
+});
+
+export const TileReactions = style({
+  marginTop: config.space.S200,
+  width: '100%',
 });
 
 export const TileOptions = style({
