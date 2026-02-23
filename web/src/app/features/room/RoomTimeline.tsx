@@ -1354,7 +1354,6 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         latestSender && (getMemberDisplayName(room, latestSender) ?? getMxIdLocalPart(latestSender));
       const latestSenderAvatarMxc = latestSender ? getMemberAvatarMxc(room, latestSender) : undefined;
       const latestPreview = getThreadPreview(msgThread);
-      const latestLine = latestSenderName ? `${latestSenderName} ${latestPreview}` : latestPreview;
       const latestImage = renderThreadSummaryImage(latestReply);
 
       return (
@@ -1388,9 +1387,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   />
                 </Avatar>
               )}
+              {latestSenderName && (
+                <Text size="T200" priority="300" style={{ whiteSpace: 'nowrap' }}>
+                  {latestSenderName}
+                </Text>
+              )}
               {latestImage}
               <Text size="T200" priority="300" truncate>
-                {latestLine}
+                {latestPreview}
               </Text>
             </Box>
           </Chip>
