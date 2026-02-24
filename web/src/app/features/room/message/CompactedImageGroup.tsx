@@ -23,6 +23,7 @@ import { MImage } from '../../../components/message';
 import { ImageContent } from '../../../components/message/content';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
+import { EmojiBoard } from '../../../components/emoji-board';
 import {
   MessageAllReactionItem,
   MessageCopyLinkItem,
@@ -42,6 +43,7 @@ export type CompactedImageGroupProps = {
   room: Room;
   thread?: Thread | null;
   events: MatrixEvent[];
+  imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
   hideReadReceipts?: boolean;
@@ -61,6 +63,7 @@ type CompactedImageTileProps = {
   room: Room;
   thread?: Thread | null;
   mEvent: MatrixEvent;
+  imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
   hideReadReceipts?: boolean;
@@ -80,6 +83,7 @@ function CompactedImageTile({
   room,
   thread,
   mEvent,
+  imagePackRooms,
   canSendReaction,
   canPinEvent,
   hideReadReceipts,
@@ -93,6 +97,7 @@ function CompactedImageTile({
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
   const eventId = mEvent.getId();
   const content = mEvent.getContent<IImageContent>();
   const isThreadedMessage = mEvent.threadRootId !== undefined;
@@ -101,6 +106,9 @@ function CompactedImageTile({
 
   const closeMenu = () => {
     setMenuAnchor(undefined);
+  };
+  const closeEmojiBoard = () => {
+    setEmojiBoardAnchor(undefined);
   };
 
   const handleTileContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
@@ -112,6 +120,14 @@ function CompactedImageTile({
       width: 0,
       height: 0,
     });
+  };
+
+  const handleAddReactions = () => {
+    const rect = menuAnchor;
+    closeMenu();
+    setTimeout(() => {
+      setEmojiBoardAnchor(rect);
+    }, 100);
   };
 
   return (
@@ -165,6 +181,18 @@ function CompactedImageTile({
                   />
                 )}
                 <Box direction="Column" gap="100">
+                  {canSendReaction && (
+                    <MenuItem
+                      size="300"
+                      after={<Icon size="100" src={Icons.SmilePlus} />}
+                      radii="300"
+                      onClick={handleAddReactions}
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Add Reaction
+                      </Text>
+                    </MenuItem>
+                  )}
                   {relations && (
                     <MessageAllReactionItem room={room} relations={relations} onClose={closeMenu} />
                   )}
@@ -255,6 +283,30 @@ function CompactedImageTile({
             <Icon src={Icons.VerticalDots} size="100" />
           </IconButton>
         </PopOut>
+        <PopOut
+          position="Bottom"
+          align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
+          offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}
+          anchor={emojiBoardAnchor}
+          content={
+            <EmojiBoard
+              imagePackRooms={imagePackRooms ?? []}
+              returnFocusOnDeactivate={false}
+              allowTextCustomEmoji
+              onEmojiSelect={(key, shortcode) => {
+                onReactionToggle(eventId, key, shortcode);
+                closeEmojiBoard();
+              }}
+              onCustomEmojiSelect={(mxc, shortcode) => {
+                onReactionToggle(eventId, mxc, shortcode);
+                closeEmojiBoard();
+              }}
+              requestClose={closeEmojiBoard}
+            />
+          }
+        >
+          <span />
+        </PopOut>
       </div>
     </div>
   );
@@ -264,6 +316,7 @@ export function CompactedImageGroup({
   room,
   thread,
   events,
+  imagePackRooms,
   canSendReaction,
   canPinEvent,
   hideReadReceipts,
@@ -286,6 +339,7 @@ export function CompactedImageGroup({
             room={room}
             thread={thread}
             mEvent={mEvent}
+            imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
             hideReadReceipts={hideReadReceipts}

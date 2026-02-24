@@ -1801,6 +1801,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             room={room}
             thread={thread}
             events={group.entries.map((entry) => entry.mEvent)}
+            imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
             hideReadReceipts={hideActivity}
