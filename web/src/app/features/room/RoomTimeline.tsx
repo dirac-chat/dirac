@@ -279,9 +279,12 @@ type ImageCompactionGroup = {
   memberEventIds: string[];
 };
 
+type ImageCompactionRole = 'head' | 'member' | 'single';
+
 type ImageCompactionModel = {
   headByEventId: Map<string, ImageCompactionGroup>;
   memberEventIds: Set<string>;
+  roleByEventId: Map<string, ImageCompactionRole>;
 };
 
 type Timeline = {
@@ -677,6 +680,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     | undefined
   >();
   const alive = useAlive();
+  const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
 
   const linkifyOpts = useMemo<LinkifyOpts>(
     () => ({
@@ -1606,18 +1610,26 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       return {
         headByEventId: new Map<string, ImageCompactionGroup>(),
         memberEventIds: new Set<string>(),
+        roleByEventId: new Map<string, ImageCompactionRole>(),
       };
     }
 
     const headByEventId = new Map<string, ImageCompactionGroup>();
     const memberEventIds = new Set<string>();
+    const roleByEventId = new Map<string, ImageCompactionRole>();
+    const previousRoleByEventId = previousImageCompactionRolesRef.current;
     const ownUserId = mx.getUserId();
     const readUptoEventId = unreadInfo?.readUptoEventId;
-    const items = getItems();
+    const items = getItems().filter((item) => item < eventsLength);
     let currentGroup: ImageCompactionEntry[] = [];
 
     const flushCurrentGroup = () => {
+      if (currentGroup.length < 1) {
+        currentGroup = [];
+        return;
+      }
       if (currentGroup.length < 2) {
+        roleByEventId.set(currentGroup[0].eventId, 'single');
         currentGroup = [];
         return;
       }
@@ -1628,8 +1640,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         memberEventIds: members.map((entry) => entry.eventId),
       };
       headByEventId.set(head.eventId, group);
+      roleByEventId.set(head.eventId, 'head');
       members.forEach((entry) => {
         memberEventIds.add(entry.eventId);
+        roleByEventId.set(entry.eventId, 'member');
       });
       currentGroup = [];
     };
@@ -1715,11 +1729,15 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const lastEntry = currentGroup[currentGroup.length - 1];
       const crossesUnreadDivider =
         !!readUptoEventId && lastEntry.eventId === readUptoEventId && senderId !== ownUserId;
+      const currentEntryPreviousRole = previousRoleByEventId.get(currentEntry.eventId);
+      const canBecomeMember =
+        currentEntryPreviousRole === undefined || currentEntryPreviousRole === 'member';
       const canGroupWithLast =
         lastEntry.senderId === currentEntry.senderId &&
         inSameDay(lastEntry.ts, currentEntry.ts) &&
         minuteDifference(lastEntry.ts, currentEntry.ts) <= IMAGE_COMPACTION_WINDOW_MINUTES &&
-        !crossesUnreadDivider;
+        !crossesUnreadDivider &&
+        canBecomeMember;
 
       if (canGroupWithLast) {
         currentGroup.push(currentEntry);
@@ -1735,10 +1753,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     return {
       headByEventId,
       memberEventIds,
+      roleByEventId,
     };
   }, [
     compactImageAttachmentMessages,
     editId,
+    eventsLength,
     mx,
     unreadInfo?.readUptoEventId,
     getItems,
@@ -1748,6 +1768,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     room,
     threadMode,
   ]);
+
+  useEffect(() => {
+    previousImageCompactionRolesRef.current = compactImageAttachmentMessages
+      ? imageCompactionModel.roleByEventId
+      : new Map();
+  }, [compactImageAttachmentMessages, imageCompactionModel.roleByEventId]);
 
   const renderCompactedImageMessageGroup = useCallback(
     (
