@@ -49,7 +49,12 @@
       }
     },
     "updater": {
-      "active": false
+      "active": true,
+      "dialog": true,
+      "endpoints": [
+        "https://github.com/dirac-chat/dirac/releases/latest/download/latest.json"
+      ],
+      "pubkey": ""
     },
     "allowlist": {
       "all": true
