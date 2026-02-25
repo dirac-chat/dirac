@@ -11,7 +11,7 @@ import {
   as,
   config,
 } from 'folds';
-import { Room } from 'matrix-js-sdk';
+import { Room, Thread } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import FocusTrap from 'focus-trap-react';
 
@@ -30,13 +30,14 @@ export function RoomViewFollowingPlaceholder() {
 
 export type RoomViewFollowingProps = {
   room: Room;
+  thread?: Thread | null;
 };
 export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
-  ({ className, room, ...props }, ref) => {
+  ({ className, room, thread, ...props }, ref) => {
     const mx = useMatrixClient();
     const [open, setOpen] = useState(false);
-    const latestEvent = useRoomLatestRenderedEvent(room);
-    const latestEventReaders = useRoomEventReaders(room, latestEvent?.getId());
+    const latestEvent = useRoomLatestRenderedEvent(room, thread);
+    const latestEventReaders = useRoomEventReaders(room, latestEvent?.getId(), thread);
     const names = latestEventReaders
       .filter((readerId) => readerId !== mx.getUserId())
       .map(
@@ -59,7 +60,12 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
                 }}
               >
                 <Modal variant="Surface" size="300">
-                  <EventReaders room={room} eventId={eventId} requestClose={() => setOpen(false)} />
+                  <EventReaders
+                    room={room}
+                    thread={thread}
+                    eventId={eventId}
+                    requestClose={() => setOpen(false)}
+                  />
                 </Modal>
               </FocusTrap>
             </OverlayCenter>

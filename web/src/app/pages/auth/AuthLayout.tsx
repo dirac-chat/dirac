@@ -15,6 +15,7 @@ import * as css from './styles.css';
 import * as PatternsCss from '../../styles/Patterns.css';
 import {
   clientAllowedServer,
+  clientDisplayName,
   clientDefaultServer,
   useClientConfig,
 } from '../../hooks/useClientConfig';
@@ -71,6 +72,7 @@ export function AuthLayout() {
   const { server: urlEncodedServer } = useParams();
 
   const clientConfig = useClientConfig();
+  const displayName = clientDisplayName(clientConfig);
 
   const defaultServer = clientDefaultServer(clientConfig);
   let server: string = urlEncodedServer ? tryDecodeURIComponent(urlEncodedServer) : defaultServer;
@@ -134,8 +136,8 @@ export function AuthLayout() {
         <Box direction="Column" className={css.AuthCard}>
           <Header className={css.AuthHeader} size="600" variant="Surface">
             <Box grow="Yes" direction="Row" gap="300" alignItems="Center">
-              <img className={css.AuthLogo} src={CinnySVG} alt="Dirac Logo" />
-              <Text size="H3">Dirac</Text>
+              <img className={css.AuthLogo} src={CinnySVG} alt={`${displayName} Logo`} />
+              <Text size="H3">{displayName}</Text>
             </Box>
           </Header>
           <Box className={css.AuthCardContent} direction="Column">

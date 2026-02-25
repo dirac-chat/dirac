@@ -6,6 +6,7 @@ export type HashRouterConfig = {
 };
 
 export type ClientConfig = {
+  displayName?: string;
   defaultHomeserver?: number;
   homeserverList?: string[];
   allowCustomHomeservers?: boolean;
@@ -29,6 +30,9 @@ export function useClientConfig(): ClientConfig {
   if (!config) throw new Error('Client config are not provided!');
   return config;
 }
+
+export const clientDisplayName = (clientConfig: ClientConfig): string =>
+  clientConfig.displayName ?? 'Dirac';
 
 export const clientDefaultServer = (clientConfig: ClientConfig): string =>
   clientConfig.homeserverList?.[clientConfig.defaultHomeserver ?? 0] ?? 'matrix.org';

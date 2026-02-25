@@ -32,8 +32,9 @@ import {
 import { getDirectCreatePath, getDirectRoomPath } from '../../pathUtils';
 import { getCanonicalAliasOrRoomId } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem } from '../../../features/room-nav';
+import { RoomNavCategoryButton, RoomNavItem, RoomThreadsCategory } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
@@ -51,6 +52,7 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 
 type DirectMenuProps = {
   requestClose: () => void;
@@ -168,6 +170,7 @@ function DirectEmpty() {
 }
 
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('direct', 'direct');
+const THREAD_CATEGORY_ID = makeNavCategoryId('direct', 'threads');
 export function Direct() {
   const mx = useMatrixClient();
   useNavToActivePathMapper('direct');
@@ -180,6 +183,7 @@ export function Direct() {
   const createDirectSelected = useDirectCreateSelected();
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const noRoomToDisplay = directs.length === 0;
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
@@ -201,6 +205,10 @@ export function Direct() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
+  const { openThread } = useRoomThreadNavigation();
+  const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
+  const threadRoom =
+    selectedRoom && directs.includes(selectedRoom.roomId) ? selectedRoom : undefined;
 
   return (
     <PageNav>
@@ -272,6 +280,14 @@ export function Direct() {
                 })}
               </div>
             </NavCategory>
+            <RoomThreadsCategory
+              room={threadRoom}
+              selectedThreadId={selectedThreadId}
+              categoryId={THREAD_CATEGORY_ID}
+              closed={closedCategories.has(THREAD_CATEGORY_ID)}
+              onCategoryClick={handleCategoryClick}
+              onThreadClick={openThread}
+            />
           </Box>
         </PageNavContent>
       )}

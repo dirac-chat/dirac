@@ -6,6 +6,7 @@ import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import CinnySVG from '../../../../../public/res/svg/cinny.svg';
 import { clearCacheAndReload } from '../../../../client/initMatrix';
+import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 
 type AboutProps = {
@@ -13,6 +14,8 @@ type AboutProps = {
 };
 export function About({ requestClose }: AboutProps) {
   const mx = useMatrixClient();
+  const clientConfig = useClientConfig();
+  const displayName = clientDisplayName(clientConfig);
 
   return (
     <Page>
@@ -39,13 +42,13 @@ export function About({ requestClose }: AboutProps) {
                   <img
                     style={{ width: toRem(60), height: toRem(60) }}
                     src={CinnySVG}
-                    alt="Cinny logo"
+                    alt={`${displayName} logo`}
                   />
                 </Box>
                 <Box direction="Column" gap="300">
                   <Box direction="Column" gap="100">
                     <Box gap="100" alignItems="End">
-                      <Text size="H3">Dirac</Text>
+                      <Text size="H3">{displayName}</Text>
                       <Text size="T200">v4.10.3</Text>
                     </Box>
                     <Text>A Matrix chat client.</Text>

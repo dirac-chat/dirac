@@ -1,6 +1,6 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
-import { EventType, Room } from 'matrix-js-sdk';
+import { EventType, Room, RoomEvent, ThreadEvent } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useStateEvent } from '../../hooks/useStateEvent';
@@ -16,12 +16,16 @@ import { RoomInput } from './RoomInput';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
+import { ThreadRootHeader } from './ThreadRootHeader';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { editableActiveElement } from '../../utils/dom';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { useSelectedThread } from '../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -73,6 +77,95 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const canMessage = permissions.event(EventType.RoomMessage, mx.getSafeUserId());
+  const selectedThreadId = useSelectedThread();
+  const selectedThread = selectedThreadId ? room.getThread(selectedThreadId) : null;
+  const threadMode = !!selectedThread;
+  const { openThread, clearThread } = useRoomThreadNavigation();
+  const { navigateRoom } = useRoomNavigate();
+  const [, setThreadRefreshTick] = useState(0);
+
+  const handleThreadBack = useCallback(() => {
+    if (!selectedThread) {
+      clearThread();
+      return;
+    }
+    navigateRoom(room.roomId, selectedThread.id, { replace: true });
+  }, [selectedThread, clearThread, navigateRoom, room.roomId]);
+
+  useEffect(() => {
+    if (!selectedThreadId || selectedThread) return undefined;
+
+    let disposed = false;
+    let retries = 0;
+    const refresh = () => setThreadRefreshTick((v) => v + 1);
+    const maxRetries = 8;
+
+    const tryResolve = () => {
+      const rootEvent = room.findEventById(selectedThreadId);
+      if (!room.getThread(selectedThreadId) && rootEvent) {
+        room.createThread(selectedThreadId, rootEvent, [], false);
+        refresh();
+        return;
+      }
+
+      room
+        .createThreadsTimelineSets()
+        .then(() => room.fetchRoomThreads())
+        .catch(() => {
+          // ignore
+        })
+        .finally(() => {
+          if (disposed) return;
+          if (room.getThread(selectedThreadId)) {
+            refresh();
+          }
+        });
+    };
+
+    const handleThreadUpdate = () => {
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+      }
+    };
+
+    const handleTimeline = () => {
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+      }
+    };
+
+    tryResolve();
+    const pollTimer = window.setInterval(() => {
+      if (disposed) return;
+      if (room.getThread(selectedThreadId)) {
+        refresh();
+        window.clearInterval(pollTimer);
+        return;
+      }
+      retries += 1;
+      if (retries > maxRetries) {
+        window.clearInterval(pollTimer);
+        return;
+      }
+      tryResolve();
+    }, 1250);
+
+    room.on(ThreadEvent.New, handleThreadUpdate);
+    room.on(ThreadEvent.Update, handleThreadUpdate);
+    room.on(ThreadEvent.NewReply, handleThreadUpdate);
+    room.on(ThreadEvent.Delete, handleThreadUpdate);
+    room.on(RoomEvent.Timeline, handleTimeline);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(pollTimer);
+      room.removeListener(ThreadEvent.New, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Update, handleThreadUpdate);
+      room.removeListener(ThreadEvent.NewReply, handleThreadUpdate);
+      room.removeListener(ThreadEvent.Delete, handleThreadUpdate);
+      room.removeListener(RoomEvent.Timeline, handleTimeline);
+    };
+  }, [room, selectedThread, selectedThreadId]);
 
   useKeyDown(
     window,
@@ -94,11 +187,15 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
   return (
     <Page ref={roomViewRef}>
       <RoomViewHeader />
-      <Box grow="Yes" direction="Column">
+      {threadMode && selectedThread && (
+        <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
+      )}
+      <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <RoomTimeline
-          key={roomId}
+          key={`${roomId}:${selectedThread?.id ?? 'main'}`}
           room={room}
           eventId={eventId}
+          thread={selectedThread}
           roomInputRef={roomInputRef}
           editor={editor}
         />
@@ -119,6 +216,8 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
                   room={room}
                   editor={editor}
                   roomId={roomId}
+                  threadRootId={selectedThread?.id}
+                  onThreadSent={openThread}
                   fileDropContainerRef={roomViewRef}
                   ref={roomInputRef}
                 />
@@ -135,7 +234,11 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
             </>
           )}
         </div>
-        {hideActivity ? <RoomViewFollowingPlaceholder /> : <RoomViewFollowing room={room} />}
+        {hideActivity ? (
+          <RoomViewFollowingPlaceholder />
+        ) : (
+          <RoomViewFollowing room={room} thread={selectedThread} />
+        )}
       </Box>
     </Page>
   );

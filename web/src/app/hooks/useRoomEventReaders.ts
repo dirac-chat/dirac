@@ -1,33 +1,38 @@
-import { Room, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
+import { Room, RoomEvent, RoomEventHandlerMap, Thread } from 'matrix-js-sdk';
 import { useEffect, useState } from 'react';
 
-const getEventReaders = (room: Room, evtId?: string) => {
+const getEventReaders = (room: Room, evtId?: string, thread?: Thread | null) => {
   if (!evtId) return [];
 
   // if eventId is locally generated
   // we don't have read receipt for it yet
   if (!evtId.startsWith('$')) return [];
 
-  const liveEvents = room.getLiveTimeline().getEvents();
+  const liveEvents = thread ? thread.liveTimeline.getEvents() : room.getLiveTimeline().getEvents();
+  const readReceiptTarget = thread ?? room;
   const userIds: string[] = [];
 
   for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
-    userIds.splice(userIds.length, 0, ...room.getUsersReadUpTo(liveEvents[i]));
+    userIds.splice(userIds.length, 0, ...readReceiptTarget.getUsersReadUpTo(liveEvents[i]));
     if (liveEvents[i].getId() === evtId) break;
   }
 
   return [...new Set(userIds)];
 };
 
-export const useRoomEventReaders = (room: Room, eventId?: string): string[] => {
-  const [readers, setReaders] = useState<string[]>(() => getEventReaders(room, eventId));
+export const useRoomEventReaders = (
+  room: Room,
+  eventId?: string,
+  thread?: Thread | null
+): string[] => {
+  const [readers, setReaders] = useState<string[]>(() => getEventReaders(room, eventId, thread));
 
   useEffect(() => {
-    setReaders(getEventReaders(room, eventId));
+    setReaders(getEventReaders(room, eventId, thread));
 
     const handleReceipt: RoomEventHandlerMap[RoomEvent.Receipt] = (event, r) => {
       if (r.roomId !== room.roomId) return;
-      setReaders(getEventReaders(room, eventId));
+      setReaders(getEventReaders(room, eventId, thread));
     };
 
     const handleLocalEcho: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
@@ -41,7 +46,7 @@ export const useRoomEventReaders = (room: Room, eventId?: string): string[] => {
       if (oldEventId.startsWith('$')) return;
       if (oldEventId !== eventId) return;
 
-      setReaders(getEventReaders(room, event.getId()));
+      setReaders(getEventReaders(room, event.getId(), thread));
     };
 
     room.on(RoomEvent.Receipt, handleReceipt);
@@ -50,7 +55,7 @@ export const useRoomEventReaders = (room: Room, eventId?: string): string[] => {
       room.removeListener(RoomEvent.Receipt, handleReceipt);
       room.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEcho);
     };
-  }, [room, eventId]);
+  }, [room, eventId, thread]);
 
   return readers;
 };

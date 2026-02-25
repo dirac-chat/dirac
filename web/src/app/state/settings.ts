@@ -32,7 +32,9 @@ export interface Settings {
   urlPreview: boolean;
   encUrlPreview: boolean;
   showHiddenEvents: boolean;
+  showRedactedContent: boolean;
   legacyUsernameColor: boolean;
+  compactImageAttachmentMessages: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -66,7 +68,9 @@ const defaultSettings: Settings = {
   urlPreview: true,
   encUrlPreview: false,
   showHiddenEvents: false,
+  showRedactedContent: false,
   legacyUsernameColor: false,
+  compactImageAttachmentMessages: true,
 
   showNotifications: true,
   isNotificationSounds: true,

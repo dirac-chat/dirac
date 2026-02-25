@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useEffect, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Badge,
   Box,
@@ -39,6 +39,9 @@ type RenderVideoProps = {
   onLoadedMetadata: () => void;
   onError: () => void;
   autoPlay: boolean;
+  muted: boolean;
+  onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
+  loop: boolean;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -71,26 +74,37 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
+    const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
+    const encInfoKey = useMemo(() => (encInfo ? JSON.stringify(encInfo) : ''), [encInfo]);
+    const requestKey = `${url}|${mimeType}|${useAuthentication ? 'auth' : 'anon'}|${encInfoKey}`;
 
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
+    const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
+    const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
+    const [pendingKey, setPendingKey] = useState<string>();
+    const [resolved, setResolved] = useState<{ key: string; src: string }>();
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async () => {
         const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
         if (!mediaUrl) throw new Error('Invalid media URL');
-        const fileContent = encInfo
-          ? await downloadEncryptedMedia(mediaUrl, (encBuf) =>
-              decryptFile(encBuf, mimeType, encInfo),
-              mx.getAccessToken()
-            )
+        const parsedEncInfo = encInfoKey
+          ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
+          : undefined;
+        const fileContent = parsedEncInfo
+          ? await downloadEncryptedMedia(
+            mediaUrl,
+            (encBuf) => decryptFile(encBuf, mimeType, parsedEncInfo),
+            mx.getAccessToken()
+          )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
         return URL.createObjectURL(fileContent);
-      }, [mx, url, useAuthentication, mimeType, encInfo])
+      }, [mx, url, useAuthentication, mimeType, encInfoKey])
     );
 
     const handleLoad = () => {
@@ -103,12 +117,53 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const handleRetry = () => {
       setError(false);
+      setPendingKey(requestKey);
       loadSrc();
     };
 
+    const loadCurrentSrc = useCallback(() => {
+      setPendingKey(requestKey);
+      loadSrc();
+    }, [requestKey, loadSrc]);
+
     useEffect(() => {
-      if (autoPlay) loadSrc();
-    }, [autoPlay, loadSrc]);
+      setLoad(false);
+      setError(false);
+    }, [requestKey]);
+
+    useEffect(() => {
+      if (!autoPlay) return;
+      if (autoLoadedKey === requestKey) return;
+      setAutoLoadedKey(requestKey);
+      loadCurrentSrc();
+    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
+
+    useEffect(() => {
+      if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
+      setResolved((current) => {
+        if (current?.key === pendingKey && current.src === srcState.data) return current;
+        return {
+          key: pendingKey,
+          src: srcState.data,
+        };
+      });
+    }, [srcState.status, srcState.data, pendingKey]);
+
+    const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
+    const successForCurrent =
+      pendingKey === requestKey && srcState.status === AsyncStatus.Success
+        ? srcState.data
+        : undefined;
+    const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
+    const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
+    const srcForCurrent = successForCurrent ?? resolvedForCurrent;
+
+    useEffect(() => {
+      if (pendingKey === requestKey && srcState.status === AsyncStatus.Success) {
+        // Every new autoplay load session starts muted.
+        setAutoPlayMuted(!!autoPlay);
+      }
+    }, [autoPlay, requestKey, pendingKey, srcState.status]);
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
@@ -130,28 +185,35 @@ export const VideoContent = as<'div', VideoContentProps>(
             {renderThumbnail()}
           </Box>
         )}
-        {!autoPlay && !blurred && srcState.status === AsyncStatus.Idle && (
+        {!autoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <Button
               variant="Secondary"
               fill="Solid"
               radii="300"
               size="300"
-              onClick={loadSrc}
+              onClick={loadCurrentSrc}
               before={<Icon size="Inherit" src={Icons.Play} filled />}
             >
               <Text size="B300">Watch</Text>
             </Button>
           </Box>
         )}
-        {srcState.status === AsyncStatus.Success && (
+        {typeof srcForCurrent === 'string' && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
             {renderVideo({
               title: body,
-              src: srcState.data,
+              src: srcForCurrent,
               onLoadedMetadata: handleLoad,
               onError: handleError,
               autoPlay: true,
+              muted: autoPlayMuted,
+              onVolumeChange: (evt) => {
+                if (autoPlayMuted && !evt.currentTarget.muted) {
+                  setAutoPlayMuted(false);
+                }
+              },
+              loop: typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
               controls: true,
             })}
           </Box>
@@ -186,14 +248,12 @@ export const VideoContent = as<'div', VideoContentProps>(
             </TooltipProvider>
           </Box>
         )}
-        {(srcState.status === AsyncStatus.Loading || srcState.status === AsyncStatus.Success) &&
-          !load &&
-          !blurred && (
-            <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
-              <Spinner variant="Secondary" />
-            </Box>
-          )}
-        {(error || srcState.status === AsyncStatus.Error) && (
+        {requestInFlight && !load && !blurred && !srcForCurrent && (
+          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+            <Spinner variant="Secondary" />
+          </Box>
+        )}
+        {(error || requestFailed) && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={
