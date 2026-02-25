@@ -13,7 +13,7 @@ import {
   as,
   config,
 } from 'folds';
-import { Room } from 'matrix-js-sdk';
+import { Room, Thread } from 'matrix-js-sdk';
 import { useRoomEventReaders } from '../../hooks/useRoomEventReaders';
 import { getMemberDisplayName } from '../../utils/room';
 import { getMxIdLocalPart } from '../../utils/matrix';
@@ -27,14 +27,15 @@ import { getMouseEventCords } from '../../utils/dom';
 
 export type EventReadersProps = {
   room: Room;
+  thread?: Thread | null;
   eventId: string;
   requestClose: () => void;
 };
 export const EventReaders = as<'div', EventReadersProps>(
-  ({ className, room, eventId, requestClose, ...props }, ref) => {
+  ({ className, room, thread, eventId, requestClose, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
-    const latestEventReaders = useRoomEventReaders(room, eventId);
+    const latestEventReaders = useRoomEventReaders(room, eventId, thread);
     const openProfile = useOpenUserRoomProfile();
     const space = useSpaceOptionally();
 

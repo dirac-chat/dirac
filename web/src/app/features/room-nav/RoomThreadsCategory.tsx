@@ -5,6 +5,10 @@ import { NavCategory, NavCategoryHeader } from '../../components/nav';
 import { useRoomThreads } from '../../hooks/useRoomThreads';
 import { RoomNavCategoryButton } from './RoomNavCategoryButton';
 import { ThreadNavItem } from './ThreadNavItem';
+import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { mxcUrlToHttp } from '../../utils/matrix';
+import { getMemberAvatarMxc } from '../../utils/room';
 
 type RoomThreadsCategoryProps = {
   room: Room | undefined;
@@ -23,6 +27,8 @@ export function RoomThreadsCategory({
   onCategoryClick,
   onThreadClick,
 }: RoomThreadsCategoryProps) {
+  const mx = useMatrixClient();
+  const useAuthentication = useMediaAuthentication();
   const [threads, loading] = useRoomThreads(room);
 
   const content = useMemo(() => {
@@ -49,17 +55,30 @@ export function RoomThreadsCategory({
       );
     }
 
-    return threads.map((item) => (
-      <ThreadNavItem
-        key={item.threadRootId}
-        title={item.title}
-        preview={item.preview}
-        selected={selectedThreadId === item.threadRootId}
-        unread={item.unread}
-        onClick={() => onThreadClick(item.threadRootId)}
-      />
-    ));
-  }, [closed, loading, onThreadClick, selectedThreadId, threads]);
+    return threads.map((item) => {
+      const latestReply = item.thread.lastReply() ?? item.thread.replyToEvent ?? undefined;
+      const latestSenderId = latestReply?.getSender();
+      const latestSenderAvatarMxc =
+        latestSenderId && room ? getMemberAvatarMxc(room, latestSenderId) : undefined;
+      const latestSenderAvatarSrc =
+        latestSenderAvatarMxc && latestSenderId
+          ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 24, 24, 'crop') ?? undefined
+          : undefined;
+
+      return (
+        <ThreadNavItem
+          key={item.threadRootId}
+          title={item.title}
+          preview={item.preview}
+          selected={selectedThreadId === item.threadRootId}
+          unread={item.unread}
+          latestSenderId={latestSenderId}
+          latestSenderAvatarSrc={latestSenderAvatarSrc}
+          onClick={() => onThreadClick(item.threadRootId)}
+        />
+      );
+    });
+  }, [closed, loading, onThreadClick, selectedThreadId, threads, mx, room, useAuthentication]);
 
   if (!room) return null;
 

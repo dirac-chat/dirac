@@ -34,6 +34,7 @@ export interface Settings {
   showHiddenEvents: boolean;
   showRedactedContent: boolean;
   legacyUsernameColor: boolean;
+  compactImageAttachmentMessages: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -69,6 +70,7 @@ const defaultSettings: Settings = {
   showHiddenEvents: false,
   showRedactedContent: false,
   legacyUsernameColor: false,
+  compactImageAttachmentMessages: true,
 
   showNotifications: true,
   isNotificationSounds: true,
