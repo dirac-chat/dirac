@@ -1,7 +1,7 @@
 {
   "package": {
     "productName": "Dirac",
-    "version": "1.1.2-rc5"
+    "version": "1.1.2-rc6"
   },
   "build": {
     "distDir": "../web/dist",
