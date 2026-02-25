@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Text, IconButton, Icon, Icons, Scroll, Button, config, toRem } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -12,10 +12,35 @@ import { useMatrixClient } from '../../../hooks/useMatrixClient';
 type AboutProps = {
   requestClose: () => void;
 };
+
+type TauriWindow = Window & {
+  __TAURI__?: {
+    app?: {
+      getVersion?: () => Promise<string>;
+    };
+  };
+};
+
+const SOURCE_CODE_URL = 'https://github.com/dirac-chat/dirac';
+const RELEASES_URL = 'https://github.com/dirac-chat/dirac/releases';
+
 export function About({ requestClose }: AboutProps) {
   const mx = useMatrixClient();
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
+  const [appVersion, setAppVersion] = useState(__APP_VERSION__);
+
+  useEffect(() => {
+    const tauriApp = (window as TauriWindow).__TAURI__?.app;
+    if (!tauriApp?.getVersion) return;
+
+    tauriApp
+      .getVersion()
+      .then((version) => {
+        if (version) setAppVersion(version);
+      })
+      .catch(() => undefined);
+  }, []);
 
   return (
     <Page>
@@ -49,7 +74,7 @@ export function About({ requestClose }: AboutProps) {
                   <Box direction="Column" gap="100">
                     <Box gap="100" alignItems="End">
                       <Text size="H3">{displayName}</Text>
-                      <Text size="T200">v4.10.3</Text>
+                      <Text size="T200">v{appVersion}</Text>
                     </Box>
                     <Text>A Matrix chat client.</Text>
                   </Box>
@@ -57,7 +82,7 @@ export function About({ requestClose }: AboutProps) {
                   <Box gap="200" wrap="Wrap">
                     <Button
                       as="a"
-                      href="https://github.com/cinnyapp/cinny"
+                      href={SOURCE_CODE_URL}
                       rel="noreferrer noopener"
                       target="_blank"
                       variant="Secondary"
@@ -70,16 +95,16 @@ export function About({ requestClose }: AboutProps) {
                     </Button>
                     <Button
                       as="a"
-                      href="https://cinny.in/#sponsor"
+                      href={RELEASES_URL}
                       rel="noreferrer noopener"
                       target="_blank"
-                      variant="Critical"
+                      variant="Secondary"
                       fill="Soft"
                       size="300"
                       radii="300"
-                      before={<Icon src={Icons.Heart} size="100" filled />}
+                      before={<Icon src={Icons.Download} size="100" filled />}
                     >
-                      <Text size="B300">Support</Text>
+                      <Text size="B300">Releases</Text>
                     </Button>
                   </Box>
                 </Box>

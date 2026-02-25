@@ -41,6 +41,9 @@ const copyFiles = {
   ],
 };
 
+const webPackageJsonPath = new URL('./package.json', import.meta.url);
+const webPackageVersion = JSON.parse(fs.readFileSync(webPackageJsonPath, 'utf8')).version;
+
 function serverMatrixSdkCryptoWasm(wasmFilePath) {
   return {
     name: 'vite-plugin-serve-matrix-sdk-crypto-wasm',
@@ -71,6 +74,9 @@ export default defineConfig({
   appType: 'spa',
   publicDir: false,
   base: buildConfig.base,
+  define: {
+    __APP_VERSION__: JSON.stringify(webPackageVersion),
+  },
   server: {
     port: 8080,
     host: true,
