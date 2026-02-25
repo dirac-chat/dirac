@@ -1,6 +1,6 @@
 {
   "name": "dirac",
-  "version": "1.1.2",
+  "version": "1.1.2-rc4",
   "description": "A Matrix chat client",
   "main": "index.js",
   "engines": {
