@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
 import { Box, Chip, Header, Icon, IconButton, Icons, Text, as } from 'folds';
@@ -39,6 +39,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const mx = useMatrixClient();
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
+    const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
+    const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
+
+    useEffect(() => {
+      if (!navigationBusy) setBusyNavEdge(null);
+    }, [navigationBusy]);
 
     const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
       onMouseDown(e);
@@ -58,6 +64,30 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const handleDownload = async () => {
       const fileContent = await downloadMedia(src, mx.getAccessToken());
       FileSaver.saveAs(fileContent, alt);
+    };
+
+    const handleContentMouseMove: React.MouseEventHandler<HTMLDivElement> = (evt) => {
+      const rect = evt.currentTarget.getBoundingClientRect();
+      const zoneWidth = Math.max(rect.width * 0.16, 56);
+      const offsetX = evt.clientX - rect.left;
+      let nextEdge: 'left' | 'right' | null = null;
+      if (offsetX <= zoneWidth) nextEdge = 'left';
+      else if (offsetX >= rect.width - zoneWidth) nextEdge = 'right';
+      setHoveredNavEdge((prev) => (prev === nextEdge ? prev : nextEdge));
+    };
+
+    const handleContentMouseLeave: React.MouseEventHandler<HTMLDivElement> = () => {
+      setHoveredNavEdge(null);
+    };
+
+    const handlePrevClick = () => {
+      setBusyNavEdge('left');
+      onNavigatePrev?.();
+    };
+
+    const handleNextClick = () => {
+      setBusyNavEdge('right');
+      onNavigateNext?.();
     };
 
     return (
@@ -116,13 +146,23 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           justifyContent="Center"
           alignItems="Center"
           onWheel={handleWheel}
+          onMouseMove={handleContentMouseMove}
+          onMouseLeave={handleContentMouseLeave}
         >
           {onNavigatePrev && (
             <button
-              className={classNames(css.ImageViewerNavArea, css.ImageViewerNavAreaLeft)}
+              className={classNames(
+                css.ImageViewerNavArea,
+                css.ImageViewerNavAreaLeft,
+                !canNavigatePrev &&
+                  !navigationBusy &&
+                  hoveredNavEdge === 'left' &&
+                  css.ImageViewerNavAreaDisabledHover,
+                navigationBusy && busyNavEdge === 'left' && css.ImageViewerNavAreaBusyHold
+              )}
               type="button"
               aria-label="Previous image"
-              onClick={onNavigatePrev}
+              onClick={handlePrevClick}
               disabled={!canNavigatePrev || navigationBusy}
             >
               <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
@@ -142,10 +182,18 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           />
           {onNavigateNext && (
             <button
-              className={classNames(css.ImageViewerNavArea, css.ImageViewerNavAreaRight)}
+              className={classNames(
+                css.ImageViewerNavArea,
+                css.ImageViewerNavAreaRight,
+                !canNavigateNext &&
+                  !navigationBusy &&
+                  hoveredNavEdge === 'right' &&
+                  css.ImageViewerNavAreaDisabledHover,
+                navigationBusy && busyNavEdge === 'right' && css.ImageViewerNavAreaBusyHold
+              )}
               type="button"
               aria-label="Next image"
-              onClick={onNavigateNext}
+              onClick={handleNextClick}
               disabled={!canNavigateNext || navigationBusy}
             >
               <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronRight} />

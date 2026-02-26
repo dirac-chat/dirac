@@ -109,14 +109,28 @@ globalStyle(
   }
 );
 
-globalStyle(`${ImageViewerContent}:hover .${ImageViewerNavArea}:disabled::before`, {
+export const ImageViewerNavAreaDisabledHover = style({});
+
+globalStyle(`${ImageViewerNavAreaDisabledHover}::before`, {
   opacity: 1,
 });
 
-globalStyle(`${ImageViewerContent}:hover .${ImageViewerNavArea}:disabled .${ImageViewerNavIcon}`, {
+globalStyle(`${ImageViewerNavAreaDisabledHover} .${ImageViewerNavIcon}`, {
   opacity: 0.55,
   transform: 'scale(1)',
   color: color.SurfaceVariant.OnContainer,
+});
+
+export const ImageViewerNavAreaBusyHold = style({});
+
+globalStyle(`${ImageViewerNavAreaBusyHold}::before`, {
+  opacity: 1,
+});
+
+globalStyle(`${ImageViewerNavAreaBusyHold} .${ImageViewerNavIcon}`, {
+  opacity: 1,
+  transform: 'scale(1)',
+  color: color.Background.OnContainer,
 });
 
 export const ImageViewerNavAreaLeft = style([
