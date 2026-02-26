@@ -303,20 +303,21 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <Icon size="50" src={Icons.Plus} />
             </IconButton>
             <Chip
+              variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
+              outlined={!showThumbnailGallery}
+              radii="300"
+              onClick={() => setShowThumbnailGallery((value) => !value)}
+              before={<Icon size="50" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Eye} />}
+            >
+              <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
+            </Chip>
+            <Chip
               variant="Primary"
               onClick={handleDownload}
               radii="300"
               before={<Icon size="50" src={Icons.Download} />}
             >
               <Text size="B300">Download</Text>
-            </Chip>
-            <Chip
-              variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
-              outlined={!showThumbnailGallery}
-              radii="300"
-              onClick={() => setShowThumbnailGallery((value) => !value)}
-            >
-              <Text size="B300">Gallery</Text>
             </Chip>
           </Box>
         </Header>
