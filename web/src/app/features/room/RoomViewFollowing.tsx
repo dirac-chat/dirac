@@ -103,7 +103,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
             className
           )}
           alignItems="Center"
-          justifyContent="End"
+          justifyContent={followingConversationAvatarStack ? 'Center' : 'End'}
           gap={followingConversationAvatarStack ? '0' : '200'}
           title={names.length > 0 ? 'Show read receipts' : undefined}
           aria-label={
