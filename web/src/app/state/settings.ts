@@ -35,6 +35,7 @@ export interface Settings {
   showRedactedContent: boolean;
   legacyUsernameColor: boolean;
   compactImageAttachmentMessages: boolean;
+  wrapCompactImageAttachmentMessages: boolean;
   shrinkTimelineImages: boolean;
   hoverSwapTimelineImageFit: boolean;
 
@@ -73,6 +74,7 @@ const defaultSettings: Settings = {
   showRedactedContent: false,
   legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
+  wrapCompactImageAttachmentMessages: false,
   shrinkTimelineImages: true,
   hoverSwapTimelineImageFit: true,
 

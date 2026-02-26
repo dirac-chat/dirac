@@ -43,6 +43,7 @@ export type CompactedImageGroupProps = {
   room: Room;
   thread?: Thread | null;
   events: MatrixEvent[];
+  wrap?: boolean;
   imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -316,6 +317,7 @@ export function CompactedImageGroup({
   room,
   thread,
   events,
+  wrap,
   imagePackRooms,
   canSendReaction,
   canPinEvent,
@@ -329,7 +331,7 @@ export function CompactedImageGroup({
   outlineAttachment,
 }: CompactedImageGroupProps) {
   return (
-    <UrlPreviewHolder className={css.GroupRoot}>
+    <UrlPreviewHolder className={css.GroupRoot} wrap={wrap}>
       {events.map((mEvent) => {
         const eventId = mEvent.getId();
         if (!eventId) return null;

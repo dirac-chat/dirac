@@ -565,6 +565,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     settingsAtom,
     'compactImageAttachmentMessages'
   );
+  const [wrapCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'wrapCompactImageAttachmentMessages'
+  );
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -1875,6 +1879,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             room={room}
             thread={thread}
             events={group.entries.map((entry) => entry.mEvent)}
+            wrap={wrapCompactImageAttachmentMessages}
             imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
@@ -1915,6 +1920,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       renderThreadSummary,
       showDeveloperTools,
       thread,
+      wrapCompactImageAttachmentMessages,
       accessiblePowerTagColors,
     ]
   );

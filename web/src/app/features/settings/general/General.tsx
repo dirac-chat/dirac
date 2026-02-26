@@ -903,6 +903,10 @@ function Messages() {
     settingsAtom,
     'compactImageAttachmentMessages'
   );
+  const [wrapCompactImageAttachmentMessages, setWrapCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'wrapCompactImageAttachmentMessages'
+  );
   const [shrinkTimelineImages, setShrinkTimelineImages] = useSetting(
     settingsAtom,
     'shrinkTimelineImages'
@@ -1010,6 +1014,20 @@ function Messages() {
               variant="Primary"
               value={compactImageAttachmentMessages}
               onChange={setCompactImageAttachmentMessages}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Wrap Compacted Image Attachments"
+          description="Wrap compacted images into new rows instead of using horizontal carousel controls."
+          after={
+            <Switch
+              variant="Primary"
+              value={wrapCompactImageAttachmentMessages}
+              onChange={setWrapCompactImageAttachmentMessages}
+              disabled={!compactImageAttachmentMessages}
             />
           }
         />

@@ -805,15 +805,38 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   }
 );
 
-export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
+type UrlPreviewHolderProps = React.ComponentProps<typeof Box> & {
+  wrap?: boolean;
+};
+
+export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wrap, ...props }, ref) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const backAnchorRef = useRef<HTMLDivElement>(null);
   const frontAnchorRef = useRef<HTMLDivElement>(null);
   const [backVisible, setBackVisible] = useState(true);
   const [frontVisible, setFrontVisible] = useState(true);
+  const syncScrollButtons = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return;
+    }
+
+    const maxScrollLeft = scroll.scrollWidth - scroll.clientWidth;
+    if (maxScrollLeft <= 1) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return;
+    }
+
+    setBackVisible(scroll.scrollLeft <= 1);
+    setFrontVisible(scroll.scrollLeft >= maxScrollLeft - 1);
+  }, []);
 
   const intersectionObserver = useIntersectionObserver(
     useCallback((entries) => {
+      if (wrap) return;
       const backAnchor = backAnchorRef.current;
       const frontAnchor = frontAnchorRef.current;
       const backEntry = backAnchor && getIntersectionObserverEntry(backAnchor, entries);
@@ -824,17 +847,18 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
       if (frontEntry) {
         setFrontVisible(frontEntry.isIntersecting);
       }
-    }, []),
+    }, [wrap]),
     useCallback(
       () => ({
-        root: scrollRef.current,
+        root: wrap ? null : scrollRef.current,
         rootMargin: '10px',
       }),
-      []
+      [wrap]
     )
   );
 
   useEffect(() => {
+    if (wrap) return undefined;
     const backAnchor = backAnchorRef.current;
     const frontAnchor = frontAnchorRef.current;
     if (backAnchor) intersectionObserver?.observe(backAnchor);
@@ -843,7 +867,35 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
       if (backAnchor) intersectionObserver?.unobserve(backAnchor);
       if (frontAnchor) intersectionObserver?.unobserve(frontAnchor);
     };
-  }, [intersectionObserver]);
+  }, [intersectionObserver, wrap]);
+
+  useEffect(() => {
+    if (wrap) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return undefined;
+    }
+
+    syncScrollButtons();
+
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+
+    scroll.addEventListener('scroll', syncScrollButtons, { passive: true });
+
+    const resizeObserver = new ResizeObserver(() => {
+      syncScrollButtons();
+    });
+    resizeObserver.observe(scroll);
+    if (scroll.firstElementChild instanceof Element) {
+      resizeObserver.observe(scroll.firstElementChild);
+    }
+
+    return () => {
+      scroll.removeEventListener('scroll', syncScrollButtons);
+      resizeObserver.disconnect();
+    };
+  }, [wrap, syncScrollButtons, children]);
 
   const handleScrollBack = () => {
     const scroll = scrollRef.current;
@@ -863,6 +915,28 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
       behavior: 'smooth',
     });
   };
+
+  if (wrap) {
+    return (
+      <Box
+        direction="Column"
+        {...props}
+        ref={ref}
+        style={{ marginTop: config.space.S200, position: 'relative' }}
+      >
+        <Box
+          alignItems="Inherit"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: config.space.S200,
+          }}
+        >
+          {children}
+        </Box>
+      </Box>
+    );
+  }
 
   return (
     <Box
