@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
 import { Box, Chip, Header, Icon, IconButton, Icons, Text, as } from 'folds';
@@ -41,10 +41,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
     const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
-
-    useEffect(() => {
-      if (!navigationBusy) setBusyNavEdge(null);
-    }, [navigationBusy]);
 
     const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
       onMouseDown(e);
@@ -158,7 +154,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   !navigationBusy &&
                   hoveredNavEdge === 'left' &&
                   css.ImageViewerNavAreaDisabledHover,
-                navigationBusy && busyNavEdge === 'left' && css.ImageViewerNavAreaBusyHold
+                canNavigatePrev &&
+                  busyNavEdge === 'left' &&
+                  (navigationBusy || hoveredNavEdge === 'left') &&
+                  css.ImageViewerNavAreaBusyHold
               )}
               type="button"
               aria-label="Previous image"
@@ -189,7 +188,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   !navigationBusy &&
                   hoveredNavEdge === 'right' &&
                   css.ImageViewerNavAreaDisabledHover,
-                navigationBusy && busyNavEdge === 'right' && css.ImageViewerNavAreaBusyHold
+                canNavigateNext &&
+                  busyNavEdge === 'right' &&
+                  (navigationBusy || hoveredNavEdge === 'right') &&
+                  css.ImageViewerNavAreaBusyHold
               )}
               type="button"
               aria-label="Next image"

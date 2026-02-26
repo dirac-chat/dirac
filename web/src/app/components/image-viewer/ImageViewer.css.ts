@@ -92,7 +92,6 @@ export const ImageViewerNavArea = style([
       },
       '&:disabled': {
         cursor: 'default',
-        pointerEvents: 'none',
       },
       '&:focus-visible': {
         outline: 'none',
