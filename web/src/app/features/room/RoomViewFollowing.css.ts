@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { keyframes, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 
@@ -34,6 +34,42 @@ export const RoomViewFollowing = recipe({
           },
         },
       },
+    },
+    avatarStack: {
+      true: {
+        padding: `0 ${config.space.S300}`,
+      },
+    },
+  },
+});
+
+const readerAvatarEnter = keyframes({
+  '0%': {
+    opacity: 0,
+    transform: 'translateX(35%) scale(0.82)',
+  },
+  '100%': {
+    opacity: 1,
+    transform: 'translateX(0) scale(1)',
+  },
+});
+
+export const ReadersAvatarStack = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  minWidth: 0,
+});
+
+export const ReaderAvatar = style({
+  position: 'relative',
+  marginInlineStart: `-${toRem(6)}`,
+  border: `${toRem(1.5)} solid ${color.Surface.Container}`,
+  animation: `${readerAvatarEnter} 180ms ease`,
+  transition: 'transform 180ms ease, opacity 180ms ease',
+  selectors: {
+    '&:first-child': {
+      marginInlineStart: 0,
     },
   },
 });

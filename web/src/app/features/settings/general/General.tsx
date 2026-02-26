@@ -908,6 +908,10 @@ function Messages() {
     settingsAtom,
     'showRedactedContent'
   );
+  const [followingConversationAvatarStack, setFollowingConversationAvatarStack] = useSetting(
+    settingsAtom,
+    'followingConversationAvatarStack'
+  );
   const [compactImageAttachmentMessages, setCompactImageAttachmentMessages] = useSetting(
     settingsAtom,
     'compactImageAttachmentMessages'
@@ -941,6 +945,19 @@ function Messages() {
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile title="Message Spacing" after={<SelectMessageSpacing />} />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Avatar Following Indicator"
+          description="Show tiny overlapping reader avatars instead of the following-conversation text."
+          after={
+            <Switch
+              variant="Primary"
+              value={followingConversationAvatarStack}
+              onChange={setFollowingConversationAvatarStack}
+            />
+          }
+        />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile

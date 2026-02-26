@@ -22,6 +22,7 @@ export interface Settings {
   roundAvatars: boolean;
   pageZoom: number;
   hideActivity: boolean;
+  followingConversationAvatarStack: boolean;
 
   isPeopleDrawer: boolean;
   memberSortFilterIndex: number;
@@ -65,6 +66,7 @@ const defaultSettings: Settings = {
   roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
+  followingConversationAvatarStack: false,
 
   isPeopleDrawer: true,
   memberSortFilterIndex: 0,
