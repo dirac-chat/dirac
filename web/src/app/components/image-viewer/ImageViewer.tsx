@@ -125,7 +125,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               onClick={onNavigatePrev}
               disabled={!canNavigatePrev || navigationBusy}
             >
-              <Icon size="100" src={Icons.ArrowLeft} />
+              <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
             </button>
           )}
           <img
@@ -147,7 +147,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               onClick={onNavigateNext}
               disabled={!canNavigateNext || navigationBusy}
             >
-              <Icon size="100" src={Icons.ArrowRight} />
+              <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronRight} />
             </button>
           )}
         </Box>

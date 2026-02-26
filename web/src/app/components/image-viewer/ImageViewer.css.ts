@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color, config } from 'folds';
 
 export const ImageViewer = style([
@@ -42,6 +42,18 @@ export const ImageViewerImg = style([
   },
 ]);
 
+export const ImageViewerNavIcon = style([
+  DefaultReset,
+  {
+    opacity: 0,
+    transform: 'scale(0.9)',
+    transition: 'opacity 120ms ease, transform 120ms ease',
+    color: color.Background.OnContainer,
+    filter: 'drop-shadow(0 2px 8px rgba(0, 0, 0, 0.55))',
+    pointerEvents: 'none',
+  },
+]);
+
 export const ImageViewerNavArea = style([
   DefaultReset,
   {
@@ -60,26 +72,62 @@ export const ImageViewerNavArea = style([
     justifyContent: 'center',
     cursor: 'pointer',
     zIndex: 1,
-    opacity: 0.72,
+    overflow: 'hidden',
   },
   {
     selectors: {
-      '&:hover:not(:disabled)': {
+      '&::before': {
+        content: '',
+        position: 'absolute',
+        inset: 0,
+        opacity: 0,
+        transition: 'opacity 140ms ease',
+        pointerEvents: 'none',
+      },
+      '&:hover::before, &:focus-visible::before': {
         opacity: 1,
-        backgroundColor: color.Background.ContainerHover,
       },
       '&:disabled': {
-        opacity: 0.22,
         cursor: 'default',
+        pointerEvents: 'none',
+      },
+      '&:focus-visible': {
+        outline: 'none',
       },
     },
   },
 ]);
 
-export const ImageViewerNavAreaLeft = style({
-  left: 0,
-});
+globalStyle(
+  `${ImageViewerNavArea}:hover .${ImageViewerNavIcon}, ${ImageViewerNavArea}:focus-visible .${ImageViewerNavIcon}`,
+  {
+    opacity: 1,
+    transform: 'scale(1)',
+  }
+);
 
-export const ImageViewerNavAreaRight = style({
-  right: 0,
-});
+export const ImageViewerNavAreaLeft = style([
+  {
+    left: 0,
+  },
+  {
+    selectors: {
+      '&::before': {
+        background: 'linear-gradient(90deg, rgba(0, 0, 0, 0.6) 0%, rgba(0, 0, 0, 0) 100%)',
+      },
+    },
+  },
+]);
+
+export const ImageViewerNavAreaRight = style([
+  {
+    right: 0,
+  },
+  {
+    selectors: {
+      '&::before': {
+        background: 'linear-gradient(270deg, rgba(0, 0, 0, 0.6) 0%, rgba(0, 0, 0, 0) 100%)',
+      },
+    },
+  },
+]);
