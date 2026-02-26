@@ -1,7 +1,8 @@
-import React, { MouseEventHandler, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
+import classNames from 'classnames';
 import {
   Box,
   Icon,
@@ -44,6 +45,7 @@ export type CompactedImageGroupProps = {
   thread?: Thread | null;
   events: MatrixEvent[];
   wrap?: boolean;
+  highlightedEventId?: string;
   imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -64,6 +66,8 @@ type CompactedImageTileProps = {
   room: Room;
   thread?: Thread | null;
   mEvent: MatrixEvent;
+  highlight?: boolean;
+  tileRef?: (node: HTMLDivElement | null) => void;
   imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -84,6 +88,8 @@ function CompactedImageTile({
   room,
   thread,
   mEvent,
+  highlight,
+  tileRef,
   imagePackRooms,
   canSendReaction,
   canPinEvent,
@@ -132,7 +138,11 @@ function CompactedImageTile({
   };
 
   return (
-    <div className={css.Tile} onContextMenu={handleTileContextMenu}>
+    <div
+      ref={tileRef}
+      className={classNames(css.Tile, highlight && css.TileHighlight)}
+      onContextMenu={handleTileContextMenu}
+    >
       <MImage
         content={content}
         outlined={outlineAttachment}
@@ -318,6 +328,7 @@ export function CompactedImageGroup({
   thread,
   events,
   wrap,
+  highlightedEventId,
   imagePackRooms,
   canSendReaction,
   canPinEvent,
@@ -330,6 +341,32 @@ export function CompactedImageGroup({
   onEditId,
   outlineAttachment,
 }: CompactedImageGroupProps) {
+  const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const setTileRef = useCallback(
+    (eventId: string) => (node: HTMLDivElement | null) => {
+      if (node) {
+        tileRefs.current.set(eventId, node);
+        return;
+      }
+      tileRefs.current.delete(eventId);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!highlightedEventId || wrap) return;
+    const tile = tileRefs.current.get(highlightedEventId);
+    if (!tile) return;
+    requestAnimationFrame(() => {
+      tile.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+        inline: 'center',
+      });
+    });
+  }, [highlightedEventId, wrap]);
+
   return (
     <UrlPreviewHolder className={css.GroupRoot} wrap={wrap}>
       {events.map((mEvent) => {
@@ -341,6 +378,8 @@ export function CompactedImageGroup({
             room={room}
             thread={thread}
             mEvent={mEvent}
+            highlight={eventId === highlightedEventId}
+            tileRef={setTileRef(eventId)}
             imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}

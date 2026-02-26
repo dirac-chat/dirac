@@ -688,6 +688,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const [focusItem, setFocusItem] = useState<
     | {
+        eventId: string;
         index: number;
         scrollTo: boolean;
         highlight: boolean;
@@ -767,6 +768,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const evLength = getTimelinesEventsCount(lTimelines);
 
         setFocusItem({
+          eventId: evtId,
           index: evtAbsIndex,
           scrollTo: true,
           highlight: evtId !== readUptoEventIdRef.current,
@@ -950,6 +952,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         });
         if (onScroll) onScroll(scrolled);
         setFocusItem({
+          eventId: evtId,
           index: absoluteIndex,
           scrollTo: false,
           highlight,
@@ -1837,8 +1840,11 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     ) => {
       const reactionRelations = getReactionRelations(mEventId);
       const hasReactions = !!reactionRelations?.getSortedAnnotationsByKey()?.length;
-      const highlighted =
-        !!focusItem?.highlight && !!group.entries.find((entry) => entry.item === focusItem.index);
+      const highlightedEventId = focusItem?.highlight
+        ? group.entries.find(
+            (entry) => entry.eventId === focusItem.eventId || entry.item === focusItem.index
+          )?.eventId
+        : undefined;
 
       const senderId = mEvent.getSender() ?? '';
       const threadSummary = renderThreadSummary(mEventId);
@@ -1854,7 +1860,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           messageSpacing={messageSpacing}
           messageLayout={messageLayout}
           collapse={collapse}
-          highlight={highlighted}
+          highlight={false}
           edit={editId === mEventId}
           canDelete={canDeleteMessage(mEvent)}
           canSendReaction={canSendReaction}
@@ -1880,6 +1886,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             thread={thread}
             events={group.entries.map((entry) => entry.mEvent)}
             wrap={wrapCompactImageAttachmentMessages}
+            highlightedEventId={highlightedEventId}
             imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
