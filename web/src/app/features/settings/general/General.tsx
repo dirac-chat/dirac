@@ -718,9 +718,8 @@ function Editor() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="ENTER for Newline"
-          description={`Use ${
-            isMacOS() ? KeySymbol.Command : 'Ctrl'
-          } + ENTER to send message and ENTER for newline.`}
+          description={`Use ${isMacOS() ? KeySymbol.Command : 'Ctrl'
+            } + ENTER to send message and ENTER for newline.`}
           after={<Switch variant="Primary" value={enterForNewline} onChange={setEnterForNewline} />}
         />
       </SequenceCard>
@@ -904,6 +903,7 @@ function Messages() {
     settingsAtom,
     'compactImageAttachmentMessages'
   );
+  const [swapImageFitHover, setSwapImageFitHover] = useSetting(settingsAtom, 'swapImageFitHover');
 
   return (
     <Box direction="Column" gap="100">
@@ -1004,6 +1004,15 @@ function Messages() {
               value={compactImageAttachmentMessages}
               onChange={setCompactImageAttachmentMessages}
             />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Shrink Images to fit"
+          description="Toggle between shrinking or cropping images to fit on the timeline."
+          after={
+            <Switch variant="Primary" value={swapImageFitHover} onChange={setSwapImageFitHover} />
           }
         />
       </SequenceCard>

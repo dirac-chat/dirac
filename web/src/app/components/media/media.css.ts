@@ -9,11 +9,31 @@ export const Image = style([
     width: '100%',
     height: '100%',
     selectors: {
-      '&:hover': {
+      'body[data-image-hover-fit="contain-to-cover"] &': {
         objectFit: 'contain',
         objectPosition: 'center',
       },
-      '&:focus-visible': {
+      'body[data-image-hover-fit="contain-to-cover"] &:hover': {
+        objectFit: 'cover',
+        objectPosition: 'top',
+      },
+      'body[data-image-hover-fit="contain-to-cover"] &:focus-visible': {
+        objectFit: 'cover',
+        objectPosition: 'top',
+      },
+      'body[data-image-hover-fit="cover-to-contain"] &:hover': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      'body[data-image-hover-fit="cover-to-contain"] &:focus-visible': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      'body:not([data-image-hover-fit]) &:hover': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      'body:not([data-image-hover-fit]) &:focus-visible': {
         objectFit: 'contain',
         objectPosition: 'center',
       },

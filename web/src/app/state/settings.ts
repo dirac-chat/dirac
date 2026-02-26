@@ -35,6 +35,7 @@ export interface Settings {
   showRedactedContent: boolean;
   legacyUsernameColor: boolean;
   compactImageAttachmentMessages: boolean;
+  swapImageFitHover: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -71,6 +72,7 @@ const defaultSettings: Settings = {
   showRedactedContent: false,
   legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
+  swapImageFitHover: false,
 
   showNotifications: true,
   isNotificationSounds: true,

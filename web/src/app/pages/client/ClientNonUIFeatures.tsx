@@ -51,6 +51,22 @@ function PageZoomFeature() {
   return null;
 }
 
+function ImageHoverFitFeature() {
+  const [swapImageFitHover] = useSetting(settingsAtom, 'swapImageFitHover');
+
+  useEffect(() => {
+    document.body.dataset.imageHoverFit = swapImageFitHover
+      ? 'contain-to-cover'
+      : 'cover-to-contain';
+
+    return () => {
+      delete document.body.dataset.imageHoverFit;
+    };
+  }, [swapImageFitHover]);
+
+  return null;
+}
+
 function FaviconUpdater() {
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
@@ -309,6 +325,7 @@ export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
     <>
       <SystemEmojiFeature />
       <PageZoomFeature />
+      <ImageHoverFitFeature />
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
