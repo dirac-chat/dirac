@@ -48,14 +48,30 @@ export const ImageViewerGalleryScroll = style([
     overflowX: 'auto',
     overflowY: 'hidden',
     scrollbarWidth: 'thin',
+    scrollbarColor: `${color.SurfaceVariant.ContainerLine} ${color.SurfaceVariant.Container}`,
   },
 ]);
+
+globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar`, {
+  height: '10px',
+});
+
+globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar-track`, {
+  background: color.SurfaceVariant.Container,
+  borderRadius: config.radii.R300,
+});
+
+globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar-thumb`, {
+  background: color.SurfaceVariant.ContainerLine,
+  borderRadius: config.radii.R300,
+});
 
 export const ImageViewerGalleryTrack = style([
   DefaultReset,
   {
     position: 'relative',
     minWidth: '100%',
+    marginBottom: config.space.S100,
   },
 ]);
 
