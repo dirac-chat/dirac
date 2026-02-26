@@ -120,6 +120,92 @@ export const ImageViewerMetaValue = style([
   {
     color: color.Surface.OnContainer,
     wordBreak: 'break-word',
+    whiteSpace: 'pre-wrap',
+    lineHeight: 1.35,
+  },
+]);
+
+export const ImageViewerMetaInlineContainer = style([
+  DefaultReset,
+  {
+    display: 'inline',
+  },
+]);
+
+export const ImageViewerMetaInlineCode = style([
+  DefaultReset,
+  {
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: '0.85em',
+    backgroundColor: color.SurfaceVariant.Container,
+    borderRadius: config.radii.R200,
+    padding: `0 ${config.space.S100}`,
+    border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+  },
+]);
+
+export const ImageViewerMetaCodeBlock = style([
+  DefaultReset,
+  {
+    display: 'block',
+    marginTop: config.space.S100,
+    marginBottom: config.space.S100,
+    borderRadius: config.radii.R300,
+    border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    backgroundColor: color.Surface.Container,
+    overflowX: 'auto',
+  },
+]);
+
+export const ImageViewerMetaCodeBlockLang = style([
+  DefaultReset,
+  {
+    display: 'block',
+    padding: `${config.space.S100} ${config.space.S100}`,
+    borderBottom: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    fontSize: '0.7rem',
+    textTransform: 'uppercase',
+    color: color.SurfaceVariant.OnContainer,
+    letterSpacing: '0.02em',
+  },
+]);
+
+export const ImageViewerMetaCodeBlockCode = style([
+  DefaultReset,
+  {
+    display: 'block',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: '0.8rem',
+    whiteSpace: 'pre',
+    color: color.Surface.OnContainer,
+    padding: config.space.S100,
+  },
+]);
+
+export const ImageViewerMetaExpandButton = style([
+  DefaultReset,
+  {
+    border: 'none',
+    background: 'transparent',
+    color: color.Primary.Main,
+    padding: 0,
+    cursor: 'pointer',
+    fontSize: '0.75rem',
+    fontWeight: config.fontWeight.W500,
+    textAlign: 'left',
+    width: 'fit-content',
+  },
+  {
+    selectors: {
+      '&:hover': {
+        textDecoration: 'underline',
+      },
+      '&:focus-visible': {
+        outline: `${config.borderWidth.B300} solid ${color.Primary.Main}`,
+        outlineOffset: '1px',
+        borderRadius: config.radii.R200,
+      },
+    },
   },
 ]);
 

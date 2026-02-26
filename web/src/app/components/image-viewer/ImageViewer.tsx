@@ -18,6 +18,7 @@ const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
 const GALLERY_ITEM_GAP = 8;
 const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
+const METADATA_ROW_PREVIEW_LIMIT = 700;
 
 const formatDimensions = (width?: number, height?: number): string | undefined => {
   if (typeof width !== 'number' || typeof height !== 'number') return undefined;
@@ -105,6 +106,139 @@ type CharacterCardState =
       status: 'ready';
       summary: CharacterCardSummary;
     };
+
+type ImageViewerMetadataRow = {
+  key: string;
+  label: string;
+  value: string;
+};
+
+type RenderInlineTextArgs = {
+  text: string;
+  keyPrefix: string;
+};
+
+type MetadataValueContentProps = {
+  rowId: string;
+  value: string;
+  expanded: boolean;
+  onToggleExpand: (rowId: string) => void;
+};
+
+const renderInlineCodeText = ({ text, keyPrefix }: RenderInlineTextArgs): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let part = 0;
+
+  while (cursor < text.length) {
+    const codeStart = text.indexOf('`', cursor);
+    if (codeStart === -1) {
+      const plain = text.slice(cursor);
+      if (plain) nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{plain}</span>);
+      break;
+    }
+
+    if (codeStart > cursor) {
+      nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{text.slice(cursor, codeStart)}</span>);
+      part += 1;
+    }
+
+    const codeEnd = text.indexOf('`', codeStart + 1);
+    if (codeEnd === -1) {
+      nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{text.slice(codeStart)}</span>);
+      break;
+    }
+
+    const inlineCode = text.slice(codeStart + 1, codeEnd);
+    nodes.push(
+      <code key={`${keyPrefix}-code-${part}`} className={css.ImageViewerMetaInlineCode}>
+        {inlineCode}
+      </code>
+    );
+    part += 1;
+    cursor = codeEnd + 1;
+  }
+
+  return nodes;
+};
+
+const renderMetadataValueText = (text: string, keyPrefix: string): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  const blockRegex = /```([^\n`]*)\n?([\s\S]*?)```/g;
+
+  let cursor = 0;
+  let block = 0;
+
+  let match: RegExpExecArray | null = blockRegex.exec(text);
+  while (match) {
+    const [matchedText, languageRaw, codeBody] = match;
+    if (match.index > cursor) {
+      nodes.push(
+        <span key={`${keyPrefix}-text-${block}`} className={css.ImageViewerMetaInlineContainer}>
+          {renderInlineCodeText({
+            text: text.slice(cursor, match.index),
+            keyPrefix: `${keyPrefix}-inline-${block}`,
+          })}
+        </span>
+      );
+    }
+
+    const language = languageRaw?.trim();
+    nodes.push(
+      <span key={`${keyPrefix}-block-${block}`} className={css.ImageViewerMetaCodeBlock}>
+        {language && <span className={css.ImageViewerMetaCodeBlockLang}>{language}</span>}
+        <code className={css.ImageViewerMetaCodeBlockCode}>{codeBody}</code>
+      </span>
+    );
+
+    cursor = match.index + matchedText.length;
+    block += 1;
+    match = blockRegex.exec(text);
+  }
+
+  if (cursor < text.length) {
+    nodes.push(
+      <span key={`${keyPrefix}-text-tail`} className={css.ImageViewerMetaInlineContainer}>
+        {renderInlineCodeText({
+          text: text.slice(cursor),
+          keyPrefix: `${keyPrefix}-inline-tail`,
+        })}
+      </span>
+    );
+  }
+
+  return nodes;
+};
+
+function MetadataValueContent({
+  rowId,
+  value,
+  expanded,
+  onToggleExpand,
+}: MetadataValueContentProps) {
+  const isTruncated = value.length > METADATA_ROW_PREVIEW_LIMIT;
+  const renderedText =
+    isTruncated && !expanded
+      ? `${value.slice(0, METADATA_ROW_PREVIEW_LIMIT).trimEnd()}...`
+      : value;
+
+  return (
+    <Box direction="Column" gap="100">
+      <div className={css.ImageViewerMetaValue}>
+        {renderMetadataValueText(renderedText, rowId)}
+      </div>
+      {isTruncated && (
+        <button
+          className={css.ImageViewerMetaExpandButton}
+          type="button"
+          onClick={() => onToggleExpand(rowId)}
+        >
+          {expanded ? 'Show less' : 'Read more'}
+        </button>
+      )}
+    </Box>
+  );
+}
 
 export type ImageViewerProps = {
   alt: string;
@@ -220,6 +354,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
       status: 'idle',
     });
+    const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
     const showCharacterCardTab =
       characterCardState.status === 'ready' ||
       (preferredMetadataTab === 'character-card' && characterCardState.status === 'loading');
@@ -227,10 +362,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       preferredMetadataTab === 'character-card' && showCharacterCardTab
         ? 'character-card'
         : 'metadata';
+    const handleToggleExpandedMetadataRow = useCallback((rowId: string) => {
+      setExpandedMetadataRows((current) => ({
+        ...current,
+        [rowId]: !current[rowId],
+      }));
+    }, []);
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];
 
-      const rows: { key: string; label: string; value: string }[] = [
+      const rows: ImageViewerMetadataRow[] = [
         { key: 'name', label: 'Name', value: alt },
         { key: 'source', label: 'Source', value: metadata?.sourceUrl ?? src },
       ];
@@ -311,7 +452,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (characterCardState.status !== 'ready') return [];
 
       const { summary } = characterCardState;
-      const rows: { key: string; label: string; value: string }[] = [
+      const rows: ImageViewerMetadataRow[] = [
         { key: 'cardName', label: 'Character Name', value: summary.name },
         { key: 'spec', label: 'Spec', value: `${summary.spec} (${summary.specVersion})` },
         { key: 'sourceFormat', label: 'Source Format', value: summary.sourceFormat },
@@ -454,6 +595,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         status: 'ready',
         summary: cached,
       });
+    }, [characterCardCacheKey]);
+
+    useEffect(() => {
+      setExpandedMetadataRows({});
     }, [characterCardCacheKey]);
 
     useEffect(() => {
@@ -806,9 +951,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                             <Text className={css.ImageViewerMetaLabel} size="T200">
                               {row.label}
                             </Text>
-                            <Text className={css.ImageViewerMetaValue} size="B300">
-                              {row.value}
-                            </Text>
+                            <MetadataValueContent
+                              rowId={`metadata:${row.key}`}
+                              value={row.value}
+                              expanded={!!expandedMetadataRows[`metadata:${row.key}`]}
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                            />
                           </div>
                         ))}
                       </div>
@@ -874,9 +1022,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                               <Text className={css.ImageViewerMetaLabel} size="T200">
                                 {row.label}
                               </Text>
-                              <Text className={css.ImageViewerMetaValue} size="B300">
-                                {row.value}
-                              </Text>
+                              <MetadataValueContent
+                                rowId={`character-card:${row.key}`}
+                                value={row.value}
+                                expanded={!!expandedMetadataRows[`character-card:${row.key}`]}
+                                onToggleExpand={handleToggleExpandedMetadataRow}
+                              />
                             </div>
                           ))}
                         </div>
