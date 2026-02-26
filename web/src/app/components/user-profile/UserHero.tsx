@@ -28,7 +28,7 @@ type UserHeroProps = {
   presence?: UserPresence;
 };
 export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
-  const [viewAvatar, setViewAvatar] = useState<string>();
+  const [viewAvatar, setViewAvatar] = useState(false);
 
   return (
     <Box direction="Column" className={css.UserHero}>
@@ -52,7 +52,7 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
         >
           <Avatar
             as={avatarUrl ? 'button' : 'div'}
-            onClick={avatarUrl ? () => setViewAvatar(avatarUrl) : undefined}
+            onClick={avatarUrl ? () => setViewAvatar(true) : undefined}
             className={css.UserHeroAvatar}
             size="500"
           >
@@ -65,22 +65,25 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
             />
           </Avatar>
         </AvatarPresence>
-        {viewAvatar && (
+        {viewAvatar && avatarUrl && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
                 focusTrapOptions={{
                   initialFocus: false,
-                  onDeactivate: () => setViewAvatar(undefined),
+                  onDeactivate: () => setViewAvatar(false),
                   clickOutsideDeactivates: true,
                   escapeDeactivates: stopPropagation,
                 }}
               >
-                <Modal size="500" onContextMenu={(evt: any) => evt.stopPropagation()}>
+                <Modal
+                  size="500"
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+                >
                   <ImageViewer
-                    src={viewAvatar}
+                    src={avatarUrl}
                     alt={userId}
-                    requestClose={() => setViewAvatar(undefined)}
+                    requestClose={() => setViewAvatar(false)}
                   />
                 </Modal>
               </FocusTrap>
