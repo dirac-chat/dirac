@@ -23,9 +23,99 @@ export const ImageViewerContent = style([
   DefaultReset,
   {
     position: 'relative',
+    flexGrow: 1,
+    minHeight: 0,
     backgroundColor: color.Background.Container,
     color: color.Background.OnContainer,
     overflow: 'hidden',
+  },
+]);
+
+export const ImageViewerGallery = style([
+  DefaultReset,
+  {
+    flexShrink: 0,
+    borderTop: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    backgroundColor: color.SurfaceVariant.Container,
+    padding: `${config.space.S200} ${config.space.S200} ${config.space.S100}`,
+  },
+]);
+
+export const ImageViewerGalleryScroll = style([
+  DefaultReset,
+  {
+    width: '100%',
+    overflowX: 'auto',
+    overflowY: 'hidden',
+    scrollbarWidth: 'thin',
+  },
+]);
+
+export const ImageViewerGalleryTrack = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    minWidth: '100%',
+  },
+]);
+
+export const ImageViewerGalleryItem = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    borderRadius: config.radii.R300,
+    overflow: 'hidden',
+    backgroundColor: color.Surface.Container,
+    padding: 0,
+    cursor: 'pointer',
+  },
+  {
+    selectors: {
+      '&:hover': {
+        borderColor: color.Primary.Main,
+      },
+      '&:focus-visible': {
+        outline: `${config.borderWidth.B300} solid ${color.Primary.Main}`,
+        outlineOffset: 0,
+      },
+    },
+  },
+]);
+
+export const ImageViewerGalleryItemActive = style({
+  borderColor: color.Primary.Main,
+  boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.Primary.Main}`,
+});
+
+export const ImageViewerGalleryThumbImage = style([
+  DefaultReset,
+  {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    display: 'block',
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitUserDrag: 'none',
+  },
+]);
+
+export const ImageViewerGalleryThumbFallback = style([
+  DefaultReset,
+  {
+    width: '100%',
+    height: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: color.SurfaceVariant.OnContainer,
+    backgroundColor: color.SurfaceVariant.Container,
+    fontSize: '0.75rem',
+    textAlign: 'center',
+    padding: config.space.S100,
   },
 ]);
 

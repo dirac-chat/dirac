@@ -915,6 +915,10 @@ function Messages() {
     settingsAtom,
     'hoverSwapTimelineImageFit'
   );
+  const [imageViewerThumbnailGallery, setImageViewerThumbnailGallery] = useSetting(
+    settingsAtom,
+    'imageViewerThumbnailGallery'
+  );
 
   return (
     <Box direction="Column" gap="100">
@@ -1050,6 +1054,19 @@ function Messages() {
               variant="Primary"
               value={hoverSwapTimelineImageFit}
               onChange={setHoverSwapTimelineImageFit}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Image Viewer Gallery"
+          description="Show the bottom image strip in the image viewer by default."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerThumbnailGallery}
+              onChange={setImageViewerThumbnailGallery}
             />
           }
         />

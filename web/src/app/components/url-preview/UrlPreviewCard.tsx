@@ -28,7 +28,7 @@ import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { ImageViewer } from '../image-viewer/ImageViewer';
+import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 import * as mediaCss from '../media/media.css';
@@ -974,6 +974,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
   const backAnchorRef = useRef<HTMLDivElement>(null);
   const frontAnchorRef = useRef<HTMLDivElement>(null);
   const resolversRef = useRef<Map<string, UrlPreviewImageResolver>>(new Map());
+  const [resolverVersion, setResolverVersion] = useState(0);
   const [galleryViewer, setGalleryViewer] = useState<UrlPreviewGalleryViewerState | null>(null);
   const galleryViewerRef = useRef<UrlPreviewGalleryViewerState | null>(null);
   galleryViewerRef.current = galleryViewer;
@@ -1025,6 +1026,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
       } else {
         resolversRef.current.delete(previewUrl);
       }
+      setResolverVersion((current) => current + 1);
       setGalleryViewer((current) => {
         if (!current || current.previewUrl !== previewUrl) return current;
         return {
@@ -1127,6 +1129,71 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
   const handleGalleryNext = useCallback(() => {
     navigateGalleryImage(1);
   }, [navigateGalleryImage]);
+
+  const galleryItems = useMemo<ImageViewerGalleryItem[]>(
+    () => {
+      if (resolverVersion < 0) return [];
+      return orderedPreviewUrls
+        .filter((previewUrl) => resolversRef.current.has(previewUrl))
+        .map((previewUrl) => ({
+          id: previewUrl,
+          alt: tryDecodeURIComponent(previewUrl),
+          resolveThumbnail: async () => {
+            const resolver = resolversRef.current.get(previewUrl);
+            if (!resolver) return null;
+            return resolver();
+          },
+        }));
+    },
+    [orderedPreviewUrls, resolverVersion]
+  );
+
+  const handleGallerySelect = useCallback(
+    async (previewUrl: string) => {
+      const { current } = galleryViewerRef;
+      if (!current || current.previewUrl === previewUrl || current.navigating) return;
+
+      const resolver = resolversRef.current.get(previewUrl);
+      if (!resolver) return;
+
+      const sequence = galleryNavSequenceRef.current + 1;
+      galleryNavSequenceRef.current = sequence;
+      setGalleryViewer((state) => (state ? { ...state, navigating: true } : state));
+
+      try {
+        const resolved = await resolver();
+        if (galleryNavSequenceRef.current !== sequence) {
+          if (resolved?.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+        if (!resolved) {
+          setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+          return;
+        }
+
+        setGalleryViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          return {
+            previewUrl,
+            src: resolved.src,
+            alt: resolved.alt,
+            ownedSrc: resolved.ownedSrc,
+            prevUrl: findNeighborUrl(previewUrl, -1),
+            nextUrl: findNeighborUrl(previewUrl, 1),
+            navigating: false,
+          };
+        });
+      } catch {
+        if (galleryNavSequenceRef.current !== sequence) return;
+        setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+      }
+    },
+    [findNeighborUrl]
+  );
 
   useEffect(
     () => () => {
@@ -1291,6 +1358,9 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
                     onNavigatePrev={handleGalleryPrev}
                     onNavigateNext={handleGalleryNext}
                     navigationBusy={galleryViewer.navigating}
+                    galleryItems={galleryItems}
+                    galleryCurrentId={galleryViewer.previewUrl}
+                    onGalleryItemSelect={handleGallerySelect}
                   />
                 </Modal>
               </FocusTrap>
@@ -1375,6 +1445,9 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
                   onNavigatePrev={handleGalleryPrev}
                   onNavigateNext={handleGalleryNext}
                   navigationBusy={galleryViewer.navigating}
+                  galleryItems={galleryItems}
+                  galleryCurrentId={galleryViewer.previewUrl}
+                  onGalleryItemSelect={handleGallerySelect}
                 />
               </Modal>
             </FocusTrap>

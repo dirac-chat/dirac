@@ -38,6 +38,7 @@ export interface Settings {
   wrapCompactImageAttachmentMessages: boolean;
   shrinkTimelineImages: boolean;
   hoverSwapTimelineImageFit: boolean;
+  imageViewerThumbnailGallery: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -77,6 +78,7 @@ const defaultSettings: Settings = {
   wrapCompactImageAttachmentMessages: false,
   shrinkTimelineImages: true,
   hoverSwapTimelineImageFit: true,
+  imageViewerThumbnailGallery: true,
 
   showNotifications: true,
   isNotificationSounds: true,
