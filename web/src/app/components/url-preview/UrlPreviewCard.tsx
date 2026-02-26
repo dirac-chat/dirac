@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { IPreviewUrlResponse } from 'matrix-js-sdk';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
 import {
   Box,
   Icon,
@@ -34,6 +34,16 @@ import { stopPropagation } from '../../utils/keyboard';
 import * as mediaCss from '../media/media.css';
 
 const linkStyles = { color: color.Success.Main };
+const imageButtonResetStyles: React.CSSProperties = {
+  border: 'none',
+  padding: 0,
+  margin: 0,
+  background: 'transparent',
+  display: 'inline-flex',
+  width: 'fit-content',
+  maxWidth: '100%',
+  cursor: 'pointer',
+};
 
 type TwitterProfile = {
   name?: string;
@@ -228,11 +238,13 @@ function getPreviewUrl(url: string): string {
  */
 function AuthImg({
   src,
+  alt,
   useAuthentication: useAuth,
   accessToken,
   onResolvedClick,
   ...imgProps
-}: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick'> & {
+}: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick' | 'alt'> & {
+  alt: string;
   useAuthentication: boolean;
   accessToken: string | null;
   onResolvedClick?: (resolvedSrc: string) => void;
@@ -240,13 +252,26 @@ function AuthImg({
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
   if (!blobSrc || errored) return null;
-  return (
+  const imageNode = (
     <img
       {...imgProps}
       src={blobSrc}
-      onClick={onResolvedClick ? () => onResolvedClick(blobSrc) : undefined}
+      alt={alt}
       onError={() => setErrored(true)}
     />
+  );
+
+  if (!onResolvedClick) return imageNode;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onResolvedClick(blobSrc)}
+      style={imageButtonResetStyles}
+      aria-label={alt}
+    >
+      {imageNode}
+    </button>
   );
 }
 
@@ -291,7 +316,7 @@ function TwitterEmbed({
 }: {
   url: string;
   prev: IPreviewUrlResponse;
-  mx: any;
+  mx: MatrixClient;
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
   profile: TwitterProfile | null;
@@ -342,6 +367,53 @@ function TwitterEmbed({
     </html>
   `
     : '';
+
+  let mediaNode: React.ReactNode = null;
+  if (videoUrl) {
+    mediaNode = (
+      <iframe
+        srcDoc={iframeHtml}
+        title="Video player"
+        style={{
+          width: '100%',
+          aspectRatio: '16/9',
+          maxHeight: '400px',
+          border: 'none',
+          borderRadius: '4px',
+          marginTop: '4px',
+          backgroundColor: '#000',
+        }}
+        allow="fullscreen; encrypted-media; picture-in-picture"
+        allowFullScreen
+      />
+    );
+  } else if (imgSrc && !imgErrored) {
+    mediaNode = (
+      <button
+        type="button"
+        onClick={() => onImageClick(imgSrc)}
+        style={imageButtonResetStyles}
+        aria-label={previewTitle || 'Open image preview'}
+      >
+        <img
+          src={imgSrc}
+          alt={previewTitle || 'Image preview'}
+          onError={() => setImgErrored(true)}
+          style={{
+            maxWidth: '100%',
+            maxHeight: '400px',
+            borderRadius: '4px',
+            marginTop: '4px',
+            objectFit: 'contain',
+            objectPosition: 'left top',
+            width: 'auto',
+            height: 'auto',
+            cursor: 'pointer',
+          }}
+        />
+      </button>
+    );
+  }
 
   if (isProfileLink && !videoUrl) {
     return (
@@ -419,41 +491,7 @@ function TwitterEmbed({
           <UrlPreviewDescription>{description}</UrlPreviewDescription>
         </Text>
       )}
-      {videoUrl ? (
-        <iframe
-          srcDoc={iframeHtml}
-          title="Video player"
-          style={{
-            width: '100%',
-            aspectRatio: '16/9',
-            maxHeight: '400px',
-            border: 'none',
-            borderRadius: '4px',
-            marginTop: '4px',
-            backgroundColor: '#000',
-          }}
-          allow="fullscreen; encrypted-media; picture-in-picture"
-          allowFullScreen
-        />
-      ) : imgSrc && !imgErrored ? (
-        <img
-          src={imgSrc}
-          alt={previewTitle}
-          onClick={() => onImageClick(imgSrc)}
-          onError={() => setImgErrored(true)}
-          style={{
-            maxWidth: '100%',
-            maxHeight: '400px',
-            borderRadius: '4px',
-            marginTop: '4px',
-            objectFit: 'contain',
-            objectPosition: 'left top',
-            width: 'auto',
-            height: 'auto',
-            cursor: 'pointer',
-          }}
-        />
-      ) : null}
+      {mediaNode}
     </UrlPreviewContent>
   );
 }
@@ -463,13 +501,39 @@ type UrlPreviewRenderContent = {
   node: React.ReactNode;
 };
 
+type UrlPreviewResolvedImage = {
+  src: string;
+  alt: string;
+  ownedSrc: boolean;
+};
+
+type UrlPreviewImageResolver = () => Promise<UrlPreviewResolvedImage | null>;
+
+type UrlPreviewGalleryContextValue = {
+  registerResolver: (previewUrl: string, resolver?: UrlPreviewImageResolver) => void;
+  openImage: (previewUrl: string, src: string, alt: string, ownedSrc: boolean) => void;
+};
+
+const UrlPreviewGalleryContext = React.createContext<UrlPreviewGalleryContextValue | null>(null);
+
+type UrlPreviewGalleryViewerState = {
+  previewUrl: string;
+  src: string;
+  alt: string;
+  ownedSrc: boolean;
+  prevUrl?: string;
+  nextUrl?: string;
+  navigating: boolean;
+};
+
 export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   ({ url, ts, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
     const [profile, setProfile] = useState<TwitterProfile | null>(null);
-    const [imgViewer, setImgViewer] = useState<string | null>(null);
+    const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
@@ -501,6 +565,98 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         disposed = true;
       };
     }, [profileHandle]);
+
+    const getGalleryImageInfo = useCallback(
+      (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
+        const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
+        const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+        const previewTitle = defaultTitle || tryDecodeURIComponent(url);
+
+        if (isTwitterUrl(url) && profile?.avatarUrl) {
+          return {
+            src: profile.avatarUrl,
+            alt: previewTitle,
+          };
+        }
+
+        if (!ogImage) return null;
+
+        const fullImageUrl = mxcUrlToHttp(
+          mx,
+          ogImage,
+          useAuthentication,
+          undefined,
+          undefined,
+          undefined,
+          false
+        );
+
+        if (!fullImageUrl) return null;
+        return {
+          src: fullImageUrl,
+          alt: previewTitle,
+        };
+      },
+      [mx, useAuthentication, url, profile?.avatarUrl]
+    );
+
+    const galleryImageInfo = useMemo(
+      () =>
+        previewStatus.status === AsyncStatus.Success
+          ? getGalleryImageInfo(previewStatus.data)
+          : null,
+      [previewStatus.status, previewStatus.data, getGalleryImageInfo]
+    );
+
+    const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(
+      async () => {
+        if (!galleryImageInfo) return null;
+        if (useAuthentication) {
+          try {
+            const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
+            return {
+              src: URL.createObjectURL(blob),
+              alt: galleryImageInfo.alt,
+              ownedSrc: true,
+            };
+          } catch {
+            return {
+              src: galleryImageInfo.src,
+              alt: galleryImageInfo.alt,
+              ownedSrc: false,
+            };
+          }
+        }
+
+        return {
+          src: galleryImageInfo.src,
+          alt: galleryImageInfo.alt,
+          ownedSrc: false,
+        };
+      },
+      [galleryImageInfo, mx, useAuthentication]
+    );
+
+    useEffect(() => {
+      if (!gallery) return undefined;
+      gallery.registerResolver(url, galleryImageInfo ? resolveGalleryImage : undefined);
+      return () => {
+        gallery.registerResolver(url, undefined);
+      };
+    }, [gallery, url, galleryImageInfo, resolveGalleryImage]);
+
+    const openPreviewImage = useCallback(
+      (src: string, altOverride?: string) => {
+        const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
+        const ownedSrc = src.startsWith('blob:');
+        if (gallery) {
+          gallery.openImage(url, src, alt, ownedSrc);
+          return;
+        }
+        setLocalImgViewer({ src, alt });
+      },
+      [gallery, galleryImageInfo?.alt, url]
+    );
 
     if (previewStatus.status === AsyncStatus.Error) return null;
 
@@ -542,7 +698,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               prev={prev}
               mx={mx}
               useAuthentication={useAuthentication}
-              onImageClick={setImgViewer}
+              onImageClick={openPreviewImage}
               profile={profile}
               isProfileLink={Boolean(profileHandle)}
             />
@@ -627,7 +783,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 src={fullImgOnlyUrl || imgUrl || undefined}
                 alt={previewTitle || tryDecodeURIComponent(url)}
                 title={previewTitle || tryDecodeURIComponent(url)}
-                onResolvedClick={setImgViewer}
+                onResolvedClick={openPreviewImage}
                 className={mediaCss.Image}
                 style={{
                   display: 'block',
@@ -673,7 +829,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 src={imgUrl}
                 alt={previewTitle}
                 title={previewTitle}
-                onResolvedClick={setImgViewer}
+                onResolvedClick={openPreviewImage}
                 style={{
                   cursor: 'pointer',
                   maxWidth: '100px',
@@ -765,13 +921,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     return (
       <>
-        {imgViewer && (
+        {localImgViewer && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
                 focusTrapOptions={{
                   initialFocus: false,
-                  onDeactivate: () => setImgViewer(null),
+                  onDeactivate: () => setLocalImgViewer(null),
                   clickOutsideDeactivates: true,
                   escapeDeactivates: stopPropagation,
                 }}
@@ -779,9 +935,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 <Modal
                   className={ModalWide}
                   size="500"
-                  onContextMenu={(evt: any) => evt.stopPropagation()}
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
                 >
-                  <ImageViewer src={imgViewer} alt={url} requestClose={() => setImgViewer(null)} />
+                  <ImageViewer
+                    src={localImgViewer.src}
+                    alt={localImgViewer.alt}
+                    requestClose={() => setLocalImgViewer(null)}
+                  />
                 </Modal>
               </FocusTrap>
             </OverlayCenter>
@@ -813,8 +973,178 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
   const scrollRef = useRef<HTMLDivElement>(null);
   const backAnchorRef = useRef<HTMLDivElement>(null);
   const frontAnchorRef = useRef<HTMLDivElement>(null);
+  const resolversRef = useRef<Map<string, UrlPreviewImageResolver>>(new Map());
+  const [galleryViewer, setGalleryViewer] = useState<UrlPreviewGalleryViewerState | null>(null);
+  const galleryViewerRef = useRef<UrlPreviewGalleryViewerState | null>(null);
+  galleryViewerRef.current = galleryViewer;
+  const galleryNavSequenceRef = useRef(0);
   const [backVisible, setBackVisible] = useState(true);
   const [frontVisible, setFrontVisible] = useState(true);
+
+  const orderedPreviewUrls = useMemo(
+    () =>
+      React.Children.toArray(children)
+        .map((child) => {
+          if (!React.isValidElement<{ url?: string }>(child)) return undefined;
+          return typeof child.props.url === 'string' ? child.props.url : undefined;
+        })
+        .filter((item): item is string => typeof item === 'string'),
+    [children]
+  );
+
+  const findNeighborUrl = useCallback(
+    (previewUrl: string, direction: -1 | 1): string | undefined => {
+      const currentIndex = orderedPreviewUrls.indexOf(previewUrl);
+      if (currentIndex === -1) return undefined;
+
+      for (
+        let cursor = currentIndex + direction;
+        cursor >= 0 && cursor < orderedPreviewUrls.length;
+        cursor += direction
+      ) {
+        const candidateUrl = orderedPreviewUrls[cursor];
+        if (resolversRef.current.has(candidateUrl)) return candidateUrl;
+      }
+      return undefined;
+    },
+    [orderedPreviewUrls]
+  );
+
+  const handleCloseGalleryViewer = useCallback(() => {
+    galleryNavSequenceRef.current += 1;
+    setGalleryViewer((current) => {
+      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+      return null;
+    });
+  }, []);
+
+  const registerResolver = useCallback(
+    (previewUrl: string, resolver?: UrlPreviewImageResolver) => {
+      if (resolver) {
+        resolversRef.current.set(previewUrl, resolver);
+      } else {
+        resolversRef.current.delete(previewUrl);
+      }
+      setGalleryViewer((current) => {
+        if (!current || current.previewUrl !== previewUrl) return current;
+        return {
+          ...current,
+          prevUrl: findNeighborUrl(current.previewUrl, -1),
+          nextUrl: findNeighborUrl(current.previewUrl, 1),
+        };
+      });
+    },
+    [findNeighborUrl]
+  );
+
+  const openImage = useCallback(
+    (previewUrl: string, src: string, alt: string, ownedSrc: boolean) => {
+      galleryNavSequenceRef.current += 1;
+      setGalleryViewer((current) => {
+        if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+        return {
+          previewUrl,
+          src,
+          alt,
+          ownedSrc,
+          prevUrl: findNeighborUrl(previewUrl, -1),
+          nextUrl: findNeighborUrl(previewUrl, 1),
+          navigating: false,
+        };
+      });
+    },
+    [findNeighborUrl]
+  );
+
+  const navigateGalleryImage = useCallback(
+    async (direction: -1 | 1) => {
+      const { current } = galleryViewerRef;
+      if (!current || current.navigating) return;
+
+      const targetUrl = direction === -1 ? current.prevUrl : current.nextUrl;
+      if (!targetUrl) return;
+
+      const resolver = resolversRef.current.get(targetUrl);
+      if (!resolver) {
+        setGalleryViewer((state) => {
+          if (!state) return state;
+          return direction === -1
+            ? { ...state, prevUrl: undefined }
+            : { ...state, nextUrl: undefined };
+        });
+        return;
+      }
+
+      const sequence = galleryNavSequenceRef.current + 1;
+      galleryNavSequenceRef.current = sequence;
+      setGalleryViewer((state) => (state ? { ...state, navigating: true } : state));
+
+      try {
+        const resolved = await resolver();
+        if (galleryNavSequenceRef.current !== sequence) {
+          if (resolved?.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        if (!resolved) {
+          setGalleryViewer((state) => {
+            if (!state) return state;
+            return direction === -1
+              ? { ...state, prevUrl: undefined, navigating: false }
+              : { ...state, nextUrl: undefined, navigating: false };
+          });
+          return;
+        }
+
+        setGalleryViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          return {
+            previewUrl: targetUrl,
+            src: resolved.src,
+            alt: resolved.alt,
+            ownedSrc: resolved.ownedSrc,
+            prevUrl: findNeighborUrl(targetUrl, -1),
+            nextUrl: findNeighborUrl(targetUrl, 1),
+            navigating: false,
+          };
+        });
+      } catch {
+        if (galleryNavSequenceRef.current !== sequence) return;
+        setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+      }
+    },
+    [findNeighborUrl]
+  );
+
+  const handleGalleryPrev = useCallback(() => {
+    navigateGalleryImage(-1);
+  }, [navigateGalleryImage]);
+
+  const handleGalleryNext = useCallback(() => {
+    navigateGalleryImage(1);
+  }, [navigateGalleryImage]);
+
+  useEffect(
+    () => () => {
+      galleryNavSequenceRef.current += 1;
+      const { current } = galleryViewerRef;
+      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+    },
+    []
+  );
+
+  const galleryContextValue = useMemo<UrlPreviewGalleryContextValue>(
+    () => ({
+      registerResolver,
+      openImage,
+    }),
+    [registerResolver, openImage]
+  );
+
   const syncScrollButtons = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll) {
@@ -918,73 +1248,139 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
 
   if (wrap) {
     return (
+      <UrlPreviewGalleryContext.Provider value={galleryContextValue}>
+        <Box
+          direction="Column"
+          {...props}
+          ref={ref}
+          style={{ marginTop: config.space.S200, position: 'relative' }}
+        >
+          <Box
+            alignItems="Inherit"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: config.space.S200,
+            }}
+          >
+            {children}
+          </Box>
+        </Box>
+        {galleryViewer && (
+          <Overlay open backdrop={<OverlayBackdrop />}>
+            <OverlayCenter>
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  onDeactivate: handleCloseGalleryViewer,
+                  clickOutsideDeactivates: true,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <Modal
+                  className={ModalWide}
+                  size="500"
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+                >
+                  <ImageViewer
+                    src={galleryViewer.src}
+                    alt={galleryViewer.alt}
+                    requestClose={handleCloseGalleryViewer}
+                    canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+                    canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+                    onNavigatePrev={handleGalleryPrev}
+                    onNavigateNext={handleGalleryNext}
+                    navigationBusy={galleryViewer.navigating}
+                  />
+                </Modal>
+              </FocusTrap>
+            </OverlayCenter>
+          </Overlay>
+        )}
+      </UrlPreviewGalleryContext.Provider>
+    );
+  }
+
+  return (
+    <UrlPreviewGalleryContext.Provider value={galleryContextValue}>
       <Box
         direction="Column"
         {...props}
         ref={ref}
         style={{ marginTop: config.space.S200, position: 'relative' }}
       >
-        <Box
-          alignItems="Inherit"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: config.space.S200,
-          }}
-        >
-          {children}
-        </Box>
-      </Box>
-    );
-  }
-
-  return (
-    <Box
-      direction="Column"
-      {...props}
-      ref={ref}
-      style={{ marginTop: config.space.S200, position: 'relative' }}
-    >
-      <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
-        <Box shrink="No" alignItems="Center">
-          <div ref={backAnchorRef} />
-          {!backVisible && (
-            <>
-              <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
-              <IconButton
-                className={css.UrlPreviewHolderBtn({ position: 'Left' })}
-                variant="Secondary"
-                radii="Pill"
-                size="300"
-                outlined
-                onClick={handleScrollBack}
-              >
-                <Icon size="300" src={Icons.ArrowLeft} />
-              </IconButton>
-            </>
-          )}
-          <Box alignItems="Inherit" gap="200">
-            {children}
-
-            {!frontVisible && (
+        <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
+          <Box shrink="No" alignItems="Center">
+            <div ref={backAnchorRef} />
+            {!backVisible && (
               <>
-                <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
                 <IconButton
-                  className={css.UrlPreviewHolderBtn({ position: 'Right' })}
-                  variant="Primary"
+                  className={css.UrlPreviewHolderBtn({ position: 'Left' })}
+                  variant="Secondary"
                   radii="Pill"
                   size="300"
                   outlined
-                  onClick={handleScrollFront}
+                  onClick={handleScrollBack}
                 >
-                  <Icon size="300" src={Icons.ArrowRight} />
+                  <Icon size="300" src={Icons.ArrowLeft} />
                 </IconButton>
               </>
             )}
-            <div ref={frontAnchorRef} />
+            <Box alignItems="Inherit" gap="200">
+              {children}
+
+              {!frontVisible && (
+                <>
+                  <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                  <IconButton
+                    className={css.UrlPreviewHolderBtn({ position: 'Right' })}
+                    variant="Primary"
+                    radii="Pill"
+                    size="300"
+                    outlined
+                    onClick={handleScrollFront}
+                  >
+                    <Icon size="300" src={Icons.ArrowRight} />
+                  </IconButton>
+                </>
+              )}
+              <div ref={frontAnchorRef} />
+            </Box>
           </Box>
-        </Box>
-      </Scroll>
-    </Box>
+        </Scroll>
+      </Box>
+      {galleryViewer && (
+        <Overlay open backdrop={<OverlayBackdrop />}>
+          <OverlayCenter>
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: handleCloseGalleryViewer,
+                clickOutsideDeactivates: true,
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Modal
+                className={ModalWide}
+                size="500"
+                onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+              >
+                <ImageViewer
+                  src={galleryViewer.src}
+                  alt={galleryViewer.alt}
+                  requestClose={handleCloseGalleryViewer}
+                  canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+                  canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+                  onNavigatePrev={handleGalleryPrev}
+                  onNavigateNext={handleGalleryNext}
+                  navigationBusy={galleryViewer.navigating}
+                />
+              </Modal>
+            </FocusTrap>
+          </OverlayCenter>
+        </Overlay>
+      )}
+    </UrlPreviewGalleryContext.Provider>
   );
 });
