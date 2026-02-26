@@ -31,6 +31,7 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer } from '../image-viewer/ImageViewer';
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
+import * as mediaCss from '../media/media.css';
 
 const linkStyles = { color: color.Success.Main };
 
@@ -600,20 +601,24 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
           : null;
         const imgWidth = toPositiveNumber(prev['og:image:width']);
         const imgHeight = toPositiveNumber(prev['og:image:height']);
-        const hasImageDimensions = imgWidth !== null && imgHeight !== null;
+        const previewBaseWidth = 300;
+        const resolvedWidth = imgWidth ?? previewBaseWidth;
+        const resolvedHeight = imgHeight ?? previewBaseWidth;
+        const scaledHeight = (previewBaseWidth / resolvedWidth) * resolvedHeight;
+        const previewHeight = Math.max(48, scaledHeight);
         return {
           withoutContainer: true,
           node: (
             <Box
               shrink="No"
               style={{
-                width: '300px',
+                width: `${previewBaseWidth}px`,
                 maxWidth: '100%',
+                height: `${previewHeight}px`,
                 maxHeight: '400px',
                 borderRadius: '8px',
                 overflow: 'hidden',
                 lineHeight: 0,
-                ...(hasImageDimensions ? { aspectRatio: `${imgWidth} / ${imgHeight}` } : {}),
               }}
             >
               <AuthImg
@@ -623,13 +628,9 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 alt={previewTitle || tryDecodeURIComponent(url)}
                 title={previewTitle || tryDecodeURIComponent(url)}
                 onResolvedClick={setImgViewer}
+                className={mediaCss.Image}
                 style={{
                   display: 'block',
-                  width: '100%',
-                  height: hasImageDimensions ? '100%' : 'auto',
-                  maxHeight: hasImageDimensions ? undefined : '400px',
-                  objectFit: hasImageDimensions ? 'cover' : 'contain',
-                  objectPosition: 'top',
                   cursor: 'pointer',
                 }}
               />

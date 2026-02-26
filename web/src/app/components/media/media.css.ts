@@ -8,6 +8,16 @@ export const Image = style([
     objectPosition: 'top',
     width: '100%',
     height: '100%',
+    selectors: {
+      '&:hover': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      '&:focus-visible': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+    },
   },
 ]);
 
