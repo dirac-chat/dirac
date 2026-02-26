@@ -22,6 +22,7 @@ export const ImageViewerHeader = style([
 export const ImageViewerContent = style([
   DefaultReset,
   {
+    position: 'relative',
     backgroundColor: color.Background.Container,
     color: color.Background.OnContainer,
     overflow: 'hidden',
@@ -40,3 +41,45 @@ export const ImageViewerImg = style([
     transition: 'transform 100ms linear',
   },
 ]);
+
+export const ImageViewerNavArea = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: '16%',
+    minWidth: '56px',
+    border: 'none',
+    padding: 0,
+    margin: 0,
+    background: 'transparent',
+    color: 'inherit',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    zIndex: 1,
+    opacity: 0.72,
+  },
+  {
+    selectors: {
+      '&:hover:not(:disabled)': {
+        opacity: 1,
+        backgroundColor: color.Background.ContainerHover,
+      },
+      '&:disabled': {
+        opacity: 0.22,
+        cursor: 'default',
+      },
+    },
+  },
+]);
+
+export const ImageViewerNavAreaLeft = style({
+  left: 0,
+});
+
+export const ImageViewerNavAreaRight = style({
+  right: 0,
+});

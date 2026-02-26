@@ -60,7 +60,7 @@ export type CompactedImageGroupProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
-  onImageViewerOpen?: (src: string, alt: string) => void;
+  onImageViewerOpen?: (mEvent: MatrixEvent, src: string, alt: string) => void;
 };
 
 type CompactedImageTileProps = {
@@ -83,7 +83,7 @@ type CompactedImageTileProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
-  onImageViewerOpen?: (src: string, alt: string) => void;
+  onImageViewerOpen?: (mEvent: MatrixEvent, src: string, alt: string) => void;
 };
 
 function CompactedImageTile({
@@ -153,7 +153,13 @@ function CompactedImageTile({
           <ImageContent
             {...props}
             autoPlay
-            onImageViewerOpen={onImageViewerOpen}
+            onImageViewerOpen={
+              onImageViewerOpen
+                ? (src, alt) => {
+                    onImageViewerOpen(mEvent, src, alt);
+                  }
+                : undefined
+            }
             renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />

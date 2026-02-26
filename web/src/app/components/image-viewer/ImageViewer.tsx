@@ -13,10 +13,29 @@ export type ImageViewerProps = {
   alt: string;
   src: string;
   requestClose: () => void;
+  canNavigatePrev?: boolean;
+  canNavigateNext?: boolean;
+  onNavigatePrev?: () => void;
+  onNavigateNext?: () => void;
+  navigationBusy?: boolean;
 };
 
 export const ImageViewer = as<'div', ImageViewerProps>(
-  ({ className, alt, src, requestClose, ...props }, ref) => {
+  (
+    {
+      className,
+      alt,
+      src,
+      requestClose,
+      canNavigatePrev,
+      canNavigateNext,
+      onNavigatePrev,
+      onNavigateNext,
+      navigationBusy,
+      ...props
+    },
+    ref
+  ) => {
     const mx = useMatrixClient();
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
@@ -98,6 +117,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           alignItems="Center"
           onWheel={handleWheel}
         >
+          {onNavigatePrev && (
+            <button
+              className={classNames(css.ImageViewerNavArea, css.ImageViewerNavAreaLeft)}
+              type="button"
+              aria-label="Previous image"
+              onClick={onNavigatePrev}
+              disabled={!canNavigatePrev || navigationBusy}
+            >
+              <Icon size="100" src={Icons.ArrowLeft} />
+            </button>
+          )}
           <img
             className={css.ImageViewerImg}
             style={{
@@ -109,6 +139,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             onMouseDown={handleImageMouseDown}
             onDoubleClick={handleImageDoubleClick}
           />
+          {onNavigateNext && (
+            <button
+              className={classNames(css.ImageViewerNavArea, css.ImageViewerNavAreaRight)}
+              type="button"
+              aria-label="Next image"
+              onClick={onNavigateNext}
+              disabled={!canNavigateNext || navigationBusy}
+            >
+              <Icon size="100" src={Icons.ArrowRight} />
+            </button>
+          )}
         </Box>
       </Box>
     );
