@@ -659,6 +659,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
+  const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
   const [compactImageAttachmentMessages] = useSetting(
     settingsAtom,
     'compactImageAttachmentMessages'
@@ -670,6 +671,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const avatarRadii = roundAvatars ? 'Pill' : '400';
 
   const ignoredUsersList = useIgnoredUsers();
   const ignoredUsersSet = useMemo(() => new Set(ignoredUsersList), [ignoredUsersList]);
@@ -2013,7 +2015,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
                   </Text>
                   {latestSender && (
-                    <Avatar size="200" radii="Pill">
+                    <Avatar size="200" radii={avatarRadii}>
                       <UserAvatar
                         userId={latestSender}
                         src={
@@ -2073,7 +2075,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         </Box>
       );
     },
-    [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage]
+    [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage, avatarRadii]
   );
 
   const getReactionRelations = useCallback(

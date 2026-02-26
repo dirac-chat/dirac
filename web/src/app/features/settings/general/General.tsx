@@ -307,6 +307,7 @@ function Appearance() {
   const [systemTheme, setSystemTheme] = useSetting(settingsAtom, 'useSystemTheme');
   const [monochromeMode, setMonochromeMode] = useSetting(settingsAtom, 'monochromeMode');
   const [twitterEmoji, setTwitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
+  const [roundAvatars, setRoundAvatars] = useSetting(settingsAtom, 'roundAvatars');
 
   return (
     <Box direction="Column" gap="100">
@@ -344,6 +345,14 @@ function Appearance() {
         <SettingTile
           title="Twitter Emoji"
           after={<Switch variant="Primary" value={twitterEmoji} onChange={setTwitterEmoji} />}
+        />
+      </SequenceCard>
+
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Round Avatars"
+          description="Turn off to use rounded-square avatars in profile and chat."
+          after={<Switch variant="Primary" value={roundAvatars} onChange={setRoundAvatars} />}
         />
       </SequenceCard>
 

@@ -19,6 +19,7 @@ export interface Settings {
   isMarkdown: boolean;
   editorToolbar: boolean;
   twitterEmoji: boolean;
+  roundAvatars: boolean;
   pageZoom: number;
   hideActivity: boolean;
 
@@ -61,6 +62,7 @@ const defaultSettings: Settings = {
   isMarkdown: true,
   editorToolbar: false,
   twitterEmoji: false,
+  roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
 
