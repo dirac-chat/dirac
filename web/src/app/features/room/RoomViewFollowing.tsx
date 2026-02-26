@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -31,6 +31,15 @@ import { settingsAtom } from '../../state/settings';
 
 const FOLLOWING_AVATAR_LIMIT = 16;
 
+type FollowingReader = {
+  readerId: string;
+  name: string;
+  avatarUrl?: string;
+};
+
+const isSameReaderOrder = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((readerId, index) => readerId === b[index]);
+
 export function RoomViewFollowingPlaceholder() {
   return <div className={css.RoomViewFollowingPlaceholder} />;
 }
@@ -43,17 +52,21 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
   ({ className, room, thread, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
-    const [followingConversationAvatarStack] = useSetting(settingsAtom, 'followingConversationAvatarStack');
+    const [followingConversationAvatarStack] = useSetting(
+      settingsAtom,
+      'followingConversationAvatarStack'
+    );
     const [open, setOpen] = useState(false);
     const latestEvent = useRoomLatestRenderedEvent(room, thread);
+    const eventId = latestEvent?.getId();
     const latestEventReaders = useRoomEventReaders(room, latestEvent?.getId(), thread);
-    const readers = latestEventReaders
+    const readers: FollowingReader[] = latestEventReaders
       .filter((readerId) => readerId !== mx.getUserId())
       .map((readerId) => {
         const avatarMxcUrl = room.getMember(readerId)?.getMxcAvatarUrl();
         const avatarUrl = avatarMxcUrl
           ? mx.mxcUrlToHttp(avatarMxcUrl, 32, 32, 'crop', undefined, false, useAuthentication) ??
-          undefined
+            undefined
           : undefined;
         return {
           readerId,
@@ -62,9 +75,43 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
         };
       });
     const names = readers.map((reader) => reader.name);
-    const avatarReaders = readers.slice(-FOLLOWING_AVATAR_LIMIT).reverse();
+    const incomingReaderOrder = readers.map((reader) => reader.readerId).reverse();
+    const previousEventIdRef = useRef<string | undefined>(eventId);
+    const [stableReaderOrder, setStableReaderOrder] = useState<string[]>(incomingReaderOrder);
 
-    const eventId = latestEvent?.getId();
+    useEffect(() => {
+      setStableReaderOrder((prev) => {
+        if (!eventId) {
+          previousEventIdRef.current = undefined;
+          return prev.length === 0 ? prev : [];
+        }
+
+        if (previousEventIdRef.current !== eventId) {
+          previousEventIdRef.current = eventId;
+          return isSameReaderOrder(prev, incomingReaderOrder) ? prev : incomingReaderOrder;
+        }
+
+        const incomingSet = new Set(incomingReaderOrder);
+        const kept = prev.filter((readerId) => incomingSet.has(readerId));
+        const keptSet = new Set(kept);
+        const added = incomingReaderOrder.filter((readerId) => !keptSet.has(readerId));
+        const next = [...added, ...kept];
+
+        return isSameReaderOrder(prev, next) ? prev : next;
+      });
+    }, [eventId, incomingReaderOrder]);
+
+    const orderedReaderIds =
+      previousEventIdRef.current !== eventId ? incomingReaderOrder : stableReaderOrder;
+    const readersMap = useMemo(
+      () => new Map(readers.map((reader) => [reader.readerId, reader] as const)),
+      [readers]
+    );
+    const avatarReaders = orderedReaderIds
+      .map((readerId) => readersMap.get(readerId))
+      .filter((reader): reader is FollowingReader => !!reader)
+      .slice(0, FOLLOWING_AVATAR_LIMIT);
+
 
     return (
       <>
