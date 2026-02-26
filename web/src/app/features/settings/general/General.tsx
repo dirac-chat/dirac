@@ -903,7 +903,14 @@ function Messages() {
     settingsAtom,
     'compactImageAttachmentMessages'
   );
-  const [swapImageFitHover, setSwapImageFitHover] = useSetting(settingsAtom, 'swapImageFitHover');
+  const [shrinkTimelineImages, setShrinkTimelineImages] = useSetting(
+    settingsAtom,
+    'shrinkTimelineImages'
+  );
+  const [hoverSwapTimelineImageFit, setHoverSwapTimelineImageFit] = useSetting(
+    settingsAtom,
+    'hoverSwapTimelineImageFit'
+  );
 
   return (
     <Box direction="Column" gap="100">
@@ -1012,7 +1019,20 @@ function Messages() {
           title="Shrink Images to fit"
           description="Toggle between shrinking or cropping images to fit on the timeline."
           after={
-            <Switch variant="Primary" value={swapImageFitHover} onChange={setSwapImageFitHover} />
+            <Switch variant="Primary" value={shrinkTimelineImages} onChange={setShrinkTimelineImages} />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Swap Image Fit on Hover"
+          description="Swap between shrink/crop fit mode while hovering timeline images."
+          after={
+            <Switch
+              variant="Primary"
+              value={hoverSwapTimelineImageFit}
+              onChange={setHoverSwapTimelineImageFit}
+            />
           }
         />
       </SequenceCard>

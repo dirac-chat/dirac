@@ -52,17 +52,18 @@ function PageZoomFeature() {
 }
 
 function ImageHoverFitFeature() {
-  const [swapImageFitHover] = useSetting(settingsAtom, 'swapImageFitHover');
+  const [shrinkTimelineImages] = useSetting(settingsAtom, 'shrinkTimelineImages');
+  const [hoverSwapTimelineImageFit] = useSetting(settingsAtom, 'hoverSwapTimelineImageFit');
 
   useEffect(() => {
-    document.body.dataset.imageHoverFit = swapImageFitHover
-      ? 'contain-to-cover'
-      : 'cover-to-contain';
+    document.body.dataset.timelineImageFit = shrinkTimelineImages ? 'contain' : 'cover';
+    document.body.dataset.timelineImageHover = hoverSwapTimelineImageFit ? 'true' : 'false';
 
     return () => {
-      delete document.body.dataset.imageHoverFit;
+      delete document.body.dataset.timelineImageFit;
+      delete document.body.dataset.timelineImageHover;
     };
-  }, [swapImageFitHover]);
+  }, [shrinkTimelineImages, hoverSwapTimelineImageFit]);
 
   return null;
 }

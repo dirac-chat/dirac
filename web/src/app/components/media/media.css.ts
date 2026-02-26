@@ -4,39 +4,32 @@ import { DefaultReset } from 'folds';
 export const Image = style([
   DefaultReset,
   {
-    objectFit: 'cover',
-    objectPosition: 'top',
+    objectFit: 'contain',
+    objectPosition: 'center',
     width: '100%',
     height: '100%',
     selectors: {
-      'body[data-image-hover-fit="contain-to-cover"] &': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body[data-image-hover-fit="contain-to-cover"] &:hover': {
+      'body[data-timeline-image-fit="cover"] &': {
         objectFit: 'cover',
         objectPosition: 'top',
       },
-      'body[data-image-hover-fit="contain-to-cover"] &:focus-visible': {
+      'body[data-timeline-image-hover="true"][data-timeline-image-fit="cover"] &:hover': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      'body[data-timeline-image-hover="true"][data-timeline-image-fit="cover"] &:focus-visible': {
+        objectFit: 'contain',
+        objectPosition: 'center',
+      },
+      'body[data-timeline-image-hover="true"][data-timeline-image-fit="contain"] &:hover': {
         objectFit: 'cover',
         objectPosition: 'top',
       },
-      'body[data-image-hover-fit="cover-to-contain"] &:hover': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body[data-image-hover-fit="cover-to-contain"] &:focus-visible': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body:not([data-image-hover-fit]) &:hover': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body:not([data-image-hover-fit]) &:focus-visible': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
+      'body[data-timeline-image-hover="true"][data-timeline-image-fit="contain"] &:focus-visible':
+        {
+          objectFit: 'cover',
+          objectPosition: 'top',
+        },
     },
   },
 ]);
