@@ -136,6 +136,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             }}
             src={src}
             alt={alt}
+            draggable={false}
             onMouseDown={handleImageMouseDown}
             onDoubleClick={handleImageDoubleClick}
           />

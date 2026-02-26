@@ -39,6 +39,9 @@ export const ImageViewerImg = style([
     maxHeight: '100%',
     backgroundColor: color.Surface.Container,
     transition: 'transform 100ms linear',
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitUserDrag: 'none',
   },
 ]);
 
@@ -84,7 +87,7 @@ export const ImageViewerNavArea = style([
         transition: 'opacity 140ms ease',
         pointerEvents: 'none',
       },
-      '&:hover::before, &:focus-visible::before': {
+      '&:not(:disabled):hover::before, &:not(:disabled):focus-visible::before': {
         opacity: 1,
       },
       '&:disabled': {
@@ -99,12 +102,22 @@ export const ImageViewerNavArea = style([
 ]);
 
 globalStyle(
-  `${ImageViewerNavArea}:hover .${ImageViewerNavIcon}, ${ImageViewerNavArea}:focus-visible .${ImageViewerNavIcon}`,
+  `${ImageViewerNavArea}:not(:disabled):hover .${ImageViewerNavIcon}, ${ImageViewerNavArea}:not(:disabled):focus-visible .${ImageViewerNavIcon}`,
   {
     opacity: 1,
     transform: 'scale(1)',
   }
 );
+
+globalStyle(`${ImageViewerContent}:hover .${ImageViewerNavArea}:disabled::before`, {
+  opacity: 1,
+});
+
+globalStyle(`${ImageViewerContent}:hover .${ImageViewerNavArea}:disabled .${ImageViewerNavIcon}`, {
+  opacity: 0.55,
+  transform: 'scale(1)',
+  color: color.SurfaceVariant.OnContainer,
+});
 
 export const ImageViewerNavAreaLeft = style([
   {
