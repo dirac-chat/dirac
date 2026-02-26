@@ -648,9 +648,8 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const openPreviewImage = useCallback(
       (src: string, altOverride?: string) => {
         const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
-        const ownedSrc = src.startsWith('blob:');
         if (gallery) {
-          gallery.openImage(url, src, alt, ownedSrc);
+          gallery.openImage(url, src, alt, false);
           return;
         }
         setLocalImgViewer({ src, alt });
