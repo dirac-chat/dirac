@@ -29,7 +29,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 
-const FOLLOWING_AVATAR_LIMIT = 6;
+const FOLLOWING_AVATAR_LIMIT = 16;
 
 export function RoomViewFollowingPlaceholder() {
   return <div className={css.RoomViewFollowingPlaceholder} />;
@@ -53,7 +53,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
         const avatarMxcUrl = room.getMember(readerId)?.getMxcAvatarUrl();
         const avatarUrl = avatarMxcUrl
           ? mx.mxcUrlToHttp(avatarMxcUrl, 32, 32, 'crop', undefined, false, useAuthentication) ??
-            undefined
+          undefined
           : undefined;
         return {
           readerId,
@@ -63,7 +63,6 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
       });
     const names = readers.map((reader) => reader.name);
     const avatarReaders = readers.slice(-FOLLOWING_AVATAR_LIMIT).reverse();
-    const avatarStackKey = avatarReaders.map((reader) => reader.readerId).join('|');
 
     const eventId = latestEvent?.getId();
 
@@ -116,7 +115,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
         >
           {names.length > 0 && (
             followingConversationAvatarStack ? (
-              <Box key={avatarStackKey} className={css.ReadersAvatarStack} alignItems="Center">
+              <Box className={css.ReadersAvatarStack} alignItems="Center">
                 {avatarReaders.map((reader, index) => (
                   <Avatar
                     key={reader.readerId}
