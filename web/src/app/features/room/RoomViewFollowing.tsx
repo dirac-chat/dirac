@@ -62,7 +62,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
         };
       });
     const names = readers.map((reader) => reader.name);
-    const avatarReaders = readers.slice(0, FOLLOWING_AVATAR_LIMIT);
+    const avatarReaders = readers.slice(-FOLLOWING_AVATAR_LIMIT).reverse();
     const avatarStackKey = avatarReaders.map((reader) => reader.readerId).join('|');
 
     const eventId = latestEvent?.getId();
