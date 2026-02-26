@@ -22,12 +22,104 @@ export const ImageViewerHeader = style([
 export const ImageViewerContent = style([
   DefaultReset,
   {
-    position: 'relative',
+    display: 'flex',
     flexGrow: 1,
     minHeight: 0,
     backgroundColor: color.Background.Container,
     color: color.Background.OnContainer,
     overflow: 'hidden',
+  },
+]);
+
+export const ImageViewerMain = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    flexGrow: 1,
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
+]);
+
+export const ImageViewerMetaPanel = style([
+  DefaultReset,
+  {
+    flexShrink: 0,
+    width: 'min(360px, 38%)',
+    minWidth: '240px',
+    maxWidth: '48%',
+    minHeight: 0,
+    borderLeft: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    backgroundColor: color.SurfaceVariant.Container,
+  },
+]);
+
+export const ImageViewerMetaPanelScroll = style([
+  DefaultReset,
+  {
+    height: '100%',
+    overflowY: 'auto',
+    overflowX: 'hidden',
+    scrollbarWidth: 'thin',
+    scrollbarColor: `${color.SurfaceVariant.ContainerLine} ${color.SurfaceVariant.Container}`,
+  },
+]);
+
+globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar`, {
+  width: '10px',
+});
+
+globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar-track`, {
+  background: color.SurfaceVariant.Container,
+  borderRadius: config.radii.R300,
+});
+
+globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar-thumb`, {
+  background: color.SurfaceVariant.ContainerLine,
+  borderRadius: config.radii.R300,
+});
+
+export const ImageViewerMetaPanelInner = style([
+  DefaultReset,
+  {
+    padding: `${config.space.S300} ${config.space.S300} ${config.space.S200}`,
+  },
+]);
+
+export const ImageViewerMetaList = style([
+  DefaultReset,
+  {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: config.space.S200,
+  },
+]);
+
+export const ImageViewerMetaListItem = style([
+  DefaultReset,
+  {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: config.space.S100,
+    paddingBottom: config.space.S100,
+    borderBottom: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+  },
+]);
+
+export const ImageViewerMetaLabel = style([
+  DefaultReset,
+  {
+    color: color.SurfaceVariant.OnContainer,
+    fontWeight: config.fontWeight.W500,
+  },
+]);
+
+export const ImageViewerMetaValue = style([
+  DefaultReset,
+  {
+    color: color.Surface.OnContainer,
+    wordBreak: 'break-word',
   },
 ]);
 

@@ -39,6 +39,7 @@ export interface Settings {
   shrinkTimelineImages: boolean;
   hoverSwapTimelineImageFit: boolean;
   imageViewerThumbnailGallery: boolean;
+  imageViewerInfoPanel: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -79,6 +80,7 @@ const defaultSettings: Settings = {
   shrinkTimelineImages: true,
   hoverSwapTimelineImageFit: true,
   imageViewerThumbnailGallery: true,
+  imageViewerInfoPanel: false,
 
   showNotifications: true,
   isNotificationSounds: true,

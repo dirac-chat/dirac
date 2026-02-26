@@ -145,6 +145,7 @@ import { Image } from '../../components/media';
 import {
   ImageViewer,
   ImageViewerGalleryItem,
+  ImageViewerMetadata,
   ImageViewerResolvedImage,
 } from '../../components/image-viewer';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
@@ -327,9 +328,15 @@ type TimelineImageEvent = {
   eventId: string;
   alt: string;
   url: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  sentAt?: number;
   mimeType?: string;
   encInfo?: IEncryptedFile;
   thumbnailUrl?: string;
+  thumbnailWidth?: number;
+  thumbnailHeight?: number;
   thumbnailMimeType?: string;
   thumbnailEncInfo?: IEncryptedFile;
 };
@@ -343,6 +350,7 @@ type TimelineImageViewerState = {
   nextIndex?: number;
   ownedSrc: boolean;
   navigating: boolean;
+  metadata?: ImageViewerMetadata;
 };
 
 const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefined => {
@@ -361,14 +369,37 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
     eventId,
     alt: typeof content.body === 'string' && content.body.trim().length > 0 ? content.body : 'Image',
     url: mediaUrl,
+    size: content.info?.size,
+    width: content.info?.w,
+    height: content.info?.h,
+    sentAt: mEvent.getTs(),
     mimeType: content.info?.mimetype,
     encInfo: content.file,
     thumbnailUrl:
       typeof content.info?.thumbnail_url === 'string' ? content.info.thumbnail_url : undefined,
+    thumbnailWidth: content.info?.thumbnail_info?.w,
+    thumbnailHeight: content.info?.thumbnail_info?.h,
     thumbnailMimeType: content.info?.thumbnail_info?.mimetype,
     thumbnailEncInfo: content.info?.thumbnail_file,
   };
 };
+
+const getTimelineImageViewerMetadata = (imageEvent: TimelineImageEvent): ImageViewerMetadata => ({
+  sourceUrl: imageEvent.url,
+  mimeType: imageEvent.mimeType,
+  sizeBytes: imageEvent.size,
+  width: imageEvent.width,
+  height: imageEvent.height,
+  eventId: imageEvent.eventId,
+  sentAt: imageEvent.sentAt,
+  encrypted: !!imageEvent.encInfo,
+  hasThumbnail: !!(imageEvent.thumbnailUrl || imageEvent.thumbnailEncInfo),
+  thumbnailUrl: imageEvent.thumbnailEncInfo?.url ?? imageEvent.thumbnailUrl,
+  thumbnailMimeType: imageEvent.thumbnailMimeType,
+  thumbnailWidth: imageEvent.thumbnailWidth,
+  thumbnailHeight: imageEvent.thumbnailHeight,
+  thumbnailEncrypted: !!imageEvent.thumbnailEncInfo,
+});
 
 const getPreviousMessageBodies = (
   mEvent: MatrixEvent,
@@ -963,6 +994,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         getEventIdAbsoluteIndex(timeline.linkedTimelines, eventTimeline, targetEventId);
       const prevIndex = typeof index === 'number' ? findImageNeighborIndex(index, -1) : undefined;
       const nextIndex = typeof index === 'number' ? findImageNeighborIndex(index, 1) : undefined;
+      const currentImage = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
 
       setImageViewer((current) => {
         if (current?.ownedSrc) URL.revokeObjectURL(current.src);
@@ -975,10 +1007,17 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           nextIndex,
           ownedSrc: false,
           navigating: false,
+          metadata: currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined,
         };
       });
     },
-    [room, activeTimelineSet, timeline.linkedTimelines, findImageNeighborIndex]
+    [
+      room,
+      activeTimelineSet,
+      timeline.linkedTimelines,
+      findImageNeighborIndex,
+      getTimelineImageEventByIndex,
+    ]
   );
 
   const navigateTimelineImage = useCallback(
@@ -1029,6 +1068,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             nextIndex,
             ownedSrc: resolved.ownedSrc,
             navigating: false,
+            metadata: getTimelineImageViewerMetadata(targetImage),
           };
         });
       } catch {
@@ -1129,6 +1169,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             nextIndex,
             ownedSrc: resolved.ownedSrc,
             navigating: false,
+            metadata: getTimelineImageViewerMetadata(targetImage),
           };
         });
       } catch {
@@ -3372,6 +3413,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   src={imageViewer.src}
                   alt={imageViewer.alt}
                   requestClose={handleImageViewerClose}
+                  metadata={imageViewer.metadata}
                   canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
                   canNavigateNext={typeof imageViewer.nextIndex === 'number'}
                   onNavigatePrev={handleImageViewerPrev}

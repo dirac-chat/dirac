@@ -8,6 +8,7 @@ import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
+import { bytesToSize } from '../../utils/common';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -16,6 +17,16 @@ const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
 const GALLERY_ITEM_GAP = 8;
 const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
+
+const formatDimensions = (width?: number, height?: number): string | undefined => {
+  if (typeof width !== 'number' || typeof height !== 'number') return undefined;
+  return `${width} x ${height}`;
+};
+
+const formatTimestamp = (timestamp?: number): string | undefined => {
+  if (typeof timestamp !== 'number') return undefined;
+  return new Date(timestamp).toLocaleString();
+};
 
 export type ImageViewerResolvedImage = {
   src: string;
@@ -29,6 +40,23 @@ export type ImageViewerGalleryItem = {
   resolveThumbnail?: () => Promise<ImageViewerResolvedImage | null>;
 };
 
+export type ImageViewerMetadata = {
+  sourceUrl?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  eventId?: string;
+  sentAt?: number;
+  encrypted?: boolean;
+  hasThumbnail?: boolean;
+  thumbnailUrl?: string;
+  thumbnailMimeType?: string;
+  thumbnailWidth?: number;
+  thumbnailHeight?: number;
+  thumbnailEncrypted?: boolean;
+};
+
 type GalleryThumbnailState = {
   status: 'loading' | 'ready' | 'error';
   src?: string;
@@ -39,6 +67,7 @@ export type ImageViewerProps = {
   alt: string;
   src: string;
   requestClose: () => void;
+  metadata?: ImageViewerMetadata;
   canNavigatePrev?: boolean;
   canNavigateNext?: boolean;
   onNavigatePrev?: () => void;
@@ -56,6 +85,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       alt,
       src,
       requestClose,
+      metadata,
       canNavigatePrev,
       canNavigateNext,
       onNavigatePrev,
@@ -72,6 +102,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
       settingsAtom,
       'imageViewerThumbnailGallery'
+    );
+    const [showMetadataPanel, setShowMetadataPanel] = useSetting(
+      settingsAtom,
+      'imageViewerInfoPanel'
     );
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
@@ -95,6 +129,87 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           : -1,
       [galleryCurrentId, galleryList]
     );
+    const metadataPanelVisible = showMetadataPanel;
+    const metadataRows = useMemo(() => {
+      if (!metadataPanelVisible) return [];
+
+      const rows: { key: string; label: string; value: string }[] = [
+        { key: 'name', label: 'Name', value: alt },
+        { key: 'source', label: 'Source', value: metadata?.sourceUrl ?? src },
+      ];
+      if (metadata?.mimeType) {
+        rows.push({ key: 'mimeType', label: 'MIME Type', value: metadata.mimeType });
+      }
+
+      const dimensions = formatDimensions(metadata?.width, metadata?.height);
+      if (dimensions) rows.push({ key: 'dimensions', label: 'Dimensions', value: dimensions });
+
+      if (typeof metadata?.sizeBytes === 'number') {
+        rows.push({ key: 'size', label: 'File Size', value: bytesToSize(metadata.sizeBytes) });
+      }
+
+      if (typeof metadata?.encrypted === 'boolean') {
+        rows.push({ key: 'encrypted', label: 'Encrypted', value: metadata.encrypted ? 'Yes' : 'No' });
+      }
+
+      if (metadata?.eventId) {
+        rows.push({ key: 'eventId', label: 'Event ID', value: metadata.eventId });
+      }
+
+      const sentAt = formatTimestamp(metadata?.sentAt);
+      if (sentAt) rows.push({ key: 'sentAt', label: 'Sent At', value: sentAt });
+
+      const inferredThumbnail =
+        metadata &&
+        (metadata.thumbnailUrl ||
+          metadata.thumbnailMimeType ||
+          typeof metadata.thumbnailEncrypted === 'boolean' ||
+          typeof metadata.thumbnailWidth === 'number' ||
+          typeof metadata.thumbnailHeight === 'number');
+      let hasThumbnailValue: 'Yes' | 'No' | 'Unknown' = 'Unknown';
+      if (typeof metadata?.hasThumbnail === 'boolean') {
+        hasThumbnailValue = metadata.hasThumbnail ? 'Yes' : 'No';
+      } else if (inferredThumbnail) {
+        hasThumbnailValue = 'Yes';
+      } else if (metadata) {
+        hasThumbnailValue = 'No';
+      }
+      rows.push({ key: 'hasThumbnail', label: 'Has Thumbnail', value: hasThumbnailValue });
+
+      if (hasThumbnailValue === 'Yes') {
+        if (metadata?.thumbnailMimeType) {
+          rows.push({
+            key: 'thumbnailMimeType',
+            label: 'Thumbnail MIME Type',
+            value: metadata.thumbnailMimeType,
+          });
+        }
+        const thumbnailDimensions = formatDimensions(metadata?.thumbnailWidth, metadata?.thumbnailHeight);
+        if (thumbnailDimensions) {
+          rows.push({
+            key: 'thumbnailDimensions',
+            label: 'Thumbnail Dimensions',
+            value: thumbnailDimensions,
+          });
+        }
+        if (typeof metadata?.thumbnailEncrypted === 'boolean') {
+          rows.push({
+            key: 'thumbnailEncrypted',
+            label: 'Thumbnail Encrypted',
+            value: metadata.thumbnailEncrypted ? 'Yes' : 'No',
+          });
+        }
+        if (metadata?.thumbnailUrl) {
+          rows.push({
+            key: 'thumbnailSource',
+            label: 'Thumbnail Source',
+            value: metadata.thumbnailUrl,
+          });
+        }
+      }
+
+      return rows;
+    }, [metadataPanelVisible, alt, src, metadata]);
 
     const galleryVirtualizer = useVirtualizer({
       count: galleryVisible ? galleryList.length : 0,
@@ -312,6 +427,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
             </Chip>
             <Chip
+              variant={showMetadataPanel ? 'SurfaceVariant' : 'Secondary'}
+              outlined={!showMetadataPanel}
+              radii="300"
+              onClick={() => setShowMetadataPanel((value) => !value)}
+              before={<Icon size="50" src={Icons.Info} />}
+            >
+              <Text size="B300">{showMetadataPanel ? 'Hide Metadata' : 'Show Metadata'}</Text>
+            </Chip>
+            <Chip
               variant="Primary"
               onClick={handleDownload}
               radii="300"
@@ -324,67 +448,92 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         <Box
           grow="Yes"
           className={css.ImageViewerContent}
-          justifyContent="Center"
-          alignItems="Center"
-          onWheel={handleWheel}
-          onMouseMove={handleContentMouseMove}
-          onMouseLeave={handleContentMouseLeave}
         >
-          {onNavigatePrev && (
-            <button
-              className={classNames(
-                css.ImageViewerNavArea,
-                css.ImageViewerNavAreaLeft,
-                !canNavigatePrev &&
-                  !navigationBusy &&
-                  hoveredNavEdge === 'left' &&
-                  css.ImageViewerNavAreaDisabledHover,
-                canNavigatePrev &&
-                  busyNavEdge === 'left' &&
-                  (navigationBusy || hoveredNavEdge === 'left') &&
-                  css.ImageViewerNavAreaBusyHold
-              )}
-              type="button"
-              aria-label="Previous image"
-              onClick={handlePrevClick}
-              disabled={!canNavigatePrev || navigationBusy}
-            >
-              <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
-            </button>
-          )}
-          <img
-            className={css.ImageViewerImg}
-            style={{
-              cursor,
-              transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
-            }}
-            src={src}
-            alt={alt}
-            draggable={false}
-            onMouseDown={handleImageMouseDown}
-            onDoubleClick={handleImageDoubleClick}
-          />
-          {onNavigateNext && (
-            <button
-              className={classNames(
-                css.ImageViewerNavArea,
-                css.ImageViewerNavAreaRight,
-                !canNavigateNext &&
-                  !navigationBusy &&
-                  hoveredNavEdge === 'right' &&
-                  css.ImageViewerNavAreaDisabledHover,
-                canNavigateNext &&
-                  busyNavEdge === 'right' &&
-                  (navigationBusy || hoveredNavEdge === 'right') &&
-                  css.ImageViewerNavAreaBusyHold
-              )}
-              type="button"
-              aria-label="Next image"
-              onClick={handleNextClick}
-              disabled={!canNavigateNext || navigationBusy}
-            >
-              <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronRight} />
-            </button>
+          <Box
+            className={css.ImageViewerMain}
+            justifyContent="Center"
+            alignItems="Center"
+            onWheel={handleWheel}
+            onMouseMove={handleContentMouseMove}
+            onMouseLeave={handleContentMouseLeave}
+          >
+            {onNavigatePrev && (
+              <button
+                className={classNames(
+                  css.ImageViewerNavArea,
+                  css.ImageViewerNavAreaLeft,
+                  !canNavigatePrev &&
+                    !navigationBusy &&
+                    hoveredNavEdge === 'left' &&
+                    css.ImageViewerNavAreaDisabledHover,
+                  canNavigatePrev &&
+                    busyNavEdge === 'left' &&
+                    (navigationBusy || hoveredNavEdge === 'left') &&
+                    css.ImageViewerNavAreaBusyHold
+                )}
+                type="button"
+                aria-label="Previous image"
+                onClick={handlePrevClick}
+                disabled={!canNavigatePrev || navigationBusy}
+              >
+                <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
+              </button>
+            )}
+            <img
+              className={css.ImageViewerImg}
+              style={{
+                cursor,
+                transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
+              }}
+              src={src}
+              alt={alt}
+              draggable={false}
+              onMouseDown={handleImageMouseDown}
+              onDoubleClick={handleImageDoubleClick}
+            />
+            {onNavigateNext && (
+              <button
+                className={classNames(
+                  css.ImageViewerNavArea,
+                  css.ImageViewerNavAreaRight,
+                  !canNavigateNext &&
+                    !navigationBusy &&
+                    hoveredNavEdge === 'right' &&
+                    css.ImageViewerNavAreaDisabledHover,
+                  canNavigateNext &&
+                    busyNavEdge === 'right' &&
+                    (navigationBusy || hoveredNavEdge === 'right') &&
+                    css.ImageViewerNavAreaBusyHold
+                )}
+                type="button"
+                aria-label="Next image"
+                onClick={handleNextClick}
+                disabled={!canNavigateNext || navigationBusy}
+              >
+                <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronRight} />
+              </button>
+            )}
+          </Box>
+          {metadataPanelVisible && (
+            <aside className={css.ImageViewerMetaPanel} aria-label="Image metadata">
+              <div className={css.ImageViewerMetaPanelScroll}>
+                <Box className={css.ImageViewerMetaPanelInner} direction="Column" gap="300">
+                  <Text size="L400">Image Metadata</Text>
+                  <div className={css.ImageViewerMetaList}>
+                    {metadataRows.map((row) => (
+                      <div key={row.key} className={css.ImageViewerMetaListItem}>
+                        <Text className={css.ImageViewerMetaLabel} size="T200">
+                          {row.label}
+                        </Text>
+                        <Text className={css.ImageViewerMetaValue} size="B300">
+                          {row.value}
+                        </Text>
+                      </div>
+                    ))}
+                  </div>
+                </Box>
+              </div>
+            </aside>
           )}
         </Box>
         {galleryVisible && (

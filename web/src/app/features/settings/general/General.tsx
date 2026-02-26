@@ -919,6 +919,10 @@ function Messages() {
     settingsAtom,
     'imageViewerThumbnailGallery'
   );
+  const [imageViewerInfoPanel, setImageViewerInfoPanel] = useSetting(
+    settingsAtom,
+    'imageViewerInfoPanel'
+  );
 
   return (
     <Box direction="Column" gap="100">
@@ -1067,6 +1071,19 @@ function Messages() {
               variant="Primary"
               value={imageViewerThumbnailGallery}
               onChange={setImageViewerThumbnailGallery}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Image Viewer Metadata Panel"
+          description="Show image metadata in a side panel in the image viewer by default."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerInfoPanel}
+              onChange={setImageViewerInfoPanel}
             />
           }
         />
