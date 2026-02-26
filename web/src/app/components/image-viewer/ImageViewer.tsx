@@ -1,6 +1,7 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import type { ParseResult } from '@character-foundry/character-foundry/loader';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
 import { Box, Chip, Header, Icon, IconButton, Icons, Spinner, Text, as } from 'folds';
@@ -11,7 +12,7 @@ import { downloadMedia } from '../../utils/matrix';
 import { bytesToSize } from '../../utils/common';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -26,6 +27,12 @@ const formatDimensions = (width?: number, height?: number): string | undefined =
 const formatTimestamp = (timestamp?: number): string | undefined => {
   if (typeof timestamp !== 'number') return undefined;
   return new Date(timestamp).toLocaleString();
+};
+
+const getCardText = (value: string | null | undefined): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 };
 
 export type ImageViewerResolvedImage = {
@@ -63,6 +70,42 @@ type GalleryThumbnailState = {
   ownedSrc?: boolean;
 };
 
+type CharacterCardSummary = {
+  spec: string;
+  specVersion: string;
+  sourceFormat: string;
+  containerFormat: string;
+  name: string;
+  creator?: string;
+  characterVersion?: string;
+  description?: string;
+  personality?: string;
+  scenario?: string;
+  firstMessage?: string;
+  messageExample?: string;
+  creatorNotes?: string;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  tags: string[];
+  alternateGreetingCount: number;
+  groupGreetingCount: number;
+  lorebookEntryCount: number;
+  warnings: string[];
+};
+
+type CharacterCardState =
+  | {
+      status: 'idle' | 'loading' | 'not-card';
+    }
+  | {
+      status: 'error';
+      message: string;
+    }
+  | {
+      status: 'ready';
+      summary: CharacterCardSummary;
+    };
+
 export type ImageViewerProps = {
   alt: string;
   src: string;
@@ -76,6 +119,43 @@ export type ImageViewerProps = {
   galleryItems?: ImageViewerGalleryItem[];
   galleryCurrentId?: string;
   onGalleryItemSelect?: (itemId: string) => void;
+};
+
+const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
+  const { card, spec, sourceFormat, containerFormat, warnings } = result;
+  const characterBook = card.data.character_book;
+  const tags = Array.isArray(card.data.tags)
+    ? card.data.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    : [];
+
+  return {
+    spec,
+    specVersion: card.spec_version,
+    sourceFormat,
+    containerFormat,
+    name: getCardText(card.data.name) ?? 'Unnamed Character',
+    creator: getCardText(card.data.creator),
+    characterVersion: getCardText(card.data.character_version),
+    description: getCardText(card.data.description),
+    personality: getCardText(card.data.personality ?? undefined),
+    scenario: getCardText(card.data.scenario),
+    firstMessage: getCardText(card.data.first_mes),
+    messageExample: getCardText(card.data.mes_example ?? undefined),
+    creatorNotes: getCardText(card.data.creator_notes),
+    systemPrompt: getCardText(card.data.system_prompt),
+    postHistoryInstructions: getCardText(card.data.post_history_instructions),
+    tags,
+    alternateGreetingCount: Array.isArray(card.data.alternate_greetings)
+      ? card.data.alternate_greetings.length
+      : 0,
+    groupGreetingCount: Array.isArray(card.data.group_only_greetings)
+      ? card.data.group_only_greetings.length
+      : 0,
+    lorebookEntryCount: characterBook && Array.isArray(characterBook.entries)
+      ? characterBook.entries.length
+      : 0,
+    warnings: warnings ?? [],
+  };
 };
 
 export const ImageViewer = as<'div', ImageViewerProps>(
@@ -107,6 +187,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       settingsAtom,
       'imageViewerInfoPanel'
     );
+    const [preferredMetadataTab, setPreferredMetadataTab] = useSetting(
+      settingsAtom,
+      'imageViewerMetadataPanelTab'
+    );
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
@@ -118,6 +202,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     thumbnailStateRef.current = thumbnailStateMap;
     const thumbnailLoadRef = useRef<Map<string, Promise<void>>>(new Map());
     const thumbnailObjectUrlsRef = useRef<Map<string, string>>(new Map());
+    const characterCardCacheRef = useRef<Map<string, CharacterCardSummary | null>>(new Map());
+    const characterCardLoadSeqRef = useRef(0);
     const galleryScrollRef = useRef<HTMLDivElement>(null);
     const galleryList = useMemo(() => galleryItems ?? [], [galleryItems]);
     const galleryVisible =
@@ -130,6 +216,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       [galleryCurrentId, galleryList]
     );
     const metadataPanelVisible = showMetadataPanel;
+    const characterCardCacheKey = metadata?.eventId ?? src;
+    const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
+      status: 'idle',
+    });
+    const showCharacterCardTab =
+      characterCardState.status === 'ready' ||
+      (preferredMetadataTab === 'character-card' && characterCardState.status === 'loading');
+    const activeMetadataTab: ImageViewerMetadataPanelTab =
+      preferredMetadataTab === 'character-card' && showCharacterCardTab
+        ? 'character-card'
+        : 'metadata';
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];
 
@@ -210,6 +307,163 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       return rows;
     }, [metadataPanelVisible, alt, src, metadata]);
+    const characterCardRows = useMemo(() => {
+      if (characterCardState.status !== 'ready') return [];
+
+      const { summary } = characterCardState;
+      const rows: { key: string; label: string; value: string }[] = [
+        { key: 'cardName', label: 'Character Name', value: summary.name },
+        { key: 'spec', label: 'Spec', value: `${summary.spec} (${summary.specVersion})` },
+        { key: 'sourceFormat', label: 'Source Format', value: summary.sourceFormat },
+        { key: 'containerFormat', label: 'Container Format', value: summary.containerFormat },
+      ];
+
+      if (summary.creator) rows.push({ key: 'creator', label: 'Creator', value: summary.creator });
+      if (summary.characterVersion) {
+        rows.push({
+          key: 'characterVersion',
+          label: 'Character Version',
+          value: summary.characterVersion,
+        });
+      }
+      if (summary.tags.length > 0) {
+        rows.push({
+          key: 'tags',
+          label: 'Tags',
+          value: summary.tags.join(', '),
+        });
+      }
+      if (summary.description) {
+        rows.push({ key: 'description', label: 'Description', value: summary.description });
+      }
+      if (summary.personality) {
+        rows.push({ key: 'personality', label: 'Personality', value: summary.personality });
+      }
+      if (summary.scenario) rows.push({ key: 'scenario', label: 'Scenario', value: summary.scenario });
+      if (summary.firstMessage) {
+        rows.push({ key: 'firstMessage', label: 'First Message', value: summary.firstMessage });
+      }
+      if (summary.messageExample) {
+        rows.push({ key: 'messageExample', label: 'Message Example', value: summary.messageExample });
+      }
+      if (summary.creatorNotes) {
+        rows.push({ key: 'creatorNotes', label: 'Creator Notes', value: summary.creatorNotes });
+      }
+      if (summary.systemPrompt) {
+        rows.push({ key: 'systemPrompt', label: 'System Prompt', value: summary.systemPrompt });
+      }
+      if (summary.postHistoryInstructions) {
+        rows.push({
+          key: 'postHistoryInstructions',
+          label: 'Post History Instructions',
+          value: summary.postHistoryInstructions,
+        });
+      }
+
+      rows.push({
+        key: 'alternateGreetingCount',
+        label: 'Alternate Greetings',
+        value: `${summary.alternateGreetingCount}`,
+      });
+      rows.push({
+        key: 'groupGreetingCount',
+        label: 'Group Greetings',
+        value: `${summary.groupGreetingCount}`,
+      });
+      rows.push({
+        key: 'lorebookEntryCount',
+        label: 'Lorebook Entries',
+        value: `${summary.lorebookEntryCount}`,
+      });
+
+      if (summary.warnings.length > 0) {
+        rows.push({
+          key: 'warnings',
+          label: 'Warnings',
+          value: summary.warnings.join('\n'),
+        });
+      }
+
+      return rows;
+    }, [characterCardState]);
+
+    const loadCharacterCardData = useCallback(async () => {
+      const cached = characterCardCacheRef.current.get(characterCardCacheKey);
+      if (cached !== undefined) {
+        setCharacterCardState(
+          cached
+            ? {
+                status: 'ready',
+                summary: cached,
+              }
+            : {
+                status: 'not-card',
+              }
+        );
+        return;
+      }
+
+      const currentSeq = characterCardLoadSeqRef.current + 1;
+      characterCardLoadSeqRef.current = currentSeq;
+      setCharacterCardState({ status: 'loading' });
+
+      let fileData: Uint8Array;
+      try {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error(`Failed to load image data (${response.status})`);
+        fileData = new Uint8Array(await response.arrayBuffer());
+      } catch (error) {
+        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        setCharacterCardState({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'Failed to read image data.',
+        });
+        return;
+      }
+
+      try {
+        const { parseCardAsync } = await import('@character-foundry/character-foundry/loader');
+        const result = await parseCardAsync(fileData, {
+          extractAssets: false,
+        });
+        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        const summary = summarizeCharacterCard(result);
+        characterCardCacheRef.current.set(characterCardCacheKey, summary);
+        setCharacterCardState({
+          status: 'ready',
+          summary,
+        });
+      } catch {
+        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        characterCardCacheRef.current.set(characterCardCacheKey, null);
+        setCharacterCardState({ status: 'not-card' });
+      }
+    }, [characterCardCacheKey, src]);
+
+    useEffect(() => {
+      const cached = characterCardCacheRef.current.get(characterCardCacheKey);
+      if (cached === undefined) {
+        setCharacterCardState({ status: 'idle' });
+        return;
+      }
+      if (cached === null) {
+        setCharacterCardState({ status: 'not-card' });
+        return;
+      }
+      setCharacterCardState({
+        status: 'ready',
+        summary: cached,
+      });
+    }, [characterCardCacheKey]);
+
+    useEffect(() => {
+      if (!metadataPanelVisible) return;
+      if (preferredMetadataTab !== 'character-card') return;
+      if (characterCardState.status === 'ready' || characterCardState.status === 'loading') return;
+      if (characterCardState.status === 'not-card') return;
+
+      loadCharacterCardData();
+    }, [metadataPanelVisible, preferredMetadataTab, characterCardState.status, loadCharacterCardData]);
 
     const galleryVirtualizer = useVirtualizer({
       count: galleryVisible ? galleryList.length : 0,
@@ -222,6 +476,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
     useEffect(
       () => () => {
+        characterCardLoadSeqRef.current += 1;
         thumbnailObjectUrlsRef.current.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
         thumbnailObjectUrlsRef.current.clear();
       },
@@ -519,18 +774,115 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <div className={css.ImageViewerMetaPanelScroll}>
                 <Box className={css.ImageViewerMetaPanelInner} direction="Column" gap="300">
                   <Text size="L400">Image Metadata</Text>
-                  <div className={css.ImageViewerMetaList}>
-                    {metadataRows.map((row) => (
-                      <div key={row.key} className={css.ImageViewerMetaListItem}>
-                        <Text className={css.ImageViewerMetaLabel} size="T200">
-                          {row.label}
-                        </Text>
-                        <Text className={css.ImageViewerMetaValue} size="B300">
-                          {row.value}
-                        </Text>
+                  <Box wrap="Wrap" gap="100">
+                    <Chip
+                      variant={activeMetadataTab === 'metadata' ? 'SurfaceVariant' : 'Secondary'}
+                      outlined={activeMetadataTab !== 'metadata'}
+                      radii="300"
+                      onClick={() => setPreferredMetadataTab('metadata')}
+                      aria-selected={activeMetadataTab === 'metadata'}
+                    >
+                      <Text size="B300">Metadata</Text>
+                    </Chip>
+                    {showCharacterCardTab && (
+                      <Chip
+                        variant={
+                          activeMetadataTab === 'character-card' ? 'SurfaceVariant' : 'Secondary'
+                        }
+                        outlined={activeMetadataTab !== 'character-card'}
+                        radii="300"
+                        onClick={() => setPreferredMetadataTab('character-card')}
+                        aria-selected={activeMetadataTab === 'character-card'}
+                      >
+                        <Text size="B300">Character Card</Text>
+                      </Chip>
+                    )}
+                  </Box>
+                  {activeMetadataTab === 'metadata' && (
+                    <>
+                      <div className={css.ImageViewerMetaList}>
+                        {metadataRows.map((row) => (
+                          <div key={row.key} className={css.ImageViewerMetaListItem}>
+                            <Text className={css.ImageViewerMetaLabel} size="T200">
+                              {row.label}
+                            </Text>
+                            <Text className={css.ImageViewerMetaValue} size="B300">
+                              {row.value}
+                            </Text>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                      {!showCharacterCardTab && characterCardState.status === 'idle' && (
+                        <Chip
+                          variant="Secondary"
+                          outlined
+                          radii="300"
+                          onClick={() => setPreferredMetadataTab('character-card')}
+                          before={<Icon size="50" src={Icons.Info} />}
+                        >
+                          <Text size="B300">Load Character Card Tab</Text>
+                        </Chip>
+                      )}
+                      {characterCardState.status === 'not-card' && (
+                        <div className={css.ImageViewerMetaListItem}>
+                          <Text className={css.ImageViewerMetaLabel} size="T200">
+                            Character Card
+                          </Text>
+                          <Text className={css.ImageViewerMetaValue} size="B300">
+                            No SillyTavern-compatible character card metadata found in this image.
+                          </Text>
+                        </div>
+                      )}
+                      {characterCardState.status === 'error' && (
+                        <div className={css.ImageViewerMetaListItem}>
+                          <Text className={css.ImageViewerMetaLabel} size="T200">
+                            Character Card
+                          </Text>
+                          <Text className={css.ImageViewerMetaValue} size="B300">
+                            {characterCardState.message}
+                          </Text>
+                          <Box>
+                            <Chip
+                              variant="Secondary"
+                              outlined
+                              radii="300"
+                              onClick={() => {
+                                characterCardCacheRef.current.delete(characterCardCacheKey);
+                                setCharacterCardState({ status: 'idle' });
+                                setPreferredMetadataTab('character-card');
+                              }}
+                            >
+                              <Text size="B300">Retry Character Card Load</Text>
+                            </Chip>
+                          </Box>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {activeMetadataTab === 'character-card' && (
+                    <>
+                      {characterCardState.status === 'loading' && (
+                        <Box alignItems="Center" gap="200">
+                          <Spinner variant="Secondary" size="200" />
+                          <Text size="B300">Loading character card metadata...</Text>
+                        </Box>
+                      )}
+                      {characterCardState.status === 'ready' && (
+                        <div className={css.ImageViewerMetaList}>
+                          {characterCardRows.map((row) => (
+                            <div key={row.key} className={css.ImageViewerMetaListItem}>
+                              <Text className={css.ImageViewerMetaLabel} size="T200">
+                                {row.label}
+                              </Text>
+                              <Text className={css.ImageViewerMetaValue} size="B300">
+                                {row.value}
+                              </Text>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </Box>
               </div>
             </aside>

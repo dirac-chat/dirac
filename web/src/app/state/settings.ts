@@ -3,6 +3,7 @@ import { atom } from 'jotai';
 const STORAGE_KEY = 'settings';
 export type DateFormat = 'D MMM YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD' | '';
 export type MessageSpacing = '0' | '100' | '200' | '300' | '400' | '500';
+export type ImageViewerMetadataPanelTab = 'metadata' | 'character-card';
 export enum MessageLayout {
   Modern = 0,
   Compact = 1,
@@ -40,6 +41,7 @@ export interface Settings {
   hoverSwapTimelineImageFit: boolean;
   imageViewerThumbnailGallery: boolean;
   imageViewerInfoPanel: boolean;
+  imageViewerMetadataPanelTab: ImageViewerMetadataPanelTab;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
@@ -81,6 +83,7 @@ const defaultSettings: Settings = {
   hoverSwapTimelineImageFit: true,
   imageViewerThumbnailGallery: true,
   imageViewerInfoPanel: false,
+  imageViewerMetadataPanelTab: 'metadata',
 
   showNotifications: true,
   isNotificationSounds: true,
