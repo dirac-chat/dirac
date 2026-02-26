@@ -866,6 +866,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     useCallback(
       (mEvt: MatrixEvent) => {
         if (threadMode) {
+          const incomingEventId = mEvt.getId();
+          const inActiveThreadTimeline = !!(
+            incomingEventId && activeTimelineSet.findEventById(incomingEventId)
+          );
+          if (!inActiveThreadTimeline) {
+            return;
+          }
+
           if (
             thread?.id &&
             atBottomRef.current &&
@@ -881,6 +889,20 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           if (!unreadInfo && mEvt.getSender() !== mx.getUserId()) {
             setUnreadInfo(getContextUnreadInfo());
           }
+          if (atBottomRef.current) {
+            scrollToBottomRef.current.count += 1;
+            scrollToBottomRef.current.smooth = true;
+
+            setTimeline((ct) => ({
+              ...ct,
+              range: {
+                start: ct.range.start + 1,
+                end: ct.range.end + 1,
+              },
+            }));
+            return;
+          }
+
           setTimeline((ct) => ({ ...ct }));
           return;
         }
@@ -929,6 +951,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         threadMode,
         thread,
         getContextUnreadInfo,
+        activeTimelineSet,
         refreshThreadPreviews,
       ]
     )
