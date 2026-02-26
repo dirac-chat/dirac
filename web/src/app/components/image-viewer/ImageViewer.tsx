@@ -206,7 +206,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     useEffect(() => {
       if (!galleryVisible || galleryCurrentIndex < 0) return;
       galleryVirtualizer.scrollToIndex(galleryCurrentIndex, {
-        align: 'center',
+        align: 'auto',
       });
     }, [galleryVisible, galleryCurrentIndex, galleryVirtualizer, galleryCurrentId]);
 
