@@ -11,6 +11,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import FocusTrap from 'focus-trap-react';
 import {
   Direction,
   EventTimeline,
@@ -43,6 +44,10 @@ import {
   Icon,
   Icons,
   Line,
+  Modal,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -126,6 +131,7 @@ import {
 import { IImageContent, IImageInfo, IThumbnailContent } from '../../../types/matrix/common';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
+import { stopPropagation } from '../../utils/keyboard';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
@@ -153,6 +159,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThumbnailContent } from '../../components/message/content/ThumbnailContent';
+import { ModalWide } from '../../styles/Modal.css';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -695,6 +702,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       }
     | undefined
   >();
+  const [imageViewer, setImageViewer] = useState<{ src: string; alt: string } | null>(null);
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
 
@@ -739,6 +747,13 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     setTimeline,
     PAGINATION_LIMIT
   );
+
+  const handleImageViewerOpen = useCallback((src: string, alt: string) => {
+    setImageViewer({ src, alt });
+  }, []);
+  const handleImageViewerClose = useCallback(() => {
+    setImageViewer(null);
+  }, []);
 
   const getScrollElement = useCallback(() => scrollRef.current, []);
 
@@ -1921,6 +1936,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
             outlineAttachment={messageLayout === MessageLayout.Bubble}
+            onImageViewerOpen={handleImageViewerOpen}
           />
         </Message>
       );
@@ -1938,6 +1954,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       handleEdit,
       handleReactionToggle,
       handleReplyClick,
+      handleImageViewerOpen,
       handleUserClick,
       handleUsernameClick,
       hideActivity,
@@ -2167,6 +2184,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     urlPreview={showUrlPreview}
                     htmlReactParserOptions={htmlReactParserOptions}
                     linkifyOpts={linkifyOpts}
+                    onImageViewerOpen={handleImageViewerOpen}
                     outlineAttachment={messageLayout === MessageLayout.Bubble}
                   />
                 </>
@@ -2269,6 +2287,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         <ImageContent
                           {...props}
                           autoPlay={mediaAutoLoad}
+                          onImageViewerOpen={handleImageViewerOpen}
                           renderImage={(p) => <Image {...p} loading="lazy" />}
                           renderViewer={(p) => <ImageViewer {...p} />}
                         />
@@ -2325,6 +2344,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         urlPreview={showUrlPreview}
                         htmlReactParserOptions={htmlReactParserOptions}
                         linkifyOpts={linkifyOpts}
+                        onImageViewerOpen={handleImageViewerOpen}
                         outlineAttachment={messageLayout === MessageLayout.Bubble}
                       />
                     </>
@@ -2418,6 +2438,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   <ImageContent
                     {...props}
                     autoPlay={mediaAutoLoad}
+                    onImageViewerOpen={handleImageViewerOpen}
                     renderImage={(p) => <Image {...p} loading="lazy" />}
                     renderViewer={(p) => <ImageViewer {...p} />}
                   />
@@ -2947,6 +2968,32 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             <Text size="L400">Jump to Latest</Text>
           </Chip>
         </TimelineFloat>
+      )}
+      {imageViewer && (
+        <Overlay open backdrop={<OverlayBackdrop />}>
+          <OverlayCenter>
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: handleImageViewerClose,
+                clickOutsideDeactivates: true,
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Modal
+                className={ModalWide}
+                size="500"
+                onContextMenu={(evt) => evt.stopPropagation()}
+              >
+                <ImageViewer
+                  src={imageViewer.src}
+                  alt={imageViewer.alt}
+                  requestClose={handleImageViewerClose}
+                />
+              </Modal>
+            </FocusTrap>
+          </OverlayCenter>
+        </Overlay>
       )}
     </Box>
   );

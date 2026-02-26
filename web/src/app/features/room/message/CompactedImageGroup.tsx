@@ -60,6 +60,7 @@ export type CompactedImageGroupProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
+  onImageViewerOpen?: (src: string, alt: string) => void;
 };
 
 type CompactedImageTileProps = {
@@ -82,6 +83,7 @@ type CompactedImageTileProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
+  onImageViewerOpen?: (src: string, alt: string) => void;
 };
 
 function CompactedImageTile({
@@ -101,6 +103,7 @@ function CompactedImageTile({
   onReactionToggle,
   onEditId,
   outlineAttachment,
+  onImageViewerOpen,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -150,6 +153,7 @@ function CompactedImageTile({
           <ImageContent
             {...props}
             autoPlay
+            onImageViewerOpen={onImageViewerOpen}
             renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />
@@ -340,6 +344,7 @@ export function CompactedImageGroup({
   onReactionToggle,
   onEditId,
   outlineAttachment,
+  onImageViewerOpen,
 }: CompactedImageGroupProps) {
   const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -391,6 +396,7 @@ export function CompactedImageGroup({
             onReactionToggle={onReactionToggle}
             onEditId={onEditId}
             outlineAttachment={outlineAttachment}
+            onImageViewerOpen={onImageViewerOpen}
           />
         );
       })}

@@ -60,6 +60,7 @@ export type ImageContentProps = {
   autoPlay?: boolean;
   markedAsSpoiler?: boolean;
   spoilerReason?: string;
+  onImageViewerOpen?: (src: string, alt: string) => void;
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
 };
@@ -75,6 +76,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       autoPlay,
       markedAsSpoiler,
       spoilerReason,
+      onImageViewerOpen,
       renderViewer,
       renderImage,
       ...props
@@ -172,7 +174,7 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
-        {typeof srcForCurrent === 'string' && (
+        {typeof srcForCurrent === 'string' && !onImageViewerOpen && (
           <Overlay open={viewer} backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
@@ -229,7 +231,13 @@ export const ImageContent = as<'div', ImageContentProps>(
               src: srcForCurrent,
               onLoad: handleLoad,
               onError: handleError,
-              onClick: () => setViewer(true),
+              onClick: () => {
+                if (onImageViewerOpen) {
+                  onImageViewerOpen(srcForCurrent, body);
+                  return;
+                }
+                setViewer(true);
+              },
               tabIndex: 0,
             })}
           </Box>
