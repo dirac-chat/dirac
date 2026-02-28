@@ -405,18 +405,125 @@ const extractWebpExif = (bytes: Uint8Array): ExifTagMap | null => {
   return null;
 };
 
+type A1111ParameterField = {
+  key: string;
+  label: string;
+  value: string;
+};
+
+const stripA1111Template = (value: string): string =>
+  value.replace(/\bTemplate:\s*"[^"]*"/gi, '').trim();
+
+const splitA1111PromptInfo = (value: string): string[] => {
+  const items: string[] = [];
+  let current = '';
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inDoubleQuote = false;
+  let escaping = false;
+
+  for (let idx = 0; idx < value.length; idx += 1) {
+    const char = value[idx];
+
+    if (inDoubleQuote) {
+      current += char;
+      if (escaping) {
+        escaping = false;
+        continue;
+      }
+      if (char === '\\') {
+        escaping = true;
+        continue;
+      }
+      if (char === '"') inDoubleQuote = false;
+      continue;
+    }
+
+    if (char === '"') {
+      inDoubleQuote = true;
+      current += char;
+      continue;
+    }
+    if (char === '(') parenDepth += 1;
+    if (char === ')' && parenDepth > 0) parenDepth -= 1;
+    if (char === '[') bracketDepth += 1;
+    if (char === ']' && bracketDepth > 0) bracketDepth -= 1;
+    if (char === '{') braceDepth += 1;
+    if (char === '}' && braceDepth > 0) braceDepth -= 1;
+
+    if (char === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) items.push(trimmed);
+      current = '';
+      if (value[idx + 1] === ' ') idx += 1;
+      continue;
+    }
+
+    current += char;
+  }
+
+  const tail = current.trim();
+  if (tail.length > 0) items.push(tail);
+  return items;
+};
+
+const normalizeA1111FieldKey = (label: string, index: number): string => {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${slug || 'parameter'}-${index}`;
+};
+
+const parseA1111ParameterFields = (value: string): A1111ParameterField[] => {
+  const items = splitA1111PromptInfo(value);
+  return items.map((item, index) => {
+    const colonIndex = item.indexOf(':');
+    if (colonIndex === -1) {
+      return {
+        key: normalizeA1111FieldKey('parameters', index),
+        label: index === 0 ? 'Parameters' : 'Info',
+        value: item,
+      };
+    }
+
+    const label = item.slice(0, colonIndex).trim() || `Field ${index + 1}`;
+    const rawValue = item.slice(colonIndex + 1).trim();
+    const parsedJson = safeJsonParse(rawValue);
+    const formattedValue =
+      parsedJson && typeof parsedJson === 'object' ? toPrettyJson(parsedJson) : rawValue;
+    return {
+      key: normalizeA1111FieldKey(label, index),
+      label,
+      value: formattedValue,
+    };
+  });
+};
+
 const parseA1111Parameters = (
   source: string
-): { positivePrompt?: string; negativePrompt?: string; parameters?: string } => {
-  const normalized = normalizeMetadataText(source);
-  if (!normalized) return {};
+): {
+  positivePrompt?: string;
+  negativePrompt?: string;
+  parameterFields: A1111ParameterField[];
+  parametersRaw?: string;
+} => {
+  let normalized = normalizeMetadataText(source);
+  if (!normalized) return { parameterFields: [] };
+  normalized = stripA1111Template(normalized);
+  if (normalized.startsWith('UNICODE')) {
+    normalized = normalized.slice('UNICODE'.length).trim();
+  }
+  if (!normalized) return { parameterFields: [] };
 
   const negativeMatch = normalized.search(/\bnegative\s+prompt\s*:/i);
   const stepsMatch = normalized.search(/\bsteps\s*:/i);
 
   let positivePrompt = normalized;
   let negativePrompt: string | undefined;
-  let parameters: string | undefined;
+  let parametersRaw: string | undefined;
+  let parameterFields: A1111ParameterField[] = [];
 
   if (negativeMatch !== -1) {
     positivePrompt = normalized.slice(0, negativeMatch).trim();
@@ -430,13 +537,17 @@ const parseA1111Parameters = (
   }
 
   if (stepsMatch !== -1) {
-    parameters = normalized.slice(stepsMatch).trim();
+    parametersRaw = normalized.slice(stepsMatch).trim();
+    if (parametersRaw) {
+      parameterFields = parseA1111ParameterFields(parametersRaw);
+    }
   }
 
   return {
     positivePrompt: positivePrompt || undefined,
     negativePrompt: negativePrompt || undefined,
-    parameters: parameters || undefined,
+    parameterFields,
+    parametersRaw: parametersRaw || undefined,
   };
 };
 
@@ -662,8 +773,16 @@ const buildA1111Rows = (value: string): GenerationMetadataRow[] => {
   if (parsed.negativePrompt) {
     rows.push({ key: 'negativePrompt', label: 'Negative Prompt', value: parsed.negativePrompt });
   }
-  if (parsed.parameters)
-    rows.push({ key: 'parameters', label: 'Parameters', value: parsed.parameters });
+  parsed.parameterFields.forEach((parameter) => {
+    rows.push({
+      key: parameter.key,
+      label: parameter.label,
+      value: parameter.value,
+    });
+  });
+  if (parsed.parameterFields.length === 0 && parsed.parametersRaw) {
+    rows.push({ key: 'parameters', label: 'Parameters', value: parsed.parametersRaw });
+  }
   if (rows.length === 0)
     rows.push({ key: 'raw', label: 'Metadata', value: normalizeMetadataText(value) });
   return rows;
