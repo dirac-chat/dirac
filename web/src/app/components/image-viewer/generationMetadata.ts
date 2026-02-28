@@ -53,6 +53,55 @@ const normalizeMetadataText = (value: string): string => {
   return cleaned;
 };
 
+const escapeControlCharsInJsonString = (value: string): string => {
+  let result = '';
+  let inString = false;
+  let escapeNext = false;
+
+  for (let idx = 0; idx < value.length; idx += 1) {
+    const char = value[idx];
+    const code = char.charCodeAt(0);
+
+    if (escapeNext) {
+      result += char;
+      escapeNext = false;
+      continue;
+    }
+
+    if (inString) {
+      if (char === '\\') {
+        result += char;
+        escapeNext = true;
+        continue;
+      }
+      if (char === '"') {
+        result += char;
+        inString = false;
+        continue;
+      }
+      if (code < 32 || code === 127) {
+        if (code === 9) result += '\\t';
+        else if (code === 10) result += '\\n';
+        else if (code === 13) result += '\\r';
+        else result += `\\u${code.toString(16).padStart(4, '0')}`;
+        continue;
+      }
+      result += char;
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      result += char;
+      continue;
+    }
+
+    result += char;
+  }
+
+  return result;
+};
+
 const toPrettyJson = (value: unknown): string => {
   if (typeof value === 'string') return value;
   try {
@@ -122,16 +171,23 @@ const safeJsonParse = (value: string): unknown | null => {
   const target = extractFirstJsonString(normalized) ?? normalized;
   if (!(target.startsWith('{') || target.startsWith('['))) return null;
 
-  const sanitized = target
-    .split('\0')
-    .join('')
-    .replace(/\bNaN\b/g, 'null')
-    .replace(/,\s*([}\]])/g, '$1');
+  const sanitized = escapeControlCharsInJsonString(
+    target
+      .split('\0')
+      .join('')
+      .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+      .replace(/\bNaN\b/g, 'null')
+      .replace(/,\s*([}\]])/g, '$1')
+  );
 
   try {
     return JSON.parse(sanitized);
   } catch {
-    return null;
+    try {
+      return JSON.parse(sanitized.replace(/'/g, '"'));
+    } catch {
+      return null;
+    }
   }
 };
 
@@ -607,19 +663,16 @@ const setToText = (bucket: Set<string>): string | undefined => {
 
 const COMFY_NEGATIVE_KEYWORDS = /bad quality|worst quality|low quality|bad anatomy|lowres|censored|watermark|jpeg artifacts/i;
 const COMFY_POSITIVE_KEYWORDS = /masterpiece|absurdres|best quality|very aesthetic|1girl|2girls|3girls/i;
+const normalizePromptKey = (key: string): string => key.trim().toLowerCase().replace(/[\s:_-]+/g, '');
 const COMFY_POSITIVE_KEYS = new Set([
-  'text',
-  'text_l',
-  'text_a',
-  'text_b',
   'prompt',
   'positive',
-  'clip_l',
+  'clipl',
   't5xxl',
-  'wildcard_text',
-  'populated_text',
+  'wildcardtext',
+  'populatedtext',
 ]);
-const COMFY_NEGATIVE_KEYS = new Set(['negative', 'negative_prompt', 'uc']);
+const COMFY_NEGATIVE_KEYS = new Set(['negative', 'negativeprompt', 'uc']);
 
 const getComfyNodeValues = (
   graph: Record<string, unknown>,
@@ -659,6 +712,102 @@ const getFirstComfyNodeValue = (
 ): string | undefined => {
   const values = getComfyNodeValues(graph, classTypeRegex, fields, true);
   return values[0];
+};
+
+type ComfyExtractResult = {
+  prompt: string;
+  negative: string;
+  extra: string;
+};
+
+const extractComfyUIMetadataReference = (
+  parsed: Record<string, unknown>
+): ComfyExtractResult | null => {
+  try {
+    const generationData = parsed.generation_data;
+    if (typeof generationData === 'string') {
+      const end = generationData.lastIndexOf('}') + 1;
+      const parsedGeneration = end > 0 ? safeJsonParse(generationData.slice(0, end)) : null;
+      const md = asRecord(parsedGeneration);
+      if (md) {
+        const prompt = asString(md.prompt) ?? '';
+        const negative = asString(md.negativePrompt) ?? asString(md.negative) ?? '';
+        const extra: string[] = [];
+        if (md.steps !== undefined) extra.push(`Steps: ${md.steps}`);
+        if (asString(md.samplerName)) extra.push(`Sampler: ${md.samplerName}`);
+        if (md.cfgScale !== undefined) extra.push(`CFG scale: ${md.cfgScale}`);
+        if (md.seed !== undefined) extra.push(`Seed: ${md.seed}`);
+        if (md.width !== undefined && md.height !== undefined) {
+          extra.push(`Size: ${md.width}x${md.height}`);
+        }
+        const baseModel = asRecord(md.baseModel);
+        if (baseModel) {
+          if (baseModel.hash !== undefined) extra.push(`Model hash: ${baseModel.hash}`);
+          if (baseModel.modelFileName !== undefined) extra.push(`Model: ${baseModel.modelFileName}`);
+        }
+        return { prompt, negative, extra: extra.join(', ') };
+      }
+    }
+
+    const promptGraph = asRecord(parsed.prompt);
+    if (promptGraph) {
+      const hasClassType = Object.values(promptGraph).some((node) => {
+        const nodeObj = asRecord(node);
+        return !!nodeObj && typeof nodeObj.class_type === 'string';
+      });
+      if (hasClassType) {
+        const classRegex = /cliptextencode|wildcard|textboxmira|eff\. loader|ttn text/i;
+        const positiveArr = getComfyNodeValues(
+          promptGraph,
+          classRegex,
+          ['text', 'positive', 'wildcard_text', 'clip_l', 't5xxl', 'string_a', 'string_b'],
+          true
+        );
+        const negativeArr = getComfyNodeValues(
+          promptGraph,
+          classRegex,
+          ['text', 'negative', 'wildcard_text'],
+          false
+        );
+        const prompt = positiveArr.join('\n');
+        const negative = negativeArr.join('\n');
+        const extra: string[] = [];
+        const steps = getFirstComfyNodeValue(promptGraph, /scheduler|sampler/i, ['steps']);
+        const sampler = getFirstComfyNodeValue(promptGraph, /scheduler|sampler/i, ['sampler_name']);
+        const cfg = getFirstComfyNodeValue(promptGraph, /guidance|sampler|cliptextencode/i, [
+          'guidance',
+          'cfg',
+        ]);
+        const seed = getFirstComfyNodeValue(promptGraph, /randomnoise|sampler|seed/i, [
+          'noise_seed',
+          'seed',
+        ]);
+        const width = getFirstComfyNodeValue(promptGraph, /latentimage|loader/i, [
+          'width',
+          'empty_latent_width',
+        ]);
+        const height = getFirstComfyNodeValue(promptGraph, /latentimage|loader/i, [
+          'height',
+          'empty_latent_height',
+        ]);
+        const model = getFirstComfyNodeValue(promptGraph, /checkpoint|loader/i, [
+          'ckpt_name',
+          'base_ckpt_name',
+          'unet_name',
+        ]);
+        if (steps !== undefined) extra.push(`Steps: ${steps}`);
+        if (sampler) extra.push(`Sampler: ${sampler}`);
+        if (cfg !== undefined) extra.push(`CFG scale: ${cfg}`);
+        if (seed !== undefined) extra.push(`Seed: ${seed}`);
+        if (width !== undefined && height !== undefined) extra.push(`Size: ${width}x${height}`);
+        if (model) extra.push(`Model: ${model}`);
+        return { prompt, negative, extra: extra.join(', ') };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 };
 
 const normalizeModelLabel = (key: string): string => {
@@ -812,7 +961,13 @@ const collectTextValuesWithNegatives = (
   Object.entries(obj).forEach(([key, entry]) => {
     if (typeof entry === 'string') {
       const normalizedKey = key.trim().replace(/:$/, '').toLowerCase();
-      if (promptKeys.includes(normalizedKey)) {
+      if (
+        normalizedKey === 'value' ||
+        normalizedKey === 'string_a' ||
+        normalizedKey === 'string_b'
+      ) {
+        addUniqueText(positive, entry);
+      } else if (promptKeys.includes(normalizedKey)) {
         const normalizedValue = normalizeMetadataText(entry);
         if (COMFY_POSITIVE_KEYWORDS.test(normalizedValue)) {
           addUniqueText(positive, normalizedValue);
@@ -840,7 +995,7 @@ const collectPromptFieldsByKey = (
 
   Object.entries(obj).forEach(([key, entry]) => {
     if (typeof entry === 'string') {
-      const normalizedKey = key.trim().replace(/:$/, '').toLowerCase();
+      const normalizedKey = normalizePromptKey(key.replace(/:$/, ''));
       if (COMFY_NEGATIVE_KEYS.has(normalizedKey)) {
         addUniqueText(negative, entry);
       } else if (COMFY_POSITIVE_KEYS.has(normalizedKey)) {
@@ -869,7 +1024,7 @@ const extractRawJsonPromptFields = (raw: string): Array<{ key: string; value: st
   const regex = /"([A-Za-z0-9_]+)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
   let match: RegExpExecArray | null = regex.exec(raw);
   while (match) {
-    const key = match[1].toLowerCase();
+    const key = normalizePromptKey(match[1]);
     if (COMFY_POSITIVE_KEYS.has(key) || COMFY_NEGATIVE_KEYS.has(key)) {
       matches.push({
         key,
@@ -983,10 +1138,41 @@ const buildComfyRows = (payload: {
     asRecord(payload.promptParsed) ?? asRecord(safeJsonParse(payload.promptRaw ?? ''));
   const parsedWorkflow =
     asRecord(payload.workflowParsed) ?? asRecord(safeJsonParse(payload.workflowRaw ?? ''));
+  const referenceParsed: Record<string, unknown> = {};
+  if (typeof payload.generationDataParsed === 'string') {
+    referenceParsed.generation_data = payload.generationDataParsed;
+  } else if (payload.generationDataRaw) {
+    referenceParsed.generation_data = payload.generationDataRaw;
+  }
+  if (parsedPrompt) {
+    referenceParsed.prompt = parsedPrompt;
+  } else if (typeof payload.promptParsed === 'string') {
+    referenceParsed.prompt = payload.promptParsed;
+  }
+  const referenceComfy = extractComfyUIMetadataReference(referenceParsed);
+  if (referenceComfy) {
+    addUniqueText(positivePrompts, referenceComfy.prompt);
+    addUniqueText(negativePrompts, referenceComfy.negative);
+    if (referenceComfy.extra) {
+      referenceComfy.extra.split(',').forEach((segment) => {
+        const item = segment.trim();
+        if (!item) return;
+        const colonIndex = item.indexOf(':');
+        if (colonIndex === -1) {
+          pushDetail('Parameters', item);
+          return;
+        }
+        const label = item.slice(0, colonIndex).trim();
+        const value = item.slice(colonIndex + 1).trim();
+        pushDetail(label || 'Parameters', value);
+      });
+    }
+  }
 
   if (parsedGenerationData) {
     addUniqueText(positivePrompts, asString(parsedGenerationData.prompt));
     addUniqueText(negativePrompts, asString(parsedGenerationData.negativePrompt));
+    addUniqueText(negativePrompts, asString(parsedGenerationData.negative_prompt));
     addUniqueText(negativePrompts, asString(parsedGenerationData.negative));
 
     pushDetail('Steps', asString(parsedGenerationData.steps));
@@ -1103,13 +1289,11 @@ const buildComfyRows = (payload: {
       });
     });
 
-  if (positivePrompts.size === 0 || negativePrompts.size === 0) {
-    collectTextValuesWithNegatives(
-      [parsedGenerationData, parsedPrompt, parsedWorkflow],
-      positivePrompts,
-      negativePrompts
-    );
-  }
+  collectTextValuesWithNegatives(
+    [parsedGenerationData, parsedPrompt, parsedWorkflow],
+    positivePrompts,
+    negativePrompts
+  );
 
   const positivePrompt = setToText(positivePrompts);
   const negativePrompt = setToText(negativePrompts);
@@ -1304,6 +1488,19 @@ const detectFromPng = async (bytes: Uint8Array): Promise<GenerationMetadataSumma
     if (rows.length > 0) return { source: 'InvokeAI', rows };
   }
 
+  // Match reference parser behavior: prefer PNG "parameters" (A1111-style text)
+  // before Comfy prompt/workflow graph parsing when both are present.
+  const parameters = firstNonEmpty(...getMapValues(keywordValues, 'parameters'));
+  if (parameters) {
+    const rows = buildA1111Rows(parameters);
+    const workflowRaw = firstNonEmpty(...getMapValues(keywordValues, 'workflow'));
+    const workflowParsed = workflowRaw ? safeJsonParse(workflowRaw) : null;
+    if (workflowParsed && typeof workflowParsed === 'object' && !Array.isArray(workflowParsed)) {
+      rows.push({ key: 'workflow', label: 'Workflow', value: toPrettyJson(workflowParsed) });
+    }
+    return { source: 'A1111/Forge', rows };
+  }
+
   const comfyPromptRaw = firstNonEmpty(...getMapValues(keywordValues, 'prompt'));
   const comfyWorkflowRaw = firstNonEmpty(...getMapValues(keywordValues, 'workflow'));
   const comfyGenerationRaw = firstNonEmpty(...getMapValues(keywordValues, 'generation_data'));
@@ -1319,11 +1516,6 @@ const detectFromPng = async (bytes: Uint8Array): Promise<GenerationMetadataSumma
         : undefined,
     });
     if (rows.length > 0) return { source: 'ComfyUI', rows };
-  }
-
-  const parameters = firstNonEmpty(...getMapValues(keywordValues, 'parameters'));
-  if (parameters) {
-    return { source: 'A1111/Forge', rows: buildA1111Rows(parameters) };
   }
 
   const softwareText = firstNonEmpty(...getMapValues(keywordValues, 'software'));
