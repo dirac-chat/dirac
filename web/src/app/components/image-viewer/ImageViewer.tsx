@@ -4,7 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParseResult } from '@character-foundry/character-foundry/loader';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
-import { Box, Chip, Header, Icon, IconButton, Icons, Spinner, Text, as } from 'folds';
+import { Box, Checkbox, Chip, Header, Icon, IconButton, Icons, Spinner, Text, as } from 'folds';
 import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
@@ -339,7 +339,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       settingsAtom,
       'imageViewerMetadataPanelTab'
     );
-    const [autoLoadExtraMetadata] = useSetting(settingsAtom, 'imageViewerAutoLoadExtraMetadata');
+    const [autoLoadExtraMetadata, setAutoLoadExtraMetadata] = useSetting(
+      settingsAtom,
+      'imageViewerAutoLoadExtraMetadata'
+    );
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
@@ -377,13 +380,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       status: 'idle',
     });
     const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
-    const showGenerationMetadataTab =
-      generationMetadataState.status === 'ready' ||
-      (preferredMetadataTab === 'generation-metadata' &&
-        generationMetadataState.status === 'loading');
-    const showCharacterCardTab =
-      characterCardState.status === 'ready' ||
-      (preferredMetadataTab === 'character-card' && characterCardState.status === 'loading');
+    const showGenerationMetadataTab = generationMetadataState.status === 'ready';
+    const showCharacterCardTab = characterCardState.status === 'ready';
     const extraMetadataLoading =
       characterCardState.status === 'loading' || generationMetadataState.status === 'loading';
     let activeMetadataTab: ImageViewerMetadataPanelTab = 'metadata';
@@ -691,31 +689,13 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       [generationMetadataCacheKey, loadCurrentImageMetadataBytes]
     );
 
-    const handleLoadExtraMetadata = useCallback(
-      async (selectPreferredTab: boolean) => {
-        const [characterResult, generationResult] = await Promise.all([
-          ensureCharacterCardData(),
-          ensureGenerationMetadataData(),
-        ]);
-
-        if (!selectPreferredTab) return;
-        if (characterResult === 'ready') {
-          setPreferredMetadataTab('character-card');
-          return;
-        }
-        if (generationResult === 'ready') {
-          setPreferredMetadataTab('generation-metadata');
-        }
-      },
-      [ensureCharacterCardData, ensureGenerationMetadataData, setPreferredMetadataTab]
-    );
-    const handleManualLoadExtraMetadata = useCallback(() => {
-      characterCardCacheRef.current.delete(characterCardCacheKey);
-      generationMetadataCacheRef.current.delete(generationMetadataCacheKey);
-      setCharacterCardState({ status: 'idle' });
-      setGenerationMetadataState({ status: 'idle' });
-      handleLoadExtraMetadata(true);
-    }, [characterCardCacheKey, generationMetadataCacheKey, handleLoadExtraMetadata]);
+    const handleLoadExtraMetadata = useCallback(async () => {
+      await Promise.all([ensureCharacterCardData(), ensureGenerationMetadataData()]);
+    }, [ensureCharacterCardData, ensureGenerationMetadataData]);
+    const handleEnableAutoLoadExtraMetadata = useCallback(() => {
+      setAutoLoadExtraMetadata(true);
+      handleLoadExtraMetadata();
+    }, [setAutoLoadExtraMetadata, handleLoadExtraMetadata]);
 
     useEffect(() => {
       const cachedCharacter = characterCardCacheRef.current.get(characterCardCacheKey);
@@ -762,7 +742,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         return;
       }
 
-      handleLoadExtraMetadata(false);
+      handleLoadExtraMetadata();
     }, [
       metadataPanelVisible,
       autoLoadExtraMetadata,
@@ -1139,21 +1119,30 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                         ))}
                       </div>
                       <Box alignItems="Center" gap="200">
-                        <Chip
-                          variant="Secondary"
-                          outlined
-                          radii="300"
-                          onClick={extraMetadataLoading ? undefined : handleManualLoadExtraMetadata}
-                          before={<Icon size="50" src={Icons.Info} />}
-                          aria-disabled={extraMetadataLoading}
-                        >
-                          <Text size="B300">
-                            {characterCardState.status === 'error' ||
-                            generationMetadataState.status === 'error'
-                              ? 'Retry Extra Metadata'
-                              : 'Load Extra Metadata'}
-                          </Text>
-                        </Chip>
+                        {autoLoadExtraMetadata ? (
+                          <Box as="label" alignItems="Center" gap="100">
+                            <Checkbox
+                              size="50"
+                              variant="Primary"
+                              checked={autoLoadExtraMetadata}
+                              onClick={() => setAutoLoadExtraMetadata(false)}
+                            />
+                            <Text size="T200">Auto load extra metadata</Text>
+                          </Box>
+                        ) : (
+                          <Chip
+                            variant="Secondary"
+                            outlined
+                            radii="300"
+                            onClick={
+                              extraMetadataLoading ? undefined : handleEnableAutoLoadExtraMetadata
+                            }
+                            before={<Icon size="50" src={Icons.Info} />}
+                            aria-disabled={extraMetadataLoading}
+                          >
+                            <Text size="B300">Load Extra Metadata</Text>
+                          </Chip>
+                        )}
                         {extraMetadataLoading && <Spinner variant="Secondary" size="200" />}
                       </Box>
                       {characterCardState.status === 'not-card' && (
