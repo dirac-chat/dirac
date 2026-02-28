@@ -147,10 +147,18 @@ const readUInt32LE = (bytes: Uint8Array, offset: number): number =>
 
 const inflateZlib = async (compressed: Uint8Array): Promise<string | undefined> => {
   if (compressed.length === 0) return '';
-  if (typeof DecompressionStream === 'undefined') return undefined;
+  const maybeDecompressionStream = (globalThis as { DecompressionStream?: unknown })
+    .DecompressionStream;
+  if (typeof maybeDecompressionStream !== 'function') return undefined;
 
   try {
-    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const decompressor = new (
+      maybeDecompressionStream as new (format: string) => TransformStream<Uint8Array, Uint8Array>
+    )('deflate');
+    // Ensure Blob receives an ArrayBuffer-backed view, not ArrayBufferLike/SharedArrayBuffer.
+    const blobInput = new Uint8Array(compressed.byteLength);
+    blobInput.set(compressed);
+    const stream = new Blob([blobInput]).stream().pipeThrough(decompressor);
     const inflatedArrayBuffer = await new Response(stream).arrayBuffer();
     return decodeUtf8(new Uint8Array(inflatedArrayBuffer));
   } catch {
@@ -480,8 +488,14 @@ const collectPromptStrings = (value: unknown): { positive: string[]; negative: s
     }
   };
 
+  const setToArray = (items: Set<string>): string[] => {
+    const values: string[] = [];
+    items.forEach((item) => values.push(item));
+    return values;
+  };
+
   visit(value);
-  return { positive: [...positive], negative: [...negative] };
+  return { positive: setToArray(positive), negative: setToArray(negative) };
 };
 
 const isNovelAiObject = (value: unknown): value is Record<string, unknown> => {
