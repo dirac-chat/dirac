@@ -559,54 +559,338 @@ const looksLikeComfyPromptGraph = (value: unknown): boolean => {
   });
 };
 
-const collectPromptStrings = (value: unknown): { positive: string[]; negative: string[] } => {
-  const positive = new Set<string>();
-  const negative = new Set<string>();
+const asRecord = (value: unknown): Record<string, unknown> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+};
 
-  const visit = (node: unknown, keyPath: string[] = []) => {
-    if (Array.isArray(node)) {
-      node.forEach((item) => visit(item, keyPath));
-      return;
+const asString = (value: unknown): string | undefined => {
+  if (typeof value === 'string') return normalizeMetadataText(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return undefined;
+};
+
+const unescapePromptText = (value: string): string =>
+  value
+    .replace(/\\\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\\\/g, '\\');
+
+const isLikelyPromptNoise = (value: string): boolean => {
+  if (!value) return true;
+  if (/^[0-9]+(?:[.,][0-9]+)?$/.test(value)) return true;
+  if (/^[0-9+\-*/().,:]+$/.test(value)) return true;
+  if (!value.includes(' ') && /^[a-z0-9]+([+\-*/][a-z0-9]+)+$/i.test(value)) return true;
+  return false;
+};
+
+const normalizePromptCandidate = (value: string | undefined): string | undefined => {
+  if (!value) return undefined;
+  const normalized = normalizeMetadataText(unescapePromptText(value)).trim();
+  if (!normalized) return undefined;
+  if (isLikelyPromptNoise(normalized)) return undefined;
+  return normalized;
+};
+
+const addUniqueText = (bucket: Set<string>, value: string | undefined) => {
+  const normalized = normalizePromptCandidate(value);
+  if (!normalized) return;
+  bucket.add(normalized);
+};
+
+const setToText = (bucket: Set<string>): string | undefined => {
+  const values: string[] = [];
+  bucket.forEach((value) => values.push(value));
+  if (values.length === 0) return undefined;
+  return values.join('\n\n');
+};
+
+const COMFY_NEGATIVE_KEYWORDS = /bad quality|worst quality|low quality|bad anatomy|lowres|censored|watermark|jpeg artifacts/i;
+const COMFY_POSITIVE_KEYWORDS = /masterpiece|absurdres|best quality|very aesthetic|1girl|2girls|3girls/i;
+const COMFY_POSITIVE_KEYS = new Set([
+  'text',
+  'text_l',
+  'text_a',
+  'text_b',
+  'prompt',
+  'positive',
+  'clip_l',
+  't5xxl',
+  'wildcard_text',
+  'populated_text',
+]);
+const COMFY_NEGATIVE_KEYS = new Set(['negative', 'negative_prompt', 'uc']);
+
+const getComfyNodeValues = (
+  graph: Record<string, unknown>,
+  classTypeRegex: RegExp,
+  fields: string[],
+  excludeNegative: boolean
+): string[] => {
+  const out: string[] = [];
+  Object.values(graph).forEach((node) => {
+    const nodeObj = asRecord(node);
+    if (!nodeObj) return;
+    const classType = typeof nodeObj.class_type === 'string' ? nodeObj.class_type.toLowerCase() : '';
+    if (!classTypeRegex.test(classType)) return;
+    const inputs = asRecord(nodeObj.inputs);
+    if (!inputs) return;
+
+    fields.forEach((field) => {
+      const raw = inputs[field];
+      if (typeof raw !== 'string' && typeof raw !== 'number') return;
+      const value = String(raw);
+      const normalized = value.replace(/_/g, ' ');
+      if (excludeNegative && COMFY_NEGATIVE_KEYWORDS.test(normalized)) return;
+      if (!excludeNegative) {
+        if (!COMFY_NEGATIVE_KEYWORDS.test(normalized)) return;
+        if (COMFY_POSITIVE_KEYWORDS.test(normalized)) return;
+      }
+      out.push(value);
+    });
+  });
+  return out;
+};
+
+const getFirstComfyNodeValue = (
+  graph: Record<string, unknown>,
+  classTypeRegex: RegExp,
+  fields: string[]
+): string | undefined => {
+  const values = getComfyNodeValues(graph, classTypeRegex, fields, true);
+  return values[0];
+};
+
+const normalizeModelLabel = (key: string): string => {
+  const normalized = key.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (/^ckpt_name$|^checkpoint$|^model$|^ckpt$|^modelname$|^model_name$/.test(normalized)) {
+    return 'Model';
+  }
+  if (/^base_ckpt_name$|^base model$/.test(normalized)) return 'Base Model';
+  if (/^model_hash$|^ckpt_hash$|^hash$/.test(normalized)) return 'Model Hash';
+  if (normalized === 'lora' || normalized === 'lora_name') return 'Lora';
+  if (/^lora hashes$|^lorahashes$/.test(normalized.replace(/\s/g, ''))) return 'Lora Hashes';
+  if (/^lora[_-]?\d*$/.test(normalized)) {
+    const suffix = normalized.replace(/^lora[_-]?/, '');
+    return suffix ? `Lora ${suffix}` : 'Lora';
+  }
+  return key.replace(/_/g, ' ').replace(/^\w/, (first) => first.toUpperCase());
+};
+
+const isModelInfoKey = (key: string, value: unknown): boolean => {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'string' && value.trim().length === 0) ||
+    (typeof value === 'string' && value.trim().toLowerCase() === 'none')
+  ) {
+    return false;
+  }
+
+  const normalized = key.trim().toLowerCase().replace(/\s+/g, '');
+  const spaced = key.trim().toLowerCase();
+  if (
+    /^lora(wt|weight|weights?|count|modelstrength|strength|clipstrength)/i.test(normalized) ||
+    /^lora\s*(wt|weight|count|model\s*strength|strength)/i.test(spaced) ||
+    /strength_model|strength_clip|loracount|lorawt/i.test(normalized)
+  ) {
+    return false;
+  }
+
+  const modelKeys = [
+    'ckpt',
+    'ckpt_name',
+    'checkpoint',
+    'model',
+    'modelname',
+    'lora',
+    'lora_name',
+    'loraname',
+    'lorahashes',
+    'modelhash',
+    'model_hash',
+    'ckpt_hash',
+    'hash',
+    'vae',
+    'vae_name',
+    'vaename',
+    'vae_hash',
+    'vaehash',
+  ];
+  return (
+    modelKeys.includes(normalized) ||
+    /^model[_]?name$/.test(normalized) ||
+    /^vae[_]?name$/.test(normalized) ||
+    /^vae[_]?hash$/.test(normalized) ||
+    /^lora[_-]name$/i.test(normalized)
+  );
+};
+
+const walkForModelInfo = (
+  value: unknown,
+  callback: (label: string, normalizedValue: string) => void
+) => {
+  if (Array.isArray(value)) {
+    value.forEach((item) => walkForModelInfo(item, callback));
+    return;
+  }
+  const obj = asRecord(value);
+  if (!obj) return;
+
+  Object.entries(obj).forEach(([key, entry]) => {
+    if (
+      isModelInfoKey(key, entry) &&
+      (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean')
+    ) {
+      callback(normalizeModelLabel(key), normalizeMetadataText(String(entry)));
     }
-    if (node && typeof node === 'object') {
-      Object.entries(node as Record<string, unknown>).forEach(([key, val]) =>
-        visit(val, [...keyPath, key])
-      );
-      return;
+    if (typeof entry === 'object' && entry !== null) {
+      walkForModelInfo(entry, callback);
     }
-    if (typeof node !== 'string') return;
+  });
+};
 
-    const cleaned = normalizeMetadataText(node);
-    if (!cleaned) return;
-    const lastKey = keyPath[keyPath.length - 1]?.toLowerCase() ?? '';
-    const isNegativeKey = ['negative', 'negative_prompt', 'uc'].includes(lastKey);
-    const isPositiveKey = [
-      'text',
-      'prompt',
-      'positive',
-      'clip_l',
-      't5xxl',
-      'string',
-      'string_a',
-      'string_b',
-      'value',
-    ].includes(lastKey);
+const collectExtraMetadataPrompts = (
+  value: unknown,
+  positive: Set<string>,
+  negative: Set<string>
+) => {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectExtraMetadataPrompts(item, positive, negative));
+    return;
+  }
+  const obj = asRecord(value);
+  if (!obj) return;
 
-    if (isNegativeKey) {
-      negative.add(cleaned);
-    } else if (isPositiveKey) {
-      positive.add(cleaned);
+  Object.entries(obj).forEach(([key, entry]) => {
+    if (key === 'extraMetadata') {
+      const extra =
+        typeof entry === 'string'
+          ? asRecord(safeJsonParse(entry))
+          : asRecord(entry);
+      if (extra) {
+        addUniqueText(positive, asString(extra.prompt));
+        addUniqueText(negative, asString(extra.negativePrompt));
+      }
     }
-  };
+    if (typeof entry === 'object' && entry !== null) {
+      collectExtraMetadataPrompts(entry, positive, negative);
+    }
+  });
+};
 
-  const setToArray = (items: Set<string>): string[] => {
-    const values: string[] = [];
-    items.forEach((item) => values.push(item));
-    return values;
-  };
+const collectTextValuesWithNegatives = (
+  value: unknown,
+  positive: Set<string>,
+  negative: Set<string>
+) => {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectTextValuesWithNegatives(item, positive, negative));
+    return;
+  }
+  const obj = asRecord(value);
+  if (!obj) return;
 
-  visit(value);
-  return { positive: setToArray(positive), negative: setToArray(negative) };
+  const promptKeys = [
+    'text',
+    'text_l',
+    'text_a',
+    'text_b',
+    'negative',
+    'positive',
+    'result',
+    'tags',
+    'string',
+    'string_field',
+    'string_a',
+    'string_b',
+    'prompt',
+    'populated_text',
+    'value',
+  ];
+
+  Object.entries(obj).forEach(([key, entry]) => {
+    if (typeof entry === 'string') {
+      const normalizedKey = key.trim().replace(/:$/, '').toLowerCase();
+      if (promptKeys.includes(normalizedKey)) {
+        const normalizedValue = normalizeMetadataText(entry);
+        if (COMFY_POSITIVE_KEYWORDS.test(normalizedValue)) {
+          addUniqueText(positive, normalizedValue);
+        } else if (COMFY_NEGATIVE_KEYWORDS.test(normalizedValue)) {
+          addUniqueText(negative, normalizedValue);
+        }
+      }
+    } else if (typeof entry === 'object' && entry !== null) {
+      collectTextValuesWithNegatives(entry, positive, negative);
+    }
+  });
+};
+
+const collectPromptFieldsByKey = (
+  value: unknown,
+  positive: Set<string>,
+  negative: Set<string>
+) => {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectPromptFieldsByKey(item, positive, negative));
+    return;
+  }
+  const obj = asRecord(value);
+  if (!obj) return;
+
+  Object.entries(obj).forEach(([key, entry]) => {
+    if (typeof entry === 'string') {
+      const normalizedKey = key.trim().replace(/:$/, '').toLowerCase();
+      if (COMFY_NEGATIVE_KEYS.has(normalizedKey)) {
+        addUniqueText(negative, entry);
+      } else if (COMFY_POSITIVE_KEYS.has(normalizedKey)) {
+        addUniqueText(positive, entry);
+      }
+    } else if (typeof entry === 'object' && entry !== null) {
+      collectPromptFieldsByKey(entry, positive, negative);
+    }
+  });
+};
+
+const decodeJsonStringValue = (value: string): string => {
+  try {
+    return JSON.parse(`"${value}"`);
+  } catch {
+    return value
+      .replace(/\\\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+};
+
+const extractRawJsonPromptFields = (raw: string): Array<{ key: string; value: string }> => {
+  const matches: Array<{ key: string; value: string }> = [];
+  const regex = /"([A-Za-z0-9_]+)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  let match: RegExpExecArray | null = regex.exec(raw);
+  while (match) {
+    const key = match[1].toLowerCase();
+    if (COMFY_POSITIVE_KEYS.has(key) || COMFY_NEGATIVE_KEYS.has(key)) {
+      matches.push({
+        key,
+        value: decodeJsonStringValue(match[2]),
+      });
+    }
+    match = regex.exec(raw);
+  }
+  return matches;
+};
+
+const parseGenerationDataPayload = (raw: string | undefined): Record<string, unknown> | undefined => {
+  if (!raw) return undefined;
+  const direct = asRecord(safeJsonParse(raw));
+  if (direct) return direct;
+
+  const end = raw.lastIndexOf('}') + 1;
+  if (end > 1) {
+    return asRecord(safeJsonParse(raw.slice(0, end)));
+  }
+  return undefined;
 };
 
 const isNovelAiObject = (value: unknown): value is Record<string, unknown> => {
@@ -658,40 +942,188 @@ const buildComfyRows = (payload: {
   workflowParsed?: unknown;
 }): GenerationMetadataRow[] => {
   const rows: GenerationMetadataRow[] = [];
-  const promptSources = [
-    payload.generationDataParsed,
-    payload.promptParsed,
-    payload.promptRaw,
-  ].filter((value) => value !== undefined);
+  const positivePrompts = new Set<string>();
+  const negativePrompts = new Set<string>();
+  const detailSignatures = new Set<string>();
+  const modelSignatures = new Set<string>();
+  let detailIndex = 0;
+  let modelIndex = 0;
 
-  const promptValues = collectPromptStrings(promptSources);
-  const positivePrompt = firstNonEmpty(promptValues.positive.join('\n\n'));
-  const negativePrompt = firstNonEmpty(promptValues.negative.join('\n\n'));
+  const pushDetail = (label: string, value: string | undefined) => {
+    const normalizedValue = value ? normalizeMetadataText(value) : '';
+    if (!normalizedValue) return;
+    const signature = `${label}\u0000${normalizedValue}`;
+    if (detailSignatures.has(signature)) return;
+    detailSignatures.add(signature);
+    rows.push({
+      key: `detail-${detailIndex}`,
+      label,
+      value: normalizedValue,
+    });
+    detailIndex += 1;
+  };
 
-  if (positivePrompt) rows.push({ key: 'prompt', label: 'Prompt', value: positivePrompt });
-  if (negativePrompt)
-    rows.push({ key: 'negativePrompt', label: 'Negative Prompt', value: negativePrompt });
+  const pushModel = (label: string, value: string | undefined) => {
+    const normalizedValue = value ? normalizeMetadataText(value) : '';
+    if (!normalizedValue) return;
+    const signature = `${label}\u0000${normalizedValue}`;
+    if (modelSignatures.has(signature)) return;
+    modelSignatures.add(signature);
+    rows.push({
+      key: `model-${modelIndex}`,
+      label,
+      value: normalizedValue,
+    });
+    modelIndex += 1;
+  };
 
   const parsedGenerationData =
-    payload.generationDataParsed && typeof payload.generationDataParsed === 'object'
-      ? (payload.generationDataParsed as Record<string, unknown>)
-      : undefined;
+    asRecord(payload.generationDataParsed) ?? parseGenerationDataPayload(payload.generationDataRaw);
+  const parsedPrompt =
+    asRecord(payload.promptParsed) ?? asRecord(safeJsonParse(payload.promptRaw ?? ''));
+  const parsedWorkflow =
+    asRecord(payload.workflowParsed) ?? asRecord(safeJsonParse(payload.workflowRaw ?? ''));
+
   if (parsedGenerationData) {
-    const details: string[] = [];
-    if (parsedGenerationData.steps !== undefined)
-      details.push(`Steps: ${parsedGenerationData.steps}`);
-    if (parsedGenerationData.samplerName !== undefined) {
-      details.push(`Sampler: ${parsedGenerationData.samplerName}`);
+    addUniqueText(positivePrompts, asString(parsedGenerationData.prompt));
+    addUniqueText(negativePrompts, asString(parsedGenerationData.negativePrompt));
+    addUniqueText(negativePrompts, asString(parsedGenerationData.negative));
+
+    pushDetail('Steps', asString(parsedGenerationData.steps));
+    pushDetail(
+      'Sampler',
+      asString(parsedGenerationData.samplerName) ?? asString(parsedGenerationData.sampler)
+    );
+    pushDetail(
+      'CFG Scale',
+      asString(parsedGenerationData.cfgScale) ??
+        asString(parsedGenerationData.cfg) ??
+        asString(parsedGenerationData.guidance)
+    );
+    pushDetail('Seed', asString(parsedGenerationData.seed));
+    pushDetail('Scheduler', asString(parsedGenerationData.scheduler));
+    pushDetail('Version', asString(parsedGenerationData.version));
+    pushDetail('Clip Skip', asString(parsedGenerationData.clipSkip));
+
+    const width = asString(parsedGenerationData.width);
+    const height = asString(parsedGenerationData.height);
+    if (width && height) pushDetail('Size', `${width}x${height}`);
+
+    const baseModel = asRecord(parsedGenerationData.baseModel);
+    if (baseModel) {
+      pushModel(
+        'Model',
+        asString(baseModel.modelFileName) ??
+          asString(baseModel.modelName) ??
+          asString(baseModel.name)
+      );
+      pushModel('Model Hash', asString(baseModel.hash));
     }
-    if (parsedGenerationData.cfgScale !== undefined)
-      details.push(`CFG Scale: ${parsedGenerationData.cfgScale}`);
-    if (parsedGenerationData.seed !== undefined) details.push(`Seed: ${parsedGenerationData.seed}`);
-    if (parsedGenerationData.width !== undefined && parsedGenerationData.height !== undefined) {
-      details.push(`Size: ${parsedGenerationData.width}x${parsedGenerationData.height}`);
-    }
-    if (details.length > 0) {
-      rows.push({ key: 'details', label: 'Parameters', value: details.join(', ') });
-    }
+
+    walkForModelInfo(parsedGenerationData, pushModel);
+  }
+
+  if (parsedPrompt && looksLikeComfyPromptGraph(parsedPrompt)) {
+    const classRegex = /cliptextencode|wildcard|textboxmira|eff\. loader|ttn text|prompt|text/i;
+    const graphPositives = getComfyNodeValues(
+      parsedPrompt,
+      classRegex,
+      ['text', 'positive', 'prompt', 'wildcard_text', 'clip_l', 't5xxl'],
+      true
+    );
+    const graphNegatives = getComfyNodeValues(
+      parsedPrompt,
+      classRegex,
+      ['text', 'negative', 'negative_prompt', 'wildcard_text', 'uc'],
+      false
+    );
+
+    graphPositives.forEach((value) => addUniqueText(positivePrompts, value));
+    graphNegatives.forEach((value) => addUniqueText(negativePrompts, value));
+
+    pushDetail(
+      'Steps',
+      getFirstComfyNodeValue(parsedPrompt, /scheduler|sampler/i, ['steps'])
+    );
+    pushDetail(
+      'Sampler',
+      getFirstComfyNodeValue(parsedPrompt, /scheduler|sampler/i, ['sampler_name'])
+    );
+    pushDetail(
+      'CFG Scale',
+      getFirstComfyNodeValue(parsedPrompt, /guidance|sampler|cliptextencode/i, ['guidance', 'cfg'])
+    );
+    pushDetail(
+      'Seed',
+      getFirstComfyNodeValue(parsedPrompt, /randomnoise|sampler|seed/i, ['noise_seed', 'seed'])
+    );
+    const graphWidth = getFirstComfyNodeValue(parsedPrompt, /latentimage|loader/i, [
+      'width',
+      'empty_latent_width',
+    ]);
+    const graphHeight = getFirstComfyNodeValue(parsedPrompt, /latentimage|loader/i, [
+      'height',
+      'empty_latent_height',
+    ]);
+    if (graphWidth && graphHeight) pushDetail('Size', `${graphWidth}x${graphHeight}`);
+    pushModel(
+      'Model',
+      getFirstComfyNodeValue(parsedPrompt, /checkpoint|loader/i, [
+        'ckpt_name',
+        'base_ckpt_name',
+        'unet_name',
+      ])
+    );
+
+    walkForModelInfo(parsedPrompt, pushModel);
+  }
+
+  collectExtraMetadataPrompts(
+    [parsedGenerationData, parsedPrompt, parsedWorkflow],
+    positivePrompts,
+    negativePrompts
+  );
+
+  collectPromptFieldsByKey(
+    [parsedGenerationData, parsedPrompt, parsedWorkflow],
+    positivePrompts,
+    negativePrompts
+  );
+
+  [payload.promptRaw, payload.workflowRaw, payload.generationDataRaw]
+    .filter((raw): raw is string => typeof raw === 'string' && raw.length > 0)
+    .forEach((raw) => {
+      const fields = extractRawJsonPromptFields(raw);
+      fields.forEach((field) => {
+        if (COMFY_NEGATIVE_KEYS.has(field.key)) {
+          addUniqueText(negativePrompts, field.value);
+        } else {
+          addUniqueText(positivePrompts, field.value);
+        }
+      });
+    });
+
+  if (positivePrompts.size === 0 || negativePrompts.size === 0) {
+    collectTextValuesWithNegatives(
+      [parsedGenerationData, parsedPrompt, parsedWorkflow],
+      positivePrompts,
+      negativePrompts
+    );
+  }
+
+  const positivePrompt = setToText(positivePrompts);
+  const negativePrompt = setToText(negativePrompts);
+  if (positivePrompt) rows.unshift({ key: 'prompt', label: 'Prompt', value: positivePrompt });
+  if (negativePrompt) {
+    rows.splice(positivePrompt ? 1 : 0, 0, {
+      key: 'negativePrompt',
+      label: 'Negative Prompt',
+      value: negativePrompt,
+    });
+  }
+
+  if (parsedWorkflow) {
+    walkForModelInfo(parsedWorkflow, pushModel);
   }
 
   if (payload.promptParsed !== undefined) {
