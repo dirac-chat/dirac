@@ -4,7 +4,8 @@ export type GenerationMetadataSource =
   | 'NovelAI'
   | 'InvokeAI'
   | 'Midjourney'
-  | 'ComfyUI';
+  | 'ComfyUI'
+  | 'ComfyUI (A1111 params)';
 
 export type GenerationMetadataRow = {
   key: string;
@@ -1478,6 +1479,11 @@ const detectFromExifMap = (exifMap: ExifTagMap): GenerationMetadataSummary | nul
 
 const detectFromPng = async (bytes: Uint8Array): Promise<GenerationMetadataSummary | null> => {
   const { keywordValues, exifChunk } = await parsePngKeywordChunks(bytes);
+  const parameters = firstNonEmpty(...getMapValues(keywordValues, 'parameters'));
+  const comfyPromptRaw = firstNonEmpty(...getMapValues(keywordValues, 'prompt'));
+  const comfyWorkflowRaw = firstNonEmpty(...getMapValues(keywordValues, 'workflow'));
+  const comfyGenerationRaw = firstNonEmpty(...getMapValues(keywordValues, 'generation_data'));
+
   const invokeMetadataRaw = firstNonEmpty(...getMapValues(keywordValues, 'invokeai_metadata'));
   const invokeGraphRaw = firstNonEmpty(...getMapValues(keywordValues, 'invokeai_graph'));
   if (invokeMetadataRaw || invokeGraphRaw) {
@@ -1490,20 +1496,22 @@ const detectFromPng = async (bytes: Uint8Array): Promise<GenerationMetadataSumma
 
   // Match reference parser behavior: prefer PNG "parameters" (A1111-style text)
   // before Comfy prompt/workflow graph parsing when both are present.
-  const parameters = firstNonEmpty(...getMapValues(keywordValues, 'parameters'));
   if (parameters) {
     const rows = buildA1111Rows(parameters);
-    const workflowRaw = firstNonEmpty(...getMapValues(keywordValues, 'workflow'));
-    const workflowParsed = workflowRaw ? safeJsonParse(workflowRaw) : null;
-    if (workflowParsed && typeof workflowParsed === 'object' && !Array.isArray(workflowParsed)) {
-      rows.push({ key: 'workflow', label: 'Workflow', value: toPrettyJson(workflowParsed) });
+
+    if (comfyWorkflowRaw) {
+      const workflowParsed = safeJsonParse(comfyWorkflowRaw);
+      if (workflowParsed && typeof workflowParsed === 'object' && !Array.isArray(workflowParsed)) {
+        rows.push({ key: 'workflow', label: 'Workflow', value: toPrettyJson(workflowParsed) });
+      } else {
+        rows.push({ key: 'workflow', label: 'Workflow', value: comfyWorkflowRaw });
+      }
+      return { source: 'ComfyUI (A1111 params)', rows };
     }
+
     return { source: 'A1111/Forge', rows };
   }
 
-  const comfyPromptRaw = firstNonEmpty(...getMapValues(keywordValues, 'prompt'));
-  const comfyWorkflowRaw = firstNonEmpty(...getMapValues(keywordValues, 'workflow'));
-  const comfyGenerationRaw = firstNonEmpty(...getMapValues(keywordValues, 'generation_data'));
   if (comfyPromptRaw || comfyWorkflowRaw || comfyGenerationRaw) {
     const rows = buildComfyRows({
       promptRaw: comfyPromptRaw,
