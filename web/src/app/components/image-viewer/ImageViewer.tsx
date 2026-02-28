@@ -13,6 +13,7 @@ import { bytesToSize } from '../../utils/common';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
+import type { GenerationMetadataSummary } from './generationMetadata';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -105,6 +106,19 @@ type CharacterCardState =
   | {
       status: 'ready';
       summary: CharacterCardSummary;
+    };
+
+type GenerationMetadataState =
+  | {
+      status: 'idle' | 'loading' | 'not-found';
+    }
+  | {
+      status: 'error';
+      message: string;
+    }
+  | {
+      status: 'ready';
+      summary: GenerationMetadataSummary;
     };
 
 type ImageViewerMetadataRow = {
@@ -325,6 +339,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       settingsAtom,
       'imageViewerMetadataPanelTab'
     );
+    const [autoLoadExtraMetadata] = useSetting(settingsAtom, 'imageViewerAutoLoadExtraMetadata');
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
@@ -337,7 +352,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const thumbnailLoadRef = useRef<Map<string, Promise<void>>>(new Map());
     const thumbnailObjectUrlsRef = useRef<Map<string, string>>(new Map());
     const characterCardCacheRef = useRef<Map<string, CharacterCardSummary | null>>(new Map());
+    const generationMetadataCacheRef = useRef<Map<string, GenerationMetadataSummary | null>>(new Map());
+    const extraMetadataDataLoadRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
     const characterCardLoadSeqRef = useRef(0);
+    const generationMetadataLoadSeqRef = useRef(0);
     const galleryScrollRef = useRef<HTMLDivElement>(null);
     const galleryList = useMemo(() => galleryItems ?? [], [galleryItems]);
     const galleryVisible =
@@ -351,17 +369,29 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     );
     const metadataPanelVisible = showMetadataPanel;
     const characterCardCacheKey = metadata?.eventId ?? src;
+    const generationMetadataCacheKey = metadata?.eventId ?? src;
     const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
       status: 'idle',
     });
+    const [generationMetadataState, setGenerationMetadataState] = useState<GenerationMetadataState>({
+      status: 'idle',
+    });
     const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
+    const showGenerationMetadataTab =
+      generationMetadataState.status === 'ready' ||
+      (preferredMetadataTab === 'generation-metadata' &&
+        generationMetadataState.status === 'loading');
     const showCharacterCardTab =
       characterCardState.status === 'ready' ||
       (preferredMetadataTab === 'character-card' && characterCardState.status === 'loading');
-    const activeMetadataTab: ImageViewerMetadataPanelTab =
-      preferredMetadataTab === 'character-card' && showCharacterCardTab
-        ? 'character-card'
-        : 'metadata';
+    const extraMetadataLoading =
+      characterCardState.status === 'loading' || generationMetadataState.status === 'loading';
+    let activeMetadataTab: ImageViewerMetadataPanelTab = 'metadata';
+    if (preferredMetadataTab === 'character-card' && showCharacterCardTab) {
+      activeMetadataTab = 'character-card';
+    } else if (preferredMetadataTab === 'generation-metadata' && showGenerationMetadataTab) {
+      activeMetadataTab = 'generation-metadata';
+    }
     const handleToggleExpandedMetadataRow = useCallback((rowId: string) => {
       setExpandedMetadataRows((current) => ({
         ...current,
@@ -527,21 +557,43 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       return rows;
     }, [characterCardState]);
+    const generationMetadataRows = useMemo(
+      () => (generationMetadataState.status === 'ready' ? generationMetadataState.summary.rows : []),
+      [generationMetadataState]
+    );
 
-    const loadCharacterCardData = useCallback(async () => {
+    const loadCurrentImageMetadataBytes = useCallback(async (): Promise<Uint8Array> => {
+      const cachedPromise = extraMetadataDataLoadRef.current.get(characterCardCacheKey);
+      if (cachedPromise) return cachedPromise;
+
+      const loadPromise = (async () => {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error(`Failed to load image data (${response.status})`);
+        return new Uint8Array(await response.arrayBuffer());
+      })();
+
+      extraMetadataDataLoadRef.current.set(characterCardCacheKey, loadPromise);
+      try {
+        return await loadPromise;
+      } finally {
+        if (extraMetadataDataLoadRef.current.get(characterCardCacheKey) === loadPromise) {
+          extraMetadataDataLoadRef.current.delete(characterCardCacheKey);
+        }
+      }
+    }, [characterCardCacheKey, src]);
+
+    const ensureCharacterCardData = useCallback(async (): Promise<'ready' | 'not-found' | 'error'> => {
       const cached = characterCardCacheRef.current.get(characterCardCacheKey);
       if (cached !== undefined) {
-        setCharacterCardState(
-          cached
-            ? {
-                status: 'ready',
-                summary: cached,
-              }
-            : {
-                status: 'not-card',
-              }
-        );
-        return;
+        if (cached === null) {
+          setCharacterCardState({ status: 'not-card' });
+          return 'not-found';
+        }
+        setCharacterCardState({
+          status: 'ready',
+          summary: cached,
+        });
+        return 'ready';
       }
 
       const currentSeq = characterCardLoadSeqRef.current + 1;
@@ -550,16 +602,14 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       let fileData: Uint8Array;
       try {
-        const response = await fetch(src);
-        if (!response.ok) throw new Error(`Failed to load image data (${response.status})`);
-        fileData = new Uint8Array(await response.arrayBuffer());
+        fileData = await loadCurrentImageMetadataBytes();
       } catch (error) {
-        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
         setCharacterCardState({
           status: 'error',
           message: error instanceof Error ? error.message : 'Failed to read image data.',
         });
-        return;
+        return 'error';
       }
 
       try {
@@ -567,48 +617,159 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         const result = await parseCardAsync(fileData, {
           extractAssets: false,
         });
-        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
         const summary = summarizeCharacterCard(result);
         characterCardCacheRef.current.set(characterCardCacheKey, summary);
         setCharacterCardState({
           status: 'ready',
           summary,
         });
+        return 'ready';
       } catch {
-        if (characterCardLoadSeqRef.current !== currentSeq) return;
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
         characterCardCacheRef.current.set(characterCardCacheKey, null);
         setCharacterCardState({ status: 'not-card' });
+        return 'not-found';
       }
-    }, [characterCardCacheKey, src]);
+    }, [characterCardCacheKey, loadCurrentImageMetadataBytes]);
+
+    const ensureGenerationMetadataData = useCallback(
+      async (): Promise<'ready' | 'not-found' | 'error'> => {
+        const cached = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
+        if (cached !== undefined) {
+          if (cached === null) {
+            setGenerationMetadataState({ status: 'not-found' });
+            return 'not-found';
+          }
+          setGenerationMetadataState({
+            status: 'ready',
+            summary: cached,
+          });
+          return 'ready';
+        }
+
+        const currentSeq = generationMetadataLoadSeqRef.current + 1;
+        generationMetadataLoadSeqRef.current = currentSeq;
+        setGenerationMetadataState({ status: 'loading' });
+
+        let fileData: Uint8Array;
+        try {
+          fileData = await loadCurrentImageMetadataBytes();
+        } catch (error) {
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          setGenerationMetadataState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Failed to read image data.',
+          });
+          return 'error';
+        }
+
+        try {
+          const { extractGenerationMetadata } = await import('./generationMetadata');
+          const summary = await extractGenerationMetadata(fileData);
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          if (!summary) {
+            generationMetadataCacheRef.current.set(generationMetadataCacheKey, null);
+            setGenerationMetadataState({ status: 'not-found' });
+            return 'not-found';
+          }
+          generationMetadataCacheRef.current.set(generationMetadataCacheKey, summary);
+          setGenerationMetadataState({
+            status: 'ready',
+            summary,
+          });
+          return 'ready';
+        } catch (error) {
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          setGenerationMetadataState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Failed to parse generation metadata.',
+          });
+          return 'error';
+        }
+      },
+      [generationMetadataCacheKey, loadCurrentImageMetadataBytes]
+    );
+
+    const handleLoadExtraMetadata = useCallback(
+      async (selectPreferredTab: boolean) => {
+        const [characterResult, generationResult] = await Promise.all([
+          ensureCharacterCardData(),
+          ensureGenerationMetadataData(),
+        ]);
+
+        if (!selectPreferredTab) return;
+        if (characterResult === 'ready') {
+          setPreferredMetadataTab('character-card');
+          return;
+        }
+        if (generationResult === 'ready') {
+          setPreferredMetadataTab('generation-metadata');
+        }
+      },
+      [ensureCharacterCardData, ensureGenerationMetadataData, setPreferredMetadataTab]
+    );
+    const handleManualLoadExtraMetadata = useCallback(() => {
+      characterCardCacheRef.current.delete(characterCardCacheKey);
+      generationMetadataCacheRef.current.delete(generationMetadataCacheKey);
+      setCharacterCardState({ status: 'idle' });
+      setGenerationMetadataState({ status: 'idle' });
+      handleLoadExtraMetadata(true);
+    }, [characterCardCacheKey, generationMetadataCacheKey, handleLoadExtraMetadata]);
 
     useEffect(() => {
-      const cached = characterCardCacheRef.current.get(characterCardCacheKey);
-      if (cached === undefined) {
+      const cachedCharacter = characterCardCacheRef.current.get(characterCardCacheKey);
+      if (cachedCharacter === undefined) {
         setCharacterCardState({ status: 'idle' });
-        return;
-      }
-      if (cached === null) {
+      } else if (cachedCharacter === null) {
         setCharacterCardState({ status: 'not-card' });
-        return;
+      } else {
+        setCharacterCardState({
+          status: 'ready',
+          summary: cachedCharacter,
+        });
       }
-      setCharacterCardState({
-        status: 'ready',
-        summary: cached,
-      });
-    }, [characterCardCacheKey]);
+
+      const cachedGeneration = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
+      if (cachedGeneration === undefined) {
+        setGenerationMetadataState({ status: 'idle' });
+      } else if (cachedGeneration === null) {
+        setGenerationMetadataState({ status: 'not-found' });
+      } else {
+        setGenerationMetadataState({
+          status: 'ready',
+          summary: cachedGeneration,
+        });
+      }
+    }, [characterCardCacheKey, generationMetadataCacheKey]);
 
     useEffect(() => {
       setExpandedMetadataRows({});
-    }, [characterCardCacheKey]);
+    }, [characterCardCacheKey, generationMetadataCacheKey]);
 
     useEffect(() => {
-      if (!metadataPanelVisible) return;
-      if (preferredMetadataTab !== 'character-card') return;
-      if (characterCardState.status === 'ready' || characterCardState.status === 'loading') return;
-      if (characterCardState.status === 'not-card') return;
+      if (!metadataPanelVisible || !autoLoadExtraMetadata) return;
+      if (
+        characterCardState.status === 'loading' ||
+        generationMetadataState.status === 'loading'
+      ) {
+        return;
+      }
+      if (
+        characterCardState.status !== 'idle' &&
+        generationMetadataState.status !== 'idle'
+      ) {
+        return;
+      }
 
-      loadCharacterCardData();
-    }, [metadataPanelVisible, preferredMetadataTab, characterCardState.status, loadCharacterCardData]);
+      handleLoadExtraMetadata(false);
+    }, [
+      metadataPanelVisible,
+      autoLoadExtraMetadata,
+      characterCardState.status,
+      generationMetadataState.status,
+      handleLoadExtraMetadata,
+    ]);
 
     const galleryVirtualizer = useVirtualizer({
       count: galleryVisible ? galleryList.length : 0,
@@ -622,6 +783,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     useEffect(
       () => () => {
         characterCardLoadSeqRef.current += 1;
+        generationMetadataLoadSeqRef.current += 1;
+        extraMetadataDataLoadRef.current.clear();
         thumbnailObjectUrlsRef.current.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
         thumbnailObjectUrlsRef.current.clear();
       },
@@ -942,6 +1105,21 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                         <Text size="B300">Character Card</Text>
                       </Chip>
                     )}
+                    {showGenerationMetadataTab && (
+                      <Chip
+                        variant={
+                          activeMetadataTab === 'generation-metadata'
+                            ? 'SurfaceVariant'
+                            : 'Secondary'
+                        }
+                        outlined={activeMetadataTab !== 'generation-metadata'}
+                        radii="300"
+                        onClick={() => setPreferredMetadataTab('generation-metadata')}
+                        aria-selected={activeMetadataTab === 'generation-metadata'}
+                      >
+                        <Text size="B300">Generative Metadata</Text>
+                      </Chip>
+                    )}
                   </Box>
                   {activeMetadataTab === 'metadata' && (
                     <>
@@ -960,25 +1138,48 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                           </div>
                         ))}
                       </div>
-                      {!showCharacterCardTab && characterCardState.status === 'idle' && (
+                      <Box alignItems="Center" gap="200">
                         <Chip
                           variant="Secondary"
                           outlined
                           radii="300"
-                          onClick={() => setPreferredMetadataTab('character-card')}
+                          onClick={extraMetadataLoading ? undefined : handleManualLoadExtraMetadata}
                           before={<Icon size="50" src={Icons.Info} />}
+                          aria-disabled={extraMetadataLoading}
                         >
-                          <Text size="B300">Load Character Card Tab</Text>
+                          <Text size="B300">
+                            {characterCardState.status === 'error' ||
+                            generationMetadataState.status === 'error'
+                              ? 'Retry Extra Metadata'
+                              : 'Load Extra Metadata'}
+                          </Text>
                         </Chip>
-                      )}
+                        {extraMetadataLoading && <Spinner variant="Secondary" size="200" />}
+                      </Box>
                       {characterCardState.status === 'not-card' && (
                         <div className={css.ImageViewerMetaListItem}>
                           <Text className={css.ImageViewerMetaLabel} size="T200">
                             Character Card
                           </Text>
-                          <Text className={css.ImageViewerMetaValue} size="B300">
-                            No SillyTavern-compatible character card metadata found in this image.
+                          <MetadataValueContent
+                            rowId="metadata:character-card-not-found"
+                            value="No SillyTavern-compatible character card metadata found in this image."
+                            expanded={!!expandedMetadataRows['metadata:character-card-not-found']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                          />
+                        </div>
+                      )}
+                      {generationMetadataState.status === 'not-found' && (
+                        <div className={css.ImageViewerMetaListItem}>
+                          <Text className={css.ImageViewerMetaLabel} size="T200">
+                            Generative Metadata
                           </Text>
+                          <MetadataValueContent
+                            rowId="metadata:generation-not-found"
+                            value="No supported A1111/Forge, NovelAI, InvokeAI, Midjourney, or ComfyUI metadata was found in this image."
+                            expanded={!!expandedMetadataRows['metadata:generation-not-found']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                          />
                         </div>
                       )}
                       {characterCardState.status === 'error' && (
@@ -986,23 +1187,25 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                           <Text className={css.ImageViewerMetaLabel} size="T200">
                             Character Card
                           </Text>
-                          <Text className={css.ImageViewerMetaValue} size="B300">
-                            {characterCardState.message}
+                          <MetadataValueContent
+                            rowId="metadata:character-card-error"
+                            value={characterCardState.message}
+                            expanded={!!expandedMetadataRows['metadata:character-card-error']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                          />
+                        </div>
+                      )}
+                      {generationMetadataState.status === 'error' && (
+                        <div className={css.ImageViewerMetaListItem}>
+                          <Text className={css.ImageViewerMetaLabel} size="T200">
+                            Generative Metadata
                           </Text>
-                          <Box>
-                            <Chip
-                              variant="Secondary"
-                              outlined
-                              radii="300"
-                              onClick={() => {
-                                characterCardCacheRef.current.delete(characterCardCacheKey);
-                                setCharacterCardState({ status: 'idle' });
-                                setPreferredMetadataTab('character-card');
-                              }}
-                            >
-                              <Text size="B300">Retry Character Card Load</Text>
-                            </Chip>
-                          </Box>
+                          <MetadataValueContent
+                            rowId="metadata:generation-error"
+                            value={generationMetadataState.message}
+                            expanded={!!expandedMetadataRows['metadata:generation-error']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                          />
                         </div>
                       )}
                     </>
@@ -1026,6 +1229,44 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                                 rowId={`character-card:${row.key}`}
                                 value={row.value}
                                 expanded={!!expandedMetadataRows[`character-card:${row.key}`]}
+                                onToggleExpand={handleToggleExpandedMetadataRow}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {activeMetadataTab === 'generation-metadata' && (
+                    <>
+                      {generationMetadataState.status === 'loading' && (
+                        <Box alignItems="Center" gap="200">
+                          <Spinner variant="Secondary" size="200" />
+                          <Text size="B300">Loading generative image metadata...</Text>
+                        </Box>
+                      )}
+                      {generationMetadataState.status === 'ready' && (
+                        <div className={css.ImageViewerMetaList}>
+                          <div className={css.ImageViewerMetaListItem}>
+                            <Text className={css.ImageViewerMetaLabel} size="T200">
+                              Source
+                            </Text>
+                            <MetadataValueContent
+                              rowId="generation:source"
+                              value={generationMetadataState.summary.source}
+                              expanded={!!expandedMetadataRows['generation:source']}
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                            />
+                          </div>
+                          {generationMetadataRows.map((row) => (
+                            <div key={row.key} className={css.ImageViewerMetaListItem}>
+                              <Text className={css.ImageViewerMetaLabel} size="T200">
+                                {row.label}
+                              </Text>
+                              <MetadataValueContent
+                                rowId={`generation:${row.key}`}
+                                value={row.value}
+                                expanded={!!expandedMetadataRows[`generation:${row.key}`]}
                                 onToggleExpand={handleToggleExpandedMetadataRow}
                               />
                             </div>

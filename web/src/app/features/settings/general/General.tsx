@@ -936,6 +936,10 @@ function Messages() {
     settingsAtom,
     'imageViewerInfoPanel'
   );
+  const [imageViewerAutoLoadExtraMetadata, setImageViewerAutoLoadExtraMetadata] = useSetting(
+    settingsAtom,
+    'imageViewerAutoLoadExtraMetadata'
+  );
 
   return (
     <Box direction="Column" gap="100">
@@ -1110,6 +1114,19 @@ function Messages() {
               variant="Primary"
               value={imageViewerInfoPanel}
               onChange={setImageViewerInfoPanel}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Auto Load Image Viewer Extra Metadata"
+          description="Automatically attempt Character Card and Generative metadata extraction in the image viewer."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerAutoLoadExtraMetadata}
+              onChange={setImageViewerAutoLoadExtraMetadata}
             />
           }
         />
