@@ -20,6 +20,8 @@ const GALLERY_ITEM_HEIGHT = 64;
 const GALLERY_ITEM_GAP = 8;
 const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
 const METADATA_ROW_PREVIEW_LIMIT = 700;
+const RAW_METADATA_ROW_PREVIEW_LIMIT = 64;
+const COMPACT_GENERATION_ROW_KEYS = new Set(['raw', 'promptGraph', 'workflow']);
 
 const formatDimensions = (width?: number, height?: number): string | undefined => {
   if (typeof width !== 'number' || typeof height !== 'number') return undefined;
@@ -136,6 +138,7 @@ type MetadataValueContentProps = {
   rowId: string;
   value: string;
   expanded: boolean;
+  previewLimit?: number;
   onToggleExpand: (rowId: string) => void;
 };
 
@@ -228,12 +231,13 @@ function MetadataValueContent({
   rowId,
   value,
   expanded,
+  previewLimit = METADATA_ROW_PREVIEW_LIMIT,
   onToggleExpand,
 }: MetadataValueContentProps) {
-  const isTruncated = value.length > METADATA_ROW_PREVIEW_LIMIT;
+  const isTruncated = value.length > previewLimit;
   const renderedText =
     isTruncated && !expanded
-      ? `${value.slice(0, METADATA_ROW_PREVIEW_LIMIT).trimEnd()}...`
+      ? `${value.slice(0, previewLimit).trimEnd()}...`
       : value;
 
   return (
@@ -1256,6 +1260,11 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                                 rowId={`generation:${row.key}`}
                                 value={row.value}
                                 expanded={!!expandedMetadataRows[`generation:${row.key}`]}
+                                previewLimit={
+                                  COMPACT_GENERATION_ROW_KEYS.has(row.key)
+                                    ? RAW_METADATA_ROW_PREVIEW_LIMIT
+                                    : METADATA_ROW_PREVIEW_LIMIT
+                                }
                                 onToggleExpand={handleToggleExpandedMetadataRow}
                               />
                             </div>
