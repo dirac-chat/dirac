@@ -320,6 +320,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               event_id: replyDraft.eventId,
             },
           };
+          if (replyDraft.userId !== mx.getUserId()) {
+            content['m.mentions'] = getMentionContent([replyDraft.userId], false);
+          }
         }
         if (threadId) {
           mx.sendMessage(roomId, threadId, content as any);
