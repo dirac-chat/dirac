@@ -58,6 +58,11 @@ type TwitterStatus = {
   retweets?: number;
   likes?: number;
   views?: number;
+  video?: {
+    url: string;
+    format?: string;
+    type?: 'video' | 'gif';
+  };
 };
 
 type TwitterStatItem = {
@@ -377,6 +382,22 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const retweets = toNonNegativeNumber(tweet.retweets);
   const likes = toNonNegativeNumber(tweet.likes);
   const views = toNonNegativeNumber(tweet.views);
+  const media = asObject(tweet.media);
+  const videos = media && Array.isArray(media.videos) ? media.videos : [];
+  const firstVideo = videos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
+  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
+  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
+  const videoType =
+    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
+      ? (videoTypeRaw as 'video' | 'gif')
+      : undefined;
+  const external = media ? asObject(media.external) : null;
+  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
+  const externalVideoUrl = external ? getSafeText(external.url) : '';
+  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -384,6 +405,13 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (retweets !== null) status.retweets = retweets;
   if (likes !== null) status.likes = likes;
   if (views !== null) status.views = views;
+  if (videoUrl || fallbackVideoUrl) {
+    status.video = {
+      url: videoUrl || fallbackVideoUrl,
+      format: videoFormat || undefined,
+      type: videoType,
+    };
+  }
 
   if (Object.keys(status).length === 0) return null;
   return status;
@@ -431,8 +459,16 @@ function TwitterEmbed({
   status: TwitterStatus | null;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
-  const videoUrl = prev['og:video'] || prev['og:video:url'];
-  const videoType = prev['og:video:type'];
+  const ogVideoUrl =
+    (typeof prev['og:video'] === 'string' && prev['og:video'].trim()) ||
+    (typeof prev['og:video:url'] === 'string' && prev['og:video:url'].trim()) ||
+    '';
+  const videoUrl = ogVideoUrl || status?.video?.url || '';
+  const videoType =
+    (typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) ||
+    status?.video?.format ||
+    'video/mp4';
+  const isGifVideo = status?.video?.type === 'gif';
   const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
   const profileName = profile?.name?.trim();
   const profileScreenName = profile?.screenName?.trim();
@@ -447,8 +483,8 @@ function TwitterEmbed({
   const previewTitle = profileTitle || defaultTitle;
   const description = normalizeMultilinePreviewText(
     profile?.description ||
-      status?.text ||
-      getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
+    status?.text ||
+    getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
   ).trim();
   const statusStatItems = !isProfileLink ? getTwitterStatItems(status) : [];
   let fullImgUrl: string | null = null;
@@ -461,7 +497,7 @@ function TwitterEmbed({
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
-  const initialDescriptionLineClamp = isProfileLink ? 6 : 12;
+  const initialDescriptionLineClamp = isProfileLink ? 6 : 8;
   const descriptionLineCount = description ? description.split('\n').length : 0;
   const isLongDescription =
     !isProfileLink &&
@@ -482,8 +518,8 @@ function TwitterEmbed({
         </style>
       </head>
       <body>
-        <video controls playsinline name="media">
-          <source src="${videoUrl}" type="${videoType || 'video/mp4'}">
+        <video ${isGifVideo ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
+          <source src="${videoUrl}" type="${videoType}">
         </video>
       </body>
     </html>
@@ -505,7 +541,7 @@ function TwitterEmbed({
           marginTop: '4px',
           backgroundColor: '#000',
         }}
-        allow="fullscreen; encrypted-media; picture-in-picture"
+        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
         allowFullScreen
       />
     );
@@ -888,7 +924,9 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         const hasProfileContent = Boolean(
           profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
         );
-        if (!videoUrl && !hasImage && !description && !usefulTitle && !hasProfileContent) return null;
+        const hasStatusVideo = Boolean(status?.video?.url);
+        if (!videoUrl && !hasStatusVideo && !hasImage && !description && !usefulTitle && !hasProfileContent)
+          return null;
         return {
           withoutContainer: false,
           node: (
