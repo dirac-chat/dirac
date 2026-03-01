@@ -130,6 +130,23 @@ export const ImageViewerMetaCopyButton = style([
   DefaultReset,
   {
     flexShrink: 0,
+    transition: 'opacity 120ms ease',
+    selectors: {
+      [`${ImageViewerMetaListItem}:focus-within &`]: {
+        opacity: 1,
+        pointerEvents: 'auto',
+      },
+      [`${ImageViewerMetaListItem}:hover &`]: {
+        opacity: 1,
+        pointerEvents: 'auto',
+      },
+    },
+    '@media': {
+      '(hover: hover)': {
+        opacity: 0,
+        pointerEvents: 'none',
+      },
+    },
   },
 ]);
 
