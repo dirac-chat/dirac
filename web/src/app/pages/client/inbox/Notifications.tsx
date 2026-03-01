@@ -9,6 +9,7 @@ import {
   IconButton,
   Icons,
   Scroll,
+  Spinner,
   Text,
   config,
   toRem,
@@ -759,6 +760,10 @@ export function Notifications() {
     onlyHighlight
   );
   const [timelineState, loadTimeline] = useAsyncCallback(_loadTimeline);
+  const [silentReloadState, reloadTimelineSilently] = useAsyncCallback(silentReloadTimeline);
+  const hasLoadedTimelineRef = useRef(false);
+  const initialLoadKey = onlyHighlight ? 'highlight' : 'all';
+  const lastLoadedFilterRef = useRef<string>();
 
   const virtualizer = useVirtualizer({
     count: notificationTimeline.groups.length,
@@ -770,8 +775,8 @@ export function Notifications() {
 
   useInterval(
     useCallback(() => {
-      silentReloadTimeline();
-    }, [silentReloadTimeline]),
+      reloadTimelineSilently().catch(() => undefined);
+    }, [reloadTimelineSilently]),
     refreshIntervalTime
   );
 
@@ -781,8 +786,19 @@ export function Notifications() {
   );
 
   useEffect(() => {
-    loadTimeline();
-  }, [loadTimeline]);
+    if (
+      !hasLoadedTimelineRef.current &&
+      (timelineState.status === AsyncStatus.Success || timelineState.status === AsyncStatus.Error)
+    ) {
+      hasLoadedTimelineRef.current = true;
+    }
+  }, [timelineState.status]);
+
+  useEffect(() => {
+    if (lastLoadedFilterRef.current === initialLoadKey) return;
+    lastLoadedFilterRef.current = initialLoadKey;
+    loadTimeline().catch(() => undefined);
+  }, [initialLoadKey, loadTimeline]);
 
   const lastVItem = vItems[vItems.length - 1];
   const lastVItemIndex: number | undefined = lastVItem?.index;
@@ -813,6 +829,13 @@ export function Notifications() {
 
     loadTimeline(notificationTimeline.nextToken);
   }, [timelineState.status, notificationTimeline.nextToken, notificationTimeline.groups.length, loadTimeline]);
+
+  const showInitialLoading =
+    timelineState.status === AsyncStatus.Loading && !hasLoadedTimelineRef.current;
+  const showFetchIndicator =
+    !showInitialLoading &&
+    (timelineState.status === AsyncStatus.Loading ||
+      silentReloadState.status === AsyncStatus.Loading);
 
   return (
     <Page>
@@ -867,6 +890,25 @@ export function Notifications() {
                       <Text size="T200">Highlighted</Text>
                     </Chip>
                   </Box>
+                </Box>
+                <Box
+                  style={{ minHeight: toRem(40) }}
+                  alignItems="Center"
+                  justifyContent="Center"
+                >
+                  {showFetchIndicator && (
+                    <Box
+                      className={ContainerColor({ variant: 'SurfaceVariant' })}
+                      style={{
+                        padding: `${config.space.S100} ${config.space.S200}`,
+                        borderRadius: config.radii.Pill,
+                      }}
+                      alignItems="Center"
+                      justifyContent="Center"
+                    >
+                      <Spinner size="400" variant="Secondary" />
+                    </Box>
+                  )}
                 </Box>
                 <ScrollTopContainer
                   scrollRef={scrollRef}
@@ -939,7 +981,7 @@ export function Notifications() {
                     </Box>
                   )}
 
-                {timelineState.status === AsyncStatus.Loading && (
+                {showInitialLoading && (
                   <Box direction="Column" gap="100">
                     {[...Array(8).keys()].map((key) => (
                       <SequenceCard
