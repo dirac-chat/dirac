@@ -52,6 +52,20 @@ type TwitterProfile = {
   avatarUrl?: string;
 };
 
+type TwitterStatus = {
+  text?: string;
+  replies?: number;
+  retweets?: number;
+  likes?: number;
+  views?: number;
+};
+
+type TwitterStatItem = {
+  key: 'replies' | 'retweets' | 'likes' | 'views';
+  emoji: string;
+  value: number;
+};
+
 function isTemplatePlaceholder(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || !trimmed.includes('{') || !trimmed.includes('}')) return false;
@@ -210,16 +224,6 @@ function getTwitterStatusApiUrl(url: string): string | null {
   }
 }
 
-function parseFxTwitterStatusText(payload: unknown): string | null {
-  const root = asObject(payload);
-  const tweet = root ? asObject(root.tweet) : null;
-  const text = tweet ? getSafeText(tweet.text) : '';
-  if (!text) return null;
-
-  const normalized = normalizeMultilinePreviewText(text).trim();
-  return normalized || null;
-}
-
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
@@ -353,6 +357,60 @@ function toPositiveNumber(value: unknown): number | null {
   return null;
 }
 
+function toNonNegativeNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
+  const root = asObject(payload);
+  const tweet = root ? asObject(root.tweet) : null;
+  if (!tweet) return null;
+
+  const text = getSafeText(tweet.text);
+  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
+  const replies = toNonNegativeNumber(tweet.replies);
+  const retweets = toNonNegativeNumber(tweet.retweets);
+  const likes = toNonNegativeNumber(tweet.likes);
+  const views = toNonNegativeNumber(tweet.views);
+
+  const status: TwitterStatus = {};
+  if (normalizedText) status.text = normalizedText;
+  if (replies !== null) status.replies = replies;
+  if (retweets !== null) status.retweets = retweets;
+  if (likes !== null) status.likes = likes;
+  if (views !== null) status.views = views;
+
+  if (Object.keys(status).length === 0) return null;
+  return status;
+}
+
+function getTwitterStatItems(status: TwitterStatus | null): TwitterStatItem[] {
+  if (!status) return [];
+
+  const items: Array<TwitterStatItem | null> = [
+    status.replies !== undefined ? { key: 'replies', emoji: '💬', value: status.replies } : null,
+    status.retweets !== undefined
+      ? { key: 'retweets', emoji: '🔁', value: status.retweets }
+      : null,
+    status.likes !== undefined ? { key: 'likes', emoji: '❤️', value: status.likes } : null,
+    status.views !== undefined ? { key: 'views', emoji: '👁️', value: status.views } : null,
+  ];
+
+  return items.filter((item): item is TwitterStatItem => item !== null);
+}
+
+function formatCompactCount(value: number): string {
+  return new Intl.NumberFormat(undefined, {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }).format(value);
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -361,7 +419,7 @@ function TwitterEmbed({
   onImageClick,
   profile,
   isProfileLink,
-  statusText,
+  status,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
@@ -370,7 +428,7 @@ function TwitterEmbed({
   onImageClick: (src: string) => void;
   profile: TwitterProfile | null;
   isProfileLink: boolean;
-  statusText: string | null;
+  status: TwitterStatus | null;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const videoUrl = prev['og:video'] || prev['og:video:url'];
@@ -389,9 +447,10 @@ function TwitterEmbed({
   const previewTitle = profileTitle || defaultTitle;
   const description = normalizeMultilinePreviewText(
     profile?.description ||
-      statusText ||
+      status?.text ||
       getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
   ).trim();
+  const statusStatItems = !isProfileLink ? getTwitterStatItems(status) : [];
   let fullImgUrl: string | null = null;
   if (profile?.avatarUrl) {
     fullImgUrl = profile.avatarUrl;
@@ -575,6 +634,16 @@ function TwitterEmbed({
       )}
     </Box>
   ) : null;
+  const statsNode =
+    statusStatItems.length > 0 ? (
+      <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>
+        {statusStatItems.map((item) => (
+          <Text key={item.key} as="span" size="T200" priority="300">
+            {item.emoji} {formatCompactCount(item.value)}
+          </Text>
+        ))}
+      </Box>
+    ) : null;
 
   return (
     <UrlPreviewContent>
@@ -596,6 +665,7 @@ function TwitterEmbed({
         </Text>
       )}
       {descriptionNode}
+      {statsNode}
       {mediaNode}
     </UrlPreviewContent>
   );
@@ -639,7 +709,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const profileHandle = getTwitterProfileHandle(url);
     const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
     const [profile, setProfile] = useState<TwitterProfile | null>(null);
-    const [statusText, setStatusText] = useState<string | null>(null);
+    const [status, setStatus] = useState<TwitterStatus | null>(null);
     const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
@@ -675,7 +745,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     useEffect(() => {
       if (!twitterStatusApiUrl) {
-        setStatusText(null);
+        setStatus(null);
         return undefined;
       }
 
@@ -685,10 +755,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
           if (disposed) return;
-          setStatusText(parseFxTwitterStatusText(data));
+          setStatus(parseFxTwitterStatus(data));
         })
         .catch(() => {
-          if (!disposed) setStatusText(null);
+          if (!disposed) setStatus(null);
         });
 
       return () => {
@@ -830,7 +900,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               onImageClick={openPreviewImage}
               profile={profile}
               isProfileLink={Boolean(profileHandle)}
-              statusText={statusText}
+              status={status}
             />
           ),
         };
