@@ -19,6 +19,7 @@ import {
   INotificationsResponse,
   IRoomEvent,
   JoinRule,
+  MatrixClient,
   Method,
   RelationType,
   Room,
@@ -108,6 +109,124 @@ type NotificationTimeline = {
 };
 type LoadTimeline = (from?: string) => Promise<void>;
 type SilentReloadTimeline = () => Promise<void>;
+type HighlightTimelineCursor = {
+  highlightFrom?: string | null;
+  allFrom?: string | null;
+};
+
+const isServerHighlightedNotification = (notification: INotification): boolean =>
+  notification.actions.some(
+    (action) =>
+      typeof action === 'object' &&
+      action !== null &&
+      action.set_tweak === 'highlight' &&
+      action.value !== false
+  );
+
+const isNotificationMentioningUser = (
+  room: Room,
+  notification: INotification,
+  userId: string
+): boolean => {
+  if (notification.event.sender === userId) return false;
+
+  let content = notification.event.content as Record<string, unknown>;
+  const eventId = notification.event.event_id;
+
+  if (notification.event.type === MessageEvent.RoomMessageEncrypted) {
+    const evtTimeline = room.getTimelineForEvent(eventId);
+    const mEvent = evtTimeline?.getEvents().find((e) => e.getId() === eventId);
+
+    if (mEvent && evtTimeline) {
+      if (mEvent.getType() === MessageEvent.RoomMessage) {
+        const editedEvent = getEditedEvent(eventId, mEvent, evtTimeline.getTimelineSet());
+        content = (editedEvent?.getContent()['m.new_content'] ??
+          mEvent.getContent()) as Record<string, unknown>;
+      } else {
+        content = mEvent.getContent() as Record<string, unknown>;
+      }
+    }
+  }
+
+  const mentions = content['m.mentions'];
+  const mentionUserIds =
+    typeof mentions === 'object' &&
+    mentions !== null &&
+    Array.isArray((mentions as Record<string, unknown>).user_ids)
+      ? ((mentions as Record<string, unknown>).user_ids as string[])
+      : undefined;
+
+  if (mentionUserIds?.includes(userId)) return true;
+
+  const body = typeof content.body === 'string' ? content.body : '';
+  const formattedBody = typeof content.formatted_body === 'string' ? content.formatted_body : '';
+
+  return body.includes(userId) || formattedBody.includes(userId);
+};
+
+const getEncryptedMentionNotifications = (
+  mx: MatrixClient,
+  notifications: INotification[]
+): INotification[] => {
+  const myUserId = mx.getUserId();
+  if (!myUserId) return [];
+
+  return notifications.filter((notification) => {
+    const room = mx.getRoom(notification.room_id);
+    if (!room) return false;
+    if (!room.hasEncryptionStateEvent()) return false;
+    return isNotificationMentioningUser(room, notification, myUserId);
+  });
+};
+
+const mergeHighlightNotifications = (
+  serverHighlights: INotification[],
+  encryptedMentions: INotification[]
+): INotification[] => {
+  const merged = new Map<string, INotification>();
+  const add = (notification: INotification) => {
+    const key = `${notification.room_id}:${notification.event.event_id}`;
+    const existing = merged.get(key);
+    if (!existing || notification.ts > existing.ts) {
+      merged.set(key, notification);
+    }
+  };
+
+  serverHighlights.forEach(add);
+  encryptedMentions.forEach(add);
+
+  return Array.from(merged.values()).sort((a, b) => b.ts - a.ts);
+};
+
+const cursorValueToTokenPart = (value?: string | null): string => {
+  if (value === undefined) return '';
+  if (value === null) return '~';
+  return value;
+};
+
+const tokenPartToCursorValue = (value: string | null): string | null | undefined => {
+  if (value === null || value === '') return undefined;
+  if (value === '~') return null;
+  return value;
+};
+
+const parseHighlightTimelineCursor = (token?: string): HighlightTimelineCursor => {
+  if (!token) return {};
+  const params = new URLSearchParams(token);
+  return {
+    highlightFrom: tokenPartToCursorValue(params.get('h')),
+    allFrom: tokenPartToCursorValue(params.get('a')),
+  };
+};
+
+const createHighlightTimelineToken = (cursor: HighlightTimelineCursor): string | undefined => {
+  if (cursor.highlightFrom === null && cursor.allFrom === null) return undefined;
+
+  const params = new URLSearchParams();
+  params.set('h', cursorValueToTokenPart(cursor.highlightFrom));
+  params.set('a', cursorValueToTokenPart(cursor.allFrom));
+  return params.toString();
+};
 
 const groupNotifications = (
   notifications: INotification[],
@@ -144,14 +263,12 @@ const useNotificationTimeline = (
   });
 
   const fetchNotifications = useCallback(
-    (from?: string, limit?: number, only?: 'highlight') => {
-      const queryParams = { from, limit, only };
-      return mx.http.authedRequest<INotificationsResponse>(
-        Method.Get,
-        '/notifications',
-        queryParams
-      );
-    },
+    (from?: string, limit?: number, only?: 'highlight') =>
+      mx.http.authedRequest<INotificationsResponse>(Method.Get, '/notifications', {
+        from,
+        limit,
+        only,
+      }),
     [mx]
   );
 
@@ -160,24 +277,55 @@ const useNotificationTimeline = (
       if (!from) {
         setNotificationTimeline({ groups: [] });
       }
-      const data = await fetchNotifications(
-        from,
-        paginationLimit,
-        onlyHighlight ? 'highlight' : undefined
+      if (!onlyHighlight) {
+        const data = await fetchNotifications(from, paginationLimit);
+        const groups = groupNotifications(data.notifications, allJoinedRooms);
+        setNotificationTimeline((currentTimeline) => {
+          if (currentTimeline.nextToken === from) {
+            return {
+              nextToken: data.next_token,
+              groups: from ? currentTimeline.groups.concat(groups) : groups,
+            };
+          }
+          return currentTimeline;
+        });
+        return;
+      }
+
+      const cursor = parseHighlightTimelineCursor(from);
+      const [highlightData, allData] = await Promise.all([
+        cursor.highlightFrom === null
+          ? Promise.resolve<INotificationsResponse | undefined>(undefined)
+          : fetchNotifications(cursor.highlightFrom, paginationLimit, 'highlight'),
+        cursor.allFrom === null
+          ? Promise.resolve<INotificationsResponse | undefined>(undefined)
+          : fetchNotifications(cursor.allFrom, paginationLimit),
+      ]);
+
+      const encryptedMentions = getEncryptedMentionNotifications(mx, allData?.notifications ?? []);
+      const mergedHighlights = mergeHighlightNotifications(
+        (highlightData?.notifications ?? []).filter(isServerHighlightedNotification),
+        encryptedMentions
       );
-      const groups = groupNotifications(data.notifications, allJoinedRooms);
+      const groups = groupNotifications(mergedHighlights, allJoinedRooms);
+      const nextToken = createHighlightTimelineToken({
+        highlightFrom: highlightData
+          ? highlightData.next_token ?? null
+          : cursor.highlightFrom ?? null,
+        allFrom: allData ? allData.next_token ?? null : cursor.allFrom ?? null,
+      });
 
       setNotificationTimeline((currentTimeline) => {
         if (currentTimeline.nextToken === from) {
           return {
-            nextToken: data.next_token,
+            nextToken,
             groups: from ? currentTimeline.groups.concat(groups) : groups,
           };
         }
         return currentTimeline;
       });
     },
-    [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms]
+    [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, mx]
   );
 
   /**
@@ -185,17 +333,34 @@ const useNotificationTimeline = (
    * before fetching notifications from start
    */
   const silentReloadTimeline: SilentReloadTimeline = useCallback(async () => {
-    const data = await fetchNotifications(
-      undefined,
-      paginationLimit,
-      onlyHighlight ? 'highlight' : undefined
+    if (!onlyHighlight) {
+      const data = await fetchNotifications(undefined, paginationLimit);
+      const groups = groupNotifications(data.notifications, allJoinedRooms);
+      setNotificationTimeline({
+        nextToken: data.next_token,
+        groups,
+      });
+      return;
+    }
+
+    const [highlightData, allData] = await Promise.all([
+      fetchNotifications(undefined, paginationLimit, 'highlight'),
+      fetchNotifications(undefined, paginationLimit),
+    ]);
+    const encryptedMentions = getEncryptedMentionNotifications(mx, allData.notifications);
+    const mergedHighlights = mergeHighlightNotifications(
+      highlightData.notifications.filter(isServerHighlightedNotification),
+      encryptedMentions
     );
-    const groups = groupNotifications(data.notifications, allJoinedRooms);
+    const groups = groupNotifications(mergedHighlights, allJoinedRooms);
     setNotificationTimeline({
-      nextToken: data.next_token,
+      nextToken: createHighlightTimelineToken({
+        highlightFrom: highlightData.next_token ?? null,
+        allFrom: allData.next_token ?? null,
+      }),
       groups,
     });
-  }, [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms]);
+  }, [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, mx]);
 
   return [notificationTimeline, loadTimeline, silentReloadTimeline];
 };
