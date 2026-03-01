@@ -796,6 +796,24 @@ export function Notifications() {
     }
   }, [timelineState, notificationTimeline, lastVItemIndex, loadTimeline]);
 
+  const autoFillPaginationRef = useRef<string>();
+  useEffect(() => {
+    if (timelineState.status !== AsyncStatus.Success) return;
+    if (!notificationTimeline.nextToken) return;
+
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+
+    const hasScrollableOverflow = scrollEl.scrollHeight > scrollEl.clientHeight + 1;
+    if (hasScrollableOverflow) return;
+
+    const autoFillKey = `${notificationTimeline.nextToken}:${notificationTimeline.groups.length}`;
+    if (autoFillPaginationRef.current === autoFillKey) return;
+    autoFillPaginationRef.current = autoFillKey;
+
+    loadTimeline(notificationTimeline.nextToken);
+  }, [timelineState.status, notificationTimeline.nextToken, notificationTimeline.groups.length, loadTimeline]);
+
   return (
     <Page>
       <PageHeader balance>
