@@ -650,12 +650,12 @@ function TwitterEmbed({
           {renderMultilinePreviewText(description)}
         </UrlPreviewDescription>
       </Text>
-      {isLongDescription && !isExpanded && (
+      {isLongDescription && (
         <Text
           as="span"
           onClick={(e: React.MouseEvent) => {
             e.preventDefault();
-            setIsExpanded(true);
+            setIsExpanded((expanded) => !expanded);
           }}
           style={{
             color: color.Primary.Main,
@@ -665,7 +665,7 @@ function TwitterEmbed({
             fontWeight: 600,
           }}
         >
-          Read more
+          {isExpanded ? 'Read less' : 'Read more'}
         </Text>
       )}
     </Box>
