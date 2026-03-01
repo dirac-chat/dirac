@@ -231,11 +231,12 @@ const createHighlightTimelineToken = (cursor: HighlightTimelineCursor): string |
 
 const groupNotifications = (
   notifications: INotification[],
-  allowRooms: Set<string>
+  allowRooms: Set<string>,
+  allowRoomFallback?: (roomId: string) => boolean
 ): RoomNotificationsGroup[] => {
   const groups: RoomNotificationsGroup[] = [];
   notifications.forEach((notification) => {
-    if (!allowRooms.has(notification.room_id)) return;
+    if (!allowRooms.has(notification.room_id) && !allowRoomFallback?.(notification.room_id)) return;
 
     const groupIndex = groups.length - 1;
     const lastAddedGroup: RoomNotificationsGroup | undefined = groups[groupIndex];
@@ -262,6 +263,7 @@ const useNotificationTimeline = (
   const [notificationTimeline, setNotificationTimeline] = useState<NotificationTimeline>({
     groups: [],
   });
+  const allowRoomFallback = useCallback((roomId: string) => !!mx.getRoom(roomId), [mx]);
 
   const fetchNotifications = useCallback(
     (from?: string, limit?: number, only?: 'highlight') =>
@@ -280,7 +282,7 @@ const useNotificationTimeline = (
       }
       if (!onlyHighlight) {
         const data = await fetchNotifications(from, paginationLimit);
-        const groups = groupNotifications(data.notifications, allJoinedRooms);
+        const groups = groupNotifications(data.notifications, allJoinedRooms, allowRoomFallback);
         setNotificationTimeline((currentTimeline) => {
           if (currentTimeline.nextToken === from) {
             return {
@@ -308,7 +310,7 @@ const useNotificationTimeline = (
         (highlightData?.notifications ?? []).filter(isServerHighlightedNotification),
         encryptedMentions
       );
-      const groups = groupNotifications(mergedHighlights, allJoinedRooms);
+      const groups = groupNotifications(mergedHighlights, allJoinedRooms, allowRoomFallback);
       const nextToken = createHighlightTimelineToken({
         highlightFrom: highlightData
           ? highlightData.next_token ?? null
@@ -326,7 +328,7 @@ const useNotificationTimeline = (
         return currentTimeline;
       });
     },
-    [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, mx]
+    [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, allowRoomFallback, mx]
   );
 
   /**
@@ -336,7 +338,7 @@ const useNotificationTimeline = (
   const silentReloadTimeline: SilentReloadTimeline = useCallback(async () => {
     if (!onlyHighlight) {
       const data = await fetchNotifications(undefined, paginationLimit);
-      const groups = groupNotifications(data.notifications, allJoinedRooms);
+      const groups = groupNotifications(data.notifications, allJoinedRooms, allowRoomFallback);
       setNotificationTimeline({
         nextToken: data.next_token,
         groups,
@@ -353,7 +355,7 @@ const useNotificationTimeline = (
       highlightData.notifications.filter(isServerHighlightedNotification),
       encryptedMentions
     );
-    const groups = groupNotifications(mergedHighlights, allJoinedRooms);
+    const groups = groupNotifications(mergedHighlights, allJoinedRooms, allowRoomFallback);
     setNotificationTimeline({
       nextToken: createHighlightTimelineToken({
         highlightFrom: highlightData.next_token ?? null,
@@ -361,7 +363,7 @@ const useNotificationTimeline = (
       }),
       groups,
     });
-  }, [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, mx]);
+  }, [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, allowRoomFallback, mx]);
 
   return [notificationTimeline, loadTimeline, silentReloadTimeline];
 };
