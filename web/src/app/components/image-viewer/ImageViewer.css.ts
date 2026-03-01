@@ -115,6 +115,31 @@ export const ImageViewerMetaLabel = style([
   },
 ]);
 
+export const ImageViewerMetaLabelRow = style([
+  DefaultReset,
+  {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: config.space.S100,
+    minWidth: 0,
+  },
+]);
+
+export const ImageViewerMetaCopyButton = style([
+  DefaultReset,
+  {
+    flexShrink: 0,
+  },
+]);
+
+export const ImageViewerMetaCopyButtonSuccess = style([
+  DefaultReset,
+  {
+    color: color.Success.Main,
+  },
+]);
+
 export const ImageViewerMetaValue = style([
   DefaultReset,
   {

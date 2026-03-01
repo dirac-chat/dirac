@@ -4,12 +4,25 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParseResult } from '@character-foundry/character-foundry/loader';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
-import { Box, Checkbox, Chip, Header, Icon, IconButton, Icons, Spinner, Text, as } from 'folds';
+import {
+  Box,
+  Checkbox,
+  Chip,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Spinner,
+  Text,
+  as,
+  type IconSrc,
+} from 'folds';
 import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
 import { bytesToSize } from '../../utils/common';
+import { copyToClipboard } from '../../utils/dom';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
@@ -22,6 +35,12 @@ const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
 const METADATA_ROW_PREVIEW_LIMIT = 700;
 const RAW_METADATA_ROW_PREVIEW_LIMIT = 64;
 const COMPACT_GENERATION_ROW_KEYS = new Set(['raw', 'promptGraph', 'workflow']);
+const copyFieldIcon: IconSrc = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none">
+    <rect x="9" y="8" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+    <rect x="4" y="3" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+  </svg>
+);
 
 const formatDimensions = (width?: number, height?: number): string | undefined => {
   if (typeof width !== 'number' || typeof height !== 'number') return undefined;
@@ -142,6 +161,17 @@ type MetadataValueContentProps = {
   onToggleExpand: (rowId: string) => void;
 };
 
+type MetadataFieldItemProps = {
+  rowId: string;
+  label: string;
+  value: string;
+  expanded: boolean;
+  onToggleExpand: (rowId: string) => void;
+  onCopy: (rowId: string, value: string) => void;
+  copied: boolean;
+  previewLimit?: number;
+};
+
 const renderInlineCodeText = ({ text, keyPrefix }: RenderInlineTextArgs): React.ReactNode[] => {
   const nodes: React.ReactNode[] = [];
   let cursor = 0;
@@ -255,6 +285,46 @@ function MetadataValueContent({
         </button>
       )}
     </Box>
+  );
+}
+
+function MetadataFieldItem({
+  rowId,
+  label,
+  value,
+  expanded,
+  onToggleExpand,
+  onCopy,
+  copied,
+  previewLimit,
+}: MetadataFieldItemProps) {
+  return (
+    <div className={css.ImageViewerMetaListItem}>
+      <Box className={css.ImageViewerMetaLabelRow} alignItems="Center" justifyContent="SpaceBetween">
+        <Text className={css.ImageViewerMetaLabel} size="T200">
+          {label}
+        </Text>
+        <IconButton
+          className={classNames(css.ImageViewerMetaCopyButton, copied && css.ImageViewerMetaCopyButtonSuccess)}
+          size="300"
+          variant="SurfaceVariant"
+          fill="None"
+          radii="300"
+          onClick={() => onCopy(rowId, value)}
+          aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
+          title={copied ? `Copied ${label}` : `Copy ${label}`}
+        >
+          <Icon size="50" src={copied ? Icons.Check : copyFieldIcon} />
+        </IconButton>
+      </Box>
+      <MetadataValueContent
+        rowId={rowId}
+        value={value}
+        expanded={expanded}
+        previewLimit={previewLimit}
+        onToggleExpand={onToggleExpand}
+      />
+    </div>
   );
 }
 
@@ -384,6 +454,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       status: 'idle',
     });
     const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
+    const [copiedMetadataRows, setCopiedMetadataRows] = useState<Record<string, boolean>>({});
+    const copyFeedbackTimeoutRef = useRef<Map<string, number>>(new Map());
     const showGenerationMetadataTab = generationMetadataState.status === 'ready';
     const showCharacterCardTab = characterCardState.status === 'ready';
     const extraMetadataLoading =
@@ -399,6 +471,43 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         ...current,
         [rowId]: !current[rowId],
       }));
+    }, []);
+
+    useEffect(
+      () => () => {
+        copyFeedbackTimeoutRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+        copyFeedbackTimeoutRef.current.clear();
+      },
+      []
+    );
+
+    useEffect(() => {
+      copyFeedbackTimeoutRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+      copyFeedbackTimeoutRef.current.clear();
+      setCopiedMetadataRows({});
+    }, [characterCardCacheKey]);
+
+    const handleCopyMetadataFieldValue = useCallback((rowId: string, value: string) => {
+      copyToClipboard(value);
+      setCopiedMetadataRows((current) => ({
+        ...current,
+        [rowId]: true,
+      }));
+
+      const existingTimeout = copyFeedbackTimeoutRef.current.get(rowId);
+      if (existingTimeout !== undefined) window.clearTimeout(existingTimeout);
+
+      const timeoutId = window.setTimeout(() => {
+        setCopiedMetadataRows((current) => {
+          if (!current[rowId]) return current;
+          const next = { ...current };
+          delete next[rowId];
+          return next;
+        });
+        copyFeedbackTimeoutRef.current.delete(rowId);
+      }, 1200);
+
+      copyFeedbackTimeoutRef.current.set(rowId, timeoutId);
     }, []);
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];
@@ -1109,17 +1218,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     <>
                       <div className={css.ImageViewerMetaList}>
                         {metadataRows.map((row) => (
-                          <div key={row.key} className={css.ImageViewerMetaListItem}>
-                            <Text className={css.ImageViewerMetaLabel} size="T200">
-                              {row.label}
-                            </Text>
-                            <MetadataValueContent
-                              rowId={`metadata:${row.key}`}
-                              value={row.value}
-                              expanded={!!expandedMetadataRows[`metadata:${row.key}`]}
-                              onToggleExpand={handleToggleExpandedMetadataRow}
-                            />
-                          </div>
+                          <MetadataFieldItem
+                            key={row.key}
+                            rowId={`metadata:${row.key}`}
+                            label={row.label}
+                            value={row.value}
+                            expanded={!!expandedMetadataRows[`metadata:${row.key}`]}
+                            copied={!!copiedMetadataRows[`metadata:${row.key}`]}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                            onCopy={handleCopyMetadataFieldValue}
+                          />
                         ))}
                       </div>
                       <Box alignItems="Center" gap="200">
@@ -1150,56 +1258,48 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                         {extraMetadataLoading && <Spinner variant="Secondary" size="200" />}
                       </Box>
                       {characterCardState.status === 'not-card' && (
-                        <div className={css.ImageViewerMetaListItem}>
-                          <Text className={css.ImageViewerMetaLabel} size="T200">
-                            Character Card
-                          </Text>
-                          <MetadataValueContent
-                            rowId="metadata:character-card-not-found"
-                            value="No SillyTavern-compatible character card metadata found in this image."
-                            expanded={!!expandedMetadataRows['metadata:character-card-not-found']}
-                            onToggleExpand={handleToggleExpandedMetadataRow}
-                          />
-                        </div>
+                        <MetadataFieldItem
+                          rowId="metadata:character-card-not-found"
+                          label="Character Card"
+                          value="No SillyTavern-compatible character card metadata found in this image."
+                          expanded={!!expandedMetadataRows['metadata:character-card-not-found']}
+                          copied={!!copiedMetadataRows['metadata:character-card-not-found']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
                       )}
                       {generationMetadataState.status === 'not-found' && (
-                        <div className={css.ImageViewerMetaListItem}>
-                          <Text className={css.ImageViewerMetaLabel} size="T200">
-                            Generative Metadata
-                          </Text>
-                          <MetadataValueContent
-                            rowId="metadata:generation-not-found"
-                            value="No supported A1111/Forge, NovelAI, InvokeAI, Midjourney, or ComfyUI metadata was found in this image."
-                            expanded={!!expandedMetadataRows['metadata:generation-not-found']}
-                            onToggleExpand={handleToggleExpandedMetadataRow}
-                          />
-                        </div>
+                        <MetadataFieldItem
+                          rowId="metadata:generation-not-found"
+                          label="Generative Metadata"
+                          value="No supported A1111/Forge, NovelAI, InvokeAI, Midjourney, or ComfyUI metadata was found in this image."
+                          expanded={!!expandedMetadataRows['metadata:generation-not-found']}
+                          copied={!!copiedMetadataRows['metadata:generation-not-found']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
                       )}
                       {characterCardState.status === 'error' && (
-                        <div className={css.ImageViewerMetaListItem}>
-                          <Text className={css.ImageViewerMetaLabel} size="T200">
-                            Character Card
-                          </Text>
-                          <MetadataValueContent
-                            rowId="metadata:character-card-error"
-                            value={characterCardState.message}
-                            expanded={!!expandedMetadataRows['metadata:character-card-error']}
-                            onToggleExpand={handleToggleExpandedMetadataRow}
-                          />
-                        </div>
+                        <MetadataFieldItem
+                          rowId="metadata:character-card-error"
+                          label="Character Card"
+                          value={characterCardState.message}
+                          expanded={!!expandedMetadataRows['metadata:character-card-error']}
+                          copied={!!copiedMetadataRows['metadata:character-card-error']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
                       )}
                       {generationMetadataState.status === 'error' && (
-                        <div className={css.ImageViewerMetaListItem}>
-                          <Text className={css.ImageViewerMetaLabel} size="T200">
-                            Generative Metadata
-                          </Text>
-                          <MetadataValueContent
-                            rowId="metadata:generation-error"
-                            value={generationMetadataState.message}
-                            expanded={!!expandedMetadataRows['metadata:generation-error']}
-                            onToggleExpand={handleToggleExpandedMetadataRow}
-                          />
-                        </div>
+                        <MetadataFieldItem
+                          rowId="metadata:generation-error"
+                          label="Generative Metadata"
+                          value={generationMetadataState.message}
+                          expanded={!!expandedMetadataRows['metadata:generation-error']}
+                          copied={!!copiedMetadataRows['metadata:generation-error']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
                       )}
                     </>
                   )}
@@ -1214,17 +1314,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                       {characterCardState.status === 'ready' && (
                         <div className={css.ImageViewerMetaList}>
                           {characterCardRows.map((row) => (
-                            <div key={row.key} className={css.ImageViewerMetaListItem}>
-                              <Text className={css.ImageViewerMetaLabel} size="T200">
-                                {row.label}
-                              </Text>
-                              <MetadataValueContent
-                                rowId={`character-card:${row.key}`}
-                                value={row.value}
-                                expanded={!!expandedMetadataRows[`character-card:${row.key}`]}
-                                onToggleExpand={handleToggleExpandedMetadataRow}
-                              />
-                            </div>
+                            <MetadataFieldItem
+                              key={row.key}
+                              rowId={`character-card:${row.key}`}
+                              label={row.label}
+                              value={row.value}
+                              expanded={!!expandedMetadataRows[`character-card:${row.key}`]}
+                              copied={!!copiedMetadataRows[`character-card:${row.key}`]}
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                              onCopy={handleCopyMetadataFieldValue}
+                            />
                           ))}
                         </div>
                       )}
@@ -1240,34 +1339,31 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                       )}
                       {generationMetadataState.status === 'ready' && (
                         <div className={css.ImageViewerMetaList}>
-                          <div className={css.ImageViewerMetaListItem}>
-                            <Text className={css.ImageViewerMetaLabel} size="T200">
-                              Source
-                            </Text>
-                            <MetadataValueContent
-                              rowId="generation:source"
-                              value={generationMetadataState.summary.source}
-                              expanded={!!expandedMetadataRows['generation:source']}
-                              onToggleExpand={handleToggleExpandedMetadataRow}
-                            />
-                          </div>
+                          <MetadataFieldItem
+                            rowId="generation:source"
+                            label="Source"
+                            value={generationMetadataState.summary.source}
+                            expanded={!!expandedMetadataRows['generation:source']}
+                            copied={!!copiedMetadataRows['generation:source']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                            onCopy={handleCopyMetadataFieldValue}
+                          />
                           {generationMetadataRows.map((row) => (
-                            <div key={row.key} className={css.ImageViewerMetaListItem}>
-                              <Text className={css.ImageViewerMetaLabel} size="T200">
-                                {row.label}
-                              </Text>
-                              <MetadataValueContent
-                                rowId={`generation:${row.key}`}
-                                value={row.value}
-                                expanded={!!expandedMetadataRows[`generation:${row.key}`]}
-                                previewLimit={
-                                  COMPACT_GENERATION_ROW_KEYS.has(row.key)
-                                    ? RAW_METADATA_ROW_PREVIEW_LIMIT
-                                    : METADATA_ROW_PREVIEW_LIMIT
-                                }
-                                onToggleExpand={handleToggleExpandedMetadataRow}
-                              />
-                            </div>
+                            <MetadataFieldItem
+                              key={row.key}
+                              rowId={`generation:${row.key}`}
+                              label={row.label}
+                              value={row.value}
+                              expanded={!!expandedMetadataRows[`generation:${row.key}`]}
+                              copied={!!copiedMetadataRows[`generation:${row.key}`]}
+                              previewLimit={
+                                COMPACT_GENERATION_ROW_KEYS.has(row.key)
+                                  ? RAW_METADATA_ROW_PREVIEW_LIMIT
+                                  : METADATA_ROW_PREVIEW_LIMIT
+                              }
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                              onCopy={handleCopyMetadataFieldValue}
+                            />
                           ))}
                         </div>
                       )}
