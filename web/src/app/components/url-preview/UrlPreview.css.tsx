@@ -39,6 +39,7 @@ export const UrlPreviewDescription = style([
     display: '-webkit-box',
     WebkitLineClamp: 6,
     WebkitBoxOrient: 'vertical',
+    whiteSpace: 'pre-line',
     overflow: 'hidden',
   },
 ]);

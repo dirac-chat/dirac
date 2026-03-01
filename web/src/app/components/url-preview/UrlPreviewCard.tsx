@@ -75,6 +75,33 @@ function getPreviewText(prev: IPreviewUrlResponse, keys: string[]): string {
   return found?.trim() ?? '';
 }
 
+function normalizeMultilinePreviewText(value: string): string {
+  return value
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\\r\\n|\\n|\\r/g, '\n')
+    .replace(/\r\n?/g, '\n');
+}
+
+function renderMultilinePreviewText(value: string): React.ReactNode {
+  const lines = normalizeMultilinePreviewText(value).split('\n');
+  if (lines.length <= 1) return lines[0] || '';
+
+  const lineOccurrences = new Map<string, number>();
+  let position = 0;
+
+  return lines.reduce<React.ReactNode[]>((nodes, line) => {
+    const occurrence = (lineOccurrences.get(line) ?? 0) + 1;
+    lineOccurrences.set(line, occurrence);
+
+    nodes.push(<React.Fragment key={`line-${line}-${occurrence}`}>{line}</React.Fragment>);
+    position += 1;
+    if (position < lines.length) {
+      nodes.push(<br key={`line-break-${position}`} />);
+    }
+    return nodes;
+  }, []);
+}
+
 function isTwitterStatusPath(pathname: string): boolean {
   return /^\/(?:i\/web\/)?status\/\d+/i.test(pathname) || /^\/[^/]+\/status\/\d+/i.test(pathname);
 }
@@ -170,6 +197,27 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
     description: description || undefined,
     avatarUrl: avatarUrl || undefined,
   };
+}
+
+function getTwitterStatusApiUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!isTwitterHost(u.hostname) || !isTwitterStatusPath(u.pathname)) return null;
+    u.hostname = 'api.fxtwitter.com';
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+function parseFxTwitterStatusText(payload: unknown): string | null {
+  const root = asObject(payload);
+  const tweet = root ? asObject(root.tweet) : null;
+  const text = tweet ? getSafeText(tweet.text) : '';
+  if (!text) return null;
+
+  const normalized = normalizeMultilinePreviewText(text).trim();
+  return normalized || null;
 }
 
 /**
@@ -313,6 +361,7 @@ function TwitterEmbed({
   onImageClick,
   profile,
   isProfileLink,
+  statusText,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
@@ -321,6 +370,7 @@ function TwitterEmbed({
   onImageClick: (src: string) => void;
   profile: TwitterProfile | null;
   isProfileLink: boolean;
+  statusText: string | null;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const videoUrl = prev['og:video'] || prev['og:video:url'];
@@ -337,8 +387,11 @@ function TwitterEmbed({
     profileTitle = `@${profileScreenName}`;
   }
   const previewTitle = profileTitle || defaultTitle;
-  const description =
-    profile?.description || getPreviewText(prev, ['og:description', 'twitter:description', 'description']);
+  const description = normalizeMultilinePreviewText(
+    profile?.description ||
+      statusText ||
+      getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
+  ).trim();
   let fullImgUrl: string | null = null;
   if (profile?.avatarUrl) {
     fullImgUrl = profile.avatarUrl;
@@ -348,6 +401,16 @@ function TwitterEmbed({
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const initialDescriptionLineClamp = isProfileLink ? 6 : 12;
+  const descriptionLineCount = description ? description.split('\n').length : 0;
+  const isLongDescription =
+    !isProfileLink &&
+    (description.length > 280 || descriptionLineCount > initialDescriptionLineClamp);
+
+  useEffect(() => {
+    setIsExpanded(false);
+  }, [description, isProfileLink, url]);
 
   const iframeHtml = videoUrl
     ? `
@@ -416,6 +479,22 @@ function TwitterEmbed({
   }
 
   if (isProfileLink && !videoUrl) {
+    const descriptionNode = description ? (
+      <Box direction="Column">
+        <Text size="T200" priority="300">
+          <UrlPreviewDescription
+            style={
+              isExpanded
+                ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+                : { WebkitLineClamp: initialDescriptionLineClamp }
+            }
+          >
+            {renderMultilinePreviewText(description)}
+          </UrlPreviewDescription>
+        </Text>
+      </Box>
+    ) : null;
+
     return (
       <UrlPreviewContent>
         <Text
@@ -456,16 +535,46 @@ function TwitterEmbed({
                 <b>{previewTitle}</b>
               </Text>
             )}
-            {description && (
-              <Text size="T200" priority="300">
-                <UrlPreviewDescription>{description}</UrlPreviewDescription>
-              </Text>
-            )}
+            {descriptionNode}
           </Box>
         </Box>
       </UrlPreviewContent>
     );
   }
+
+  const descriptionNode = description ? (
+    <Box direction="Column">
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription
+          style={
+            isExpanded
+              ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+              : { WebkitLineClamp: initialDescriptionLineClamp }
+          }
+        >
+          {renderMultilinePreviewText(description)}
+        </UrlPreviewDescription>
+      </Text>
+      {isLongDescription && !isExpanded && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsExpanded(true);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            marginTop: '4px',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          Read more
+        </Text>
+      )}
+    </Box>
+  ) : null;
 
   return (
     <UrlPreviewContent>
@@ -486,11 +595,7 @@ function TwitterEmbed({
           <b>{previewTitle}</b>
         </Text>
       )}
-      {description && (
-        <Text size="T200" priority="300">
-          <UrlPreviewDescription>{description}</UrlPreviewDescription>
-        </Text>
-      )}
+      {descriptionNode}
       {mediaNode}
     </UrlPreviewContent>
   );
@@ -532,7 +637,9 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const useAuthentication = useMediaAuthentication();
     const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
+    const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
     const [profile, setProfile] = useState<TwitterProfile | null>(null);
+    const [statusText, setStatusText] = useState<string | null>(null);
     const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
@@ -565,6 +672,29 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         disposed = true;
       };
     }, [profileHandle]);
+
+    useEffect(() => {
+      if (!twitterStatusApiUrl) {
+        setStatusText(null);
+        return undefined;
+      }
+
+      let disposed = false;
+
+      fetch(twitterStatusApiUrl)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (disposed) return;
+          setStatusText(parseFxTwitterStatusText(data));
+        })
+        .catch(() => {
+          if (!disposed) setStatusText(null);
+        });
+
+      return () => {
+        disposed = true;
+      };
+    }, [twitterStatusApiUrl]);
 
     const getGalleryImageInfo = useCallback(
       (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
@@ -700,6 +830,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               onImageClick={openPreviewImage}
               profile={profile}
               isProfileLink={Boolean(profileHandle)}
+              statusText={statusText}
             />
           ),
         };
