@@ -42,25 +42,39 @@ export const CREATE_FTS_TABLE = `
   );
 `;
 
-export const CREATE_FTS_TRIGGERS = `
+// Each trigger must be executed as its own statement
+export const CREATE_FTS_TRIGGER_INSERT = `
   CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
     INSERT INTO messages_fts(rowid, body) VALUES (new.rowid, new.body);
   END;
+`;
 
+export const CREATE_FTS_TRIGGER_DELETE = `
   CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
   END;
+`;
 
+export const CREATE_FTS_TRIGGER_UPDATE = `
   CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF body ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
     INSERT INTO messages_fts(rowid, body) VALUES (new.rowid, new.body);
   END;
 `;
 
-export const CREATE_INDEXES = `
+export const CREATE_INDEX_ROOM_TS = `
   CREATE INDEX IF NOT EXISTS idx_messages_room_ts ON messages(room_id, origin_server_ts DESC);
+`;
+
+export const CREATE_INDEX_MENTIONS = `
   CREATE INDEX IF NOT EXISTS idx_messages_mentions ON messages(room_id, mentions_user) WHERE mentions_user = 1;
+`;
+
+export const CREATE_INDEX_SENDER = `
   CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(room_id, sender);
+`;
+
+export const CREATE_INDEX_THREAD = `
   CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_root_id) WHERE thread_root_id IS NOT NULL;
 `;
 
@@ -75,7 +89,12 @@ export const ALL_SCHEMA_SQL = [
   CREATE_ROOMS_TABLE,
   CREATE_MESSAGES_TABLE,
   CREATE_FTS_TABLE,
-  CREATE_FTS_TRIGGERS,
-  CREATE_INDEXES,
+  CREATE_FTS_TRIGGER_INSERT,
+  CREATE_FTS_TRIGGER_DELETE,
+  CREATE_FTS_TRIGGER_UPDATE,
+  CREATE_INDEX_ROOM_TS,
+  CREATE_INDEX_MENTIONS,
+  CREATE_INDEX_SENDER,
+  CREATE_INDEX_THREAD,
   CREATE_META_TABLE,
 ];

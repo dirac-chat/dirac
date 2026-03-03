@@ -19,6 +19,14 @@ const copyFiles = {
       rename: 'pdf.worker.min.js',
     },
     {
+      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
+      dest: '',
+    },
+    {
+      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js',
+      dest: '',
+    },
+    {
       src: 'netlify.toml',
       dest: '',
     },
@@ -136,6 +144,5 @@ export default defineConfig({
   },
   worker: {
     format: 'es',
-    plugins: () => [wasm()],
   },
 });
