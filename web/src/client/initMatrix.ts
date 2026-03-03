@@ -3,6 +3,8 @@ import { createClient, MatrixClient, IndexedDBStore, IndexedDBCryptoStore } from
 import { cryptoCallbacks } from './secretStorageKeys';
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
 import { pushSessionToSW } from '../sw-session';
+import { getMessageIndexClient } from '../app/features/message-index/MessageIndexClient';
+import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
 
 type Session = {
   baseUrl: string;
@@ -57,6 +59,19 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
 export const logoutClient = async (mx: MatrixClient) => {
   pushSessionToSW();
   mx.stopClient();
+
+  // Clean up message index
+  destroyBackfillManager();
+  try {
+    const indexClient = getMessageIndexClient();
+    if (indexClient.isInitialized()) {
+      await indexClient.deleteDatabase();
+      await indexClient.close();
+    }
+  } catch {
+    // ignore message index cleanup errors
+  }
+
   try {
     await mx.logout();
   } catch {

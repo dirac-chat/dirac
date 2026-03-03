@@ -887,6 +887,32 @@ function SelectMessageSpacing() {
   );
 }
 
+function Search() {
+  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
+    settingsAtom,
+    'encryptedSearchIndex'
+  );
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Search</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Encrypted Room Search Index"
+          description="Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data."
+          after={
+            <Switch
+              variant="Primary"
+              value={encryptedSearchIndex}
+              onChange={setEncryptedSearchIndex}
+            />
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
 function Messages() {
   const [legacyUsernameColor, setLegacyUsernameColor] = useSetting(
     settingsAtom,
@@ -1162,6 +1188,7 @@ export function General({ requestClose }: GeneralProps) {
               <Appearance />
               <DateAndTime />
               <Editor />
+              <Search />
               <Messages />
             </Box>
           </PageContent>

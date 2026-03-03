@@ -51,6 +51,7 @@ import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationS
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { RoomIndexModal } from '../message-index/RoomIndexModal';
 
 type RoomNavItemMenuProps = {
   room: Room;
@@ -61,6 +62,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   ({ room, requestClose, notificationMode }, ref) => {
     const mx = useMatrixClient();
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const powerLevels = usePowerLevels(room);
     const creators = useRoomCreators(room);
@@ -71,6 +73,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const space = useSpaceOptionally();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
+    const [indexModal, setIndexModal] = useState(false);
+
+    const isEncrypted = room.hasEncryptionStateEvent();
 
     const handleMarkAsRead = () => {
       markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
@@ -100,6 +105,15 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
             room={room}
             requestClose={() => {
               setInvitePrompt(false);
+              requestClose();
+            }}
+          />
+        )}
+        {indexModal && (
+          <RoomIndexModal
+            roomId={room.roomId}
+            requestClose={() => {
+              setIndexModal(false);
               requestClose();
             }}
           />
@@ -137,6 +151,19 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               </MenuItem>
             )}
           </RoomNotificationModeSwitcher>
+          {isEncrypted && encryptedSearchIndex && (
+            <MenuItem
+              onClick={() => setIndexModal(true)}
+              size="300"
+              after={<Icon size="100" src={Icons.Search} />}
+              radii="300"
+              aria-pressed={indexModal}
+            >
+              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                Search Index
+              </Text>
+            </MenuItem>
+          )}
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>

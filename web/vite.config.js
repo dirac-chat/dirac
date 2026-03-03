@@ -134,4 +134,8 @@ export default defineConfig({
       plugins: [inject({ Buffer: ['buffer', 'Buffer'] })],
     },
   },
+  worker: {
+    format: 'es',
+    plugins: () => [wasm()],
+  },
 });

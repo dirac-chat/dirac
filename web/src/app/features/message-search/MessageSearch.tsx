@@ -1,5 +1,5 @@
-import React, { RefObject, useEffect, useMemo, useRef } from 'react';
-import { Text, Box, Icon, Icons, config, Spinner, IconButton, Line, toRem } from 'folds';
+import React, { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Text, Box, Icon, Icons, config, Spinner, IconButton, Line, toRem, Button } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -23,6 +23,7 @@ import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
+import { RoomIndexModal } from '../message-index/RoomIndexModal';
 
 const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSearchParams =>
   useMemo(
@@ -59,6 +60,18 @@ export function MessageSearch({
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+
+  const [indexModalRoomId, setIndexModalRoomId] = useState<string | null>(null);
+
+  // Detect encrypted rooms in search scope
+  const encryptedRoomsInScope = useMemo(() => {
+    const scopeRooms = rooms;
+    return scopeRooms.filter((roomId) => {
+      const room = mx.getRoom(roomId);
+      return room?.hasEncryptionStateEvent();
+    });
+  }, [mx, rooms]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
@@ -223,6 +236,41 @@ export function MessageSearch({
           onOrderChange={handleOrderChange}
         />
       </Box>
+
+      {encryptedRoomsInScope.length > 0 && encryptedSearchIndex && msgSearchParams.term && (
+        <Box
+          className={ContainerColor({ variant: 'Warning' })}
+          style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
+          alignItems="Center"
+          gap="200"
+          justifyContent="SpaceBetween"
+        >
+          <Box alignItems="Center" gap="200">
+            <Icon size="200" src={Icons.Info} />
+            <Text size="T300">
+              Search results for encrypted rooms may be incomplete. Only passively indexed messages are searched.
+            </Text>
+          </Box>
+          {encryptedRoomsInScope.length === 1 && (
+            <Button
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              radii="300"
+              onClick={() => setIndexModalRoomId(encryptedRoomsInScope[0])}
+            >
+              <Text size="T200">Set up indexing</Text>
+            </Button>
+          )}
+        </Box>
+      )}
+
+      {indexModalRoomId && (
+        <RoomIndexModal
+          roomId={indexModalRoomId}
+          requestClose={() => setIndexModalRoomId(null)}
+        />
+      )}
 
       {!msgSearchParams.term && status === 'pending' && (
         <PageHeroEmpty>

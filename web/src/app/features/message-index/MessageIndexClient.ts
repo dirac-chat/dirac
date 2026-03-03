@@ -1,0 +1,152 @@
+import type {
+  IndexableEvent,
+  RoomIndexStatus,
+  StoredMessage,
+  WorkerRequest,
+  WorkerResponse,
+} from './types';
+
+type PendingRequest = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+};
+
+export class MessageIndexClient {
+  private worker: Worker | null = null;
+
+  private nextId = 1;
+
+  private pending = new Map<number, PendingRequest>();
+
+  private initPromise: Promise<void> | null = null;
+
+  async init(userId: string): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+        const response = e.data;
+        const pending = this.pending.get(response.id);
+        if (!pending) return;
+        this.pending.delete(response.id);
+
+        if (response.type === 'error') {
+          pending.reject(new Error(response.message));
+        } else {
+          pending.resolve(response);
+        }
+      };
+
+      await this.request({ type: 'init', userId });
+    })();
+
+    return this.initPromise;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private request(msg: Record<string, any> & { type: string }): Promise<WorkerResponse> {
+    if (!this.worker) return Promise.reject(new Error('Worker not initialized'));
+
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker!.postMessage({ ...msg, id });
+    });
+  }
+
+  async indexEvents(events: IndexableEvent[]): Promise<void> {
+    await this.request({ type: 'indexEvents', events });
+  }
+
+  async deleteEvent(roomId: string, eventId: string): Promise<void> {
+    await this.request({ type: 'deleteEvent', roomId, eventId });
+  }
+
+  async updateEventBody(
+    eventId: string,
+    body: string,
+    formattedBody?: string
+  ): Promise<void> {
+    await this.request({ type: 'updateEventBody', eventId, body, formattedBody });
+  }
+
+  async search(
+    roomId: string,
+    query: string,
+    limit: number = 20,
+    offset: number = 0
+  ): Promise<{ results: StoredMessage[]; total: number }> {
+    const response = await this.request({ type: 'search', roomId, query, limit, offset });
+    if (response.type === 'searchResults') {
+      return { results: response.results, total: response.total };
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async getRoomStatus(roomId: string): Promise<RoomIndexStatus | null> {
+    const response = await this.request({ type: 'getRoomStatus', roomId });
+    if (response.type === 'roomStatus') {
+      return response.status;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async hasEvent(roomId: string, eventId: string): Promise<boolean> {
+    const response = await this.request({ type: 'hasEvent', roomId, eventId });
+    if (response.type === 'ok' && 'value' in response) {
+      return response.value as boolean;
+    }
+    return false;
+  }
+
+  async setBackfetchEnabled(roomId: string, enabled: boolean): Promise<void> {
+    await this.request({ type: 'setBackfetchEnabled', roomId, enabled });
+  }
+
+  async updateRoomProgress(
+    roomId: string,
+    backwardToken: string,
+    oldestTs: number,
+    fullyBackfilled: boolean
+  ): Promise<void> {
+    await this.request({ type: 'updateRoomProgress', roomId, backwardToken, oldestTs, fullyBackfilled });
+  }
+
+  async setSyncHead(roomId: string, eventId: string): Promise<void> {
+    await this.request({ type: 'setSyncHead', roomId, eventId });
+  }
+
+  async deleteRoomIndex(roomId: string): Promise<void> {
+    await this.request({ type: 'deleteRoomIndex', roomId });
+  }
+
+  async deleteDatabase(): Promise<void> {
+    await this.request({ type: 'deleteDatabase' });
+  }
+
+  async close(): Promise<void> {
+    try {
+      await this.request({ type: 'close' });
+    } catch {
+      // ignore errors on close
+    }
+    this.worker?.terminate();
+    this.worker = null;
+    this.initPromise = null;
+    this.pending.clear();
+  }
+
+  isInitialized(): boolean {
+    return this.worker !== null;
+  }
+}
+
+// Singleton instance
+let instance: MessageIndexClient | null = null;
+export function getMessageIndexClient(): MessageIndexClient {
+  if (!instance) {
+    instance = new MessageIndexClient();
+  }
+  return instance;
+}
