@@ -20,6 +20,8 @@ export class MessageIndexClient {
 
   private initPromise: Promise<void> | null = null;
 
+  private persistentStorageAvailable: boolean | null = null;
+
   async init(userId: string): Promise<void> {
     if (this.initPromise) return this.initPromise;
 
@@ -38,7 +40,12 @@ export class MessageIndexClient {
         }
       };
 
-      await this.request({ type: 'init', userId });
+      const response = await this.request({ type: 'init', userId });
+      if (response.type === 'ok' && 'value' in response && typeof response.value === 'boolean') {
+        this.persistentStorageAvailable = response.value;
+      } else {
+        this.persistentStorageAvailable = null;
+      }
     })();
 
     return this.initPromise;
@@ -134,11 +141,16 @@ export class MessageIndexClient {
     this.worker?.terminate();
     this.worker = null;
     this.initPromise = null;
+    this.persistentStorageAvailable = null;
     this.pending.clear();
   }
 
   isInitialized(): boolean {
     return this.worker !== null;
+  }
+
+  isPersistentStorageAvailable(): boolean {
+    return this.persistentStorageAvailable === true;
   }
 }
 

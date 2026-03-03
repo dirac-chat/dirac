@@ -50,6 +50,8 @@ import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
 import { SequenceCardStyle } from '../styles.css';
+import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -888,10 +890,54 @@ function SelectMessageSpacing() {
 }
 
 function Search() {
+  const mx = useMatrixClient();
   const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
     settingsAtom,
     'encryptedSearchIndex'
   );
+  const [opfsSupported, setOpfsSupported] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const userId = mx.getUserId();
+    if (!userId) {
+      setOpfsSupported(false);
+      if (encryptedSearchIndex) {
+        setEncryptedSearchIndex(false);
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const client = getMessageIndexClient();
+    client
+      .init(userId)
+      .then(() => {
+        if (cancelled) return;
+        const supported = client.isPersistentStorageAvailable();
+        setOpfsSupported(supported);
+        if (!supported && encryptedSearchIndex) {
+          setEncryptedSearchIndex(false);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setOpfsSupported(false);
+        if (encryptedSearchIndex) {
+          setEncryptedSearchIndex(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mx, encryptedSearchIndex, setEncryptedSearchIndex]);
+
+  const description =
+    opfsSupported === false
+      ? 'Encrypted room indexing is unavailable in this browser because persistent OPFS storage is not supported. This setting is disabled.'
+      : 'Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data.';
 
   return (
     <Box direction="Column" gap="100">
@@ -899,12 +945,13 @@ function Search() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Encrypted Room Search Index"
-          description="Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data."
+          description={description}
           after={
             <Switch
               variant="Primary"
-              value={encryptedSearchIndex}
+              value={opfsSupported ? encryptedSearchIndex : false}
               onChange={setEncryptedSearchIndex}
+              disabled={!opfsSupported}
             />
           }
         />

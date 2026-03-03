@@ -11,6 +11,7 @@ import type {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let db: any = null;
+let persistentStorageAvailable = false;
 
 function send(response: WorkerResponse) {
   self.postMessage(response);
@@ -45,9 +46,11 @@ async function initDatabase(userId: string): Promise<void> {
       initialCapacity: 6,
     });
     DbClass = poolUtil.OpfsSAHPoolDb;
+    persistentStorageAvailable = true;
   } catch {
     // OPFS not available — fall back to in-memory
     DbClass = sqlite3.oo1.DB;
+    persistentStorageAvailable = false;
   }
 
   const safeName = userId.replace(/[^a-zA-Z0-9@._-]/g, '_');
@@ -276,7 +279,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     switch (msg.type) {
       case 'init':
         await initDatabase(msg.userId);
-        send({ id: msg.id, type: 'ok' });
+        send({ id: msg.id, type: 'ok', value: persistentStorageAvailable });
         break;
 
       case 'indexEvents':

@@ -14,7 +14,10 @@ import { extractIndexableEvent, getEditedEventId, getEditContent } from './event
 
 export function EncryptedRoomIndexer() {
   const mx = useMatrixClient();
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
+    settingsAtom,
+    'encryptedSearchIndex'
+  );
 
   useEffect(() => {
     if (!encryptedSearchIndex) return undefined;
@@ -65,6 +68,8 @@ export function EncryptedRoomIndexer() {
     };
 
     const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
+      if (!client.isPersistentStorageAvailable()) return;
+
       const myUserId = mx.getUserId();
       if (!myUserId) return;
 
@@ -102,6 +107,7 @@ export function EncryptedRoomIndexer() {
     ) => {
       if (!room || !data.liveEvent) return;
       if (!room.hasEncryptionStateEvent()) return;
+      if (!client.isPersistentStorageAvailable()) return;
 
       const { roomId } = room;
 
@@ -120,6 +126,7 @@ export function EncryptedRoomIndexer() {
     const handleTimelineReset: RoomEventHandlerMap[RoomEvent.TimelineReset] = (room) => {
       if (!room) return;
       if (!room.hasEncryptionStateEvent()) return;
+      if (!client.isPersistentStorageAvailable()) return;
 
       const { roomId } = room;
       enqueueRoomWork(roomId, async () => {
@@ -134,6 +141,7 @@ export function EncryptedRoomIndexer() {
     const handleRedaction: RoomEventHandlerMap[RoomEvent.Redaction] = (mEvent, room) => {
       if (!room) return;
       if (!room.hasEncryptionStateEvent()) return;
+      if (!client.isPersistentStorageAvailable()) return;
 
       const redactedEventId = mEvent.event.redacts;
       if (redactedEventId) {
@@ -151,6 +159,10 @@ export function EncryptedRoomIndexer() {
       .init(userId)
       .then(() => {
         if (disposed) return;
+        if (!client.isPersistentStorageAvailable()) {
+          setEncryptedSearchIndex(false);
+          return;
+        }
 
         mx.getRooms().forEach((room) => {
           if (!room.hasEncryptionStateEvent()) return;
@@ -165,6 +177,7 @@ export function EncryptedRoomIndexer() {
       })
       .catch((err) => {
         console.error('[MessageIndex] Failed to initialize:', err);
+        setEncryptedSearchIndex(false);
       });
 
     return () => {
@@ -173,7 +186,7 @@ export function EncryptedRoomIndexer() {
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
       mx.removeListener(RoomEvent.TimelineReset, handleTimelineReset);
     };
-  }, [mx, encryptedSearchIndex]);
+  }, [mx, encryptedSearchIndex, setEncryptedSearchIndex]);
 
   return null;
 }

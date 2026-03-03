@@ -224,7 +224,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       // Local search for encrypted rooms
       if (encryptedSearchIndex && encryptedRooms.length > 0) {
         const client = getMessageIndexClient();
-        if (client.isInitialized()) {
+        if (client.isInitialized() && client.isPersistentStorageAvailable()) {
           const sanitizedQuery = term
             .split(/\s+/)
             .filter((w) => w.length > 0)
