@@ -901,10 +901,7 @@ function Search() {
     let cancelled = false;
     const userId = mx.getUserId();
     if (!userId) {
-      setOpfsSupported(false);
-      if (encryptedSearchIndex) {
-        setEncryptedSearchIndex(false);
-      }
+      setOpfsSupported(null);
       return () => {
         cancelled = true;
       };
@@ -923,10 +920,7 @@ function Search() {
       })
       .catch(() => {
         if (cancelled) return;
-        setOpfsSupported(false);
-        if (encryptedSearchIndex) {
-          setEncryptedSearchIndex(false);
-        }
+        setOpfsSupported(null);
       });
 
     return () => {
@@ -949,9 +943,9 @@ function Search() {
           after={
             <Switch
               variant="Primary"
-              value={opfsSupported ? encryptedSearchIndex : false}
+              value={opfsSupported === false ? false : encryptedSearchIndex}
               onChange={setEncryptedSearchIndex}
-              disabled={!opfsSupported}
+              disabled={opfsSupported === false}
             />
           }
         />

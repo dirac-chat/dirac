@@ -28,6 +28,7 @@ export function EncryptedRoomIndexer() {
     if (!userId) return undefined;
     const roomQueue = new Map<string, Promise<void>>();
     let disposed = false;
+    const initPromise = client.init(userId);
 
     const enqueueRoomWork = (roomId: string, work: () => Promise<void>) => {
       const running = roomQueue.get(roomId) ?? Promise.resolve();
@@ -68,6 +69,7 @@ export function EncryptedRoomIndexer() {
     };
 
     const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
+      await initPromise.catch(() => undefined);
       if (!client.isPersistentStorageAvailable()) return;
 
       const myUserId = mx.getUserId();
@@ -177,7 +179,6 @@ export function EncryptedRoomIndexer() {
       })
       .catch((err) => {
         console.error('[MessageIndex] Failed to initialize:', err);
-        setEncryptedSearchIndex(false);
       });
 
     return () => {
