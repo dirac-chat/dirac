@@ -284,6 +284,24 @@ function hasActiveGapJob(roomId: string): boolean {
   return rows.length > 0;
 }
 
+function pruneCompletedGapJobs(roomId: string): void {
+  run(
+    `DELETE FROM backfill_jobs
+     WHERE room_id = ?
+       AND kind = 'gap'
+       AND status = 'completed'
+       AND job_id NOT IN (
+         SELECT job_id FROM backfill_jobs
+         WHERE room_id = ?
+           AND kind = 'gap'
+           AND status = 'completed'
+         ORDER BY updated_at DESC, job_id DESC
+         LIMIT 5
+       );`,
+    [roomId, roomId]
+  );
+}
+
 function ensureMainJob(roomId: string): void {
   const existing = query(
     `SELECT 1 FROM backfill_jobs
@@ -403,6 +421,7 @@ function scheduleGapAndAdvanceSyncHead(
            VALUES (?, 'gap', 'pending', ?, ?, NULL, NULL, 0, ?, ?);`,
           [roomId, oldestEventId, previousSyncHead, ts, ts]
         );
+        pruneCompletedGapJobs(roomId);
       }
     }
 
@@ -435,6 +454,7 @@ function scheduleGapToSyncHead(roomId: string): void {
          VALUES (?, 'gap', 'pending', NULL, ?, NULL, NULL, 0, ?, ?);`,
         [roomId, syncHead, ts, ts]
       );
+      pruneCompletedGapJobs(roomId);
     }
 
     commitTransaction();
