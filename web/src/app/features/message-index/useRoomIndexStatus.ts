@@ -30,6 +30,10 @@ export function useRoomIndexStatus(roomId: string): {
 
   useEffect(() => {
     refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => {
+      window.clearInterval(timer);
+    };
   }, [refresh]);
 
   return { status, loading, refresh };

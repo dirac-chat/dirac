@@ -1,178 +1,158 @@
-import { MatrixClient, Direction, MatrixEvent } from 'matrix-js-sdk';
+/* eslint-disable no-await-in-loop, no-restricted-syntax */
+import { Direction, MatrixClient, MatrixEvent } from 'matrix-js-sdk';
 import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { getMessageIndexClient } from './MessageIndexClient';
 import { extractIndexableEvent } from './eventExtractor';
+import type { BackfillJob } from './types';
 
-type BackfillJob = {
-  roomId: string;
-  running: boolean;
-  cancelled: boolean;
-  paused: boolean;
-  onProgress?: (indexed: number, done: boolean) => void;
-  startFromLiveToken?: boolean;
-  stopAtEventId?: string;
-  persistRoomProgress: boolean;
-};
+const SCHEDULER_TICK_MS = 2000;
+const BACKFILL_BATCH_SIZE = 50;
+const RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_000, 21_600_000];
 
 export class BackfillManager {
-  private jobs = new Map<string, BackfillJob>();
-
   private mx: MatrixClient;
+
+  private schedulerTimer: number | null = null;
+
+  private processing = false;
+
+  private enabled = false;
 
   private activeRoomId: string | null = null;
 
   constructor(mx: MatrixClient) {
     this.mx = mx;
+  }
 
-    // Pause on tab hidden, resume on visible
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') {
-          this.pauseAll();
-        } else {
-          this.resumeAll();
-        }
-      });
+  start(): void {
+    this.enabled = true;
+    if (this.schedulerTimer === null) {
+      this.schedulerTimer = window.setInterval(() => {
+        this.tick().catch(() => {
+          // ignore scheduler wake errors in interval callback
+        });
+      }, SCHEDULER_TICK_MS);
+    }
+    this.tick().catch(() => {
+      // ignore immediate wake errors on start
+    });
+  }
+
+  stop(): void {
+    this.enabled = false;
+    if (this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
     }
   }
 
-  async startBackfill(
-    roomId: string,
-    onProgress?: (indexed: number, done: boolean) => void
-  ): Promise<void> {
-    const existingJob = this.jobs.get(roomId);
-    if (existingJob?.running) {
-      return; // already running
-    }
+  wake(): void {
+    if (!this.enabled) return;
+    this.tick().catch(() => {
+      // ignore wake errors
+    });
+  }
 
-    const job: BackfillJob = {
-      roomId,
-      running: true,
-      cancelled: false,
-      paused: false,
-      onProgress,
-      persistRoomProgress: true,
-    };
-    this.jobs.set(roomId, job);
-    this.activeRoomId = roomId;
+  isRunning(roomId: string): boolean {
+    return this.activeRoomId === roomId;
+  }
+
+  private static getRetryDelayMs(failureCount: number): number {
+    const idx = Math.min(Math.max(failureCount, 0), RETRY_DELAYS_MS.length - 1);
+    const base = RETRY_DELAYS_MS[idx];
+    const jitter = Math.floor(base * 0.2 * Math.random());
+    return base + jitter;
+  }
+
+  private async tick(): Promise<void> {
+    if (!this.enabled || this.processing) return;
 
     const client = getMessageIndexClient();
-    await client.setBackfetchEnabled(roomId, true);
-
-    try {
-      await this.runBackwardFill(job);
-    } finally {
-      job.running = false;
-      if (this.activeRoomId === roomId) {
-        this.activeRoomId = null;
-      }
-    }
-  }
-
-  async startGapFill(
-    roomId: string,
-    stopAtEventId: string,
-    onProgress?: (indexed: number, done: boolean) => void
-  ): Promise<void> {
-    const existingJob = this.jobs.get(roomId);
-    if (existingJob?.running) {
+    if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
       return;
     }
 
-    const job: BackfillJob = {
-      roomId,
-      running: true,
-      cancelled: false,
-      paused: false,
-      onProgress,
-      startFromLiveToken: true,
-      stopAtEventId,
-      persistRoomProgress: false,
-    };
-    this.jobs.set(roomId, job);
-    this.activeRoomId = roomId;
-
+    this.processing = true;
     try {
-      await this.runBackwardFill(job);
+      const job = await client.claimNextBackfillJob();
+      if (!job) return;
+
+      this.activeRoomId = job.roomId;
+      await this.runJob(job);
+    } catch (err) {
+      console.error('[BackfillManager] scheduler tick failed:', err);
     } finally {
-      job.running = false;
-      if (this.activeRoomId === roomId) {
-        this.activeRoomId = null;
-      }
+      this.activeRoomId = null;
+      this.processing = false;
     }
   }
 
-  private async runBackwardFill(job: BackfillJob): Promise<void> {
+  private async runJob(job: BackfillJob): Promise<void> {
     const client = getMessageIndexClient();
     const crypto = this.mx.getCrypto();
     const myUserId = this.mx.getUserId();
-    if (!myUserId) return;
+    if (!myUserId) {
+      const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
+      await client.blockBackfillJobRetry(job.jobId, retryAt, 'Missing user id');
+      return;
+    }
 
-    // Get current room status to find where we left off
-    const status = await client.getRoomStatus(job.roomId);
-    let token = job.startFromLiveToken ? undefined : status?.backwardToken;
-    let totalIndexed = status?.eventCount ?? 0;
-
-    // If no token yet, start from the live timeline
+    let token = job.resumeToken ?? undefined;
     if (!token) {
       const room = this.mx.getRoom(job.roomId);
-      if (!room) return;
-      const timeline = room.getLiveTimeline();
-      token = timeline.getPaginationToken(Direction.Backward) ?? undefined;
+      if (!room) {
+        const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
+        await client.blockBackfillJobRetry(job.jobId, retryAt, 'Room not found in client');
+        return;
+      }
 
+      token = room.getLiveTimeline().getPaginationToken(Direction.Backward) ?? undefined;
       if (!token) {
-        // No pagination token — room is already fully loaded
-        job.onProgress?.(totalIndexed, true);
+        await client.completeBackfillJob(job.jobId);
         return;
       }
     }
 
-    const batchSize = 50;
-    let consecutiveDecryptionFailures = 0;
-    const FAILURE_THRESHOLD = 5; // batches of all-failed decryptions
-
-    while (token && !job.cancelled) {
-      // Wait if paused
-      while (job.paused && !job.cancelled) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      if (job.cancelled) break;
-
+    while (token && this.enabled) {
       try {
-        const response: any = await this.mx.createMessagesRequest(
-          job.roomId,
-          token,
-          batchSize,
-          Direction.Backward,
-          undefined
-        );
-
-        const chunk: any[] | undefined = response.chunk;
-        const end: string | undefined = response.end;
-
-        if (!chunk || chunk.length === 0) {
-          // Reached the beginning of the room
-          if (job.persistRoomProgress) {
-            await client.updateRoomProgress(job.roomId, token, Date.now(), true);
-          }
-          job.onProgress?.(totalIndexed, true);
+        const roomStatus = await client.getRoomStatus(job.roomId);
+        if (!roomStatus?.backfetchEnabled) {
           return;
         }
 
-        // Attempt decryption
+        const response = (await this.mx.createMessagesRequest(
+          job.roomId,
+          token,
+          BACKFILL_BATCH_SIZE,
+          Direction.Backward,
+          undefined
+        )) as { chunk?: unknown[]; end?: string };
+
+        const { chunk, end } = response;
+
+        if (!chunk || chunk.length === 0) {
+          await client.completeBackfillJob(job.jobId);
+          return;
+        }
+
+        let encryptedEvents = 0;
         let decryptionFailures = 0;
         let reachedStopEvent = false;
         const events = [];
+
         for (const rawEvent of chunk) {
           const mEvent = new MatrixEvent(rawEvent);
-          if (job.stopAtEventId && mEvent.getId() === job.stopAtEventId) {
+          if (job.toEventId && mEvent.getId() === job.toEventId) {
             reachedStopEvent = true;
+            break;
           }
+
           if (mEvent.isEncrypted() && crypto) {
+            encryptedEvents += 1;
             try {
               await mEvent.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
             } catch {
-              decryptionFailures++;
+              decryptionFailures += 1;
             }
           }
 
@@ -182,52 +162,31 @@ export class BackfillManager {
           }
         }
 
-        // Index the batch
         if (events.length > 0) {
           await client.indexEvents(events);
-          totalIndexed += events.length;
         }
 
-        // Check decryption threshold
-        if (decryptionFailures === chunk.length) {
-          consecutiveDecryptionFailures++;
-          if (consecutiveDecryptionFailures >= FAILURE_THRESHOLD) {
-            // Hit the decryption threshold — all events failing to decrypt
-            const oldestTs = events.length > 0
-              ? Math.min(...events.map((e) => e.originServerTs))
-              : Date.now();
-            if (job.persistRoomProgress) {
-              await client.updateRoomProgress(job.roomId, token, oldestTs, true);
-            }
-            job.onProgress?.(totalIndexed, true);
-            return;
-          }
-        } else {
-          consecutiveDecryptionFailures = 0;
-        }
-
-        // Update progress
-        const oldestTs = events.length > 0
-          ? Math.min(...events.map((e) => e.originServerTs))
-          : Date.now();
-        if (job.persistRoomProgress) {
-          await client.updateRoomProgress(
-            job.roomId,
-            end ?? token,
-            oldestTs,
-            !end
+        if (encryptedEvents > 0 && decryptionFailures === encryptedEvents) {
+          await client.blockBackfillJobKeys(
+            job.jobId,
+            'Encrypted batch could not be decrypted. Toggle backfetch off/on to retry.'
           );
+          return;
         }
-        job.onProgress?.(totalIndexed, !end);
 
         if (reachedStopEvent) {
-          job.onProgress?.(totalIndexed, true);
+          await client.completeBackfillJob(job.jobId);
           return;
         }
 
         token = end ?? undefined;
+        await client.updateBackfillJobProgress(job.jobId, token ?? null);
 
-        // Yield to avoid blocking
+        if (!token) {
+          await client.completeBackfillJob(job.jobId);
+          return;
+        }
+
         await new Promise((resolve) => {
           if (typeof requestIdleCallback !== 'undefined') {
             requestIdleCallback(resolve);
@@ -236,48 +195,26 @@ export class BackfillManager {
           }
         });
       } catch (err) {
-        console.error('[BackfillManager] Error during backfill:', err);
-        // Wait before retrying
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        const status = await client.getRoomStatus(job.roomId).catch(() => null);
+        if (!status?.backfetchEnabled) {
+          return;
+        }
+
+        const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
+        await client.blockBackfillJobRetry(
+          job.jobId,
+          retryAt,
+          err instanceof Error ? err.message : String(err)
+        );
+        return;
       }
     }
-
-    if (!token) {
-      job.onProgress?.(totalIndexed, true);
-    }
-  }
-
-  stopBackfill(roomId: string): void {
-    const job = this.jobs.get(roomId);
-    if (job) {
-      job.cancelled = true;
-    }
-  }
-
-  pauseAll(): void {
-    for (const job of this.jobs.values()) {
-      if (job.running) {
-        job.paused = true;
-      }
-    }
-  }
-
-  resumeAll(): void {
-    for (const job of this.jobs.values()) {
-      job.paused = false;
-    }
-  }
-
-  isRunning(roomId: string): boolean {
-    const job = this.jobs.get(roomId);
-    return !!job?.running;
   }
 
   destroy(): void {
-    for (const job of this.jobs.values()) {
-      job.cancelled = true;
-    }
-    this.jobs.clear();
+    this.stop();
+    this.processing = false;
+    this.activeRoomId = null;
   }
 }
 

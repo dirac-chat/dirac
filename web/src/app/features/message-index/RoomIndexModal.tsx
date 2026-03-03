@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback } from 'react';
 import {
   Box,
   Button,
@@ -13,9 +13,9 @@ import {
 } from 'folds';
 import { Modal500 } from '../../components/Modal500';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRoomIndexStatus } from './useRoomIndexStatus';
 import { getBackfillManager } from './BackfillManager';
 import { getMessageIndexClient } from './MessageIndexClient';
+import { useRoomIndexStatus } from './useRoomIndexStatus';
 
 type RoomIndexModalProps = {
   roomId: string;
@@ -25,81 +25,40 @@ type RoomIndexModalProps = {
 export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const mx = useMatrixClient();
   const { status, loading, refresh } = useRoomIndexStatus(roomId);
-  const [backfilling, setBackfilling] = useState(false);
-  const [backfillProgress, setBackfillProgress] = useState(0);
-  const [backfillDone, setBackfillDone] = useState(false);
 
   const room = mx.getRoom(roomId);
   const roomName = room?.name ?? roomId;
 
-  // Check if backfill is already running
-  useEffect(() => {
-    const manager = getBackfillManager(mx);
-    if (manager.isRunning(roomId)) {
-      setBackfilling(true);
-    }
-  }, [mx, roomId]);
-
-  const startBackfillWithUi = useCallback(() => {
-    const manager = getBackfillManager(mx);
-    if (manager.isRunning(roomId)) return;
-
-    setBackfilling(true);
-    setBackfillDone(false);
-    setBackfillProgress(0);
-
-    manager
-      .startBackfill(roomId, (indexed, done) => {
-        setBackfillProgress(indexed);
-        if (done) {
-          setBackfilling(false);
-          setBackfillDone(true);
-          refresh();
-        }
-      })
-      .catch(() => {
-        setBackfilling(false);
-      });
-  }, [mx, roomId, refresh]);
-
   const handleToggleBackfetch = useCallback(
     async (enabled: boolean) => {
       const client = getMessageIndexClient();
-      await client.setBackfetchEnabled(roomId, enabled);
+      const liveEvents = room?.getLiveTimeline().getEvents();
+      const latestEventId = liveEvents?.[liveEvents.length - 1]?.getId();
 
-      const manager = getBackfillManager(mx);
+      await client.setBackfetchEnabled(roomId, enabled, latestEventId);
       if (enabled) {
-        startBackfillWithUi();
-      } else {
-        manager.stopBackfill(roomId);
-        setBackfilling(false);
+        const manager = getBackfillManager(mx);
+        manager.start();
+        manager.wake();
       }
-
       refresh();
     },
-    [mx, roomId, refresh, startBackfillWithUi]
+    [mx, room, roomId, refresh]
   );
 
-  const handleStartBackfill = useCallback(() => {
-    startBackfillWithUi();
-  }, [startBackfillWithUi]);
-
-  const handleStopBackfill = useCallback(() => {
-    const manager = getBackfillManager(mx);
-    manager.stopBackfill(roomId);
-    setBackfilling(false);
-    refresh();
-  }, [mx, roomId, refresh]);
-
   const handleDeleteIndex = useCallback(async () => {
-    const manager = getBackfillManager(mx);
-    manager.stopBackfill(roomId);
-    setBackfilling(false);
-
     const client = getMessageIndexClient();
     await client.deleteRoomIndex(roomId);
     refresh();
-  }, [mx, roomId, refresh]);
+  }, [roomId, refresh]);
+
+  const statusText = status
+    ? `${status.eventCount} messages indexed${status.isBackwardComplete ? ' (main backfill complete)' : ''}`
+    : 'Not indexed yet';
+
+  const jobStatusText = status
+    ? `Jobs: ${status.pendingJobs} pending, ${status.runningJobs} running, ${status.blockedJobs} blocked${status.mainJobStatus ? `, main=${status.mainJobStatus}` : ''}`
+    : undefined;
 
   return (
     <Modal500 requestClose={requestClose}>
@@ -120,6 +79,7 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
           <Icon src={Icons.Cross} />
         </IconButton>
       </Header>
+
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
         <Box direction="Column" gap="200">
           <Text size="T300" priority="300">
@@ -135,28 +95,16 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
           {loading ? (
             <Spinner size="200" variant="Secondary" />
           ) : (
-            <Text size="T400">
-              {status
-                ? `${status.eventCount} messages indexed${status.isBackwardComplete ? ' (fully indexed)' : ''}`
-                : 'Not indexed yet'}
-            </Text>
+            <Box direction="Column" gap="100">
+              <Text size="T400">{statusText}</Text>
+              {jobStatusText && (
+                <Text size="T300" priority="300">
+                  {jobStatusText}
+                </Text>
+              )}
+            </Box>
           )}
         </Box>
-
-        {backfilling && (
-          <Box direction="Column" gap="200">
-            <Box alignItems="Center" gap="200">
-              <Spinner size="200" variant="Secondary" />
-              <Text size="T300">Backfetching... {backfillProgress} messages indexed</Text>
-            </Box>
-          </Box>
-        )}
-
-        {backfillDone && (
-          <Text size="T300" priority="300">
-            Backfetch complete.
-          </Text>
-        )}
 
         <Box direction="Column" gap="300">
           <Box alignItems="Center" justifyContent="SpaceBetween">
@@ -169,30 +117,6 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
           </Box>
 
           <Box gap="200" wrap="Wrap">
-            {!backfilling && (
-              <Button
-                size="300"
-                variant="Primary"
-                fill="Soft"
-                outlined
-                radii="300"
-                onClick={handleStartBackfill}
-              >
-                <Text size="T200">Backfetch now</Text>
-              </Button>
-            )}
-            {backfilling && (
-              <Button
-                size="300"
-                variant="Critical"
-                fill="Soft"
-                outlined
-                radii="300"
-                onClick={handleStopBackfill}
-              >
-                <Text size="T200">Stop</Text>
-              </Button>
-            )}
             {status && status.eventCount > 0 && (
               <Button
                 size="300"

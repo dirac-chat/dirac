@@ -1,8 +1,8 @@
 import type {
+  BackfillJob,
   IndexableEvent,
   RoomIndexStatus,
   StoredMessage,
-  WorkerRequest,
   WorkerResponse,
 } from './types';
 
@@ -53,12 +53,15 @@ export class MessageIndexClient {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private request(msg: Record<string, any> & { type: string }): Promise<WorkerResponse> {
-    if (!this.worker) return Promise.reject(new Error('Worker not initialized'));
+    // eslint-disable-next-line prefer-destructuring
+    const worker = this.worker;
+    if (!worker) return Promise.reject(new Error('Worker not initialized'));
 
-    const id = this.nextId++;
+    const id = this.nextId;
+    this.nextId += 1;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.worker!.postMessage({ ...msg, id });
+      worker.postMessage({ ...msg, id });
     });
   }
 
@@ -81,8 +84,8 @@ export class MessageIndexClient {
   async search(
     roomId: string,
     query: string,
-    limit: number = 20,
-    offset: number = 0
+    limit = 20,
+    offset = 0
   ): Promise<{ results: StoredMessage[]; total: number }> {
     const response = await this.request({ type: 'search', roomId, query, limit, offset });
     if (response.type === 'searchResults') {
@@ -107,8 +110,12 @@ export class MessageIndexClient {
     return false;
   }
 
-  async setBackfetchEnabled(roomId: string, enabled: boolean): Promise<void> {
-    await this.request({ type: 'setBackfetchEnabled', roomId, enabled });
+  async setBackfetchEnabled(
+    roomId: string,
+    enabled: boolean,
+    latestEventId?: string
+  ): Promise<void> {
+    await this.request({ type: 'setBackfetchEnabled', roomId, enabled, latestEventId });
   }
 
   async updateRoomProgress(
@@ -122,6 +129,47 @@ export class MessageIndexClient {
 
   async setSyncHead(roomId: string, eventId: string): Promise<void> {
     await this.request({ type: 'setSyncHead', roomId, eventId });
+  }
+
+  async scheduleGapAndAdvanceSyncHead(
+    roomId: string,
+    oldestEventId: string,
+    newestEventId: string
+  ): Promise<void> {
+    await this.request({
+      type: 'scheduleGapAndAdvanceSyncHead',
+      roomId,
+      oldestEventId,
+      newestEventId,
+    });
+  }
+
+  async scheduleGapToSyncHead(roomId: string): Promise<void> {
+    await this.request({ type: 'scheduleGapToSyncHead', roomId });
+  }
+
+  async claimNextBackfillJob(): Promise<BackfillJob | null> {
+    const response = await this.request({ type: 'claimNextBackfillJob' });
+    if (response.type === 'backfillJob') {
+      return response.job;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async updateBackfillJobProgress(jobId: number, resumeToken: string | null): Promise<void> {
+    await this.request({ type: 'updateBackfillJobProgress', jobId, resumeToken });
+  }
+
+  async completeBackfillJob(jobId: number): Promise<void> {
+    await this.request({ type: 'completeBackfillJob', jobId });
+  }
+
+  async blockBackfillJobRetry(jobId: number, retryAt: number, error?: string): Promise<void> {
+    await this.request({ type: 'blockBackfillJobRetry', jobId, retryAt, error });
+  }
+
+  async blockBackfillJobKeys(jobId: number, error?: string): Promise<void> {
+    await this.request({ type: 'blockBackfillJobKeys', jobId, error });
   }
 
   async deleteRoomIndex(roomId: string): Promise<void> {

@@ -1,7 +1,10 @@
+/* eslint-disable no-restricted-globals, no-restricted-syntax */
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
+  BackfillJob,
+  BackfillJobStatus,
   IndexableEvent,
   RoomIndexStatus,
   StoredMessage,
@@ -13,6 +16,10 @@ import type {
 let db: any = null;
 let persistentStorageAvailable = false;
 
+function now(): number {
+  return Date.now();
+}
+
 function send(response: WorkerResponse) {
   self.postMessage(response);
 }
@@ -22,15 +29,33 @@ function sendError(id: number, message: string) {
 }
 
 /** Execute SQL, returning rows as arrays. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function query(sql: string, bind?: any[]): any[][] {
   if (!db) throw new Error('DB not initialized');
   return db.exec({ sql, bind, returnValue: 'resultRows', rowMode: 'array' });
 }
 
 /** Execute SQL, no return value. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function run(sql: string, bind?: any[]): void {
   if (!db) throw new Error('DB not initialized');
   db.exec({ sql, bind });
+}
+
+function beginTransaction(): void {
+  run('BEGIN TRANSACTION;');
+}
+
+function commitTransaction(): void {
+  run('COMMIT;');
+}
+
+function rollbackTransaction(): void {
+  try {
+    run('ROLLBACK;');
+  } catch {
+    // ignore rollback errors
+  }
 }
 
 async function initDatabase(userId: string): Promise<void> {
@@ -63,10 +88,11 @@ async function initDatabase(userId: string): Promise<void> {
   // Set schema version
   const existing = query("SELECT value FROM meta WHERE key = 'schema_version';");
   if (existing.length === 0) {
-    run("INSERT INTO meta (key, value) VALUES ('schema_version', ?);", [
-      String(SCHEMA_VERSION),
-    ]);
+    run("INSERT INTO meta (key, value) VALUES ('schema_version', ?);", [String(SCHEMA_VERSION)]);
   }
+
+  // Requeue abandoned running jobs after refresh/crash.
+  run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [now()]);
 }
 
 function ensureRoom(roomId: string): void {
@@ -76,7 +102,7 @@ function ensureRoom(roomId: string): void {
 function indexEvents(events: IndexableEvent[]): void {
   if (events.length === 0) return;
 
-  run('BEGIN TRANSACTION;');
+  beginTransaction();
   try {
     for (const evt of events) {
       ensureRoom(evt.roomId);
@@ -114,9 +140,9 @@ function indexEvents(events: IndexableEvent[]): void {
         [evt.roomId, evt.originServerTs, evt.originServerTs, evt.originServerTs, evt.roomId]
       );
     }
-    run('COMMIT;');
+    commitTransaction();
   } catch (e) {
-    try { run('ROLLBACK;'); } catch { /* ignore rollback errors */ }
+    rollbackTransaction();
     throw e;
   }
 }
@@ -129,11 +155,7 @@ function deleteEvent(roomId: string, eventId: string): void {
   );
 }
 
-function updateEventBody(
-  eventId: string,
-  body: string,
-  formattedBody?: string
-): void {
+function updateEventBody(eventId: string, body: string, formattedBody?: string): void {
   if (formattedBody !== undefined) {
     run('UPDATE messages SET body = ?, formatted_body = ? WHERE event_id = ?;', [
       body,
@@ -151,7 +173,6 @@ function search(
   limit: number,
   offset: number
 ): { results: StoredMessage[]; total: number } {
-  // Get total count
   const countRows = query(
     `SELECT COUNT(*) FROM messages m
      JOIN messages_fts f ON f.rowid = m.rowid
@@ -160,7 +181,6 @@ function search(
   );
   const total = (countRows[0]?.[0] as number) ?? 0;
 
-  // Get results with BM25 ranking
   const resultRows = query(
     `SELECT m.event_id, m.room_id, m.sender, m.origin_server_ts, m.type, m.msgtype,
             m.body, m.formatted_body, m.mentions_room, m.mentions_user, m.mention_user_ids,
@@ -193,6 +213,19 @@ function search(
   return { results, total };
 }
 
+function getMainJobStatus(roomId: string): BackfillJobStatus | null {
+  const rows = query(
+    `SELECT status
+     FROM backfill_jobs
+     WHERE room_id = ? AND kind = 'main'
+     ORDER BY job_id DESC
+     LIMIT 1;`,
+    [roomId]
+  );
+  if (rows.length === 0) return null;
+  return rows[0][0] as BackfillJobStatus;
+}
+
 function getRoomStatus(roomId: string): RoomIndexStatus | null {
   const rows = query(
     `SELECT room_id, backfetch_enabled, backward_token, is_backward_complete,
@@ -202,7 +235,19 @@ function getRoomStatus(roomId: string): RoomIndexStatus | null {
   );
 
   if (rows.length === 0) return null;
+
+  const counts = query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN status IN ('blocked_retry', 'blocked_keys') THEN 1 ELSE 0 END), 0)
+     FROM backfill_jobs
+     WHERE room_id = ? AND status NOT IN ('completed', 'failed');`,
+    [roomId]
+  );
+
   const row = rows[0];
+  const countRow = counts[0] ?? [0, 0, 0];
   return {
     roomId: row[0] as string,
     backfetchEnabled: (row[1] as number) === 1,
@@ -212,23 +257,107 @@ function getRoomStatus(roomId: string): RoomIndexStatus | null {
     newestIndexedTs: row[5] as number | null,
     oldestIndexedTs: row[6] as number | null,
     eventCount: row[7] as number,
+    pendingJobs: countRow[0] as number,
+    runningJobs: countRow[1] as number,
+    blockedJobs: countRow[2] as number,
+    mainJobStatus: getMainJobStatus(roomId),
   };
 }
 
 function hasEvent(roomId: string, eventId: string): boolean {
+  const rows = query('SELECT 1 FROM messages WHERE event_id = ? AND room_id = ? LIMIT 1;', [
+    eventId,
+    roomId,
+  ]);
+  return rows.length > 0;
+}
+
+function hasActiveGapJob(roomId: string): boolean {
   const rows = query(
-    'SELECT 1 FROM messages WHERE event_id = ? AND room_id = ? LIMIT 1;',
-    [eventId, roomId]
+    `SELECT 1 FROM backfill_jobs
+     WHERE room_id = ?
+       AND kind = 'gap'
+       AND status IN ('pending', 'running', 'paused', 'blocked_keys', 'blocked_retry')
+     LIMIT 1;`,
+    [roomId]
   );
   return rows.length > 0;
 }
 
-function setBackfetchEnabled(roomId: string, enabled: boolean): void {
-  ensureRoom(roomId);
-  run('UPDATE rooms SET backfetch_enabled = ? WHERE room_id = ?;', [
-    enabled ? 1 : 0,
-    roomId,
-  ]);
+function ensureMainJob(roomId: string): void {
+  const existing = query(
+    `SELECT 1 FROM backfill_jobs
+     WHERE room_id = ? AND kind = 'main'
+     LIMIT 1;`,
+    [roomId]
+  );
+  if (existing.length > 0) return;
+
+  const syncHeadRows = query('SELECT sync_head_event_id FROM rooms WHERE room_id = ?;', [roomId]);
+  const syncHead = (syncHeadRows[0]?.[0] as string | null | undefined) ?? null;
+  const ts = now();
+  run(
+    `INSERT INTO backfill_jobs
+       (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
+     VALUES (?, 'main', 'pending', ?, NULL, NULL, NULL, 0, ?, ?);`,
+    [roomId, syncHead, ts, ts]
+  );
+
+  run('UPDATE rooms SET is_backward_complete = 0 WHERE room_id = ?;', [roomId]);
+}
+
+function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: string): void {
+  beginTransaction();
+  try {
+    ensureRoom(roomId);
+
+    const currentRows = query(
+      'SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;',
+      [roomId]
+    );
+    const wasEnabled = ((currentRows[0]?.[0] as number | undefined) ?? 0) === 1;
+    const currentSyncHead = (currentRows[0]?.[1] as string | null | undefined) ?? null;
+
+    run('UPDATE rooms SET backfetch_enabled = ? WHERE room_id = ?;', [enabled ? 1 : 0, roomId]);
+
+    if (!enabled) {
+      run(
+        `UPDATE backfill_jobs
+         SET status = 'paused', retry_at = NULL, updated_at = ?
+         WHERE room_id = ? AND status IN ('pending', 'running', 'blocked_retry', 'blocked_keys');`,
+        [now(), roomId]
+      );
+      commitTransaction();
+      return;
+    }
+
+    if (!currentSyncHead && latestEventId) {
+      run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ?;', [latestEventId, roomId]);
+    }
+
+    ensureMainJob(roomId);
+
+    if (!wasEnabled) {
+      run(
+        `UPDATE backfill_jobs
+         SET status = 'pending', retry_at = NULL, failure_count = 0, updated_at = ?
+         WHERE room_id = ? AND status IN ('paused', 'blocked_keys');`,
+        [now(), roomId]
+      );
+    } else {
+      run(
+        `UPDATE backfill_jobs
+         SET status = 'pending', updated_at = ?
+         WHERE room_id = ? AND status = 'paused';`,
+        [now(), roomId]
+      );
+    }
+
+    commitTransaction();
+  } catch (err) {
+    rollbackTransaction();
+    throw err;
+  }
 }
 
 function updateRoomProgress(
@@ -251,14 +380,201 @@ function setSyncHead(roomId: string, eventId: string): void {
   run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ?;', [eventId, roomId]);
 }
 
+function scheduleGapAndAdvanceSyncHead(
+  roomId: string,
+  oldestEventId: string,
+  newestEventId: string
+): void {
+  beginTransaction();
+  try {
+    ensureRoom(roomId);
+    const rows = query('SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;', [
+      roomId,
+    ]);
+    const backfetchEnabled = ((rows[0]?.[0] as number | undefined) ?? 0) === 1;
+    const previousSyncHead = (rows[0]?.[1] as string | null | undefined) ?? null;
+
+    if (backfetchEnabled && previousSyncHead && previousSyncHead !== oldestEventId) {
+      if (!hasActiveGapJob(roomId)) {
+        const ts = now();
+        run(
+          `INSERT INTO backfill_jobs
+             (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
+           VALUES (?, 'gap', 'pending', ?, ?, NULL, NULL, 0, ?, ?);`,
+          [roomId, oldestEventId, previousSyncHead, ts, ts]
+        );
+      }
+    }
+
+    if (backfetchEnabled) {
+      run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ?;', [newestEventId, roomId]);
+    }
+
+    commitTransaction();
+  } catch (err) {
+    rollbackTransaction();
+    throw err;
+  }
+}
+
+function scheduleGapToSyncHead(roomId: string): void {
+  beginTransaction();
+  try {
+    ensureRoom(roomId);
+    const rows = query('SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;', [
+      roomId,
+    ]);
+    const backfetchEnabled = ((rows[0]?.[0] as number | undefined) ?? 0) === 1;
+    const syncHead = (rows[0]?.[1] as string | null | undefined) ?? null;
+
+    if (backfetchEnabled && syncHead && !hasActiveGapJob(roomId)) {
+      const ts = now();
+      run(
+        `INSERT INTO backfill_jobs
+           (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
+         VALUES (?, 'gap', 'pending', NULL, ?, NULL, NULL, 0, ?, ?);`,
+        [roomId, syncHead, ts, ts]
+      );
+    }
+
+    commitTransaction();
+  } catch (err) {
+    rollbackTransaction();
+    throw err;
+  }
+}
+
+function mapBackfillJobRow(row: any[]): BackfillJob {
+  return {
+    jobId: row[0] as number,
+    roomId: row[1] as string,
+    kind: row[2] as BackfillJob['kind'],
+    status: row[3] as BackfillJobStatus,
+    fromEventId: row[4] as string | null,
+    toEventId: row[5] as string | null,
+    resumeToken: row[6] as string | null,
+    retryAt: row[7] as number | null,
+    failureCount: (row[8] as number) ?? 0,
+  };
+}
+
+function claimNextBackfillJob(): BackfillJob | null {
+  const ts = now();
+
+  run('BEGIN IMMEDIATE TRANSACTION;');
+  try {
+    const rows = query(
+      `SELECT j.job_id, j.room_id, j.kind, j.status, j.from_event_id, j.to_event_id,
+              j.resume_token, j.retry_at, j.failure_count
+       FROM backfill_jobs j
+       JOIN rooms r ON r.room_id = j.room_id
+       WHERE r.backfetch_enabled = 1
+         AND (
+           j.status = 'pending'
+           OR (j.status = 'blocked_retry' AND COALESCE(j.retry_at, 0) <= ?)
+         )
+       ORDER BY CASE WHEN j.kind = 'gap' THEN 0 ELSE 1 END, j.updated_at ASC
+       LIMIT 1;`,
+      [ts]
+    );
+
+    if (rows.length === 0) {
+      commitTransaction();
+      return null;
+    }
+
+    const job = mapBackfillJobRow(rows[0]);
+    run(
+      `UPDATE backfill_jobs
+       SET status = 'running', retry_at = NULL, updated_at = ?
+       WHERE job_id = ?;`,
+      [ts, job.jobId]
+    );
+
+    commitTransaction();
+    return { ...job, status: 'running', retryAt: null };
+  } catch (err) {
+    rollbackTransaction();
+    throw err;
+  }
+}
+
+function updateBackfillJobProgress(jobId: number, resumeToken: string | null): void {
+  run(
+    `UPDATE backfill_jobs
+     SET resume_token = ?, status = 'running', retry_at = NULL, updated_at = ?
+     WHERE job_id = ? AND status = 'running';`,
+    [resumeToken, now(), jobId]
+  );
+}
+
+function completeBackfillJob(jobId: number): void {
+  beginTransaction();
+  try {
+    const rows = query(
+      'SELECT room_id, kind, status FROM backfill_jobs WHERE job_id = ? LIMIT 1;',
+      [jobId]
+    );
+    if (rows.length === 0) {
+      commitTransaction();
+      return;
+    }
+
+    const roomId = rows[0][0] as string;
+    const kind = rows[0][1] as string;
+    const status = rows[0][2] as string;
+    if (status !== 'running') {
+      commitTransaction();
+      return;
+    }
+
+    run(
+      `UPDATE backfill_jobs
+       SET status = 'completed', retry_at = NULL, updated_at = ?
+       WHERE job_id = ?;`,
+      [now(), jobId]
+    );
+
+    if (kind === 'main') {
+      run('UPDATE rooms SET is_backward_complete = 1 WHERE room_id = ?;', [roomId]);
+    }
+
+    commitTransaction();
+  } catch (err) {
+    rollbackTransaction();
+    throw err;
+  }
+}
+
+function blockBackfillJobRetry(jobId: number, retryAt: number, error?: string): void {
+  run(
+    `UPDATE backfill_jobs
+     SET status = 'blocked_retry', retry_at = ?, failure_count = failure_count + 1,
+         last_error = ?, updated_at = ?
+     WHERE job_id = ? AND status = 'running';`,
+    [retryAt, error ?? null, now(), jobId]
+  );
+}
+
+function blockBackfillJobKeys(jobId: number, error?: string): void {
+  run(
+    `UPDATE backfill_jobs
+     SET status = 'blocked_keys', retry_at = NULL, last_error = ?, updated_at = ?
+     WHERE job_id = ? AND status = 'running';`,
+    [error ?? null, now(), jobId]
+  );
+}
+
 function deleteRoomIndex(roomId: string): void {
   run('DELETE FROM messages WHERE room_id = ?;', [roomId]);
+  run('DELETE FROM backfill_jobs WHERE room_id = ?;', [roomId]);
   run('DELETE FROM rooms WHERE room_id = ?;', [roomId]);
 }
 
 function deleteDatabase(): void {
   if (db) {
     db.exec('DELETE FROM messages;');
+    db.exec('DELETE FROM backfill_jobs;');
     db.exec('DELETE FROM rooms;');
     db.exec('DELETE FROM meta;');
     db.close();
@@ -321,22 +637,53 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'setBackfetchEnabled':
-        setBackfetchEnabled(msg.roomId, msg.enabled);
+        setBackfetchEnabled(msg.roomId, msg.enabled, msg.latestEventId);
         send({ id: msg.id, type: 'ok' });
         break;
 
       case 'updateRoomProgress':
-        updateRoomProgress(
-          msg.roomId,
-          msg.backwardToken,
-          msg.oldestTs,
-          msg.fullyBackfilled
-        );
+        updateRoomProgress(msg.roomId, msg.backwardToken, msg.oldestTs, msg.fullyBackfilled);
         send({ id: msg.id, type: 'ok' });
         break;
 
       case 'setSyncHead':
         setSyncHead(msg.roomId, msg.eventId);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'scheduleGapAndAdvanceSyncHead':
+        scheduleGapAndAdvanceSyncHead(msg.roomId, msg.oldestEventId, msg.newestEventId);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'scheduleGapToSyncHead':
+        scheduleGapToSyncHead(msg.roomId);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'claimNextBackfillJob': {
+        const job = claimNextBackfillJob();
+        send({ id: msg.id, type: 'backfillJob', job });
+        break;
+      }
+
+      case 'updateBackfillJobProgress':
+        updateBackfillJobProgress(msg.jobId, msg.resumeToken);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'completeBackfillJob':
+        completeBackfillJob(msg.jobId);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'blockBackfillJobRetry':
+        blockBackfillJobRetry(msg.jobId, msg.retryAt, msg.error);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'blockBackfillJobKeys':
+        blockBackfillJobKeys(msg.jobId, msg.error);
         send({ id: msg.id, type: 'ok' });
         break;
 
@@ -356,7 +703,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         break;
 
       default:
-        sendError((msg as any).id, `Unknown message type`);
+        sendError((msg as any).id, 'Unknown message type');
     }
   } catch (err) {
     sendError(msg.id, err instanceof Error ? err.message : String(err));

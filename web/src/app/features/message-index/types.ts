@@ -32,6 +32,17 @@ export type StoredMessage = {
   relation_type: string | null;
 };
 
+export type BackfillJobKind = 'main' | 'gap';
+
+export type BackfillJobStatus =
+  | 'pending'
+  | 'running'
+  | 'paused'
+  | 'blocked_keys'
+  | 'blocked_retry'
+  | 'completed'
+  | 'failed';
+
 export type RoomIndexStatus = {
   roomId: string;
   backfetchEnabled: boolean;
@@ -41,6 +52,22 @@ export type RoomIndexStatus = {
   newestIndexedTs: number | null;
   oldestIndexedTs: number | null;
   eventCount: number;
+  pendingJobs: number;
+  runningJobs: number;
+  blockedJobs: number;
+  mainJobStatus: BackfillJobStatus | null;
+};
+
+export type BackfillJob = {
+  jobId: number;
+  roomId: string;
+  kind: BackfillJobKind;
+  status: BackfillJobStatus;
+  fromEventId: string | null;
+  toEventId: string | null;
+  resumeToken: string | null;
+  retryAt: number | null;
+  failureCount: number;
 };
 
 // Main thread → Worker
@@ -65,7 +92,13 @@ export type WorkerRequest =
     }
   | { id: number; type: 'getRoomStatus'; roomId: string }
   | { id: number; type: 'hasEvent'; roomId: string; eventId: string }
-  | { id: number; type: 'setBackfetchEnabled'; roomId: string; enabled: boolean }
+  | {
+      id: number;
+      type: 'setBackfetchEnabled';
+      roomId: string;
+      enabled: boolean;
+      latestEventId?: string;
+    }
   | {
       id: number;
       type: 'updateRoomProgress';
@@ -75,6 +108,19 @@ export type WorkerRequest =
       fullyBackfilled: boolean;
     }
   | { id: number; type: 'setSyncHead'; roomId: string; eventId: string }
+  | {
+      id: number;
+      type: 'scheduleGapAndAdvanceSyncHead';
+      roomId: string;
+      oldestEventId: string;
+      newestEventId: string;
+    }
+  | { id: number; type: 'scheduleGapToSyncHead'; roomId: string }
+  | { id: number; type: 'claimNextBackfillJob' }
+  | { id: number; type: 'updateBackfillJobProgress'; jobId: number; resumeToken: string | null }
+  | { id: number; type: 'completeBackfillJob'; jobId: number }
+  | { id: number; type: 'blockBackfillJobRetry'; jobId: number; retryAt: number; error?: string }
+  | { id: number; type: 'blockBackfillJobKeys'; jobId: number; error?: string }
   | { id: number; type: 'deleteRoomIndex'; roomId: string }
   | { id: number; type: 'deleteDatabase' }
   | { id: number; type: 'close' };
@@ -83,6 +129,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { id: number; type: 'ok' }
   | { id: number; type: 'ok'; value: boolean }
+  | { id: number; type: 'backfillJob'; job: BackfillJob | null }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };

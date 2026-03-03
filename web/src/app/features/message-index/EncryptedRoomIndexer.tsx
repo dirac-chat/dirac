@@ -1,16 +1,11 @@
 import { useEffect } from 'react';
-import {
-  MatrixEventEvent,
-  RoomEvent,
-  RoomEventHandlerMap,
-  MatrixEvent,
-} from 'matrix-js-sdk';
+import { MatrixEvent, MatrixEventEvent, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { getMessageIndexClient } from './MessageIndexClient';
 import { getBackfillManager } from './BackfillManager';
-import { extractIndexableEvent, getEditedEventId, getEditContent } from './eventExtractor';
+import { getMessageIndexClient } from './MessageIndexClient';
+import { extractIndexableEvent, getEditContent, getEditedEventId } from './eventExtractor';
 
 export function EncryptedRoomIndexer() {
   const mx = useMatrixClient();
@@ -26,6 +21,7 @@ export function EncryptedRoomIndexer() {
     const backfillManager = getBackfillManager(mx);
     const userId = mx.getUserId();
     if (!userId) return undefined;
+
     const roomQueue = new Map<string, Promise<void>>();
     let disposed = false;
     const initPromise = client.init(userId);
@@ -48,26 +44,6 @@ export function EncryptedRoomIndexer() {
       });
     };
 
-    const fillGapIfNeeded = async (roomId: string) => {
-      const status = await client.getRoomStatus(roomId);
-      if (!status?.backfetchEnabled || !status.syncHeadEventId) return;
-
-      const room = mx.getRoom(roomId);
-      const hasSyncHeadInLiveTimeline =
-        room?.getLiveTimeline().getEvents()
-          .some((evt) => evt.getId() === status.syncHeadEventId) ?? false;
-      if (hasSyncHeadInLiveTimeline) return;
-
-      await backfillManager.startGapFill(roomId, status.syncHeadEventId);
-    };
-
-    const resumeContinuousBackfillIfNeeded = async (roomId: string) => {
-      const status = await client.getRoomStatus(roomId);
-      if (!status?.backfetchEnabled || status.isBackwardComplete) return;
-      if (backfillManager.isRunning(roomId)) return;
-      await backfillManager.startBackfill(roomId);
-    };
-
     const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
       await initPromise.catch(() => undefined);
       if (!client.isPersistentStorageAvailable()) return;
@@ -75,7 +51,6 @@ export function EncryptedRoomIndexer() {
       const myUserId = mx.getUserId();
       if (!myUserId) return;
 
-      // Handle edits (m.replace)
       const editedEventId = getEditedEventId(mEvent);
       if (editedEventId) {
         const editContent = getEditContent(mEvent);
@@ -90,13 +65,33 @@ export function EncryptedRoomIndexer() {
       }
 
       const indexable = extractIndexableEvent(mEvent, myUserId);
-      if (indexable) {
-        try {
-          await client.indexEvents([indexable]);
+      if (!indexable) return;
+
+      try {
+        await client.indexEvents([indexable]);
+
+        const status = await client.getRoomStatus(roomId);
+        if (!status?.backfetchEnabled) return;
+
+        if (!status.syncHeadEventId) {
           await client.setSyncHead(roomId, indexable.eventId);
-        } catch (err) {
-          console.error('[MessageIndex] Failed to index event:', err);
+          return;
         }
+
+        const room = mx.getRoom(roomId);
+        const hasSyncHeadInLiveTimeline =
+          room?.getLiveTimeline().getEvents()
+            .some((evt) => evt.getId() === status.syncHeadEventId) ?? false;
+
+        if (hasSyncHeadInLiveTimeline) {
+          await client.setSyncHead(roomId, indexable.eventId);
+          return;
+        }
+
+        await client.scheduleGapAndAdvanceSyncHead(roomId, indexable.eventId, indexable.eventId);
+        backfillManager.wake();
+      } catch (err) {
+        console.error('[MessageIndex] Failed to index event:', err);
       }
     };
 
@@ -114,7 +109,6 @@ export function EncryptedRoomIndexer() {
       const { roomId } = room;
 
       if (mEvent.isEncrypted() && !mEvent.getContent()?.body) {
-        // Event not yet decrypted — wait for decryption
         const handleDecrypted = () => {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
           enqueueRoomWork(roomId, () => processEvent(mEvent, roomId));
@@ -133,9 +127,17 @@ export function EncryptedRoomIndexer() {
       const { roomId } = room;
       enqueueRoomWork(roomId, async () => {
         try {
-          await fillGapIfNeeded(roomId);
+          const status = await client.getRoomStatus(roomId);
+          if (!status?.backfetchEnabled || !status.syncHeadEventId) return;
+
+          const hasSyncHeadInLiveTimeline = room.getLiveTimeline().getEvents()
+            .some((evt) => evt.getId() === status.syncHeadEventId);
+          if (hasSyncHeadInLiveTimeline) return;
+
+          await client.scheduleGapToSyncHead(roomId);
+          backfillManager.wake();
         } catch (err) {
-          console.error('[MessageIndex] Failed to fill sync gap:', err);
+          console.error('[MessageIndex] Failed to schedule sync gap fill:', err);
         }
       });
     };
@@ -157,25 +159,36 @@ export function EncryptedRoomIndexer() {
     mx.on(RoomEvent.Redaction, handleRedaction);
     mx.on(RoomEvent.TimelineReset, handleTimelineReset);
 
-    client
-      .init(userId)
-      .then(() => {
+    initPromise
+      .then(async () => {
         if (disposed) return;
         if (!client.isPersistentStorageAvailable()) {
           setEncryptedSearchIndex(false);
           return;
         }
 
-        mx.getRooms().forEach((room) => {
-          if (!room.hasEncryptionStateEvent()) return;
-          enqueueRoomWork(room.roomId, async () => {
-            try {
-              await resumeContinuousBackfillIfNeeded(room.roomId);
-            } catch (err) {
-              console.error('[MessageIndex] Failed to resume continuous backfill:', err);
-            }
-          });
-        });
+        await Promise.all(
+          mx.getRooms()
+            .filter((room) => room.hasEncryptionStateEvent())
+            .map(async (room) => {
+              const liveEvents = room.getLiveTimeline().getEvents();
+              const latestEventId = liveEvents[liveEvents.length - 1]?.getId();
+
+              const status = await client.getRoomStatus(room.roomId);
+              if (status?.backfetchEnabled) {
+                await client.setBackfetchEnabled(room.roomId, true, latestEventId);
+
+                const syncHead = status.syncHeadEventId ?? latestEventId;
+                const hasSyncHeadInLiveTimeline = !!syncHead
+                  && liveEvents.some((evt) => evt.getId() === syncHead);
+                if (!hasSyncHeadInLiveTimeline) {
+                  await client.scheduleGapToSyncHead(room.roomId);
+                }
+              }
+            })
+        );
+
+        backfillManager.start();
       })
       .catch((err) => {
         console.error('[MessageIndex] Failed to initialize:', err);
@@ -183,6 +196,7 @@ export function EncryptedRoomIndexer() {
 
     return () => {
       disposed = true;
+      backfillManager.stop();
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
       mx.removeListener(RoomEvent.TimelineReset, handleTimelineReset);

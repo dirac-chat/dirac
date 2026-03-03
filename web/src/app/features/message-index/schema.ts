@@ -85,6 +85,49 @@ export const CREATE_META_TABLE = `
   );
 `;
 
+export const CREATE_BACKFILL_JOBS_TABLE = `
+  CREATE TABLE IF NOT EXISTS backfill_jobs (
+    job_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('main', 'gap')),
+    status TEXT NOT NULL CHECK(status IN (
+      'pending',
+      'running',
+      'paused',
+      'blocked_keys',
+      'blocked_retry',
+      'completed',
+      'failed'
+    )),
+    from_event_id TEXT,
+    to_event_id TEXT,
+    resume_token TEXT,
+    retry_at INTEGER,
+    failure_count INTEGER DEFAULT 0,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (room_id) REFERENCES rooms(room_id)
+  );
+`;
+
+export const CREATE_INDEX_BACKFILL_ROOM_STATUS = `
+  CREATE INDEX IF NOT EXISTS idx_backfill_room_status
+  ON backfill_jobs(room_id, status, retry_at, updated_at DESC);
+`;
+
+export const CREATE_INDEX_BACKFILL_UNIQUE_MAIN = `
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_backfill_unique_main
+  ON backfill_jobs(room_id, kind)
+  WHERE kind = 'main';
+`;
+
+export const CREATE_INDEX_BACKFILL_GAP_ACTIVE = `
+  CREATE INDEX IF NOT EXISTS idx_backfill_gap_active
+  ON backfill_jobs(room_id, kind, status)
+  WHERE kind = 'gap' AND status IN ('pending', 'running', 'paused', 'blocked_keys', 'blocked_retry');
+`;
+
 export const ALL_SCHEMA_SQL = [
   CREATE_ROOMS_TABLE,
   CREATE_MESSAGES_TABLE,
@@ -97,4 +140,8 @@ export const ALL_SCHEMA_SQL = [
   CREATE_INDEX_SENDER,
   CREATE_INDEX_THREAD,
   CREATE_META_TABLE,
+  CREATE_BACKFILL_JOBS_TABLE,
+  CREATE_INDEX_BACKFILL_ROOM_STATUS,
+  CREATE_INDEX_BACKFILL_UNIQUE_MAIN,
+  CREATE_INDEX_BACKFILL_GAP_ACTIVE,
 ];
