@@ -1,20 +1,25 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Box,
   Button,
+  color,
   config,
   Header,
   Icon,
   IconButton,
   Icons,
+  Scroll,
   Spinner,
   Switch,
   Text,
 } from 'folds';
 import { Modal500 } from '../../components/Modal500';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { getBackfillManager } from './BackfillManager';
 import { getMessageIndexClient } from './MessageIndexClient';
+import type { BackfillJob } from './types';
 import { useRoomIndexStatus } from './useRoomIndexStatus';
 
 type RoomIndexModalProps = {
@@ -25,9 +30,46 @@ type RoomIndexModalProps = {
 export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const mx = useMatrixClient();
   const { status, loading, refresh } = useRoomIndexStatus(roomId);
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobs, setJobs] = useState<BackfillJob[]>([]);
 
   const room = mx.getRoom(roomId);
   const roomName = room?.name ?? roomId;
+
+  const refreshJobs = useCallback(() => {
+    if (!developerTools) {
+      setJobs([]);
+      return;
+    }
+
+    const client = getMessageIndexClient();
+    if (!client.isInitialized()) {
+      setJobs([]);
+      return;
+    }
+
+    setJobsLoading(true);
+    client
+      .listRoomBackfillJobs(roomId)
+      .then((nextJobs) => {
+        setJobs(nextJobs);
+        setJobsLoading(false);
+      })
+      .catch(() => {
+        setJobsLoading(false);
+      });
+  }, [developerTools, roomId]);
+
+  useEffect(() => {
+    refreshJobs();
+    if (!developerTools) return undefined;
+
+    const timer = window.setInterval(refreshJobs, 3000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [developerTools, refreshJobs]);
 
   const handleToggleBackfetch = useCallback(
     async (enabled: boolean) => {
@@ -42,15 +84,17 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
         manager.wake();
       }
       refresh();
+      refreshJobs();
     },
-    [mx, room, roomId, refresh]
+    [mx, room, roomId, refresh, refreshJobs]
   );
 
   const handleDeleteIndex = useCallback(async () => {
     const client = getMessageIndexClient();
     await client.deleteRoomIndex(roomId);
     refresh();
-  }, [roomId, refresh]);
+    refreshJobs();
+  }, [roomId, refresh, refreshJobs]);
 
   const statusText = status
     ? `${status.eventCount} messages indexed${status.isBackwardComplete ? ' (main backfill complete)' : ''}`
@@ -131,6 +175,70 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
             )}
           </Box>
         </Box>
+
+        {developerTools && (
+          <Box direction="Column" gap="200">
+            <Text size="T300" priority="300">
+              Developer Tools
+            </Text>
+            {jobsLoading ? (
+              <Spinner size="200" variant="Secondary" />
+            ) : (
+              <Scroll
+                hideTrack
+                visibility="Hover"
+                size="300"
+                style={{
+                  maxHeight: '220px',
+                  padding: config.space.S100,
+                  borderRadius: config.radii.R300,
+                  border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
+                }}
+              >
+                <Box direction="Column" gap="100">
+                  {jobs.length === 0 && (
+                    <Text size="T300" priority="300">
+                      No backfetch jobs found for this room.
+                    </Text>
+                  )}
+                  {jobs.map((job) => (
+                    <Box
+                      key={job.jobId}
+                      direction="Column"
+                      gap="50"
+                      style={{
+                        padding: config.space.S100,
+                        borderRadius: config.radii.R200,
+                        border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
+                      }}
+                    >
+                      <Text size="T300">
+                        #{job.jobId} {job.kind} - {job.status}
+                      </Text>
+                      <Text size="T200" priority="300">
+                        from: {job.fromEventId ?? 'null'}
+                      </Text>
+                      <Text size="T200" priority="300">
+                        to: {job.toEventId ?? 'null'}
+                      </Text>
+                      <Text size="T200" priority="300">
+                        resume: {job.resumeToken ?? 'null'}
+                      </Text>
+                      <Text size="T200" priority="300">
+                        retryAt: {job.retryAt ?? 'null'} | failures: {job.failureCount}
+                      </Text>
+                      {job.lastError && (
+                        <Text size="T200" priority="300">
+                          error: {job.lastError}
+                        </Text>
+                      )}
+                    </Box>
+                  ))}
+                </Box>
+              </Scroll>
+            )}
+          </Box>
+        )}
       </Box>
     </Modal500>
   );

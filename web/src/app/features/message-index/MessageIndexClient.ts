@@ -148,6 +148,14 @@ export class MessageIndexClient {
     await this.request({ type: 'scheduleGapToSyncHead', roomId });
   }
 
+  async listRoomBackfillJobs(roomId: string): Promise<BackfillJob[]> {
+    const response = await this.request({ type: 'listRoomBackfillJobs', roomId });
+    if (response.type === 'backfillJobs') {
+      return response.jobs;
+    }
+    throw new Error('Unexpected response type');
+  }
+
   async claimNextBackfillJob(): Promise<BackfillJob | null> {
     const response = await this.request({ type: 'claimNextBackfillJob' });
     if (response.type === 'backfillJob') {

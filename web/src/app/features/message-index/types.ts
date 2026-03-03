@@ -68,6 +68,9 @@ export type BackfillJob = {
   resumeToken: string | null;
   retryAt: number | null;
   failureCount: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
 };
 
 // Main thread → Worker
@@ -116,6 +119,7 @@ export type WorkerRequest =
       newestEventId: string;
     }
   | { id: number; type: 'scheduleGapToSyncHead'; roomId: string }
+  | { id: number; type: 'listRoomBackfillJobs'; roomId: string }
   | { id: number; type: 'claimNextBackfillJob' }
   | { id: number; type: 'updateBackfillJobProgress'; jobId: number; resumeToken: string | null }
   | { id: number; type: 'completeBackfillJob'; jobId: number }
@@ -130,6 +134,7 @@ export type WorkerResponse =
   | { id: number; type: 'ok' }
   | { id: number; type: 'ok'; value: boolean }
   | { id: number; type: 'backfillJob'; job: BackfillJob | null }
+  | { id: number; type: 'backfillJobs'; jobs: BackfillJob[] }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };

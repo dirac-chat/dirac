@@ -455,7 +455,23 @@ function mapBackfillJobRow(row: any[]): BackfillJob {
     resumeToken: row[6] as string | null,
     retryAt: row[7] as number | null,
     failureCount: (row[8] as number) ?? 0,
+    lastError: (row[9] as string | null) ?? null,
+    createdAt: (row[10] as number) ?? 0,
+    updatedAt: (row[11] as number) ?? 0,
   };
+}
+
+function listRoomBackfillJobs(roomId: string): BackfillJob[] {
+  const rows = query(
+    `SELECT job_id, room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at,
+            failure_count, last_error, created_at, updated_at
+     FROM backfill_jobs
+     WHERE room_id = ?
+     ORDER BY updated_at DESC, job_id DESC;`,
+    [roomId]
+  );
+
+  return rows.map((row) => mapBackfillJobRow(row));
 }
 
 function claimNextBackfillJob(): BackfillJob | null {
@@ -465,7 +481,7 @@ function claimNextBackfillJob(): BackfillJob | null {
   try {
     const rows = query(
       `SELECT j.job_id, j.room_id, j.kind, j.status, j.from_event_id, j.to_event_id,
-              j.resume_token, j.retry_at, j.failure_count
+              j.resume_token, j.retry_at, j.failure_count, j.last_error, j.created_at, j.updated_at
        FROM backfill_jobs j
        JOIN rooms r ON r.room_id = j.room_id
        WHERE r.backfetch_enabled = 1
@@ -660,6 +676,12 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         scheduleGapToSyncHead(msg.roomId);
         send({ id: msg.id, type: 'ok' });
         break;
+
+      case 'listRoomBackfillJobs': {
+        const jobs = listRoomBackfillJobs(msg.roomId);
+        send({ id: msg.id, type: 'backfillJobs', jobs });
+        break;
+      }
 
       case 'claimNextBackfillJob': {
         const job = claimNextBackfillJob();
