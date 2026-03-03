@@ -9,6 +9,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMessageIndexClient } from './MessageIndexClient';
+import { getBackfillManager } from './BackfillManager';
 import { extractIndexableEvent, getEditedEventId, getEditContent } from './eventExtractor';
 
 export function EncryptedRoomIndexer() {
@@ -19,15 +20,48 @@ export function EncryptedRoomIndexer() {
     if (!encryptedSearchIndex) return undefined;
 
     const client = getMessageIndexClient();
+    const backfillManager = getBackfillManager(mx);
     const userId = mx.getUserId();
     if (!userId) return undefined;
+    const roomQueue = new Map<string, Promise<void>>();
 
     // Initialize the database
     client.init(userId).catch((err) => {
       console.error('[MessageIndex] Failed to initialize:', err);
     });
 
-    const processEvent = (mEvent: MatrixEvent) => {
+    const enqueueRoomWork = (roomId: string, work: () => Promise<void>) => {
+      const running = roomQueue.get(roomId) ?? Promise.resolve();
+      const next = running
+        .catch(() => {
+          // keep queue alive after failures
+        })
+        .then(work)
+        .catch((err) => {
+          console.error('[MessageIndex] Room queue failed:', err);
+        });
+      roomQueue.set(roomId, next);
+      next.finally(() => {
+        if (roomQueue.get(roomId) === next) {
+          roomQueue.delete(roomId);
+        }
+      });
+    };
+
+    const fillGapIfNeeded = async (roomId: string) => {
+      const status = await client.getRoomStatus(roomId);
+      if (!status?.backfetchEnabled || !status.syncHeadEventId) return;
+
+      const room = mx.getRoom(roomId);
+      const hasSyncHeadInLiveTimeline =
+        room?.getLiveTimeline().getEvents()
+          .some((evt) => evt.getId() === status.syncHeadEventId) ?? false;
+      if (hasSyncHeadInLiveTimeline) return;
+
+      await backfillManager.startGapFill(roomId, status.syncHeadEventId);
+    };
+
+    const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
       const myUserId = mx.getUserId();
       if (!myUserId) return;
 
@@ -47,9 +81,12 @@ export function EncryptedRoomIndexer() {
 
       const indexable = extractIndexableEvent(mEvent, myUserId);
       if (indexable) {
-        client.indexEvents([indexable]).catch((err) => {
+        try {
+          await client.indexEvents([indexable]);
+          await client.setSyncHead(roomId, indexable.eventId);
+        } catch (err) {
           console.error('[MessageIndex] Failed to index event:', err);
-        });
+        }
       }
     };
 
@@ -63,16 +100,32 @@ export function EncryptedRoomIndexer() {
       if (!room || !data.liveEvent) return;
       if (!room.hasEncryptionStateEvent()) return;
 
+      const { roomId } = room;
+
       if (mEvent.isEncrypted() && !mEvent.getContent()?.body) {
         // Event not yet decrypted — wait for decryption
         const handleDecrypted = () => {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
-          processEvent(mEvent);
+          enqueueRoomWork(roomId, () => processEvent(mEvent, roomId));
         };
         mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
       } else {
-        processEvent(mEvent);
+        enqueueRoomWork(roomId, () => processEvent(mEvent, roomId));
       }
+    };
+
+    const handleTimelineReset: RoomEventHandlerMap[RoomEvent.TimelineReset] = (room) => {
+      if (!room) return;
+      if (!room.hasEncryptionStateEvent()) return;
+
+      const { roomId } = room;
+      enqueueRoomWork(roomId, async () => {
+        try {
+          await fillGapIfNeeded(roomId);
+        } catch (err) {
+          console.error('[MessageIndex] Failed to fill sync gap:', err);
+        }
+      });
     };
 
     const handleRedaction: RoomEventHandlerMap[RoomEvent.Redaction] = (mEvent, room) => {
@@ -89,10 +142,12 @@ export function EncryptedRoomIndexer() {
 
     mx.on(RoomEvent.Timeline, handleTimelineEvent);
     mx.on(RoomEvent.Redaction, handleRedaction);
+    mx.on(RoomEvent.TimelineReset, handleTimelineReset);
 
     return () => {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
+      mx.removeListener(RoomEvent.TimelineReset, handleTimelineReset);
     };
   }, [mx, encryptedSearchIndex]);
 

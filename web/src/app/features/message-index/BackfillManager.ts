@@ -9,6 +9,9 @@ type BackfillJob = {
   cancelled: boolean;
   paused: boolean;
   onProgress?: (indexed: number, done: boolean) => void;
+  startFromLiveToken?: boolean;
+  stopAtEventId?: string;
+  persistRoomProgress: boolean;
 };
 
 export class BackfillManager {
@@ -37,7 +40,8 @@ export class BackfillManager {
     roomId: string,
     onProgress?: (indexed: number, done: boolean) => void
   ): Promise<void> {
-    if (this.jobs.has(roomId) && this.jobs.get(roomId)!.running) {
+    const existingJob = this.jobs.get(roomId);
+    if (existingJob?.running) {
       return; // already running
     }
 
@@ -47,12 +51,46 @@ export class BackfillManager {
       cancelled: false,
       paused: false,
       onProgress,
+      persistRoomProgress: true,
     };
     this.jobs.set(roomId, job);
     this.activeRoomId = roomId;
 
     const client = getMessageIndexClient();
     await client.setBackfetchEnabled(roomId, true);
+
+    try {
+      await this.runBackwardFill(job);
+    } finally {
+      job.running = false;
+      if (this.activeRoomId === roomId) {
+        this.activeRoomId = null;
+      }
+    }
+  }
+
+  async startGapFill(
+    roomId: string,
+    stopAtEventId: string,
+    onProgress?: (indexed: number, done: boolean) => void
+  ): Promise<void> {
+    const existingJob = this.jobs.get(roomId);
+    if (existingJob?.running) {
+      return;
+    }
+
+    const job: BackfillJob = {
+      roomId,
+      running: true,
+      cancelled: false,
+      paused: false,
+      onProgress,
+      startFromLiveToken: true,
+      stopAtEventId,
+      persistRoomProgress: false,
+    };
+    this.jobs.set(roomId, job);
+    this.activeRoomId = roomId;
 
     try {
       await this.runBackwardFill(job);
@@ -71,8 +109,8 @@ export class BackfillManager {
     if (!myUserId) return;
 
     // Get current room status to find where we left off
-    let status = await client.getRoomStatus(job.roomId);
-    let token = status?.backwardToken;
+    const status = await client.getRoomStatus(job.roomId);
+    let token = job.startFromLiveToken ? undefined : status?.backwardToken;
     let totalIndexed = status?.eventCount ?? 0;
 
     // If no token yet, start from the live timeline
@@ -114,16 +152,22 @@ export class BackfillManager {
 
         if (!chunk || chunk.length === 0) {
           // Reached the beginning of the room
-          await client.updateRoomProgress(job.roomId, token, Date.now(), true);
+          if (job.persistRoomProgress) {
+            await client.updateRoomProgress(job.roomId, token, Date.now(), true);
+          }
           job.onProgress?.(totalIndexed, true);
           return;
         }
 
         // Attempt decryption
         let decryptionFailures = 0;
+        let reachedStopEvent = false;
         const events = [];
         for (const rawEvent of chunk) {
           const mEvent = new MatrixEvent(rawEvent);
+          if (job.stopAtEventId && mEvent.getId() === job.stopAtEventId) {
+            reachedStopEvent = true;
+          }
           if (mEvent.isEncrypted() && crypto) {
             try {
               await mEvent.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
@@ -152,7 +196,9 @@ export class BackfillManager {
             const oldestTs = events.length > 0
               ? Math.min(...events.map((e) => e.originServerTs))
               : Date.now();
-            await client.updateRoomProgress(job.roomId, token, oldestTs, true);
+            if (job.persistRoomProgress) {
+              await client.updateRoomProgress(job.roomId, token, oldestTs, true);
+            }
             job.onProgress?.(totalIndexed, true);
             return;
           }
@@ -164,13 +210,20 @@ export class BackfillManager {
         const oldestTs = events.length > 0
           ? Math.min(...events.map((e) => e.originServerTs))
           : Date.now();
-        await client.updateRoomProgress(
-          job.roomId,
-          end ?? token,
-          oldestTs,
-          !end
-        );
+        if (job.persistRoomProgress) {
+          await client.updateRoomProgress(
+            job.roomId,
+            end ?? token,
+            oldestTs,
+            !end
+          );
+        }
         job.onProgress?.(totalIndexed, !end);
+
+        if (reachedStopEvent) {
+          job.onProgress?.(totalIndexed, true);
+          return;
+        }
 
         token = end ?? undefined;
 
