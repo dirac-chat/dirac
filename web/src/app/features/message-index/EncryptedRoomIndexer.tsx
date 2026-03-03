@@ -24,11 +24,7 @@ export function EncryptedRoomIndexer() {
     const userId = mx.getUserId();
     if (!userId) return undefined;
     const roomQueue = new Map<string, Promise<void>>();
-
-    // Initialize the database
-    client.init(userId).catch((err) => {
-      console.error('[MessageIndex] Failed to initialize:', err);
-    });
+    let disposed = false;
 
     const enqueueRoomWork = (roomId: string, work: () => Promise<void>) => {
       const running = roomQueue.get(roomId) ?? Promise.resolve();
@@ -59,6 +55,13 @@ export function EncryptedRoomIndexer() {
       if (hasSyncHeadInLiveTimeline) return;
 
       await backfillManager.startGapFill(roomId, status.syncHeadEventId);
+    };
+
+    const resumeContinuousBackfillIfNeeded = async (roomId: string) => {
+      const status = await client.getRoomStatus(roomId);
+      if (!status?.backfetchEnabled || status.isBackwardComplete) return;
+      if (backfillManager.isRunning(roomId)) return;
+      await backfillManager.startBackfill(roomId);
     };
 
     const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
@@ -144,7 +147,28 @@ export function EncryptedRoomIndexer() {
     mx.on(RoomEvent.Redaction, handleRedaction);
     mx.on(RoomEvent.TimelineReset, handleTimelineReset);
 
+    client
+      .init(userId)
+      .then(() => {
+        if (disposed) return;
+
+        mx.getRooms().forEach((room) => {
+          if (!room.hasEncryptionStateEvent()) return;
+          enqueueRoomWork(room.roomId, async () => {
+            try {
+              await resumeContinuousBackfillIfNeeded(room.roomId);
+            } catch (err) {
+              console.error('[MessageIndex] Failed to resume continuous backfill:', err);
+            }
+          });
+        });
+      })
+      .catch((err) => {
+        console.error('[MessageIndex] Failed to initialize:', err);
+      });
+
     return () => {
+      disposed = true;
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
       mx.removeListener(RoomEvent.TimelineReset, handleTimelineReset);

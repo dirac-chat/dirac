@@ -40,16 +40,7 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
     }
   }, [mx, roomId]);
 
-  const handleToggleBackfetch = useCallback(
-    async (enabled: boolean) => {
-      const client = getMessageIndexClient();
-      await client.setBackfetchEnabled(roomId, enabled);
-      refresh();
-    },
-    [roomId, refresh]
-  );
-
-  const handleStartBackfill = useCallback(() => {
+  const startBackfillWithUi = useCallback(() => {
     const manager = getBackfillManager(mx);
     if (manager.isRunning(roomId)) return;
 
@@ -70,6 +61,28 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
         setBackfilling(false);
       });
   }, [mx, roomId, refresh]);
+
+  const handleToggleBackfetch = useCallback(
+    async (enabled: boolean) => {
+      const client = getMessageIndexClient();
+      await client.setBackfetchEnabled(roomId, enabled);
+
+      const manager = getBackfillManager(mx);
+      if (enabled) {
+        startBackfillWithUi();
+      } else {
+        manager.stopBackfill(roomId);
+        setBackfilling(false);
+      }
+
+      refresh();
+    },
+    [mx, roomId, refresh, startBackfillWithUi]
+  );
+
+  const handleStartBackfill = useCallback(() => {
+    startBackfillWithUi();
+  }, [startBackfillWithUi]);
 
   const handleStopBackfill = useCallback(() => {
     const manager = getBackfillManager(mx);
