@@ -19,7 +19,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getBackfillManager } from './BackfillManager';
 import { getMessageIndexClient } from './MessageIndexClient';
-import type { BackfillJob } from './types';
+import type { BackfillJob, StoredMessage } from './types';
 import { useRoomIndexStatus } from './useRoomIndexStatus';
 
 type RoomIndexModalProps = {
@@ -33,6 +33,8 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobs, setJobs] = useState<BackfillJob[]>([]);
+  const [syncHeadMessage, setSyncHeadMessage] = useState<StoredMessage | null>(null);
+  const syncHeadEventId = status?.syncHeadEventId ?? null;
 
   const room = mx.getRoom(roomId);
   const roomName = room?.name ?? roomId;
@@ -40,26 +42,32 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const refreshJobs = useCallback(() => {
     if (!developerTools) {
       setJobs([]);
+      setSyncHeadMessage(null);
       return;
     }
 
     const client = getMessageIndexClient();
     if (!client.isInitialized()) {
       setJobs([]);
+      setSyncHeadMessage(null);
       return;
     }
 
     setJobsLoading(true);
-    client
-      .listRoomBackfillJobs(roomId)
-      .then((nextJobs) => {
+    Promise.all([
+      client.listRoomBackfillJobs(roomId),
+      syncHeadEventId ? client.getStoredMessage(roomId, syncHeadEventId) : Promise.resolve(null),
+    ])
+      .then(([nextJobs, nextSyncHeadMessage]) => {
         setJobs(nextJobs);
+        setSyncHeadMessage(nextSyncHeadMessage);
         setJobsLoading(false);
       })
       .catch(() => {
+        setSyncHeadMessage(null);
         setJobsLoading(false);
       });
-  }, [developerTools, roomId]);
+  }, [developerTools, roomId, syncHeadEventId]);
 
   useEffect(() => {
     refreshJobs();
@@ -196,6 +204,25 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
                 }}
               >
                 <Box direction="Column" gap="100">
+                  <Box
+                    direction="Column"
+                    gap="50"
+                    style={{
+                      padding: config.space.S100,
+                      borderRadius: config.radii.R200,
+                      border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
+                    }}
+                  >
+                    <Text size="T300">sync_head: {syncHeadEventId ?? 'null'}</Text>
+                    <Text size="T200" priority="300">
+                      message: {syncHeadMessage?.body ?? 'not indexed or not text'}
+                    </Text>
+                    {syncHeadMessage && (
+                      <Text size="T200" priority="300">
+                        sender: {syncHeadMessage.sender} | ts: {syncHeadMessage.origin_server_ts}
+                      </Text>
+                    )}
+                  </Box>
                   {jobs.length === 0 && (
                     <Text size="T300" priority="300">
                       No backfetch jobs found for this room.
@@ -226,6 +253,9 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
                       </Text>
                       <Text size="T200" priority="300">
                         retryAt: {job.retryAt ?? 'null'} | failures: {job.failureCount}
+                      </Text>
+                      <Text size="T200" priority="300">
+                        processed: {job.processedEventCount}
                       </Text>
                       {job.lastError && (
                         <Text size="T200" priority="300">

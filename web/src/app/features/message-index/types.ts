@@ -68,6 +68,7 @@ export type BackfillJob = {
   resumeToken: string | null;
   retryAt: number | null;
   failureCount: number;
+  processedEventCount: number;
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
@@ -120,8 +121,15 @@ export type WorkerRequest =
     }
   | { id: number; type: 'scheduleGapToSyncHead'; roomId: string }
   | { id: number; type: 'listRoomBackfillJobs'; roomId: string }
+  | { id: number; type: 'getStoredMessage'; roomId: string; eventId: string }
   | { id: number; type: 'claimNextBackfillJob' }
-  | { id: number; type: 'updateBackfillJobProgress'; jobId: number; resumeToken: string | null }
+  | {
+      id: number;
+      type: 'updateBackfillJobProgress';
+      jobId: number;
+      resumeToken: string | null;
+      processedCountDelta?: number;
+    }
   | { id: number; type: 'completeBackfillJob'; jobId: number }
   | { id: number; type: 'blockBackfillJobRetry'; jobId: number; retryAt: number; error?: string }
   | { id: number; type: 'blockBackfillJobKeys'; jobId: number; error?: string }
@@ -135,6 +143,7 @@ export type WorkerResponse =
   | { id: number; type: 'ok'; value: boolean }
   | { id: number; type: 'backfillJob'; job: BackfillJob | null }
   | { id: number; type: 'backfillJobs'; jobs: BackfillJob[] }
+  | { id: number; type: 'storedMessage'; message: StoredMessage | null }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };

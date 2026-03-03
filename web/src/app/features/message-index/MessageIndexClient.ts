@@ -164,8 +164,20 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
-  async updateBackfillJobProgress(jobId: number, resumeToken: string | null): Promise<void> {
-    await this.request({ type: 'updateBackfillJobProgress', jobId, resumeToken });
+  async getStoredMessage(roomId: string, eventId: string): Promise<StoredMessage | null> {
+    const response = await this.request({ type: 'getStoredMessage', roomId, eventId });
+    if (response.type === 'storedMessage') {
+      return response.message;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async updateBackfillJobProgress(
+    jobId: number,
+    resumeToken: string | null,
+    processedCountDelta = 0
+  ): Promise<void> {
+    await this.request({ type: 'updateBackfillJobProgress', jobId, resumeToken, processedCountDelta });
   }
 
   async completeBackfillJob(jobId: number): Promise<void> {

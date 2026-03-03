@@ -58,6 +58,28 @@ function rollbackTransaction(): void {
   }
 }
 
+function hasColumn(tableName: string, columnName: string): boolean {
+  const rows = query(`PRAGMA table_info(${tableName});`);
+  return rows.some((row) => row[1] === columnName);
+}
+
+function migrateDatabase(currentVersion: number): void {
+  let version = currentVersion;
+
+  if (version < 2) {
+    if (!hasColumn('backfill_jobs', 'processed_event_count')) {
+      run(
+        'ALTER TABLE backfill_jobs ADD COLUMN processed_event_count INTEGER NOT NULL DEFAULT 0;'
+      );
+    }
+    version = 2;
+  }
+
+  if (version !== currentVersion) {
+    run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(version)]);
+  }
+}
+
 async function initDatabase(userId: string): Promise<void> {
   const sqlite3 = await sqlite3InitModule({
     locateFile: (file: string) => `/${file}`,
@@ -85,10 +107,18 @@ async function initDatabase(userId: string): Promise<void> {
     db.exec(sql);
   }
 
-  // Set schema version
+  // Set schema version + run migrations for existing DBs.
   const existing = query("SELECT value FROM meta WHERE key = 'schema_version';");
   if (existing.length === 0) {
     run("INSERT INTO meta (key, value) VALUES ('schema_version', ?);", [String(SCHEMA_VERSION)]);
+  } else {
+    const currentVersion = Number.parseInt(String(existing[0]?.[0] ?? '0'), 10);
+    migrateDatabase(Number.isNaN(currentVersion) ? 0 : currentVersion);
+  }
+
+  if (!hasColumn('backfill_jobs', 'processed_event_count')) {
+    run('ALTER TABLE backfill_jobs ADD COLUMN processed_event_count INTEGER NOT NULL DEFAULT 0;');
+    run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
   }
 
   // Requeue abandoned running jobs after refresh/crash.
@@ -211,6 +241,37 @@ function search(
   }));
 
   return { results, total };
+}
+
+function getStoredMessage(roomId: string, eventId: string): StoredMessage | null {
+  const rows = query(
+    `SELECT event_id, room_id, sender, origin_server_ts, type, msgtype,
+            body, formatted_body, mentions_room, mentions_user, mention_user_ids,
+            thread_root_id, reply_to_event_id, relation_type
+     FROM messages
+     WHERE room_id = ? AND event_id = ?
+     LIMIT 1;`,
+    [roomId, eventId]
+  );
+  if (rows.length === 0) return null;
+
+  const row = rows[0];
+  return {
+    event_id: row[0] as string,
+    room_id: row[1] as string,
+    sender: row[2] as string,
+    origin_server_ts: row[3] as number,
+    type: row[4] as string,
+    msgtype: row[5] as string | null,
+    body: row[6] as string | null,
+    formatted_body: row[7] as string | null,
+    mentions_room: row[8] as number,
+    mentions_user: row[9] as number,
+    mention_user_ids: row[10] as string | null,
+    thread_root_id: row[11] as string | null,
+    reply_to_event_id: row[12] as string | null,
+    relation_type: row[13] as string | null,
+  };
 }
 
 function getMainJobStatus(roomId: string): BackfillJobStatus | null {
@@ -475,16 +536,17 @@ function mapBackfillJobRow(row: any[]): BackfillJob {
     resumeToken: row[6] as string | null,
     retryAt: row[7] as number | null,
     failureCount: (row[8] as number) ?? 0,
-    lastError: (row[9] as string | null) ?? null,
-    createdAt: (row[10] as number) ?? 0,
-    updatedAt: (row[11] as number) ?? 0,
+    processedEventCount: (row[9] as number) ?? 0,
+    lastError: (row[10] as string | null) ?? null,
+    createdAt: (row[11] as number) ?? 0,
+    updatedAt: (row[12] as number) ?? 0,
   };
 }
 
 function listRoomBackfillJobs(roomId: string): BackfillJob[] {
   const rows = query(
     `SELECT job_id, room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at,
-            failure_count, last_error, created_at, updated_at
+            failure_count, processed_event_count, last_error, created_at, updated_at
      FROM backfill_jobs
      WHERE room_id = ?
      ORDER BY updated_at DESC, job_id DESC;`,
@@ -501,7 +563,8 @@ function claimNextBackfillJob(): BackfillJob | null {
   try {
     const rows = query(
       `SELECT j.job_id, j.room_id, j.kind, j.status, j.from_event_id, j.to_event_id,
-              j.resume_token, j.retry_at, j.failure_count, j.last_error, j.created_at, j.updated_at
+              j.resume_token, j.retry_at, j.failure_count, j.processed_event_count,
+              j.last_error, j.created_at, j.updated_at
        FROM backfill_jobs j
        JOIN rooms r ON r.room_id = j.room_id
        WHERE r.backfetch_enabled = 1
@@ -535,12 +598,18 @@ function claimNextBackfillJob(): BackfillJob | null {
   }
 }
 
-function updateBackfillJobProgress(jobId: number, resumeToken: string | null): void {
+function updateBackfillJobProgress(
+  jobId: number,
+  resumeToken: string | null,
+  processedCountDelta = 0
+): void {
+  const processedDelta = Math.max(0, processedCountDelta);
   run(
     `UPDATE backfill_jobs
-     SET resume_token = ?, status = 'running', retry_at = NULL, updated_at = ?
+     SET resume_token = ?, status = 'running', retry_at = NULL,
+         processed_event_count = processed_event_count + ?, updated_at = ?
      WHERE job_id = ? AND status = 'running';`,
-    [resumeToken, now(), jobId]
+    [resumeToken, processedDelta, now(), jobId]
   );
 }
 
@@ -660,6 +729,12 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         break;
       }
 
+      case 'getStoredMessage': {
+        const message = getStoredMessage(msg.roomId, msg.eventId);
+        send({ id: msg.id, type: 'storedMessage', message });
+        break;
+      }
+
       case 'getRoomStatus': {
         const status = getRoomStatus(msg.roomId);
         send({ id: msg.id, type: 'roomStatus', status });
@@ -710,7 +785,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'updateBackfillJobProgress':
-        updateBackfillJobProgress(msg.jobId, msg.resumeToken);
+        updateBackfillJobProgress(msg.jobId, msg.resumeToken, msg.processedCountDelta ?? 0);
         send({ id: msg.id, type: 'ok' });
         break;
 

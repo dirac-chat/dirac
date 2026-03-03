@@ -138,6 +138,7 @@ export class BackfillManager {
         let encryptedEvents = 0;
         let decryptionFailures = 0;
         let reachedStopEvent = false;
+        let processedCount = 0;
         const events = [];
 
         for (const rawEvent of chunk) {
@@ -146,6 +147,7 @@ export class BackfillManager {
             reachedStopEvent = true;
             break;
           }
+          processedCount += 1;
 
           if (mEvent.isEncrypted() && crypto) {
             encryptedEvents += 1;
@@ -167,6 +169,7 @@ export class BackfillManager {
         }
 
         if (encryptedEvents > 0 && decryptionFailures === encryptedEvents) {
+          await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
           await client.blockBackfillJobKeys(
             job.jobId,
             'Encrypted batch could not be decrypted. Toggle backfetch off/on to retry.'
@@ -175,12 +178,13 @@ export class BackfillManager {
         }
 
         if (reachedStopEvent) {
+          await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
           await client.completeBackfillJob(job.jobId);
           return;
         }
 
         token = end ?? undefined;
-        await client.updateBackfillJobProgress(job.jobId, token ?? null);
+        await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
 
         if (!token) {
           await client.completeBackfillJob(job.jobId);

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const CREATE_ROOMS_TABLE = `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -104,6 +104,7 @@ export const CREATE_BACKFILL_JOBS_TABLE = `
     resume_token TEXT,
     retry_at INTEGER,
     failure_count INTEGER DEFAULT 0,
+    processed_event_count INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
