@@ -97,10 +97,34 @@ export class BackfillManager {
       return;
     }
 
+    let gapTargetTs: number | null = null;
+    if (job.kind === 'gap') {
+      if (!job.fromEventId || !job.toEventId || !job.resumeToken) {
+        await client.blockBackfillJobKeys(
+          job.jobId,
+          'Invalid gap job metadata (missing from/to/resume token). Toggle backfetch off/on to recreate.'
+        );
+        return;
+      }
+
+      const gapTarget = await client.getStoredMessage(job.roomId, job.toEventId);
+      if (!gapTarget) {
+        await client.blockBackfillJobKeys(
+          job.jobId,
+          'Gap job target event is missing from index. Toggle backfetch off/on to recreate.'
+        );
+        return;
+      }
+      gapTargetTs = gapTarget.origin_server_ts;
+    }
+
     let token = job.resumeToken ?? undefined;
     if (!token) {
       if (job.kind === 'gap') {
-        await client.completeBackfillJob(job.jobId);
+        await client.blockBackfillJobKeys(
+          job.jobId,
+          'Invalid gap job metadata (missing resume token). Toggle backfetch off/on to recreate.'
+        );
         return;
       }
 
@@ -138,6 +162,22 @@ export class BackfillManager {
         if (!chunk || chunk.length === 0) {
           await client.completeBackfillJob(job.jobId);
           return;
+        }
+
+        if (job.kind === 'gap' && gapTargetTs !== null) {
+          const firstChunkTsRaw = (chunk[0] as { origin_server_ts?: unknown } | undefined)
+            ?.origin_server_ts;
+          const firstChunkTs =
+            typeof firstChunkTsRaw === 'number' && Number.isFinite(firstChunkTsRaw)
+              ? firstChunkTsRaw
+              : null;
+          if (firstChunkTs !== null && firstChunkTs < gapTargetTs) {
+            await client.blockBackfillJobKeys(
+              job.jobId,
+              'Gap start token is older than the target range. Toggle backfetch off/on to recreate.'
+            );
+            return;
+          }
         }
 
         let encryptedEvents = 0;

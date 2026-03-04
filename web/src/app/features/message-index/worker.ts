@@ -125,9 +125,9 @@ async function initDatabase(userId: string): Promise<void> {
   run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [now()]);
   run(
     `UPDATE backfill_jobs
-     SET status = 'failed', last_error = 'Gap job missing start resume token', updated_at = ?
+     SET status = 'failed', last_error = 'Gap job missing required bounds or start token', updated_at = ?
      WHERE kind = 'gap'
-       AND resume_token IS NULL
+       AND (resume_token IS NULL OR from_event_id IS NULL OR to_event_id IS NULL)
        AND status IN ('pending', 'running', 'paused', 'blocked_retry', 'blocked_keys');`,
     [now()]
   );
@@ -580,6 +580,10 @@ function claimNextBackfillJob(): BackfillJob | null {
        FROM backfill_jobs j
        JOIN rooms r ON r.room_id = j.room_id
        WHERE r.backfetch_enabled = 1
+         AND (
+           j.kind <> 'gap'
+           OR (j.from_event_id IS NOT NULL AND j.to_event_id IS NOT NULL AND j.resume_token IS NOT NULL)
+         )
          AND (
            j.status = 'pending'
            OR (j.status = 'blocked_retry' AND COALESCE(j.retry_at, 0) <= ?)
