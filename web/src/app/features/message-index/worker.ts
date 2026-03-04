@@ -414,9 +414,8 @@ function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: s
     const wasEnabled = ((currentRows[0]?.[0] as number | undefined) ?? 0) === 1;
     const currentSyncHead = (currentRows[0]?.[1] as string | null | undefined) ?? null;
 
-    run('UPDATE rooms SET backfetch_enabled = ? WHERE room_id = ?;', [enabled ? 1 : 0, roomId]);
-
     if (!enabled) {
+      run('UPDATE rooms SET backfetch_enabled = 0 WHERE room_id = ?;', [roomId]);
       run(
         `UPDATE backfill_jobs
          SET status = 'paused', retry_at = NULL, updated_at = ?
@@ -427,7 +426,10 @@ function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: s
       return;
     }
 
-    if (!currentSyncHead && latestEventId) {
+    if (!currentSyncHead) {
+      if (!latestEventId) {
+        throw new Error('Cannot enable backfetch: latest room event is not available yet.');
+      }
       run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ?;', [latestEventId, roomId]);
     }
 
@@ -448,6 +450,8 @@ function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: s
         [now(), roomId]
       );
     }
+
+    run('UPDATE rooms SET backfetch_enabled = 1 WHERE room_id = ?;', [roomId]);
 
     commitTransaction();
   } catch (err) {
@@ -498,23 +502,28 @@ function scheduleGapAndAdvanceSyncHead(
       oldestEventTs !== null && previousSyncHeadTs !== null && previousSyncHeadTs < oldestEventTs;
 
     if (backfetchEnabled && previousSyncHead && previousSyncHead !== oldestEventId) {
-      if (!hasActiveGapJob(roomId)) {
-        if (resumeToken && validOrdering) {
-          const ts = now();
-          run(
-            `INSERT INTO backfill_jobs
-               (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
-             VALUES (?, 'gap', 'pending', ?, ?, ?, NULL, 0, ?, ?);`,
-            [roomId, oldestEventId, previousSyncHead, resumeToken, ts, ts]
-          );
-          pruneCompletedGapJobs(roomId);
-        }
-      }
-    }
+      const hasActiveGap = hasActiveGapJob(roomId);
 
-    if (backfetchEnabled && previousSyncHead && previousSyncHead !== oldestEventId && !validOrdering) {
-      commitTransaction();
-      return;
+      if (!validOrdering) {
+        commitTransaction();
+        return;
+      }
+
+      if (!hasActiveGap) {
+        if (!resumeToken) {
+          commitTransaction();
+          return;
+        }
+
+        const ts = now();
+        run(
+          `INSERT INTO backfill_jobs
+             (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
+           VALUES (?, 'gap', 'pending', ?, ?, ?, NULL, 0, ?, ?);`,
+          [roomId, oldestEventId, previousSyncHead, resumeToken, ts, ts]
+        );
+        pruneCompletedGapJobs(roomId);
+      }
     }
 
     if (backfetchEnabled) {

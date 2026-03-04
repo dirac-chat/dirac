@@ -30,6 +30,7 @@ export function EncryptedRoomIndexer() {
 
     const roomQueue = new Map<string, Promise<void>>();
     let disposed = false;
+    let reconcileTimer: number | null = null;
     const initPromise = client.init(userId);
 
     const enqueueRoomWork = (roomId: string, work: () => Promise<void>) => {
@@ -108,6 +109,80 @@ export function EncryptedRoomIndexer() {
       }
     };
 
+    const reconcileRoom = async (roomId: string) => {
+      await initPromise.catch(() => undefined);
+      if (!client.isPersistentStorageAvailable()) return;
+
+      const room = mx.getRoom(roomId);
+      if (!room || !room.hasEncryptionStateEvent()) return;
+
+      const status = await client.getRoomStatus(roomId);
+      if (!status?.backfetchEnabled) return;
+
+      const myUserId = mx.getUserId();
+      if (!myUserId) return;
+
+      const liveTimeline = room.getLiveTimeline();
+      const liveEvents = liveTimeline.getEvents();
+      if (liveEvents.length === 0) return;
+
+      const editUpdates: Promise<void>[] = [];
+      const indexables = liveEvents.flatMap((mEvent) => {
+        const editedEventId = getEditedEventId(mEvent);
+        if (editedEventId) {
+          const editContent = getEditContent(mEvent);
+          if (editContent) {
+            editUpdates.push(
+              client.updateEventBody(editedEventId, editContent.body, editContent.formattedBody)
+            );
+          }
+          return [];
+        }
+
+        const indexable = extractIndexableEvent(mEvent, myUserId);
+        return indexable ? [indexable] : [];
+      });
+
+      if (editUpdates.length > 0) {
+        await Promise.all(editUpdates);
+      }
+
+      if (indexables.length === 0) return;
+
+      const oldestLiveEventId = indexables[0]?.eventId;
+      const newestLiveEventId = indexables[indexables.length - 1]?.eventId;
+      if (!oldestLiveEventId || !newestLiveEventId) return;
+
+      const hasSyncHeadInLiveTimeline =
+        status.syncHeadEventId !== null &&
+        liveEvents.some((evt) => evt.getId() === status.syncHeadEventId);
+      const needsReconcile =
+        !status.syncHeadEventId || !hasSyncHeadInLiveTimeline || status.syncHeadEventId !== newestLiveEventId;
+      if (!needsReconcile) return;
+
+      await client.indexEvents(indexables);
+
+      if (!status.syncHeadEventId) {
+        await client.setBackfetchEnabled(roomId, true, newestLiveEventId);
+        backfillManager.wake();
+        return;
+      }
+
+      if (hasSyncHeadInLiveTimeline) {
+        await client.setSyncHead(roomId, newestLiveEventId);
+        return;
+      }
+
+      const gapStartToken = liveTimeline.getPaginationToken(Direction.Backward) ?? null;
+      await client.scheduleGapAndAdvanceSyncHead(
+        roomId,
+        oldestLiveEventId,
+        newestLiveEventId,
+        gapStartToken
+      );
+      backfillManager.wake();
+    };
+
     const handleTimelineEvent: RoomEventHandlerMap[RoomEvent.Timeline] = (
       mEvent,
       room,
@@ -157,21 +232,19 @@ export function EncryptedRoomIndexer() {
           return;
         }
 
-        await Promise.all(
+        backfillManager.start();
+
+        const reconcileAllRooms = () => {
+          if (disposed) return;
           mx.getRooms()
             .filter((room) => room.hasEncryptionStateEvent())
-            .map(async (room) => {
-              const liveEvents = room.getLiveTimeline().getEvents();
-              const latestEventId = liveEvents[liveEvents.length - 1]?.getId();
+            .forEach((room) => {
+              enqueueRoomWork(room.roomId, () => reconcileRoom(room.roomId));
+            });
+        };
 
-              const status = await client.getRoomStatus(room.roomId);
-              if (status?.backfetchEnabled) {
-                await client.setBackfetchEnabled(room.roomId, true, latestEventId);
-              }
-            })
-        );
-
-        backfillManager.start();
+        reconcileAllRooms();
+        reconcileTimer = window.setInterval(reconcileAllRooms, 10_000);
       })
       .catch((err) => {
         console.error('[MessageIndex] Failed to initialize:', err);
@@ -180,6 +253,10 @@ export function EncryptedRoomIndexer() {
     return () => {
       disposed = true;
       backfillManager.stop();
+      if (reconcileTimer !== null) {
+        window.clearInterval(reconcileTimer);
+        reconcileTimer = null;
+      }
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
     };

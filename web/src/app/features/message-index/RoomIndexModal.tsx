@@ -34,10 +34,40 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobs, setJobs] = useState<BackfillJob[]>([]);
   const [syncHeadMessage, setSyncHeadMessage] = useState<StoredMessage | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const syncHeadEventId = status?.syncHeadEventId ?? null;
 
   const room = mx.getRoom(roomId);
   const roomName = room?.name ?? roomId;
+  const waitForLatestEventId = useCallback(
+    (timeoutMs: number): Promise<string | undefined> => {
+      const getLatestEventId = () => {
+        const liveEvents = room?.getLiveTimeline().getEvents();
+        return liveEvents?.[liveEvents.length - 1]?.getId();
+      };
+
+      const immediate = getLatestEventId();
+      if (immediate) return Promise.resolve(immediate);
+
+      return new Promise((resolve) => {
+        const startedAt = Date.now();
+        const timer = window.setInterval(() => {
+          const latestEventId = getLatestEventId();
+          if (latestEventId) {
+            window.clearInterval(timer);
+            resolve(latestEventId);
+            return;
+          }
+
+          if (Date.now() - startedAt >= timeoutMs) {
+            window.clearInterval(timer);
+            resolve(undefined);
+          }
+        }, 250);
+      });
+    },
+    [room]
+  );
 
   const refreshJobs = useCallback(() => {
     if (!developerTools) {
@@ -82,19 +112,33 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
   const handleToggleBackfetch = useCallback(
     async (enabled: boolean) => {
       const client = getMessageIndexClient();
-      const liveEvents = room?.getLiveTimeline().getEvents();
-      const latestEventId = liveEvents?.[liveEvents.length - 1]?.getId();
+      setToggleError(null);
 
-      await client.setBackfetchEnabled(roomId, enabled, latestEventId);
-      if (enabled) {
-        const manager = getBackfillManager(mx);
-        manager.start();
-        manager.wake();
+      try {
+        let latestEventId: string | undefined;
+        if (enabled) {
+          latestEventId = await waitForLatestEventId(5_000);
+
+          if (!latestEventId) {
+            throw new Error(
+              'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
+            );
+          }
+        }
+
+        await client.setBackfetchEnabled(roomId, enabled, latestEventId);
+        if (enabled) {
+          const manager = getBackfillManager(mx);
+          manager.start();
+          manager.wake();
+        }
+        refresh();
+        refreshJobs();
+      } catch (err) {
+        setToggleError(err instanceof Error ? err.message : String(err));
       }
-      refresh();
-      refreshJobs();
     },
-    [mx, room, roomId, refresh, refreshJobs]
+    [mx, waitForLatestEventId, roomId, refresh, refreshJobs]
   );
 
   const handleDeleteIndex = useCallback(async () => {
@@ -167,6 +211,11 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
               onChange={handleToggleBackfetch}
             />
           </Box>
+          {toggleError && (
+            <Text size="T200" priority="300">
+              {toggleError}
+            </Text>
+          )}
 
           <Box gap="200" wrap="Wrap">
             {status && status.eventCount > 0 && (
