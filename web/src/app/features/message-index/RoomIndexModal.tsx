@@ -18,6 +18,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getBackfillManager } from './BackfillManager';
+import { requestRoomIndexReconcile } from './EncryptedRoomIndexer';
 import { getMessageIndexClient } from './MessageIndexClient';
 import type { BackfillJob, StoredMessage } from './types';
 import { useRoomIndexStatus } from './useRoomIndexStatus';
@@ -131,6 +132,7 @@ export function RoomIndexModal({ roomId, requestClose }: RoomIndexModalProps) {
           const manager = getBackfillManager(mx);
           manager.start();
           manager.wake();
+          requestRoomIndexReconcile(roomId);
         }
         refresh();
         refreshJobs();
