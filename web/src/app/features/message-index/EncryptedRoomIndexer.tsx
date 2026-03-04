@@ -1,5 +1,11 @@
 import { useEffect } from 'react';
-import { MatrixEvent, MatrixEventEvent, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
+import {
+  Direction,
+  MatrixEvent,
+  MatrixEventEvent,
+  RoomEvent,
+  RoomEventHandlerMap,
+} from 'matrix-js-sdk';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -44,7 +50,7 @@ export function EncryptedRoomIndexer() {
       });
     };
 
-    const processEvent = async (mEvent: MatrixEvent, roomId: string) => {
+    const processEvent = async (mEvent: MatrixEvent, roomId: string, gapStartToken: string | null) => {
       await initPromise.catch(() => undefined);
       if (!client.isPersistentStorageAvailable()) return;
 
@@ -90,7 +96,12 @@ export function EncryptedRoomIndexer() {
           return;
         }
 
-        await client.scheduleGapAndAdvanceSyncHead(roomId, indexable.eventId, indexable.eventId);
+        await client.scheduleGapAndAdvanceSyncHead(
+          roomId,
+          indexable.eventId,
+          indexable.eventId,
+          gapStartToken
+        );
         backfillManager.wake();
       } catch (err) {
         console.error('[MessageIndex] Failed to index event:', err);
@@ -109,15 +120,16 @@ export function EncryptedRoomIndexer() {
       if (!client.isPersistentStorageAvailable()) return;
 
       const { roomId } = room;
+      const gapStartToken = data.timeline.getPaginationToken(Direction.Backward) ?? null;
 
       if (mEvent.isEncrypted() && !mEvent.getContent()?.body) {
         const handleDecrypted = () => {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
-          enqueueRoomWork(roomId, () => processEvent(mEvent, roomId));
+          enqueueRoomWork(roomId, () => processEvent(mEvent, roomId, gapStartToken));
         };
         mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
       } else {
-        enqueueRoomWork(roomId, () => processEvent(mEvent, roomId));
+        enqueueRoomWork(roomId, () => processEvent(mEvent, roomId, gapStartToken));
       }
     };
 

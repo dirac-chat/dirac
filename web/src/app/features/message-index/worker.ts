@@ -123,6 +123,14 @@ async function initDatabase(userId: string): Promise<void> {
 
   // Requeue abandoned running jobs after refresh/crash.
   run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [now()]);
+  run(
+    `UPDATE backfill_jobs
+     SET status = 'failed', last_error = 'Gap job missing start resume token', updated_at = ?
+     WHERE kind = 'gap'
+       AND resume_token IS NULL
+       AND status IN ('pending', 'running', 'paused', 'blocked_retry', 'blocked_keys');`,
+    [now()]
+  );
 }
 
 function ensureRoom(roomId: string): void {
@@ -333,6 +341,15 @@ function hasEvent(roomId: string, eventId: string): boolean {
   return rows.length > 0;
 }
 
+function getEventTimestamp(roomId: string, eventId: string): number | null {
+  const rows = query(
+    'SELECT origin_server_ts FROM messages WHERE event_id = ? AND room_id = ? LIMIT 1;',
+    [eventId, roomId]
+  );
+  if (rows.length === 0) return null;
+  return (rows[0]?.[0] as number | null | undefined) ?? null;
+}
+
 function hasActiveGapJob(roomId: string): boolean {
   const rows = query(
     `SELECT 1 FROM backfill_jobs
@@ -462,7 +479,8 @@ function setSyncHead(roomId: string, eventId: string): void {
 function scheduleGapAndAdvanceSyncHead(
   roomId: string,
   oldestEventId: string,
-  newestEventId: string
+  newestEventId: string,
+  resumeToken: string | null
 ): void {
   beginTransaction();
   try {
@@ -472,50 +490,35 @@ function scheduleGapAndAdvanceSyncHead(
     ]);
     const backfetchEnabled = ((rows[0]?.[0] as number | undefined) ?? 0) === 1;
     const previousSyncHead = (rows[0]?.[1] as string | null | undefined) ?? null;
+    const oldestEventTs = getEventTimestamp(roomId, oldestEventId);
+    const previousSyncHeadTs = previousSyncHead
+      ? getEventTimestamp(roomId, previousSyncHead)
+      : null;
+    const validOrdering =
+      oldestEventTs !== null && previousSyncHeadTs !== null && previousSyncHeadTs < oldestEventTs;
 
     if (backfetchEnabled && previousSyncHead && previousSyncHead !== oldestEventId) {
       if (!hasActiveGapJob(roomId)) {
-        const ts = now();
-        run(
-          `INSERT INTO backfill_jobs
-             (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
-           VALUES (?, 'gap', 'pending', ?, ?, NULL, NULL, 0, ?, ?);`,
-          [roomId, oldestEventId, previousSyncHead, ts, ts]
-        );
-        pruneCompletedGapJobs(roomId);
+        if (resumeToken && validOrdering) {
+          const ts = now();
+          run(
+            `INSERT INTO backfill_jobs
+               (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
+             VALUES (?, 'gap', 'pending', ?, ?, ?, NULL, 0, ?, ?);`,
+            [roomId, oldestEventId, previousSyncHead, resumeToken, ts, ts]
+          );
+          pruneCompletedGapJobs(roomId);
+        }
       }
+    }
+
+    if (backfetchEnabled && previousSyncHead && previousSyncHead !== oldestEventId && !validOrdering) {
+      commitTransaction();
+      return;
     }
 
     if (backfetchEnabled) {
       run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ?;', [newestEventId, roomId]);
-    }
-
-    commitTransaction();
-  } catch (err) {
-    rollbackTransaction();
-    throw err;
-  }
-}
-
-function scheduleGapToSyncHead(roomId: string): void {
-  beginTransaction();
-  try {
-    ensureRoom(roomId);
-    const rows = query('SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;', [
-      roomId,
-    ]);
-    const backfetchEnabled = ((rows[0]?.[0] as number | undefined) ?? 0) === 1;
-    const syncHead = (rows[0]?.[1] as string | null | undefined) ?? null;
-
-    if (backfetchEnabled && syncHead && !hasActiveGapJob(roomId)) {
-      const ts = now();
-      run(
-        `INSERT INTO backfill_jobs
-           (room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at, failure_count, created_at, updated_at)
-         VALUES (?, 'gap', 'pending', NULL, ?, NULL, NULL, 0, ?, ?);`,
-        [roomId, syncHead, ts, ts]
-      );
-      pruneCompletedGapJobs(roomId);
     }
 
     commitTransaction();
@@ -763,12 +766,12 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         break;
 
       case 'scheduleGapAndAdvanceSyncHead':
-        scheduleGapAndAdvanceSyncHead(msg.roomId, msg.oldestEventId, msg.newestEventId);
-        send({ id: msg.id, type: 'ok' });
-        break;
-
-      case 'scheduleGapToSyncHead':
-        scheduleGapToSyncHead(msg.roomId);
+        scheduleGapAndAdvanceSyncHead(
+          msg.roomId,
+          msg.oldestEventId,
+          msg.newestEventId,
+          msg.resumeToken
+        );
         send({ id: msg.id, type: 'ok' });
         break;
 

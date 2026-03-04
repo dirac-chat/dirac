@@ -118,8 +118,8 @@ export type WorkerRequest =
       roomId: string;
       oldestEventId: string;
       newestEventId: string;
+      resumeToken: string | null;
     }
-  | { id: number; type: 'scheduleGapToSyncHead'; roomId: string }
   | { id: number; type: 'listRoomBackfillJobs'; roomId: string }
   | { id: number; type: 'getStoredMessage'; roomId: string; eventId: string }
   | { id: number; type: 'claimNextBackfillJob' }

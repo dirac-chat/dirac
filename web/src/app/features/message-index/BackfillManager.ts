@@ -99,6 +99,11 @@ export class BackfillManager {
 
     let token = job.resumeToken ?? undefined;
     if (!token) {
+      if (job.kind === 'gap') {
+        await client.completeBackfillJob(job.jobId);
+        return;
+      }
+
       const room = this.mx.getRoom(job.roomId);
       if (!room) {
         const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);

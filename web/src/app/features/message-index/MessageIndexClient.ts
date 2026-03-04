@@ -134,18 +134,16 @@ export class MessageIndexClient {
   async scheduleGapAndAdvanceSyncHead(
     roomId: string,
     oldestEventId: string,
-    newestEventId: string
+    newestEventId: string,
+    resumeToken: string | null
   ): Promise<void> {
     await this.request({
       type: 'scheduleGapAndAdvanceSyncHead',
       roomId,
       oldestEventId,
       newestEventId,
+      resumeToken,
     });
-  }
-
-  async scheduleGapToSyncHead(roomId: string): Promise<void> {
-    await this.request({ type: 'scheduleGapToSyncHead', roomId });
   }
 
   async listRoomBackfillJobs(roomId: string): Promise<BackfillJob[]> {
