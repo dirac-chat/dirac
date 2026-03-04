@@ -68,7 +68,9 @@ export function EncryptedRoomIndexer() {
       if (!indexable) return;
 
       try {
+        const alreadyIndexed = await client.hasEvent(roomId, indexable.eventId);
         await client.indexEvents([indexable]);
+        if (alreadyIndexed) return;
 
         const status = await client.getRoomStatus(roomId);
         if (!status?.backfetchEnabled) return;
@@ -119,29 +121,6 @@ export function EncryptedRoomIndexer() {
       }
     };
 
-    const handleTimelineReset: RoomEventHandlerMap[RoomEvent.TimelineReset] = (room) => {
-      if (!room) return;
-      if (!room.hasEncryptionStateEvent()) return;
-      if (!client.isPersistentStorageAvailable()) return;
-
-      const { roomId } = room;
-      enqueueRoomWork(roomId, async () => {
-        try {
-          const status = await client.getRoomStatus(roomId);
-          if (!status?.backfetchEnabled || !status.syncHeadEventId) return;
-
-          const hasSyncHeadInLiveTimeline = room.getLiveTimeline().getEvents()
-            .some((evt) => evt.getId() === status.syncHeadEventId);
-          if (hasSyncHeadInLiveTimeline) return;
-
-          await client.scheduleGapToSyncHead(roomId);
-          backfillManager.wake();
-        } catch (err) {
-          console.error('[MessageIndex] Failed to schedule sync gap fill:', err);
-        }
-      });
-    };
-
     const handleRedaction: RoomEventHandlerMap[RoomEvent.Redaction] = (mEvent, room) => {
       if (!room) return;
       if (!room.hasEncryptionStateEvent()) return;
@@ -157,7 +136,6 @@ export function EncryptedRoomIndexer() {
 
     mx.on(RoomEvent.Timeline, handleTimelineEvent);
     mx.on(RoomEvent.Redaction, handleRedaction);
-    mx.on(RoomEvent.TimelineReset, handleTimelineReset);
 
     initPromise
       .then(async () => {
@@ -177,13 +155,6 @@ export function EncryptedRoomIndexer() {
               const status = await client.getRoomStatus(room.roomId);
               if (status?.backfetchEnabled) {
                 await client.setBackfetchEnabled(room.roomId, true, latestEventId);
-
-                const syncHead = status.syncHeadEventId ?? latestEventId;
-                const hasSyncHeadInLiveTimeline = !!syncHead
-                  && liveEvents.some((evt) => evt.getId() === syncHead);
-                if (!hasSyncHeadInLiveTimeline) {
-                  await client.scheduleGapToSyncHead(room.roomId);
-                }
               }
             })
         );
@@ -199,7 +170,6 @@ export function EncryptedRoomIndexer() {
       backfillManager.stop();
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
-      mx.removeListener(RoomEvent.TimelineReset, handleTimelineReset);
     };
   }, [mx, encryptedSearchIndex, setEncryptedSearchIndex]);
 
