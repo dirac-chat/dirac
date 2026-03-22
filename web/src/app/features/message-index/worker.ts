@@ -20,6 +20,11 @@ function now(): number {
   return Date.now();
 }
 
+function resolveWorkerAsset(file: string): string {
+  const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
+  return `${baseUrl}/${file}`;
+}
+
 function send(response: WorkerResponse) {
   self.postMessage(response);
 }
@@ -82,7 +87,7 @@ function migrateDatabase(currentVersion: number): void {
 
 async function initDatabase(userId: string): Promise<void> {
   const sqlite3 = await sqlite3InitModule({
-    locateFile: (file: string) => `/${file}`,
+    locateFile: resolveWorkerAsset,
   });
 
   // Use OPFS SAH Pool VFS for persistent storage in worker
