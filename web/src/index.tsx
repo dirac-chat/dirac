@@ -35,6 +35,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register(swUrl).then(sendSessionToSW);
   navigator.serviceWorker.ready.then(sendSessionToSW);
   window.addEventListener('load', sendSessionToSW);
+  window.addEventListener('online', sendSessionToSW);
 
   // When returning from background
   document.addEventListener('visibilitychange', () => {
@@ -45,6 +46,10 @@ if ('serviceWorker' in navigator) {
 
   // When restored from bfcache (important on iOS)
   window.addEventListener('pageshow', sendSessionToSW);
+
+  // Service workers can be restarted at any time, which clears in-memory session state.
+  // Refresh the media auth session periodically so inline avatars/emojis keep working.
+  window.setInterval(sendSessionToSW, 60_000);
 }
 
 const mountApp = () => {
