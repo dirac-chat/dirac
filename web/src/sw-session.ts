@@ -1,10 +1,23 @@
-export function pushSessionToSW(baseUrl?: string, accessToken?: string) {
+export type MediaSessionPayload = {
+  baseUrl: string;
+  accessToken: string;
+};
+
+export type SWSessionMessage =
+  | { type: 'setSession'; baseUrl: string; accessToken: string }
+  | { type: 'clearSession' };
+
+export function syncSessionToSW(session?: MediaSessionPayload) {
   if (!('serviceWorker' in navigator)) return;
   if (!navigator.serviceWorker.controller) return;
 
-  navigator.serviceWorker.controller.postMessage({
-    type: 'setSession',
-    accessToken,
-    baseUrl,
-  });
+  const message: SWSessionMessage = session
+    ? {
+        type: 'setSession',
+        accessToken: session.accessToken,
+        baseUrl: session.baseUrl,
+      }
+    : { type: 'clearSession' };
+
+  navigator.serviceWorker.controller.postMessage(message);
 }

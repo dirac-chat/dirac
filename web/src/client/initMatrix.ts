@@ -2,7 +2,7 @@ import { createClient, MatrixClient, IndexedDBStore, IndexedDBCryptoStore } from
 
 import { cryptoCallbacks } from './secretStorageKeys';
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
-import { pushSessionToSW } from '../sw-session';
+import { syncSessionToSW } from '../sw-session';
 import { getMessageIndexClient } from '../app/features/message-index/MessageIndexClient';
 import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
 
@@ -57,7 +57,7 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
 };
 
 export const logoutClient = async (mx: MatrixClient) => {
-  pushSessionToSW();
+  syncSessionToSW();
   mx.stopClient();
 
   // Clean up message index
@@ -83,6 +83,7 @@ export const logoutClient = async (mx: MatrixClient) => {
 };
 
 export const clearLoginData = async () => {
+  syncSessionToSW();
   const dbs = await window.indexedDB.databases();
 
   dbs.forEach((idbInfo) => {
