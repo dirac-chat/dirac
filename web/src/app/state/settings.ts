@@ -87,7 +87,7 @@ const defaultSettings: Settings = {
   legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
   wrapCompactImageAttachmentMessages: false,
-  timelineImageThumbnails: false,
+  timelineImageThumbnails: true,
   shrinkTimelineImages: true,
   hoverSwapTimelineImageFit: true,
   imageViewerThumbnailGallery: true,
