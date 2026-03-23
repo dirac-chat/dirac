@@ -11,7 +11,7 @@ export function SearchTab() {
 
   return (
     <SidebarItem active={opened} as="button" type="button" onClick={open}>
-      <SidebarItemTooltip tooltip="Search">
+      <SidebarItemTooltip tooltip="Find Rooms">
         {(triggerRef) => (
           <SidebarAvatar ref={triggerRef} outlined>
             <Icon src={Icons.Search} filled={opened} />
