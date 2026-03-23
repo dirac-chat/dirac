@@ -61,6 +61,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import {
   getRoomNotificationMode,
+  shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { UseStateProvider } from '../../../components/UseStateProvider';
@@ -196,6 +197,7 @@ function HomeEmpty() {
 }
 
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('home', 'room');
+const MUTED_CATEGORY_ID = makeNavCategoryId('home', 'muted');
 const THREAD_CATEGORY_ID = makeNavCategoryId('home', 'threads');
 export function Home() {
   const mx = useMatrixClient();
@@ -213,7 +215,7 @@ export function Home() {
   const noRoomToDisplay = rooms.length === 0;
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
-  const sortedRooms = useMemo(() => {
+  const orderedRooms = useMemo(() => {
     const items = Array.from(rooms).sort(
       closedCategories.has(DEFAULT_CATEGORY_ID)
         ? factoryRoomIdByActivity(mx)
@@ -225,8 +227,38 @@ export function Home() {
     return items;
   }, [mx, rooms, closedCategories, roomToUnread, selectedRoomId]);
 
-  const virtualizer = useVirtualizer({
+  const [sortedRooms, mutedRooms] = useMemo(
+    () =>
+      orderedRooms.reduce<[string[], string[]]>(
+        (acc, roomId) => {
+          const mode = getRoomNotificationMode(notificationPreferences, roomId);
+          if (shouldHideRoomActivityOutsideRoom(mode)) {
+            acc[1].push(roomId);
+          } else {
+            acc[0].push(roomId);
+          }
+          return acc;
+        },
+        [[], []]
+      ),
+    [orderedRooms, notificationPreferences]
+  );
+
+  const visibleMutedRooms = useMemo(() => {
+    if (closedCategories.has(MUTED_CATEGORY_ID)) {
+      return mutedRooms.filter((roomId) => roomId === selectedRoomId);
+    }
+    return mutedRooms;
+  }, [closedCategories, mutedRooms, selectedRoomId]);
+
+  const roomVirtualizer = useVirtualizer({
     count: sortedRooms.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 38,
+    overscan: 10,
+  });
+  const mutedVirtualizer = useVirtualizer({
+    count: visibleMutedRooms.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
@@ -333,10 +365,10 @@ export function Home() {
               <div
                 style={{
                   position: 'relative',
-                  height: virtualizer.getTotalSize(),
+                  height: roomVirtualizer.getTotalSize(),
                 }}
               >
-                {virtualizer.getVirtualItems().map((vItem) => {
+                {roomVirtualizer.getVirtualItems().map((vItem) => {
                   const roomId = sortedRooms[vItem.index];
                   const room = mx.getRoom(roomId);
                   if (!room) return null;
@@ -346,7 +378,7 @@ export function Home() {
                     <VirtualTile
                       virtualItem={vItem}
                       key={vItem.index}
-                      ref={virtualizer.measureElement}
+                      ref={roomVirtualizer.measureElement}
                     >
                       <RoomNavItem
                         room={room}
@@ -362,6 +394,50 @@ export function Home() {
                 })}
               </div>
             </NavCategory>
+            {mutedRooms.length > 0 && (
+              <NavCategory>
+                <NavCategoryHeader>
+                  <RoomNavCategoryButton
+                    closed={closedCategories.has(MUTED_CATEGORY_ID)}
+                    data-category-id={MUTED_CATEGORY_ID}
+                    onClick={handleCategoryClick}
+                  >
+                    Muted
+                  </RoomNavCategoryButton>
+                </NavCategoryHeader>
+                <div
+                  style={{
+                    position: 'relative',
+                    height: mutedVirtualizer.getTotalSize(),
+                  }}
+                >
+                  {mutedVirtualizer.getVirtualItems().map((vItem) => {
+                    const roomId = visibleMutedRooms[vItem.index];
+                    const room = mx.getRoom(roomId);
+                    if (!room) return null;
+                    const selected = selectedRoomId === roomId;
+
+                    return (
+                      <VirtualTile
+                        virtualItem={vItem}
+                        key={vItem.index}
+                        ref={mutedVirtualizer.measureElement}
+                      >
+                        <RoomNavItem
+                          room={room}
+                          selected={selected}
+                          linkPath={getHomeRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+                          notificationMode={getRoomNotificationMode(
+                            notificationPreferences,
+                            room.roomId
+                          )}
+                        />
+                      </VirtualTile>
+                    );
+                  })}
+                </div>
+              </NavCategory>
+            )}
             <RoomThreadsCategory
               room={threadRoom}
               selectedThreadId={selectedThreadId}
