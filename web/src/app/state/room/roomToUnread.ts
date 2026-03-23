@@ -1,6 +1,7 @@
 import produce from 'immer';
 import { atom, useSetAtom } from 'jotai';
 import {
+  ClientEvent,
   IRoomTimelineData,
   MatrixClient,
   MatrixEvent,
@@ -24,6 +25,7 @@ import {
   getUnreadInfo,
   getUnreadInfos,
   isNotificationEvent,
+  roomHaveUnread,
 } from '../../utils/room';
 import { roomToParentsAtom } from './roomToParents';
 import { useStateEventCallback } from '../../hooks/useStateEventCallback';
@@ -245,6 +247,58 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
     mx.on(RoomEvent.Receipt, handleReceipt);
     return () => {
       mx.removeListener(RoomEvent.Receipt, handleReceipt);
+    };
+  }, [mx, setUnreadAtom]);
+
+  useEffect(() => {
+    const roomListeners = new Map<string, () => void>();
+
+    const bindRoom = (room: Room) => {
+      if (roomListeners.has(room.roomId)) return;
+
+      const handleUnreadNotifications = (_unread?: unknown, threadId?: string) => {
+        if (threadId) return;
+        if (room.isSpaceRoom()) return;
+
+        if (getNotificationType(mx, room.roomId) === NotificationType.Mute) {
+          setUnreadAtom({
+            type: 'DELETE',
+            roomId: room.roomId,
+          });
+          return;
+        }
+
+        const unreadInfo = getUnreadInfo(room);
+        if (unreadInfo.total <= 0 && unreadInfo.highlight <= 0) {
+          if (roomHaveUnread(mx, room)) {
+            setUnreadAtom({ type: 'PUT', unreadInfo });
+          } else {
+            setUnreadAtom({ type: 'DELETE', roomId: room.roomId });
+          }
+          return;
+        }
+
+        setUnreadAtom({ type: 'PUT', unreadInfo });
+      };
+
+      room.on(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+      roomListeners.set(room.roomId, () => {
+        room.removeListener(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+      });
+    };
+
+    mx.getRooms().forEach(bindRoom);
+
+    const handleRoom = (room: Room) => {
+      bindRoom(room);
+    };
+
+    mx.on(ClientEvent.Room, handleRoom);
+
+    return () => {
+      mx.removeListener(ClientEvent.Room, handleRoom);
+      roomListeners.forEach((unbind) => unbind());
+      roomListeners.clear();
     };
   }, [mx, setUnreadAtom]);
 
