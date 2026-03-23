@@ -415,25 +415,6 @@ export function Space() {
     [mx, allJoinedRooms]
   );
 
-  const hierarchy = useSpaceJoinedHierarchy(
-    space.roomId,
-    getRoom,
-    useCallback(
-      (parentId, roomId) => {
-        if (!closedCategories.has(makeNavCategoryId(space.roomId, parentId))) {
-          return false;
-        }
-        const showRoom = roomToUnread.has(roomId) || roomId === selectedRoomId;
-        if (showRoom) return false;
-        return true;
-      },
-      [space.roomId, closedCategories, roomToUnread, selectedRoomId]
-    ),
-    useCallback(
-      (sId) => closedCategories.has(makeNavCategoryId(space.roomId, sId)),
-      [closedCategories, space.roomId]
-    )
-  );
   const allSpaceHierarchy = useSpaceJoinedHierarchy(
     space.roomId,
     getRoom,
@@ -492,7 +473,7 @@ export function Space() {
   );
   const mutedCategoryId = makeNavCategoryId(space.roomId, 'muted');
   const mutedRooms = useMemo(() => {
-    const roomIds = hierarchy.reduce<string[]>((acc, item) => {
+    const roomIds = allSpaceHierarchy.reduce<string[]>((acc, item) => {
       if ('space' in item) return acc;
       if (pinnedRooms.has(item.roomId)) return acc;
       if (
@@ -506,7 +487,7 @@ export function Space() {
     }, []);
 
     return Array.from(new Set(roomIds));
-  }, [hierarchy, notificationPreferences, pinnedRooms]);
+  }, [allSpaceHierarchy, notificationPreferences, pinnedRooms]);
   const visibleMutedRooms = useMemo(() => {
     if (closedCategories.has(mutedCategoryId)) {
       return mutedRooms.filter((roomId) => roomId === selectedRoomId);
