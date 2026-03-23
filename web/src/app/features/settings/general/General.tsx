@@ -48,8 +48,6 @@ import {
 import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
 import { SequenceCardStyle } from '../styles.css';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -749,71 +747,6 @@ function Editor() {
   );
 }
 
-function Search() {
-  const mx = useMatrixClient();
-  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
-    settingsAtom,
-    'encryptedSearchIndex'
-  );
-  const [opfsSupported, setOpfsSupported] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const userId = mx.getUserId();
-    if (!userId) {
-      setOpfsSupported(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const client = getMessageIndexClient();
-    client
-      .init(userId)
-      .then(() => {
-        if (cancelled) return;
-        const supported = client.isPersistentStorageAvailable();
-        setOpfsSupported(supported);
-        if (!supported && encryptedSearchIndex) {
-          setEncryptedSearchIndex(false);
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setOpfsSupported(null);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [mx, encryptedSearchIndex, setEncryptedSearchIndex]);
-
-  const description =
-    opfsSupported === false
-      ? 'Encrypted room indexing is unavailable in this browser because persistent OPFS storage is not supported. This setting is disabled.'
-      : 'Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data.';
-
-  return (
-    <Box direction="Column" gap="100">
-      <Text size="L400">Search</Text>
-      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
-        <SettingTile
-          title="Encrypted Room Search Index"
-          description={description}
-          after={
-            <Switch
-              variant="Primary"
-              value={opfsSupported === false ? false : encryptedSearchIndex}
-              onChange={setEncryptedSearchIndex}
-              disabled={opfsSupported === false}
-            />
-          }
-        />
-      </SequenceCard>
-    </Box>
-  );
-}
-
 type GeneralProps = {
   requestClose: () => void;
 };
@@ -841,7 +774,6 @@ export function General({ requestClose }: GeneralProps) {
               <Appearance />
               <DateAndTime />
               <Editor />
-              <Search />
             </Box>
           </PageContent>
         </Scroll>

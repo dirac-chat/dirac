@@ -338,6 +338,30 @@ function getRoomStatus(roomId: string): RoomIndexStatus | null {
   };
 }
 
+function listIndexedRooms(limit: number, offset: number): { rooms: RoomIndexStatus[]; total: number } {
+  const totalRows = query(
+    `SELECT COUNT(*)
+     FROM rooms
+     WHERE event_count > 0;`
+  );
+  const total = (totalRows[0]?.[0] as number | undefined) ?? 0;
+
+  const rows = query(
+    `SELECT room_id
+     FROM rooms
+     WHERE event_count > 0
+     ORDER BY event_count DESC, newest_indexed_ts DESC, room_id ASC
+     LIMIT ? OFFSET ?;`,
+    [limit, offset]
+  );
+
+  const rooms = rows
+    .map((row) => getRoomStatus(row[0] as string))
+    .filter((status): status is RoomIndexStatus => status !== null);
+
+  return { rooms, total };
+}
+
 function hasEvent(roomId: string, eventId: string): boolean {
   const rows = query('SELECT 1 FROM messages WHERE event_id = ? AND room_id = ? LIMIT 1;', [
     eventId,
@@ -759,6 +783,12 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       case 'getRoomStatus': {
         const status = getRoomStatus(msg.roomId);
         send({ id: msg.id, type: 'roomStatus', status });
+        break;
+      }
+
+      case 'listIndexedRooms': {
+        const { rooms, total } = listIndexedRooms(msg.limit, msg.offset);
+        send({ id: msg.id, type: 'indexedRooms', rooms, total });
         break;
       }
 

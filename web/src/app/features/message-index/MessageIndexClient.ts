@@ -1,5 +1,6 @@
 import type {
   BackfillJob,
+  IndexedRoomStatusPage,
   IndexableEvent,
   RoomIndexStatus,
   StoredMessage,
@@ -98,6 +99,14 @@ export class MessageIndexClient {
     const response = await this.request({ type: 'getRoomStatus', roomId });
     if (response.type === 'roomStatus') {
       return response.status;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async listIndexedRooms(limit: number, offset: number): Promise<IndexedRoomStatusPage> {
+    const response = await this.request({ type: 'listIndexedRooms', limit, offset });
+    if (response.type === 'indexedRooms') {
+      return { rooms: response.rooms, total: response.total };
     }
     throw new Error('Unexpected response type');
   }

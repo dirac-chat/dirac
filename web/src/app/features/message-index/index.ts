@@ -7,6 +7,8 @@ export { useRoomIndexStatus } from './useRoomIndexStatus';
 export { extractIndexableEvent } from './eventExtractor';
 export type {
   IndexableEvent,
+  IndexedRoomStatusPage,
+  IndexedRoomStatus,
   StoredMessage,
   RoomIndexStatus,
   WorkerRequest,

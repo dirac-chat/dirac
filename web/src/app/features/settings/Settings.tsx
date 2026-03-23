@@ -31,6 +31,7 @@ import { EmojisStickers } from './emojis-stickers';
 import { DeveloperTools } from './developer-tools';
 import { About } from './about';
 import { Messages } from './messages';
+import { Search } from './search';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
@@ -38,6 +39,7 @@ import { LogoutDialog } from '../../components/LogoutDialog';
 export enum SettingsPages {
   GeneralPage,
   MessagesPage,
+  SearchPage,
   AccountPage,
   NotificationPage,
   DevicesPage,
@@ -64,6 +66,11 @@ const useSettingsMenuItems = (): SettingsMenuItem[] =>
         page: SettingsPages.MessagesPage,
         name: 'Messages',
         icon: Icons.Message,
+      },
+      {
+        page: SettingsPages.SearchPage,
+        name: 'Search',
+        icon: Icons.Search,
       },
       {
         page: SettingsPages.AccountPage,
@@ -222,6 +229,9 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       )}
       {activePage === SettingsPages.MessagesPage && (
         <Messages requestClose={handlePageRequestClose} />
+      )}
+      {activePage === SettingsPages.SearchPage && (
+        <Search requestClose={handlePageRequestClose} />
       )}
       {activePage === SettingsPages.AccountPage && (
         <Account requestClose={handlePageRequestClose} />

@@ -25,10 +25,7 @@ export function requestRoomIndexReconcile(roomId: string): void {
 
 export function EncryptedRoomIndexer() {
   const mx = useMatrixClient();
-  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
-    settingsAtom,
-    'encryptedSearchIndex'
-  );
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
 
   useEffect(() => {
     if (!encryptedSearchIndex) return undefined;
@@ -322,7 +319,6 @@ export function EncryptedRoomIndexer() {
       .then(async () => {
         if (disposed) return;
         if (!client.isPersistentStorageAvailable()) {
-          setEncryptedSearchIndex(false);
           return;
         }
 
@@ -355,7 +351,7 @@ export function EncryptedRoomIndexer() {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
     };
-  }, [mx, encryptedSearchIndex, setEncryptedSearchIndex]);
+  }, [mx, encryptedSearchIndex]);
 
   return null;
 }

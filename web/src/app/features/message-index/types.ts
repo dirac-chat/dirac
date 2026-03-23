@@ -58,6 +58,13 @@ export type RoomIndexStatus = {
   mainJobStatus: BackfillJobStatus | null;
 };
 
+export type IndexedRoomStatus = RoomIndexStatus;
+
+export type IndexedRoomStatusPage = {
+  rooms: IndexedRoomStatus[];
+  total: number;
+};
+
 export type BackfillJob = {
   jobId: number;
   roomId: string;
@@ -94,6 +101,7 @@ export type WorkerRequest =
       limit: number;
       offset: number;
     }
+  | { id: number; type: 'listIndexedRooms'; limit: number; offset: number }
   | { id: number; type: 'getRoomStatus'; roomId: string }
   | { id: number; type: 'hasEvent'; roomId: string; eventId: string }
   | {
@@ -145,5 +153,6 @@ export type WorkerResponse =
   | { id: number; type: 'backfillJobs'; jobs: BackfillJob[] }
   | { id: number; type: 'storedMessage'; message: StoredMessage | null }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
+  | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };
