@@ -216,20 +216,20 @@ export const roomHaveNotification = (room: Room): boolean => {
 export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
   const userId = mx.getUserId();
   if (!userId) return false;
-  const readUpToId = room.getEventReadUpTo(userId);
   const liveEvents = room.getLiveTimeline().getEvents();
-
-  if (liveEvents[liveEvents.length - 1]?.getSender() === userId) {
-    return false;
-  }
 
   for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
     const event = liveEvents[i];
     if (!event) return false;
-    if (event.getId() === readUpToId) return false;
-    if (isNotificationEvent(event)) return true;
+    if (isNotificationEvent(event)) {
+      const eventId = event.getId();
+      if (eventId) {
+        return !room.hasUserReadEvent(userId, eventId);
+      }
+    }
   }
-  return true;
+
+  return false;
 };
 
 export const getUnreadInfo = (room: Room): UnreadInfo => {
