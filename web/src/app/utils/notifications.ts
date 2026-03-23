@@ -60,6 +60,13 @@ export async function markAsRead(
   const clearThreads = options.clearThreads ?? false;
   const latestEvent = getLatestEventForRoomReceipt(room, clearThreads);
   if (!latestEvent) return;
+  const latestEventId = latestEvent.getId();
+  if (!latestEventId) return;
 
-  await mx.sendReadReceipt(latestEvent, receiptType, clearThreads);
+  if (privateReceipt) {
+    await mx.setRoomReadMarkers(roomId, latestEventId, undefined, latestEvent);
+    return;
+  }
+
+  await mx.setRoomReadMarkers(roomId, latestEventId, latestEvent);
 }

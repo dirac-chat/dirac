@@ -119,6 +119,9 @@ type HighlightTimelineCursor = {
   allFrom?: string | null;
 };
 
+const unreadNotificationsOnly = (notifications: INotification[]): INotification[] =>
+  notifications.filter((notification) => !notification.read);
+
 const isServerHighlightedNotification = (notification: INotification): boolean =>
   notification.actions.some(
     (action) =>
@@ -297,7 +300,11 @@ const useNotificationTimeline = (
       }
       if (!onlyHighlight) {
         const data = await fetchNotifications(from, paginationLimit);
-        const groups = groupNotifications(data.notifications, visibleJoinedRooms, allowRoomFallback);
+        const groups = groupNotifications(
+          unreadNotificationsOnly(data.notifications),
+          visibleJoinedRooms,
+          allowRoomFallback
+        );
         setNotificationTimeline((currentTimeline) => {
           if (currentTimeline.nextToken === from) {
             return {
@@ -320,9 +327,14 @@ const useNotificationTimeline = (
           : fetchNotifications(cursor.allFrom, paginationLimit),
       ]);
 
-      const encryptedMentions = getEncryptedMentionNotifications(mx, allData?.notifications ?? []);
+      const encryptedMentions = getEncryptedMentionNotifications(
+        mx,
+        unreadNotificationsOnly(allData?.notifications ?? [])
+      );
       const mergedHighlights = mergeHighlightNotifications(
-        (highlightData?.notifications ?? []).filter(isServerHighlightedNotification),
+        unreadNotificationsOnly(highlightData?.notifications ?? []).filter(
+          isServerHighlightedNotification
+        ),
         encryptedMentions
       );
       const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
@@ -353,7 +365,11 @@ const useNotificationTimeline = (
   const silentReloadTimeline: SilentReloadTimeline = useCallback(async () => {
     if (!onlyHighlight) {
       const data = await fetchNotifications(undefined, paginationLimit);
-      const groups = groupNotifications(data.notifications, visibleJoinedRooms, allowRoomFallback);
+      const groups = groupNotifications(
+        unreadNotificationsOnly(data.notifications),
+        visibleJoinedRooms,
+        allowRoomFallback
+      );
       setNotificationTimeline({
         nextToken: data.next_token,
         groups,
@@ -365,9 +381,12 @@ const useNotificationTimeline = (
       fetchNotifications(undefined, paginationLimit, 'highlight'),
       fetchNotifications(undefined, paginationLimit),
     ]);
-    const encryptedMentions = getEncryptedMentionNotifications(mx, allData.notifications);
+    const encryptedMentions = getEncryptedMentionNotifications(
+      mx,
+      unreadNotificationsOnly(allData.notifications)
+    );
     const mergedHighlights = mergeHighlightNotifications(
-      highlightData.notifications.filter(isServerHighlightedNotification),
+      unreadNotificationsOnly(highlightData.notifications).filter(isServerHighlightedNotification),
       encryptedMentions
     );
     const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
