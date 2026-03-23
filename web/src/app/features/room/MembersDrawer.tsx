@@ -60,6 +60,8 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useMemberListItems } from '../../hooks/useMemberListItems';
+import { AvatarPresence, PresenceBadge } from '../../components/presence';
+import { Presence } from '../../hooks/useUserPresence';
 
 type MemberDrawerHeaderProps = {
   room: Room;
@@ -126,6 +128,8 @@ function MemberItem({
   const avatarUrl = avatarMxcUrl
     ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
     : undefined;
+  const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
+  const showPresence = presence && presence !== Presence.Offline;
 
   return (
     <MenuItem
@@ -136,14 +140,21 @@ function MemberItem({
       radii="400"
       onClick={onClick}
       before={
-        <Avatar size="200">
-          <UserAvatar
-            userId={member.userId}
-            src={avatarUrl ?? undefined}
-            alt={name}
-            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-          />
-        </Avatar>
+        <AvatarPresence
+          variant="Background"
+          badge={
+            showPresence ? <PresenceBadge presence={presence} size="200" status={undefined} /> : null
+          }
+        >
+          <Avatar size="200">
+            <UserAvatar
+              userId={member.userId}
+              src={avatarUrl ?? undefined}
+              alt={name}
+              renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+            />
+          </Avatar>
+        </AvatarPresence>
       }
       after={
         typing && (

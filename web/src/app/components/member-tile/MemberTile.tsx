@@ -4,6 +4,8 @@ import { MatrixClient, Room, RoomMember } from 'matrix-js-sdk';
 import { getMemberDisplayName } from '../../utils/room';
 import { getMxIdLocalPart } from '../../utils/matrix';
 import { UserAvatar } from '../user-avatar';
+import { AvatarPresence, PresenceBadge } from '../presence';
+import { Presence } from '../../hooks/useUserPresence';
 import * as css from './style.css';
 
 const getName = (room: Room, member: RoomMember) =>
@@ -25,17 +27,26 @@ export const MemberTile = as<'button', MemberTileProps>(
     const avatarUrl = avatarMxcUrl
       ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
       : undefined;
+    const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
+    const showPresence = presence && presence !== Presence.Offline;
 
     return (
       <AsMemberTile className={css.MemberTile} {...props} ref={ref}>
-        <Avatar size="300" radii="400">
-          <UserAvatar
-            userId={member.userId}
-            src={avatarUrl ?? undefined}
-            alt={name}
-            renderFallback={() => <Icon size="300" src={Icons.User} filled />}
-          />
-        </Avatar>
+        <AvatarPresence
+          variant="Surface"
+          badge={
+            showPresence ? <PresenceBadge presence={presence} size="200" status={undefined} /> : null
+          }
+        >
+          <Avatar size="300" radii="400">
+            <UserAvatar
+              userId={member.userId}
+              src={avatarUrl ?? undefined}
+              alt={name}
+              renderFallback={() => <Icon size="300" src={Icons.User} filled />}
+            />
+          </Avatar>
+        </AvatarPresence>
         <Box grow="Yes" as="span" direction="Column">
           <Text as="span" size="T300" truncate>
             <b>{name}</b>
