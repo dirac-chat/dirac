@@ -433,6 +433,15 @@ export function Space() {
       [closedCategories, space.roomId]
     )
   );
+  const allSpaceHierarchy = useSpaceJoinedHierarchy(
+    space.roomId,
+    getRoom,
+    useCallback(() => false, []),
+    useCallback(
+      (sId) => closedCategories.has(makeNavCategoryId(space.roomId, sId)),
+      [closedCategories, space.roomId]
+    )
+  );
   const visibleHierarchy = useSpaceJoinedHierarchy(
     space.roomId,
     getRoom,
@@ -457,7 +466,7 @@ export function Space() {
   );
   const pinnedCategoryId = makeNavCategoryId(space.roomId, 'pinned');
   const pinnedSpaceRooms = useMemo(() => {
-    const roomIds = hierarchy.reduce<string[]>((acc, item) => {
+    const roomIds = allSpaceHierarchy.reduce<string[]>((acc, item) => {
       if ('space' in item) return acc;
       if (pinnedRooms.has(item.roomId)) {
         acc.push(item.roomId);
@@ -466,7 +475,7 @@ export function Space() {
     }, []);
 
     return Array.from(new Set(roomIds));
-  }, [hierarchy, pinnedRooms]);
+  }, [allSpaceHierarchy, pinnedRooms]);
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(pinnedCategoryId)) {
       return pinnedSpaceRooms.filter((roomId) => roomId === selectedRoomId);

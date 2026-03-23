@@ -194,11 +194,8 @@ export function Direct() {
 
   const orderedDirects = useMemo(() => {
     const items = Array.from(directs).sort(factoryRoomIdByActivity(mx));
-    if (closedCategories.has(DEFAULT_CATEGORY_ID)) {
-      return items.filter((rId) => roomToUnread.has(rId) || rId === selectedRoomId);
-    }
     return items;
-  }, [mx, directs, closedCategories, roomToUnread, selectedRoomId]);
+  }, [mx, directs]);
 
   const [sortedPinnedDirects, sortedDirects, mutedDirects] = useMemo(
     () =>
@@ -212,14 +209,25 @@ export function Direct() {
           const mode = getRoomNotificationMode(notificationPreferences, roomId);
           if (shouldHideRoomActivityOutsideRoom(mode)) {
             acc[2].push(roomId);
-          } else {
+          } else if (
+            !closedCategories.has(DEFAULT_CATEGORY_ID) ||
+            roomToUnread.has(roomId) ||
+            roomId === selectedRoomId
+          ) {
             acc[1].push(roomId);
           }
           return acc;
         },
         [[], [], []]
       ),
-    [orderedDirects, notificationPreferences, pinnedRooms]
+    [
+      orderedDirects,
+      notificationPreferences,
+      pinnedRooms,
+      closedCategories,
+      roomToUnread,
+      selectedRoomId,
+    ]
   );
 
   const visiblePinnedDirects = useMemo(() => {

@@ -224,11 +224,8 @@ export function Home() {
         ? factoryRoomIdByActivity(mx)
         : factoryRoomIdByAtoZ(mx)
     );
-    if (closedCategories.has(DEFAULT_CATEGORY_ID)) {
-      return items.filter((rId) => roomToUnread.has(rId) || rId === selectedRoomId);
-    }
     return items;
-  }, [mx, rooms, closedCategories, roomToUnread, selectedRoomId]);
+  }, [mx, rooms, closedCategories]);
 
   const [sortedPinnedRooms, sortedRooms, mutedRooms] = useMemo(
     () =>
@@ -242,14 +239,25 @@ export function Home() {
           const mode = getRoomNotificationMode(notificationPreferences, roomId);
           if (shouldHideRoomActivityOutsideRoom(mode)) {
             acc[2].push(roomId);
-          } else {
+          } else if (
+            !closedCategories.has(DEFAULT_CATEGORY_ID) ||
+            roomToUnread.has(roomId) ||
+            roomId === selectedRoomId
+          ) {
             acc[1].push(roomId);
           }
           return acc;
         },
         [[], [], []]
       ),
-    [orderedRooms, notificationPreferences, pinnedRooms]
+    [
+      orderedRooms,
+      notificationPreferences,
+      pinnedRooms,
+      closedCategories,
+      roomToUnread,
+      selectedRoomId,
+    ]
   );
 
   const visiblePinnedRooms = useMemo(() => {
