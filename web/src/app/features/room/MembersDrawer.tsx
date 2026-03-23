@@ -129,11 +129,12 @@ function MemberItem({
     ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
     : undefined;
   const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
+  const isOffline = !presence || presence === Presence.Offline;
   const showPresence = presence && presence !== Presence.Offline;
 
   return (
     <MenuItem
-      style={{ padding: `0 ${config.space.S200}` }}
+      style={{ padding: `0 ${config.space.S200}`, opacity: isOffline ? 0.62 : undefined }}
       aria-pressed={pressed}
       data-user-id={member.userId}
       variant="Background"

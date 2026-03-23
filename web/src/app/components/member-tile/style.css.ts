@@ -30,3 +30,7 @@ export const MemberTile = style([
   FocusOutline,
   Disabled,
 ]);
+
+export const MemberTileMuted = style({
+  opacity: 0.62,
+});

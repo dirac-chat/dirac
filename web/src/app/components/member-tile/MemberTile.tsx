@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import { as, Avatar, Box, Icon, Icons, Text } from 'folds';
 import { MatrixClient, Room, RoomMember } from 'matrix-js-sdk';
+import classNames from 'classnames';
 import { getMemberDisplayName } from '../../utils/room';
 import { getMxIdLocalPart } from '../../utils/matrix';
 import { UserAvatar } from '../user-avatar';
@@ -19,7 +20,10 @@ type MemberTileProps = {
   after?: ReactNode;
 };
 export const MemberTile = as<'button', MemberTileProps>(
-  ({ as: AsMemberTile = 'button', mx, room, member, useAuthentication, after, ...props }, ref) => {
+  (
+    { as: AsMemberTile = 'button', mx, room, member, useAuthentication, after, className, ...props },
+    ref
+  ) => {
     const name = getName(room, member);
     const username = getMxIdLocalPart(member.userId);
 
@@ -28,10 +32,15 @@ export const MemberTile = as<'button', MemberTileProps>(
       ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
       : undefined;
     const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
+    const isOffline = !presence || presence === Presence.Offline;
     const showPresence = presence && presence !== Presence.Offline;
 
     return (
-      <AsMemberTile className={css.MemberTile} {...props} ref={ref}>
+      <AsMemberTile
+        className={classNames(css.MemberTile, isOffline && css.MemberTileMuted, className)}
+        {...props}
+        ref={ref}
+      >
         <AvatarPresence
           variant="Surface"
           badge={
