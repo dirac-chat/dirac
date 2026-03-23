@@ -416,7 +416,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
                         className={classNames(css.MembersGroupLabel, css.DrawerVirtualItem)}
                         size="L400"
                       >
-                        {tagOrMember.name}
+                        {`${tagOrMember.name} — ${tagOrMember.count}`}
                       </Text>
                     );
                   }

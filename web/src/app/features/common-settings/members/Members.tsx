@@ -355,7 +355,7 @@ export function Members({ requestClose }: MembersProps) {
                           paddingTop: vItem.index === 0 ? 0 : config.space.S500,
                         }}
                       >
-                        <Text size="L400">{tagOrMember.name}</Text>
+                        <Text size="L400">{`${tagOrMember.name} — ${tagOrMember.count}`}</Text>
                       </div>
                     </VirtualTile>
                   );

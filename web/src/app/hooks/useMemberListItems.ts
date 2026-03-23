@@ -1,13 +1,13 @@
 import { MatrixClient, RoomMember, User, UserEvent, UserEventHandlerMap } from 'matrix-js-sdk';
 import { useEffect, useMemo, useState } from 'react';
 import { MembershipFilter, MembershipFilterItem } from './useMemberFilter';
-import { GetMemberPowerTag, flattenPowerTagMembers } from './useMemberPowerTag';
+import { GetMemberPowerTag, flattenPowerTagMembers, MemberListHeader } from './useMemberPowerTag';
 import { MemberSortFn, MemberSortItem } from './useMemberSort';
 import { Presence } from './useUserPresence';
-import { MemberPowerTag } from '../../types/matrix/room';
 
-const OFFLINE_MEMBER_TAG: MemberPowerTag = {
+const OFFLINE_MEMBER_TAG: MemberListHeader = {
   name: 'Offline',
+  count: 0,
 };
 
 const isOfflineMember = (mx: MatrixClient, userId: string): boolean => {
@@ -22,7 +22,7 @@ export const useMemberListItems = (
   memberSort: MemberSortItem,
   memberPowerSort: MemberSortFn,
   getPowerTag: GetMemberPowerTag
-): Array<MemberPowerTag | RoomMember> => {
+): Array<MemberListHeader | RoomMember> => {
   const [, setPresenceVersion] = useState(0);
 
   const memberIds = useMemo(() => new Set(members.map((member) => member.userId)), [members]);
@@ -62,5 +62,9 @@ export const useMemberListItems = (
     return listItems;
   }
 
-  return [...listItems, OFFLINE_MEMBER_TAG, ...offlineMembers.sort(memberSort.sortFn)];
+  return [
+    ...listItems,
+    { ...OFFLINE_MEMBER_TAG, count: offlineMembers.length },
+    ...offlineMembers.sort(memberSort.sortFn),
+  ];
 };

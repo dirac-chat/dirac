@@ -8,6 +8,9 @@ import { ThemeKind } from './useTheme';
 import { accessibleColor } from '../plugins/color';
 
 export type GetMemberPowerTag = (userId: string) => MemberPowerTag;
+export type MemberListHeader = MemberPowerTag & {
+  count: number;
+};
 
 export const useGetMemberPowerTag = (
   room: Room,
@@ -68,15 +71,18 @@ export const useAccessiblePowerTagColors = (
 export function flattenPowerTagMembers(
   members: RoomMember[],
   getTag: GetMemberPowerTag
-): Array<MemberPowerTag | RoomMember> {
+): Array<MemberListHeader | RoomMember> {
   let prevTag: MemberPowerTag | undefined;
-  const tagOrMember: Array<MemberPowerTag | RoomMember> = [];
+  let currentHeader: MemberListHeader | undefined;
+  const tagOrMember: Array<MemberListHeader | RoomMember> = [];
   members.forEach((member) => {
     const tag = getTag(member.userId);
     if (tag !== prevTag) {
       prevTag = tag;
-      tagOrMember.push(tag);
+      currentHeader = { ...tag, count: 0 };
+      tagOrMember.push(currentHeader);
     }
+    if (currentHeader) currentHeader.count += 1;
     tagOrMember.push(member);
   });
   return tagOrMember;
@@ -85,7 +91,7 @@ export function flattenPowerTagMembers(
 export const useFlattenPowerTagMembers = (
   members: RoomMember[],
   getTag: GetMemberPowerTag
-): Array<MemberPowerTag | RoomMember> => {
+): Array<MemberListHeader | RoomMember> => {
   const PLTagOrRoomMember = useMemo(
     () => flattenPowerTagMembers(members, getTag),
     [members, getTag]
