@@ -1,0 +1,497 @@
+import React, { MouseEventHandler, useState } from 'react';
+import {
+  Box,
+  Button,
+  Icon,
+  IconButton,
+  Icons,
+  Menu,
+  MenuItem,
+  PopOut,
+  RectCords,
+  Scroll,
+  Switch,
+  Text,
+  config,
+} from 'folds';
+import FocusTrap from 'focus-trap-react';
+import { Page, PageContent, PageHeader } from '../../../components/page';
+import { SequenceCard } from '../../../components/sequence-card';
+import { SettingTile } from '../../../components/setting-tile';
+import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
+import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
+import { useSetting } from '../../../state/hooks/settings';
+import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
+import { stopPropagation } from '../../../utils/keyboard';
+import { SequenceCardStyle } from '../styles.css';
+
+function SelectMessageLayout() {
+  const [menuCords, setMenuCords] = useState<RectCords>();
+  const [messageLayout, setMessageLayout] = useSetting(settingsAtom, 'messageLayout');
+  const messageLayoutItems = useMessageLayoutItems();
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuCords(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSelect = (layout: MessageLayout) => {
+    setMessageLayout(layout);
+    setMenuCords(undefined);
+  };
+
+  return (
+    <>
+      <Button
+        size="300"
+        variant="Secondary"
+        outlined
+        fill="Soft"
+        radii="300"
+        after={<Icon size="300" src={Icons.ChevronBottom} />}
+        onClick={handleMenu}
+      >
+        <Text size="T300">
+          {messageLayoutItems.find((i) => i.layout === messageLayout)?.name ?? messageLayout}
+        </Text>
+      </Button>
+      <PopOut
+        anchor={menuCords}
+        offset={5}
+        position="Bottom"
+        align="End"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: () => setMenuCords(undefined),
+              clickOutsideDeactivates: true,
+              isKeyForward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+              isKeyBackward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu>
+              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                {messageLayoutItems.map((item) => (
+                  <MenuItem
+                    key={item.layout}
+                    size="300"
+                    variant={messageLayout === item.layout ? 'Primary' : 'Surface'}
+                    radii="300"
+                    onClick={() => handleSelect(item.layout)}
+                  >
+                    <Text size="T300">{item.name}</Text>
+                  </MenuItem>
+                ))}
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
+
+function SelectMessageSpacing() {
+  const [menuCords, setMenuCords] = useState<RectCords>();
+  const [messageSpacing, setMessageSpacing] = useSetting(settingsAtom, 'messageSpacing');
+  const messageSpacingItems = useMessageSpacingItems();
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuCords(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSelect = (spacing: MessageSpacing) => {
+    setMessageSpacing(spacing);
+    setMenuCords(undefined);
+  };
+
+  return (
+    <>
+      <Button
+        size="300"
+        variant="Secondary"
+        outlined
+        fill="Soft"
+        radii="300"
+        after={<Icon size="300" src={Icons.ChevronBottom} />}
+        onClick={handleMenu}
+      >
+        <Text size="T300">
+          {messageSpacingItems.find((i) => i.spacing === messageSpacing)?.name ?? messageSpacing}
+        </Text>
+      </Button>
+      <PopOut
+        anchor={menuCords}
+        offset={5}
+        position="Bottom"
+        align="End"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: () => setMenuCords(undefined),
+              clickOutsideDeactivates: true,
+              isKeyForward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+              isKeyBackward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu>
+              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                {messageSpacingItems.map((item) => (
+                  <MenuItem
+                    key={item.spacing}
+                    size="300"
+                    variant={messageSpacing === item.spacing ? 'Primary' : 'Surface'}
+                    radii="300"
+                    onClick={() => handleSelect(item.spacing)}
+                  >
+                    <Text size="T300">{item.name}</Text>
+                  </MenuItem>
+                ))}
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
+
+function Layout() {
+  const [legacyUsernameColor, setLegacyUsernameColor] = useSetting(
+    settingsAtom,
+    'legacyUsernameColor'
+  );
+  const [followingConversationAvatarStack, setFollowingConversationAvatarStack] = useSetting(
+    settingsAtom,
+    'followingConversationAvatarStack'
+  );
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Layout</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile title="Message Layout" after={<SelectMessageLayout />} />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile title="Message Spacing" after={<SelectMessageSpacing />} />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Avatar Following Indicator"
+          description="Show tiny overlapping reader avatars instead of the following-conversation text."
+          after={
+            <Switch
+              variant="Primary"
+              value={followingConversationAvatarStack}
+              onChange={setFollowingConversationAvatarStack}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Legacy Username Color"
+          after={
+            <Switch
+              variant="Primary"
+              value={legacyUsernameColor}
+              onChange={setLegacyUsernameColor}
+            />
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
+function Timeline() {
+  const [hideMembershipEvents, setHideMembershipEvents] = useSetting(
+    settingsAtom,
+    'hideMembershipEvents'
+  );
+  const [hideNickAvatarEvents, setHideNickAvatarEvents] = useSetting(
+    settingsAtom,
+    'hideNickAvatarEvents'
+  );
+  const [showHiddenEvents, setShowHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [showRedactedContent, setShowRedactedContent] = useSetting(
+    settingsAtom,
+    'showRedactedContent'
+  );
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Timeline</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Hide Membership Change"
+          after={
+            <Switch
+              variant="Primary"
+              value={hideMembershipEvents}
+              onChange={setHideMembershipEvents}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Hide Profile Change"
+          after={
+            <Switch
+              variant="Primary"
+              value={hideNickAvatarEvents}
+              onChange={setHideNickAvatarEvents}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Hidden Events"
+          after={
+            <Switch variant="Primary" value={showHiddenEvents} onChange={setShowHiddenEvents} />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Redacted Content"
+          after={
+            <Switch
+              variant="Primary"
+              value={showRedactedContent}
+              onChange={setShowRedactedContent}
+            />
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
+function MediaAndPreviews() {
+  const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
+  const [encUrlPreview, setEncUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
+  const [compactImageAttachmentMessages, setCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'compactImageAttachmentMessages'
+  );
+  const [wrapCompactImageAttachmentMessages, setWrapCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'wrapCompactImageAttachmentMessages'
+  );
+  const [timelineImageThumbnails, setTimelineImageThumbnails] = useSetting(
+    settingsAtom,
+    'timelineImageThumbnails'
+  );
+  const [shrinkTimelineImages, setShrinkTimelineImages] = useSetting(
+    settingsAtom,
+    'shrinkTimelineImages'
+  );
+  const [hoverSwapTimelineImageFit, setHoverSwapTimelineImageFit] = useSetting(
+    settingsAtom,
+    'hoverSwapTimelineImageFit'
+  );
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Media & Previews</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Disable Media Auto Load"
+          after={
+            <Switch
+              variant="Primary"
+              value={!mediaAutoLoad}
+              onChange={(value) => setMediaAutoLoad(!value)}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Url Preview"
+          after={<Switch variant="Primary" value={urlPreview} onChange={setUrlPreview} />}
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Url Preview in Encrypted Room"
+          after={<Switch variant="Primary" value={encUrlPreview} onChange={setEncUrlPreview} />}
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Compact Consecutive Image Attachments"
+          description="Combine nearby image-only messages from the same user into a compact horizontal row."
+          after={
+            <Switch
+              variant="Primary"
+              value={compactImageAttachmentMessages}
+              onChange={setCompactImageAttachmentMessages}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Wrap Compacted Image Attachments"
+          description="Wrap compacted images into new rows instead of using horizontal carousel controls."
+          after={
+            <Switch
+              variant="Primary"
+              value={wrapCompactImageAttachmentMessages}
+              onChange={setWrapCompactImageAttachmentMessages}
+              disabled={!compactImageAttachmentMessages}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Use Thumbnails for Timeline Images"
+          description="Prefer thumbnails in the timeline when available; full images are still used in the image viewer."
+          after={
+            <Switch
+              variant="Primary"
+              value={timelineImageThumbnails}
+              onChange={setTimelineImageThumbnails}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Shrink Images to fit"
+          description="Toggle between shrinking or cropping images to fit on the timeline."
+          after={
+            <Switch
+              variant="Primary"
+              value={shrinkTimelineImages}
+              onChange={setShrinkTimelineImages}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Swap Image Fit on Hover"
+          description="Swap between shrink/crop fit mode while hovering timeline images."
+          after={
+            <Switch
+              variant="Primary"
+              value={hoverSwapTimelineImageFit}
+              onChange={setHoverSwapTimelineImageFit}
+            />
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
+function ImageViewer() {
+  const [imageViewerThumbnailGallery, setImageViewerThumbnailGallery] = useSetting(
+    settingsAtom,
+    'imageViewerThumbnailGallery'
+  );
+  const [imageViewerInfoPanel, setImageViewerInfoPanel] = useSetting(
+    settingsAtom,
+    'imageViewerInfoPanel'
+  );
+  const [imageViewerAutoLoadExtraMetadata, setImageViewerAutoLoadExtraMetadata] = useSetting(
+    settingsAtom,
+    'imageViewerAutoLoadExtraMetadata'
+  );
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Image Viewer</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Image Viewer Gallery"
+          description="Show the bottom image strip in the image viewer by default."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerThumbnailGallery}
+              onChange={setImageViewerThumbnailGallery}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Image Viewer Metadata Panel"
+          description="Show image metadata in a side panel in the image viewer by default."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerInfoPanel}
+              onChange={setImageViewerInfoPanel}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Auto Load Image Viewer Extra Metadata"
+          description="Automatically attempt Character Card and Generative metadata extraction in the image viewer."
+          after={
+            <Switch
+              variant="Primary"
+              value={imageViewerAutoLoadExtraMetadata}
+              onChange={setImageViewerAutoLoadExtraMetadata}
+            />
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
+type MessagesProps = {
+  requestClose: () => void;
+};
+
+export function Messages({ requestClose }: MessagesProps) {
+  return (
+    <Page>
+      <PageHeader outlined={false}>
+        <Box grow="Yes" gap="200">
+          <Box grow="Yes" alignItems="Center" gap="200">
+            <Text size="H3" truncate>
+              Messages
+            </Text>
+          </Box>
+          <Box shrink="No">
+            <IconButton onClick={requestClose} variant="Surface">
+              <Icon src={Icons.Cross} />
+            </IconButton>
+          </Box>
+        </Box>
+      </PageHeader>
+      <Box grow="Yes">
+        <Scroll hideTrack visibility="Hover">
+          <PageContent>
+            <Box direction="Column" gap="700">
+              <Layout />
+              <Timeline />
+              <MediaAndPreviews />
+              <ImageViewer />
+            </Box>
+          </PageContent>
+        </Scroll>
+      </Box>
+    </Page>
+  );
+}
