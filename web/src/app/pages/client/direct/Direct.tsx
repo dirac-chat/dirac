@@ -34,7 +34,12 @@ import { getCanonicalAliasOrRoomId } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem, RoomThreadsCategory } from '../../../features/room-nav';
+import {
+  PinnedRoomsCategory,
+  RoomNavCategoryButton,
+  RoomNavItem,
+  RoomThreadsCategory,
+} from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
@@ -255,12 +260,6 @@ export function Direct() {
     estimateSize: () => 38,
     overscan: 10,
   });
-  const pinnedVirtualizer = useVirtualizer({
-    count: visiblePinnedDirects.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 38,
-    overscan: 10,
-  });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedDirects.length,
     getScrollElement: () => scrollRef.current,
@@ -302,52 +301,23 @@ export function Direct() {
                 </NavButton>
               </NavItem>
             </NavCategory>
-            {sortedPinnedDirects.length > 0 && (
-              <NavCategory>
-                <NavCategoryHeader>
-                  <RoomNavCategoryButton
-                    closed={closedCategories.has(PINNED_CATEGORY_ID)}
-                    data-category-id={PINNED_CATEGORY_ID}
-                    onClick={handleCategoryClick}
-                  >
-                    Pinned
-                  </RoomNavCategoryButton>
-                </NavCategoryHeader>
-                <div
-                  style={{
-                    position: 'relative',
-                    height: pinnedVirtualizer.getTotalSize(),
-                  }}
-                >
-                  {pinnedVirtualizer.getVirtualItems().map((vItem) => {
-                    const roomId = visiblePinnedDirects[vItem.index];
-                    const room = mx.getRoom(roomId);
-                    if (!room) return null;
-                    const selected = selectedRoomId === roomId;
-
-                    return (
-                      <VirtualTile
-                        virtualItem={vItem}
-                        key={vItem.index}
-                        ref={pinnedVirtualizer.measureElement}
-                      >
-                        <RoomNavItem
-                          room={room}
-                          selected={selected}
-                          showAvatar
-                          direct
-                          linkPath={getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
-                          notificationMode={getRoomNotificationMode(
-                            notificationPreferences,
-                            room.roomId
-                          )}
-                        />
-                      </VirtualTile>
-                    );
-                  })}
-                </div>
-              </NavCategory>
-            )}
+            <PinnedRoomsCategory
+              allPinnedRoomIds={pinnedRoomIds}
+              roomIds={sortedPinnedDirects}
+              visibleRoomIds={visiblePinnedDirects}
+              selectedRoomId={selectedRoomId ?? undefined}
+              categoryId={PINNED_CATEGORY_ID}
+              closed={closedCategories.has(PINNED_CATEGORY_ID)}
+              onCategoryClick={handleCategoryClick}
+              scrollRef={scrollRef}
+              getRoom={(roomId) => mx.getRoom(roomId) ?? undefined}
+              getLinkPath={(roomId) => getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+              getNotificationMode={(roomId) =>
+                getRoomNotificationMode(notificationPreferences, roomId)
+              }
+              showAvatar={() => true}
+              direct={() => true}
+            />
             <NavCategory>
               <NavCategoryHeader>
                 <RoomNavCategoryButton

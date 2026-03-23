@@ -49,6 +49,7 @@ import {
 import { useSpace } from '../../../hooks/useSpace';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
+  PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
   RoomThreadsCategory,
@@ -501,12 +502,6 @@ export function Space() {
     estimateSize: () => 0,
     overscan: 10,
   });
-  const pinnedVirtualizer = useVirtualizer({
-    count: visiblePinnedRooms.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 38,
-    overscan: 10,
-  });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedRooms.length,
     getScrollElement: () => scrollRef.current,
@@ -570,48 +565,21 @@ export function Space() {
               </NavLink>
             </NavItem>
             </NavCategory>
-          {pinnedSpaceRooms.length > 0 && (
-            <NavCategory>
-              <NavCategoryHeader>
-                <RoomNavCategoryButton
-                  data-category-id={pinnedCategoryId}
-                  onClick={handleCategoryClick}
-                  closed={closedCategories.has(pinnedCategoryId)}
-                >
-                  Pinned
-                </RoomNavCategoryButton>
-              </NavCategoryHeader>
-              <div
-                style={{
-                  position: 'relative',
-                  height: pinnedVirtualizer.getTotalSize(),
-                }}
-              >
-                {pinnedVirtualizer.getVirtualItems().map((vItem) => {
-                  const roomId = visiblePinnedRooms[vItem.index];
-                  const room = mx.getRoom(roomId);
-                  if (!room) return null;
-
-                  return (
-                    <VirtualTile
-                      virtualItem={vItem}
-                      key={vItem.index}
-                      ref={pinnedVirtualizer.measureElement}
-                    >
-                      <RoomNavItem
-                        room={room}
-                        selected={selectedRoomId === roomId}
-                        showAvatar={mDirects.has(roomId)}
-                        direct={mDirects.has(roomId)}
-                        linkPath={getToLink(roomId)}
-                        notificationMode={getRoomNotificationMode(notificationPreferences, room.roomId)}
-                      />
-                    </VirtualTile>
-                  );
-                })}
-              </div>
-            </NavCategory>
-          )}
+          <PinnedRoomsCategory
+            allPinnedRoomIds={pinnedRoomIds}
+            roomIds={pinnedSpaceRooms}
+            visibleRoomIds={visiblePinnedRooms}
+            selectedRoomId={selectedRoomId ?? undefined}
+            categoryId={pinnedCategoryId}
+            closed={closedCategories.has(pinnedCategoryId)}
+            onCategoryClick={handleCategoryClick}
+            scrollRef={scrollRef}
+            getRoom={(roomId) => mx.getRoom(roomId) ?? undefined}
+            getLinkPath={getToLink}
+            getNotificationMode={(roomId) => getRoomNotificationMode(notificationPreferences, roomId)}
+            showAvatar={(roomId) => mDirects.has(roomId)}
+            direct={(roomId) => mDirects.has(roomId)}
+          />
           <NavCategory
             style={{
               height: virtualizer.getTotalSize(),

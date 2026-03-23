@@ -1,4 +1,5 @@
 export * from './RoomNavItem';
 export * from './RoomNavCategoryButton';
+export * from './PinnedRoomsCategory';
 export * from './ThreadNavItem';
 export * from './RoomThreadsCategory';
