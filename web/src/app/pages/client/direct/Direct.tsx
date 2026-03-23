@@ -54,7 +54,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
-import { usePinnedRooms } from '../../../hooks/usePinnedRooms';
+import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 
 type DirectMenuProps = {
   requestClose: () => void;
@@ -185,6 +185,7 @@ export function Direct() {
   const navigate = useNavigate();
 
   const createDirectSelected = useDirectCreateSelected();
+  const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
 
   const selectedRoomId = useSelectedRoom();
@@ -197,28 +198,27 @@ export function Direct() {
     return items;
   }, [mx, directs]);
 
-  const [sortedPinnedDirects, sortedDirects, mutedDirects] = useMemo(
+  const [sortedDirects, mutedDirects] = useMemo(
     () =>
-      orderedDirects.reduce<[string[], string[], string[]]>(
+      orderedDirects.reduce<[string[], string[]]>(
         (acc, roomId) => {
           if (pinnedRooms.has(roomId)) {
-            acc[0].push(roomId);
             return acc;
           }
 
           const mode = getRoomNotificationMode(notificationPreferences, roomId);
           if (shouldHideRoomActivityOutsideRoom(mode)) {
-            acc[2].push(roomId);
+            acc[1].push(roomId);
           } else if (
             !closedCategories.has(DEFAULT_CATEGORY_ID) ||
             roomToUnread.has(roomId) ||
             roomId === selectedRoomId
           ) {
-            acc[1].push(roomId);
+            acc[0].push(roomId);
           }
           return acc;
         },
-        [[], [], []]
+        [[], []]
       ),
     [
       orderedDirects,
@@ -228,6 +228,11 @@ export function Direct() {
       roomToUnread,
       selectedRoomId,
     ]
+  );
+
+  const sortedPinnedDirects = useMemo(
+    () => pinnedRoomIds.filter((roomId) => directs.includes(roomId)),
+    [pinnedRoomIds, directs]
   );
 
   const visiblePinnedDirects = useMemo(() => {

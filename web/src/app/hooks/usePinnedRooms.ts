@@ -18,14 +18,17 @@ const getPinnedRoomIds = (
   );
 };
 
-export const usePinnedRooms = (): Set<string> => {
+export const usePinnedRoomIds = (): string[] => {
   const mx = useMatrixClient();
   const event = useAccountData(AccountDataEvent.CinnyPinnedRooms);
 
-  return useMemo(
-    () => new Set(getPinnedRoomIds(mx, event?.getContent<CinnyPinnedRoomsContent>())),
-    [mx, event]
-  );
+  return useMemo(() => getPinnedRoomIds(mx, event?.getContent<CinnyPinnedRoomsContent>()), [mx, event]);
+};
+
+export const usePinnedRooms = (): Set<string> => {
+  const pinnedRoomIds = usePinnedRoomIds();
+
+  return useMemo(() => new Set(pinnedRoomIds), [pinnedRoomIds]);
 };
 
 export const usePinnedRoomsActions = () => {

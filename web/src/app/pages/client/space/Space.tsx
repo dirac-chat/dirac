@@ -91,7 +91,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { BreakWord } from '../../../styles/Text.css';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
-import { usePinnedRooms } from '../../../hooks/usePinnedRooms';
+import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 
 type SpaceMenuProps = {
   room: Room;
@@ -400,6 +400,7 @@ export function Space() {
   const selectedThreadId = useSelectedThread();
   const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
   const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
+  const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
 
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
@@ -465,17 +466,19 @@ export function Space() {
     )
   );
   const pinnedCategoryId = makeNavCategoryId(space.roomId, 'pinned');
-  const pinnedSpaceRooms = useMemo(() => {
+  const spaceRoomIds = useMemo(() => {
     const roomIds = allSpaceHierarchy.reduce<string[]>((acc, item) => {
       if ('space' in item) return acc;
-      if (pinnedRooms.has(item.roomId)) {
-        acc.push(item.roomId);
-      }
+      acc.push(item.roomId);
       return acc;
     }, []);
 
-    return Array.from(new Set(roomIds));
-  }, [allSpaceHierarchy, pinnedRooms]);
+    return new Set(roomIds);
+  }, [allSpaceHierarchy]);
+  const pinnedSpaceRooms = useMemo(
+    () => pinnedRoomIds.filter((roomId) => spaceRoomIds.has(roomId)),
+    [pinnedRoomIds, spaceRoomIds]
+  );
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(pinnedCategoryId)) {
       return pinnedSpaceRooms.filter((roomId) => roomId === selectedRoomId);
