@@ -1,8 +1,41 @@
 import { Box, Icon, Icons, Text, as, color, config } from 'folds';
 import React from 'react';
+import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 
 const warningStyle = { color: color.Warning.Main, opacity: config.opacity.P300 };
 const criticalStyle = { color: color.Critical.Main, opacity: config.opacity.P300 };
+
+const getDecryptionFailureMessage = (
+  reason: DecryptionFailureCode | null | undefined,
+  pending = false
+) => {
+  switch (reason) {
+    case DecryptionFailureCode.MEGOLM_KEY_WITHHELD_FOR_UNVERIFIED_DEVICE:
+      return 'Sender withheld the room key because this device is unverified.';
+    case DecryptionFailureCode.MEGOLM_KEY_WITHHELD:
+      return 'Sender withheld the room key.';
+    case DecryptionFailureCode.HISTORICAL_MESSAGE_NO_KEY_BACKUP:
+      return 'This message predates this login and no server backup is available.';
+    case DecryptionFailureCode.HISTORICAL_MESSAGE_BACKUP_UNCONFIGURED:
+      return 'This message predates this login and backup recovery is not configured on this device.';
+    case DecryptionFailureCode.HISTORICAL_MESSAGE_WORKING_BACKUP:
+      return 'Backup recovery is configured; this message is waiting for the key.';
+    case DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID:
+      return pending
+        ? 'This device does not yet have the room key for this message.'
+        : 'This device does not have the room key for this message.';
+    case DecryptionFailureCode.OLM_UNKNOWN_MESSAGE_INDEX:
+      return 'This device is missing the key material for this message index.';
+    case DecryptionFailureCode.UNSIGNED_SENDER_DEVICE:
+      return 'The sender device is not trusted.';
+    case DecryptionFailureCode.UNKNOWN_SENDER_DEVICE:
+      return 'The sender device is unknown.';
+    case DecryptionFailureCode.SENDER_IDENTITY_PREVIOUSLY_VERIFIED:
+      return 'The sender identity changed after previously being verified.';
+    default:
+      return pending ? 'This message is not decrypted yet' : 'Unable to decrypt message';
+  }
+};
 
 export const MessageDeletedContent = as<'div', { children?: never; reason?: string }>(
   ({ reason, ...props }, ref) => (
@@ -31,17 +64,23 @@ export const MessageFailedContent = as<'div', { children?: never }>(({ ...props 
   </Box>
 ));
 
-export const MessageBadEncryptedContent = as<'div', { children?: never }>(({ ...props }, ref) => (
+export const MessageBadEncryptedContent = as<
+  'div',
+  { children?: never; reason?: DecryptionFailureCode | null }
+>(({ reason, ...props }, ref) => (
   <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
     <Icon size="50" src={Icons.Lock} />
-    <i>Unable to decrypt message</i>
+    <i>{getDecryptionFailureMessage(reason)}</i>
   </Box>
 ));
 
-export const MessageNotDecryptedContent = as<'div', { children?: never }>(({ ...props }, ref) => (
+export const MessageNotDecryptedContent = as<
+  'div',
+  { children?: never; reason?: DecryptionFailureCode | null }
+>(({ reason, ...props }, ref) => (
   <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
     <Icon size="50" src={Icons.Lock} />
-    <i>This message is not decrypted yet</i>
+    <i>{getDecryptionFailureMessage(reason, true)}</i>
   </Box>
 ));
 

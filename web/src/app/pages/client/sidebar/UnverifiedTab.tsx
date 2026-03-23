@@ -29,7 +29,8 @@ function UnverifiedIndicator() {
   const verificationStatus = useDeviceVerificationStatus(
     crypto,
     mx.getSafeUserId(),
-    currentDevice?.device_id
+    currentDevice?.device_id,
+    { mode: 'current-session' }
   );
   const unverified = verificationStatus === VerificationStatus.Unverified;
 

@@ -509,7 +509,7 @@ function RoomNotificationsGroupComp({
               if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
                 return (
                   <Text>
-                    <MessageNotDecryptedContent />
+                    <MessageNotDecryptedContent reason={mEvent.decryptionFailureReason} />
                   </Text>
                 );
               return (

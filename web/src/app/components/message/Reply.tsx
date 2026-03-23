@@ -122,7 +122,11 @@ export const Reply = as<'div', ReplyProps>(
         >
           {replyEvent !== undefined ? (
             <Text size="T300" truncate>
-              {badEncryption ? <MessageBadEncryptedContent /> : bodyJSX}
+              {badEncryption ? (
+                <MessageBadEncryptedContent reason={replyEvent?.decryptionFailureReason} />
+              ) : (
+                bodyJSX
+              )}
             </Text>
           ) : (
             <LinePlaceholder

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
-import { verifiedDevice } from '../utils/matrix-crypto';
+import { verifiedCurrentDevice, verifiedDevice } from '../utils/matrix-crypto';
 import { useAlive } from './useAlive';
 import { fulfilledPromiseSettledResult } from '../utils/common';
 import { useMatrixClient } from './useMatrixClient';
@@ -13,17 +13,28 @@ export enum VerificationStatus {
   Unsupported,
 }
 
+type DeviceVerificationMode = 'device-list' | 'current-session';
+
+type UseDeviceVerificationOptions = {
+  mode?: DeviceVerificationMode;
+};
+
 export const useDeviceVerificationDetect = (
   crypto: CryptoApi | undefined,
   userId: string,
   deviceId: string | undefined,
-  callback: (status: VerificationStatus) => void
+  callback: (status: VerificationStatus) => void,
+  options?: UseDeviceVerificationOptions
 ): void => {
   const mx = useMatrixClient();
+  const mode = options?.mode ?? 'device-list';
 
   const updateStatus = useCallback(async () => {
     if (crypto && deviceId) {
-      const data = await verifiedDevice(crypto, userId, deviceId);
+      const data =
+        mode === 'current-session'
+          ? await verifiedCurrentDevice(crypto, userId, deviceId)
+          : await verifiedDevice(crypto, userId, deviceId);
       if (data === null) {
         callback(VerificationStatus.Unsupported);
         return;
@@ -32,7 +43,7 @@ export const useDeviceVerificationDetect = (
       return;
     }
     callback(VerificationStatus.Unknown);
-  }, [crypto, deviceId, userId, callback]);
+  }, [callback, crypto, deviceId, mode, userId]);
 
   useEffect(() => {
     updateStatus();
@@ -53,11 +64,12 @@ export const useDeviceVerificationDetect = (
 export const useDeviceVerificationStatus = (
   crypto: CryptoApi | undefined,
   userId: string,
-  deviceId: string | undefined
+  deviceId: string | undefined,
+  options?: UseDeviceVerificationOptions
 ): VerificationStatus => {
   const [verificationStatus, setVerificationStatus] = useState(VerificationStatus.Unknown);
 
-  useDeviceVerificationDetect(crypto, userId, deviceId, setVerificationStatus);
+  useDeviceVerificationDetect(crypto, userId, deviceId, setVerificationStatus, options);
 
   return verificationStatus;
 };

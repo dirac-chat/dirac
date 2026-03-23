@@ -49,7 +49,8 @@ export function Devices({ requestClose }: DevicesProps) {
   const verificationStatus = useDeviceVerificationStatus(
     crypto,
     mx.getSafeUserId(),
-    currentDevice?.device_id
+    currentDevice?.device_id,
+    { mode: 'current-session' }
   );
 
   const otherDevicesId = useDeviceIds(otherDevices);
@@ -129,7 +130,7 @@ export function Devices({ requestClose }: DevicesProps) {
                       {crypto && <DeviceKeyDetails crypto={crypto} />}
                     </DeviceTile>
                     {crossSigningActive &&
-                      verificationStatus === VerificationStatus.Unverified &&
+                      verificationStatus !== VerificationStatus.Verified &&
                       defaultSecretStorageKeyId &&
                       defaultSecretStorageKeyContent && (
                         <VerifyCurrentDeviceTile
@@ -137,9 +138,7 @@ export function Devices({ requestClose }: DevicesProps) {
                           secretStorageKeyContent={defaultSecretStorageKeyContent}
                         />
                       )}
-                    {crypto && verificationStatus === VerificationStatus.Verified && (
-                      <BackupRestoreTile crypto={crypto} />
-                    )}
+                    {crypto && <BackupRestoreTile crypto={crypto} />}
                   </SequenceCard>
                 ) : (
                   <DeviceTilePlaceholder />
