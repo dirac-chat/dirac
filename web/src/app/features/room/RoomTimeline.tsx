@@ -350,8 +350,11 @@ type TimelineImageViewerState = {
   nextIndex?: number;
   ownedSrc: boolean;
   navigating: boolean;
+  showLoadingIndicator: boolean;
   metadata?: ImageViewerMetadata;
 };
+
+const IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS = 150;
 
 const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefined => {
   const content = mEvent.getContent<IImageContent>();
@@ -800,6 +803,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
   imageViewerRef.current = imageViewer;
   const imageViewerNavSequenceRef = useRef(0);
+  const imageViewerLoadingTimeoutRef = useRef<number>();
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
   const timelineThumbnailPreference = useMemo(() => {
@@ -1009,6 +1013,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const currentImage = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
       const metadata = currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined;
       const sequence = imageViewerNavSequenceRef.current;
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
 
       setImageViewer((current) => {
         if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
@@ -1021,14 +1029,26 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           src: undefined,
           ownedSrc: false,
           navigating: true,
+          showLoadingIndicator: false,
           metadata,
         };
       });
 
       if (!currentImage) return;
 
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
+
       try {
         const resolved = await resolveTimelineImageSource(currentImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) {
           if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
           return;
@@ -1044,11 +1064,18 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             src: resolved.src,
             ownedSrc: resolved.ownedSrc,
             navigating: false,
+            showLoadingIndicator: false,
           };
         });
       } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) return;
-        setImageViewer((state) => (state ? { ...state, navigating: false } : state));
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
       }
     },
     [
@@ -1082,10 +1109,26 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
       const sequence = imageViewerNavSequenceRef.current + 1;
       imageViewerNavSequenceRef.current = sequence;
-      setImageViewer((state) => (state ? { ...state, navigating: true } : state));
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
+      setImageViewer((state) =>
+        state ? { ...state, navigating: true, showLoadingIndicator: false } : state
+      );
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
 
       try {
         const resolved = await resolveTimelineImageSource(targetImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) {
           if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
           return;
@@ -1109,12 +1152,19 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             nextIndex,
             ownedSrc: resolved.ownedSrc,
             navigating: false,
+            showLoadingIndicator: false,
             metadata: getTimelineImageViewerMetadata(targetImage),
           };
         });
       } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) return;
-        setImageViewer((state) => (state ? { ...state, navigating: false } : state));
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
       }
     },
     [findImageNeighborIndex, getTimelineImageEventByIndex, resolveTimelineImageSource]
@@ -1129,6 +1179,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const handleImageViewerClose = useCallback(() => {
     imageViewerNavSequenceRef.current += 1;
+    if (imageViewerLoadingTimeoutRef.current !== undefined) {
+      window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+      imageViewerLoadingTimeoutRef.current = undefined;
+    }
     setImageViewer((current) => {
       if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
       return null;
@@ -1184,6 +1238,10 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
       const sequence = imageViewerNavSequenceRef.current + 1;
       imageViewerNavSequenceRef.current = sequence;
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
       setImageViewer((state) =>
         state
           ? {
@@ -1193,15 +1251,25 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
               index: targetIndex,
               prevIndex: findImageNeighborIndex(targetIndex, -1),
               nextIndex: findImageNeighborIndex(targetIndex, 1),
-              src: undefined,
               navigating: true,
+              showLoadingIndicator: false,
               metadata: getTimelineImageViewerMetadata(targetImage),
             }
           : state
       );
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
 
       try {
         const resolved = await resolveTimelineImageSource(targetImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) {
           if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
           return;
@@ -1224,12 +1292,19 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             nextIndex,
             ownedSrc: resolved.ownedSrc,
             navigating: false,
+            showLoadingIndicator: false,
             metadata: getTimelineImageViewerMetadata(targetImage),
           };
         });
       } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
         if (imageViewerNavSequenceRef.current !== sequence) return;
-        setImageViewer((state) => (state ? { ...state, navigating: false } : state));
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
       }
     },
     [
@@ -1242,6 +1317,9 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   useEffect(
     () => () => {
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+      }
       const { current } = imageViewerRef;
       if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
     },
@@ -3480,7 +3558,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   onNavigatePrev={handleImageViewerPrev}
                   onNavigateNext={handleImageViewerNext}
                   navigationBusy={imageViewer.navigating}
-                  imageLoading={!imageViewer.src}
+                  imageLoading={imageViewer.showLoadingIndicator}
                   galleryItems={timelineImageGalleryItems}
                   galleryCurrentId={imageViewer.eventId}
                   onGalleryItemSelect={handleTimelineGallerySelect}
