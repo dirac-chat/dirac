@@ -99,6 +99,10 @@ import {
 } from '../../../hooks/useMemberPowerTag';
 import { useRoomCreatorsTag } from '../../../hooks/useRoomCreatorsTag';
 import { useRoomCreators } from '../../../hooks/useRoomCreators';
+import {
+  isRoomActivityMuted,
+  useRoomsNotificationPreferencesContext,
+} from '../../../hooks/useRoomsNotificationPreferences';
 
 type RoomNotificationsGroup = {
   roomId: string;
@@ -258,12 +262,23 @@ const useNotificationTimeline = (
 ): [NotificationTimeline, LoadTimeline, SilentReloadTimeline] => {
   const mx = useMatrixClient();
   const allRooms = useAtomValue(allRoomsAtom);
-  const allJoinedRooms = useMemo(() => new Set(allRooms), [allRooms]);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const visibleJoinedRooms = useMemo(
+    () =>
+      new Set(
+        allRooms.filter((roomId) => !isRoomActivityMuted(notificationPreferences, roomId))
+      ),
+    [allRooms, notificationPreferences]
+  );
 
   const [notificationTimeline, setNotificationTimeline] = useState<NotificationTimeline>({
     groups: [],
   });
-  const allowRoomFallback = useCallback((roomId: string) => !!mx.getRoom(roomId), [mx]);
+  const allowRoomFallback = useCallback(
+    (roomId: string) =>
+      !!mx.getRoom(roomId) && !isRoomActivityMuted(notificationPreferences, roomId),
+    [mx, notificationPreferences]
+  );
 
   const fetchNotifications = useCallback(
     (from?: string, limit?: number, only?: 'highlight') =>
@@ -282,7 +297,7 @@ const useNotificationTimeline = (
       }
       if (!onlyHighlight) {
         const data = await fetchNotifications(from, paginationLimit);
-        const groups = groupNotifications(data.notifications, allJoinedRooms, allowRoomFallback);
+        const groups = groupNotifications(data.notifications, visibleJoinedRooms, allowRoomFallback);
         setNotificationTimeline((currentTimeline) => {
           if (currentTimeline.nextToken === from) {
             return {
@@ -310,7 +325,7 @@ const useNotificationTimeline = (
         (highlightData?.notifications ?? []).filter(isServerHighlightedNotification),
         encryptedMentions
       );
-      const groups = groupNotifications(mergedHighlights, allJoinedRooms, allowRoomFallback);
+      const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
       const nextToken = createHighlightTimelineToken({
         highlightFrom: highlightData
           ? highlightData.next_token ?? null
@@ -328,7 +343,7 @@ const useNotificationTimeline = (
         return currentTimeline;
       });
     },
-    [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, allowRoomFallback, mx]
+    [paginationLimit, onlyHighlight, fetchNotifications, visibleJoinedRooms, allowRoomFallback, mx]
   );
 
   /**
@@ -338,7 +353,7 @@ const useNotificationTimeline = (
   const silentReloadTimeline: SilentReloadTimeline = useCallback(async () => {
     if (!onlyHighlight) {
       const data = await fetchNotifications(undefined, paginationLimit);
-      const groups = groupNotifications(data.notifications, allJoinedRooms, allowRoomFallback);
+      const groups = groupNotifications(data.notifications, visibleJoinedRooms, allowRoomFallback);
       setNotificationTimeline({
         nextToken: data.next_token,
         groups,
@@ -355,7 +370,7 @@ const useNotificationTimeline = (
       highlightData.notifications.filter(isServerHighlightedNotification),
       encryptedMentions
     );
-    const groups = groupNotifications(mergedHighlights, allJoinedRooms, allowRoomFallback);
+    const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
     setNotificationTimeline({
       nextToken: createHighlightTimelineToken({
         highlightFrom: highlightData.next_token ?? null,
@@ -363,7 +378,14 @@ const useNotificationTimeline = (
       }),
       groups,
     });
-  }, [paginationLimit, onlyHighlight, fetchNotifications, allJoinedRooms, allowRoomFallback, mx]);
+  }, [
+    paginationLimit,
+    onlyHighlight,
+    fetchNotifications,
+    visibleJoinedRooms,
+    allowRoomFallback,
+    mx,
+  ]);
 
   return [notificationTimeline, loadTimeline, silentReloadTimeline];
 };

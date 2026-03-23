@@ -93,6 +93,15 @@ export const getRoomNotificationMode = (
   return RoomNotificationMode.Unset;
 };
 
+export const shouldHideRoomActivityOutsideRoom = (
+  mode: RoomNotificationMode | undefined
+): boolean => mode === RoomNotificationMode.Mute;
+
+export const isRoomActivityMuted = (
+  preferences: RoomsNotificationPreferences,
+  roomId: string
+): boolean => shouldHideRoomActivityOutsideRoom(getRoomNotificationMode(preferences, roomId));
+
 export const useRoomNotificationPreference = (
   preferences: RoomsNotificationPreferences,
   roomId: string
