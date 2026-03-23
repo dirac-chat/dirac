@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useMemo } from 'react';
 import { ConditionKind, IPushRules, MatrixClient, PushRuleKind } from 'matrix-js-sdk';
 import { Icons, IconSrc } from 'folds';
 import { AccountDataEvent } from '../../types/matrix/accountData';
+import { Unread } from '../../types/matrix/room';
 import { useAccountData } from './useAccountData';
 import { isRoomId } from '../utils/matrix';
 import {
@@ -96,6 +97,17 @@ export const getRoomNotificationMode = (
 export const shouldHideRoomActivityOutsideRoom = (
   mode: RoomNotificationMode | undefined
 ): boolean => mode === RoomNotificationMode.Mute;
+
+export const shouldShowRoomWhenSectionCollapsed = (
+  mode: RoomNotificationMode | undefined,
+  unread?: Unread
+): boolean => {
+  if (!unread) return false;
+  if (mode === RoomNotificationMode.Mute) return false;
+  if (mode === RoomNotificationMode.SpecialMessages) return unread.highlight > 0;
+
+  return true;
+};
 
 export const isRoomActivityMuted = (
   preferences: RoomsNotificationPreferences,

@@ -80,6 +80,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import {
   getRoomNotificationMode,
+  shouldShowRoomWhenSectionCollapsed,
   shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
@@ -430,13 +431,16 @@ export function Space() {
     getRoom,
     useCallback(
       (parentId, roomId) => {
-        if (shouldHideRoomActivityOutsideRoom(getRoomNotificationMode(notificationPreferences, roomId))) {
+        const mode = getRoomNotificationMode(notificationPreferences, roomId);
+        if (shouldHideRoomActivityOutsideRoom(mode)) {
           return true;
         }
         if (!closedCategories.has(makeNavCategoryId(space.roomId, parentId))) {
           return false;
         }
-        const showRoom = roomToUnread.has(roomId) || roomId === selectedRoomId;
+        const showRoom =
+          shouldShowRoomWhenSectionCollapsed(mode, roomToUnread.get(roomId)) ||
+          roomId === selectedRoomId;
         if (showRoom) return false;
         return true;
       },

@@ -54,6 +54,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import {
   getRoomNotificationMode,
+  shouldShowRoomWhenSectionCollapsed,
   shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
@@ -216,7 +217,7 @@ export function Direct() {
             acc[1].push(roomId);
           } else if (
             !closedCategories.has(DEFAULT_CATEGORY_ID) ||
-            roomToUnread.has(roomId) ||
+            shouldShowRoomWhenSectionCollapsed(mode, roomToUnread.get(roomId)) ||
             roomId === selectedRoomId
           ) {
             acc[0].push(roomId);
