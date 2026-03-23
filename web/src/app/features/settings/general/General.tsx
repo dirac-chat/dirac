@@ -47,7 +47,7 @@ import {
 } from '../../../hooks/useTheme';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
-import { SequenceCardStyle } from '../styles.css';
+import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -769,7 +769,7 @@ export function General({ requestClose }: GeneralProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Appearance />
               <DateAndTime />

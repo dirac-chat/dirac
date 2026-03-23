@@ -20,7 +20,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { IndexedRoomStatus } from '../../message-index/types';
-import { SequenceCardStyle } from '../styles.css';
+import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 
 type IndexedRoomsSectionProps = {
   rooms: IndexedRoomStatus[];
@@ -389,7 +389,7 @@ export function Search({ requestClose }: SearchProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Box direction="Column" gap="100">
                 <Text size="L400">Encrypted Search</Text>

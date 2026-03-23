@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { Box, Text, IconButton, Icon, Icons, Scroll, Switch, Button } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SequenceCardStyle } from '../styles.css';
+import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -59,7 +59,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Box direction="Column" gap="100">
                 <Text size="L400">Options</Text>

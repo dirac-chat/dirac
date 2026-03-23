@@ -23,7 +23,7 @@ import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useSetting } from '../../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { stopPropagation } from '../../../utils/keyboard';
-import { SequenceCardStyle } from '../styles.css';
+import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 
 function SelectMessageLayout() {
   const [menuCords, setMenuCords] = useState<RectCords>();
@@ -482,7 +482,7 @@ export function Messages({ requestClose }: MessagesProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Layout />
               <Timeline />
