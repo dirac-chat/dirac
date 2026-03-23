@@ -27,10 +27,10 @@ export function SettingsTab() {
   const closeSettings = () => setSettings(false);
 
   return (
-    <SidebarItem active={settings}>
+    <SidebarItem active={settings} as="button" type="button" onClick={openSettings}>
       <SidebarItemTooltip tooltip="User Settings">
         {(triggerRef) => (
-          <SidebarAvatar as="button" ref={triggerRef} onClick={openSettings}>
+          <SidebarAvatar ref={triggerRef}>
             <UserAvatar
               userId={userId}
               src={avatarUrl}

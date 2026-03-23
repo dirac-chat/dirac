@@ -92,16 +92,10 @@ export function DirectTab() {
     });
   };
   return (
-    <SidebarItem active={directSelected}>
+    <SidebarItem active={directSelected} as="button" type="button" onClick={handleDirectClick}>
       <SidebarItemTooltip tooltip="Direct Messages">
         {(triggerRef) => (
-          <SidebarAvatar
-            as="button"
-            ref={triggerRef}
-            outlined
-            onClick={handleDirectClick}
-            onContextMenu={handleContextMenu}
-          >
+          <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>
             <Icon src={Icons.User} filled={directSelected} />
           </SidebarAvatar>
         )}

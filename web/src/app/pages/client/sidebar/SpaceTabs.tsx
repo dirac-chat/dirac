@@ -402,7 +402,7 @@ function SpaceTab({
 }: SpaceTabProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const targetRef = useRef<HTMLDivElement>(null);
+  const targetRef = useRef<HTMLButtonElement>(null);
 
   const spaceDraggable: SidebarDraggable = useMemo(
     () =>
@@ -434,23 +434,26 @@ function SpaceTab({
     <RoomUnreadProvider roomId={space.roomId}>
       {(unread) => (
         <SidebarItem
+          as="button"
+          type="button"
           active={selected}
-          ref={targetRef}
+          data-id={space.roomId}
+          ref={(node) => {
+            targetRef.current = node;
+          }}
           aria-disabled={disabled}
           data-drop-child={dropType === 'make-child'}
           data-drop-above={dropType === 'reorder-above'}
           data-drop-below={dropType === 'reorder-below'}
           data-inside-folder={!!folder}
+          onClick={disabled ? undefined : onClick}
+          onContextMenu={handleContextMenu}
         >
           <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
             {(triggerRef) => (
               <SidebarAvatar
-                as="button"
-                data-id={space.roomId}
                 ref={triggerRef}
                 size={folder ? '300' : '400'}
-                onClick={onClick}
-                onContextMenu={handleContextMenu}
               >
                 <RoomAvatar
                   roomId={space.roomId}
@@ -548,7 +551,7 @@ function ClosedSpaceFolder({
 }: ClosedSpaceFolderProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const handlerRef = useRef<HTMLDivElement>(null);
+  const handlerRef = useRef<HTMLButtonElement>(null);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   useDraggableItem(spaceDraggable, handlerRef, onDragging);
@@ -562,16 +565,22 @@ function ClosedSpaceFolder({
     <RoomsUnreadProvider rooms={folder.content}>
       {(unread) => (
         <SidebarItem
+          as="button"
+          type="button"
           active={selected}
-          ref={handlerRef}
+          data-id={folder.id}
+          ref={(node) => {
+            handlerRef.current = node;
+          }}
           aria-disabled={disabled}
           data-drop-child={dropType === 'make-child'}
           data-drop-above={dropType === 'reorder-above'}
           data-drop-below={dropType === 'reorder-below'}
+          onClick={disabled ? undefined : onOpen}
         >
           <SidebarItemTooltip tooltip={disabled ? undefined : tooltipName}>
             {(tooltipRef) => (
-              <SidebarFolder data-id={folder.id} as="button" ref={tooltipRef} onClick={onOpen}>
+              <SidebarFolder ref={tooltipRef}>
                 {folder.content.map((sId) => {
                   const space = mx.getRoom(sId);
                   if (!space) return null;

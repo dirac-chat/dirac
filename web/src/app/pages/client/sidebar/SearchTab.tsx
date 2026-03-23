@@ -10,10 +10,10 @@ export function SearchTab() {
   const open = () => setOpen(true);
 
   return (
-    <SidebarItem active={opened}>
+    <SidebarItem active={opened} as="button" type="button" onClick={open}>
       <SidebarItemTooltip tooltip="Search">
         {(triggerRef) => (
-          <SidebarAvatar as="button" ref={triggerRef} outlined onClick={open}>
+          <SidebarAvatar ref={triggerRef} outlined>
             <Icon src={Icons.Search} filled={opened} />
           </SidebarAvatar>
         )}

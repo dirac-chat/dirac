@@ -16,8 +16,10 @@ export const NavCategoryHeader = style({
 export const NavLink = style({
   color: 'inherit',
   minWidth: 0,
+  minHeight: 'inherit',
   display: 'flex',
   alignItems: 'center',
+  alignSelf: 'stretch',
   cursor: 'pointer',
   flexGrow: 1,
   ':hover': {

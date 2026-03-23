@@ -94,16 +94,10 @@ export function HomeTab() {
   };
 
   return (
-    <SidebarItem active={homeSelected}>
+    <SidebarItem active={homeSelected} as="button" type="button" onClick={handleHomeClick}>
       <SidebarItemTooltip tooltip="Home">
         {(triggerRef) => (
-          <SidebarAvatar
-            as="button"
-            ref={triggerRef}
-            outlined
-            onClick={handleHomeClick}
-            onContextMenu={handleContextMenu}
-          >
+          <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>
             <Icon src={Icons.Home} filled={homeSelected} />
           </SidebarAvatar>
         )}
