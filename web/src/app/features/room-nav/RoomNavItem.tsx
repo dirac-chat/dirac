@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, forwardRef, useState } from 'react';
+import React, { MouseEventHandler, forwardRef, useCallback, useState } from 'react';
 import { Room } from 'matrix-js-sdk';
 import {
   Avatar,
@@ -53,6 +53,8 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { RoomIndexModal } from '../message-index/RoomIndexModal';
+import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
+import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 
 type RoomNavItemMenuProps = {
   room: Room;
@@ -75,6 +77,19 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
 
     const [invitePrompt, setInvitePrompt] = useState(false);
     const [indexModal, setIndexModal] = useState(false);
+    const pinnedRooms = usePinnedRooms();
+    const { pinRoom, unpinRoom } = usePinnedRoomsActions();
+    const pinned = pinnedRooms.has(room.roomId);
+    const [pinState, togglePin] = useAsyncCallback<void, Error, []>(
+      useCallback(async () => {
+        if (pinned) {
+          await unpinRoom(room.roomId);
+          return;
+        }
+
+        await pinRoom(room.roomId);
+      }, [pinned, pinRoom, room.roomId, unpinRoom])
+    );
 
     const isEncrypted = room.hasEncryptionStateEvent();
 
@@ -168,6 +183,23 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+          <MenuItem
+            onClick={pinState.status === AsyncStatus.Loading ? undefined : () => togglePin()}
+            size="300"
+            after={
+              pinState.status === AsyncStatus.Loading ? (
+                <Spinner size="100" variant="Secondary" />
+              ) : (
+                <Icon size="100" src={Icons.Pin} filled={pinned} />
+              )
+            }
+            radii="300"
+            aria-disabled={pinState.status === AsyncStatus.Loading}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {pinned ? 'Unpin Room' : 'Pin Room'}
+            </Text>
+          </MenuItem>
           <MenuItem
             onClick={handleInvite}
             variant="Primary"

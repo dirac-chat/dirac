@@ -54,6 +54,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
+import { usePinnedRooms } from '../../../hooks/usePinnedRooms';
 
 type DirectMenuProps = {
   requestClose: () => void;
@@ -171,6 +172,7 @@ function DirectEmpty() {
 }
 
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('direct', 'direct');
+const PINNED_CATEGORY_ID = makeNavCategoryId('direct', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('direct', 'muted');
 const THREAD_CATEGORY_ID = makeNavCategoryId('direct', 'threads');
 export function Direct() {
@@ -183,6 +185,7 @@ export function Direct() {
   const navigate = useNavigate();
 
   const createDirectSelected = useDirectCreateSelected();
+  const pinnedRooms = usePinnedRooms();
 
   const selectedRoomId = useSelectedRoom();
   const selectedThreadId = useSelectedThread();
@@ -197,22 +200,34 @@ export function Direct() {
     return items;
   }, [mx, directs, closedCategories, roomToUnread, selectedRoomId]);
 
-  const [sortedDirects, mutedDirects] = useMemo(
+  const [sortedPinnedDirects, sortedDirects, mutedDirects] = useMemo(
     () =>
-      orderedDirects.reduce<[string[], string[]]>(
+      orderedDirects.reduce<[string[], string[], string[]]>(
         (acc, roomId) => {
+          if (pinnedRooms.has(roomId)) {
+            acc[0].push(roomId);
+            return acc;
+          }
+
           const mode = getRoomNotificationMode(notificationPreferences, roomId);
           if (shouldHideRoomActivityOutsideRoom(mode)) {
-            acc[1].push(roomId);
+            acc[2].push(roomId);
           } else {
-            acc[0].push(roomId);
+            acc[1].push(roomId);
           }
           return acc;
         },
-        [[], []]
+        [[], [], []]
       ),
-    [orderedDirects, notificationPreferences]
+    [orderedDirects, notificationPreferences, pinnedRooms]
   );
+
+  const visiblePinnedDirects = useMemo(() => {
+    if (closedCategories.has(PINNED_CATEGORY_ID)) {
+      return sortedPinnedDirects.filter((roomId) => roomId === selectedRoomId);
+    }
+    return sortedPinnedDirects;
+  }, [closedCategories, sortedPinnedDirects, selectedRoomId]);
 
   const visibleMutedDirects = useMemo(() => {
     if (closedCategories.has(MUTED_CATEGORY_ID)) {
@@ -223,6 +238,12 @@ export function Direct() {
 
   const directVirtualizer = useVirtualizer({
     count: sortedDirects.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 38,
+    overscan: 10,
+  });
+  const pinnedVirtualizer = useVirtualizer({
+    count: visiblePinnedDirects.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
@@ -268,6 +289,52 @@ export function Direct() {
                 </NavButton>
               </NavItem>
             </NavCategory>
+            {sortedPinnedDirects.length > 0 && (
+              <NavCategory>
+                <NavCategoryHeader>
+                  <RoomNavCategoryButton
+                    closed={closedCategories.has(PINNED_CATEGORY_ID)}
+                    data-category-id={PINNED_CATEGORY_ID}
+                    onClick={handleCategoryClick}
+                  >
+                    Pinned
+                  </RoomNavCategoryButton>
+                </NavCategoryHeader>
+                <div
+                  style={{
+                    position: 'relative',
+                    height: pinnedVirtualizer.getTotalSize(),
+                  }}
+                >
+                  {pinnedVirtualizer.getVirtualItems().map((vItem) => {
+                    const roomId = visiblePinnedDirects[vItem.index];
+                    const room = mx.getRoom(roomId);
+                    if (!room) return null;
+                    const selected = selectedRoomId === roomId;
+
+                    return (
+                      <VirtualTile
+                        virtualItem={vItem}
+                        key={vItem.index}
+                        ref={pinnedVirtualizer.measureElement}
+                      >
+                        <RoomNavItem
+                          room={room}
+                          selected={selected}
+                          showAvatar
+                          direct
+                          linkPath={getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+                          notificationMode={getRoomNotificationMode(
+                            notificationPreferences,
+                            room.roomId
+                          )}
+                        />
+                      </VirtualTile>
+                    );
+                  })}
+                </div>
+              </NavCategory>
+            )}
             <NavCategory>
               <NavCategoryHeader>
                 <RoomNavCategoryButton

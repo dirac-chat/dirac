@@ -4,6 +4,7 @@ export enum AccountDataEvent {
   IgnoredUserList = 'm.ignored_user_list',
 
   CinnySpaces = 'in.cinny.spaces',
+  CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
   ElementRecentEmoji = 'io.element.recent_emoji',
 
@@ -19,6 +20,10 @@ export enum AccountDataEvent {
 }
 
 export type MDirectContent = Record<string, string[]>;
+
+export type CinnyPinnedRoomsContent = {
+  room_ids?: string[];
+};
 
 export type SecretStorageDefaultKeyContent = {
   key: string;
