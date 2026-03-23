@@ -342,7 +342,7 @@ type TimelineImageEvent = {
 };
 
 type TimelineImageViewerState = {
-  src: string;
+  src?: string;
   alt: string;
   eventId: string;
   index?: number;
@@ -668,6 +668,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     settingsAtom,
     'wrapCompactImageAttachmentMessages'
   );
+  const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -801,6 +802,15 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const imageViewerNavSequenceRef = useRef(0);
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
+  const timelineThumbnailPreference = useMemo(() => {
+    if (!timelineImageThumbnails) return undefined;
+    const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    return {
+      width: Math.round(300 * dpr),
+      height: Math.round(400 * dpr),
+      resizeMethod: 'scale',
+    };
+  }, [timelineImageThumbnails]);
 
   const linkifyOpts = useMemo<LinkifyOpts>(
     () => ({
@@ -987,7 +997,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
 
   const openTimelineImageViewer = useCallback(
-    (targetEventId: string, src: string, alt: string) => {
+    async (targetEventId: string, alt: string) => {
       imageViewerNavSequenceRef.current += 1;
 
       const eventTimeline = getEventTimeline(room, targetEventId, activeTimelineSet);
@@ -997,21 +1007,49 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       const prevIndex = typeof index === 'number' ? findImageNeighborIndex(index, -1) : undefined;
       const nextIndex = typeof index === 'number' ? findImageNeighborIndex(index, 1) : undefined;
       const currentImage = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
+      const metadata = currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined;
+      const sequence = imageViewerNavSequenceRef.current;
 
       setImageViewer((current) => {
-        if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+        if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
         return {
-          src,
           alt,
           eventId: targetEventId,
           index,
           prevIndex,
           nextIndex,
+          src: undefined,
           ownedSrc: false,
-          navigating: false,
-          metadata: currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined,
+          navigating: true,
+          metadata,
         };
       });
+
+      if (!currentImage) return;
+
+      try {
+        const resolved = await resolveTimelineImageSource(currentImage);
+        if (imageViewerNavSequenceRef.current !== sequence) {
+          if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        setImageViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          return {
+            ...state,
+            src: resolved.src,
+            ownedSrc: resolved.ownedSrc,
+            navigating: false,
+          };
+        });
+      } catch {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) => (state ? { ...state, navigating: false } : state));
+      }
     },
     [
       room,
@@ -1019,6 +1057,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       timeline.linkedTimelines,
       findImageNeighborIndex,
       getTimelineImageEventByIndex,
+      resolveTimelineImageSource,
     ]
   );
 
@@ -1060,7 +1099,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
             return state;
           }
-          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          if (state.ownedSrc && state.src) URL.revokeObjectURL(state.src);
           return {
             src: resolved.src,
             alt: targetImage.alt,
@@ -1091,7 +1130,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const handleImageViewerClose = useCallback(() => {
     imageViewerNavSequenceRef.current += 1;
     setImageViewer((current) => {
-      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+      if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
       return null;
     });
   }, []);
@@ -1161,7 +1200,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
             return state;
           }
-          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          if (state.ownedSrc && state.src) URL.revokeObjectURL(state.src);
           return {
             src: resolved.src,
             alt: targetImage.alt,
@@ -1190,7 +1229,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   useEffect(
     () => () => {
       const { current } = imageViewerRef;
-      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+      if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
     },
     []
   );
@@ -2358,11 +2397,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
             outlineAttachment={messageLayout === MessageLayout.Bubble}
-            onImageViewerOpen={(imageEvent, src, alt) => {
+            onImageViewerRequest={(imageEvent, alt) => {
               const imageEventId = imageEvent.getId();
               if (!imageEventId) return;
-              openTimelineImageViewer(imageEventId, src, alt);
+              openTimelineImageViewer(imageEventId, alt);
             }}
+            thumbnailPreference={timelineThumbnailPreference}
           />
         </Message>
       );
@@ -2393,6 +2433,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       renderThreadSummary,
       showDeveloperTools,
       thread,
+      timelineThumbnailPreference,
       wrapCompactImageAttachmentMessages,
       accessiblePowerTagColors,
     ]
@@ -2610,7 +2651,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     urlPreview={showUrlPreview}
                     htmlReactParserOptions={htmlReactParserOptions}
                     linkifyOpts={linkifyOpts}
-                    onImageViewerOpen={(src, alt) => openTimelineImageViewer(mEventId, src, alt)}
+                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                    imageThumbnailPreference={timelineThumbnailPreference}
                     outlineAttachment={messageLayout === MessageLayout.Bubble}
                   />
                 </>
@@ -2713,7 +2755,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         <ImageContent
                           {...props}
                           autoPlay={mediaAutoLoad}
-                          onImageViewerOpen={(src, alt) => openTimelineImageViewer(mEventId, src, alt)}
+                          onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                          thumbnailPreference={timelineThumbnailPreference}
                           renderImage={(p) => <Image {...p} loading="lazy" />}
                           renderViewer={(p) => <ImageViewer {...p} />}
                         />
@@ -2770,7 +2813,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         urlPreview={showUrlPreview}
                         htmlReactParserOptions={htmlReactParserOptions}
                         linkifyOpts={linkifyOpts}
-                        onImageViewerOpen={(src, alt) => openTimelineImageViewer(mEventId, src, alt)}
+                        onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                        imageThumbnailPreference={timelineThumbnailPreference}
                         outlineAttachment={messageLayout === MessageLayout.Bubble}
                       />
                     </>
@@ -2864,7 +2908,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   <ImageContent
                     {...props}
                     autoPlay={mediaAutoLoad}
-                    onImageViewerOpen={(src, alt) => openTimelineImageViewer(mEventId, src, alt)}
+                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                    thumbnailPreference={timelineThumbnailPreference}
                     renderImage={(p) => <Image {...p} loading="lazy" />}
                     renderViewer={(p) => <ImageViewer {...p} />}
                   />
@@ -3411,20 +3456,42 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 size="500"
                 onContextMenu={(evt) => evt.stopPropagation()}
               >
-                <ImageViewer
-                  src={imageViewer.src}
-                  alt={imageViewer.alt}
-                  requestClose={handleImageViewerClose}
-                  metadata={imageViewer.metadata}
-                  canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
-                  canNavigateNext={typeof imageViewer.nextIndex === 'number'}
-                  onNavigatePrev={handleImageViewerPrev}
-                  onNavigateNext={handleImageViewerNext}
-                  navigationBusy={imageViewer.navigating}
-                  galleryItems={timelineImageGalleryItems}
-                  galleryCurrentId={imageViewer.eventId}
-                  onGalleryItemSelect={handleTimelineGallerySelect}
-                />
+                {imageViewer.src ? (
+                  <ImageViewer
+                    src={imageViewer.src}
+                    alt={imageViewer.alt}
+                    requestClose={handleImageViewerClose}
+                    metadata={imageViewer.metadata}
+                    canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
+                    canNavigateNext={typeof imageViewer.nextIndex === 'number'}
+                    onNavigatePrev={handleImageViewerPrev}
+                    onNavigateNext={handleImageViewerNext}
+                    navigationBusy={imageViewer.navigating}
+                    galleryItems={timelineImageGalleryItems}
+                    galleryCurrentId={imageViewer.eventId}
+                    onGalleryItemSelect={handleTimelineGallerySelect}
+                  />
+                ) : (
+                  <Box
+                    style={{ minHeight: toRem(240) }}
+                    alignItems="Center"
+                    justifyContent="Center"
+                    direction="Column"
+                    gap="300"
+                  >
+                    <Spinner variant="Secondary" />
+                    <Text size="T300">Loading image...</Text>
+                    <Chip
+                      as="button"
+                      type="button"
+                      variant="SurfaceVariant"
+                      radii="Pill"
+                      onClick={handleImageViewerClose}
+                    >
+                      <Text size="B300">Close</Text>
+                    </Chip>
+                  </Box>
+                )}
               </Modal>
             </FocusTrap>
           </OverlayCenter>

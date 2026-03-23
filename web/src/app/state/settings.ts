@@ -39,6 +39,7 @@ export interface Settings {
   legacyUsernameColor: boolean;
   compactImageAttachmentMessages: boolean;
   wrapCompactImageAttachmentMessages: boolean;
+  timelineImageThumbnails: boolean;
   shrinkTimelineImages: boolean;
   hoverSwapTimelineImageFit: boolean;
   imageViewerThumbnailGallery: boolean;
@@ -86,6 +87,7 @@ const defaultSettings: Settings = {
   legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
   wrapCompactImageAttachmentMessages: false,
+  timelineImageThumbnails: false,
   shrinkTimelineImages: true,
   hoverSwapTimelineImageFit: true,
   imageViewerThumbnailGallery: true,

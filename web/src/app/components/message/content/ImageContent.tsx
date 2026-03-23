@@ -20,7 +20,11 @@ import classNames from 'classnames';
 import { BlurhashCanvas } from 'react-blurhash';
 import FocusTrap from 'focus-trap-react';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { IImageInfo, MATRIX_BLUR_HASH_PROPERTY_NAME } from '../../../../types/matrix/common';
+import {
+  IImageInfo,
+  IThumbnailContent,
+  MATRIX_BLUR_HASH_PROPERTY_NAME,
+} from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import * as css from './style.css';
@@ -51,16 +55,39 @@ type RenderImageProps = {
   onClick: () => void;
   tabIndex: number;
 };
+export type ImageThumbnailPreference = {
+  width: number;
+  height: number;
+  resizeMethod?: string;
+};
+
+type ImageContentResolvedSrc = {
+  src: string;
+  owned: boolean;
+};
+
+type ImageContentSource = {
+  kind: 'thumbnail' | 'full';
+  url: string;
+  mimeType?: string;
+  encInfo?: EncryptedAttachmentInfo;
+  width?: number;
+  height?: number;
+  resizeMethod?: string;
+};
+
 export type ImageContentProps = {
   body: string;
   mimeType?: string;
   url: string;
-  info?: IImageInfo;
+  info?: IImageInfo & IThumbnailContent;
   encInfo?: EncryptedAttachmentInfo;
   autoPlay?: boolean;
   markedAsSpoiler?: boolean;
   spoilerReason?: string;
   onImageViewerOpen?: (src: string, alt: string) => void;
+  onImageViewerRequest?: (alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
 };
@@ -77,6 +104,8 @@ export const ImageContent = as<'div', ImageContentProps>(
       markedAsSpoiler,
       spoilerReason,
       onImageViewerOpen,
+      onImageViewerRequest,
+      thumbnailPreference,
       renderViewer,
       renderImage,
       ...props
@@ -86,8 +115,39 @@ export const ImageContent = as<'div', ImageContentProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
-    const encInfoKey = useMemo(() => (encInfo ? JSON.stringify(encInfo) : ''), [encInfo]);
-    const requestKey = `${url}|${mimeType ?? FALLBACK_MIMETYPE}|${useAuthentication ? 'auth' : 'anon'
+    const preferredSource = useMemo<ImageContentSource>(() => {
+      const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
+      if (thumbnailPreference && typeof thumbnailUrl === 'string') {
+        return {
+          kind: 'thumbnail',
+          url: thumbnailUrl,
+          mimeType: info?.thumbnail_info?.mimetype ?? mimeType,
+          encInfo: info?.thumbnail_file,
+        };
+      }
+      if (thumbnailPreference && !encInfo) {
+        return {
+          kind: 'thumbnail',
+          url,
+          mimeType,
+          width: thumbnailPreference.width,
+          height: thumbnailPreference.height,
+          resizeMethod: thumbnailPreference.resizeMethod,
+        };
+      }
+      return {
+        kind: 'full',
+        url,
+        mimeType,
+        encInfo,
+      };
+    }, [encInfo, info, mimeType, thumbnailPreference, url]);
+    const encInfoKey = useMemo(
+      () => (preferredSource.encInfo ? JSON.stringify(preferredSource.encInfo) : ''),
+      [preferredSource.encInfo]
+    );
+    const requestKey = `${preferredSource.kind}|${preferredSource.url}|${preferredSource.mimeType ?? FALLBACK_MIMETYPE
+      }|${preferredSource.width ?? ''}|${preferredSource.height ?? ''}|${preferredSource.resizeMethod ?? ''}|${useAuthentication ? 'auth' : 'anon'
       }|${encInfoKey}`;
 
     const [load, setLoad] = useState(false);
@@ -96,11 +156,18 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
-    const [resolved, setResolved] = useState<{ key: string; src: string }>();
+    const [resolved, setResolved] = useState<{ key: string; src: string; owned: boolean }>();
 
     const [srcState, loadSrc] = useAsyncCallback(
-      useCallback(async () => {
-        const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+      useCallback(async (): Promise<ImageContentResolvedSrc> => {
+        const mediaUrl = mxcUrlToHttp(
+          mx,
+          preferredSource.url,
+          useAuthentication,
+          preferredSource.width,
+          preferredSource.height,
+          preferredSource.resizeMethod
+        );
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
@@ -108,17 +175,18 @@ export const ImageContent = as<'div', ImageContentProps>(
         if (parsedEncInfo) {
           const fileContent = await downloadEncryptedMedia(
             mediaUrl,
-            (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
+            (encBuf) =>
+              decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
             mx.getAccessToken()
           );
-          return URL.createObjectURL(fileContent);
+          return { src: URL.createObjectURL(fileContent), owned: true };
         }
         if (useAuthentication) {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return URL.createObjectURL(fileContent);
+          return { src: URL.createObjectURL(fileContent), owned: true };
         }
-        return mediaUrl;
-      }, [mx, url, useAuthentication, mimeType, encInfoKey])
+        return { src: mediaUrl, owned: false };
+      }, [mx, preferredSource, useAuthentication, encInfoKey])
     );
 
     const handleLoad = () => {
@@ -155,18 +223,37 @@ export const ImageContent = as<'div', ImageContentProps>(
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
       setResolved((current) => {
-        if (current?.key === pendingKey && current.src === srcState.data) return current;
+        if (
+          current?.key === pendingKey &&
+          current.src === srcState.data.src &&
+          current.owned === srcState.data.owned
+        ) {
+          return current;
+        }
+        if (current?.owned) {
+          URL.revokeObjectURL(current.src);
+        }
         return {
           key: pendingKey,
-          src: srcState.data,
+          src: srcState.data.src,
+          owned: srcState.data.owned,
         };
       });
     }, [srcState.status, srcState.data, pendingKey]);
 
+    useEffect(
+      () => () => {
+        if (resolved?.owned) {
+          URL.revokeObjectURL(resolved.src);
+        }
+      },
+      [resolved]
+    );
+
     const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
     const successForCurrent =
       pendingKey === requestKey && srcState.status === AsyncStatus.Success
-        ? srcState.data
+        ? srcState.data.src
         : undefined;
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
@@ -174,7 +261,7 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
-        {typeof srcForCurrent === 'string' && !onImageViewerOpen && (
+        {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
           <Overlay open={viewer} backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
@@ -188,7 +275,7 @@ export const ImageContent = as<'div', ImageContentProps>(
                 <Modal
                   className={ModalWide}
                   size="500"
-                  onContextMenu={(evt: any) => evt.stopPropagation()}
+                  onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
                 >
                   {renderViewer({
                     src: srcForCurrent,
@@ -232,6 +319,10 @@ export const ImageContent = as<'div', ImageContentProps>(
               onLoad: handleLoad,
               onError: handleError,
               onClick: () => {
+                if (onImageViewerRequest) {
+                  onImageViewerRequest(body);
+                  return;
+                }
                 if (onImageViewerOpen) {
                   onImageViewerOpen(srcForCurrent, body);
                   return;

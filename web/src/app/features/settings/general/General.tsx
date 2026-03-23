@@ -987,6 +987,10 @@ function Messages() {
     settingsAtom,
     'wrapCompactImageAttachmentMessages'
   );
+  const [timelineImageThumbnails, setTimelineImageThumbnails] = useSetting(
+    settingsAtom,
+    'timelineImageThumbnails'
+  );
   const [shrinkTimelineImages, setShrinkTimelineImages] = useSetting(
     settingsAtom,
     'shrinkTimelineImages'
@@ -1133,6 +1137,19 @@ function Messages() {
               value={wrapCompactImageAttachmentMessages}
               onChange={setWrapCompactImageAttachmentMessages}
               disabled={!compactImageAttachmentMessages}
+            />
+          }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Use Thumbnails for Timeline Images"
+          description="Prefer thumbnails in the timeline when available; full images are still used in the image viewer."
+          after={
+            <Switch
+              variant="Primary"
+              value={timelineImageThumbnails}
+              onChange={setTimelineImageThumbnails}
             />
           }
         />

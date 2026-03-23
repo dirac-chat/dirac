@@ -20,7 +20,7 @@ import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { canEditEvent } from '../../../utils/room';
 import { stopPropagation } from '../../../utils/keyboard';
 import { UrlPreviewHolder } from '../../../components/url-preview';
-import { MImage } from '../../../components/message';
+import { MImage, ImageThumbnailPreference } from '../../../components/message';
 import { ImageContent } from '../../../components/message/content';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
@@ -60,7 +60,8 @@ export type CompactedImageGroupProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
-  onImageViewerOpen?: (mEvent: MatrixEvent, src: string, alt: string) => void;
+  onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
 };
 
 type CompactedImageTileProps = {
@@ -83,7 +84,8 @@ type CompactedImageTileProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
-  onImageViewerOpen?: (mEvent: MatrixEvent, src: string, alt: string) => void;
+  onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
 };
 
 function CompactedImageTile({
@@ -103,7 +105,8 @@ function CompactedImageTile({
   onReactionToggle,
   onEditId,
   outlineAttachment,
-  onImageViewerOpen,
+  onImageViewerRequest,
+  thumbnailPreference,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -153,13 +156,14 @@ function CompactedImageTile({
           <ImageContent
             {...props}
             autoPlay
-            onImageViewerOpen={
-              onImageViewerOpen
-                ? (src, alt) => {
-                    onImageViewerOpen(mEvent, src, alt);
+            onImageViewerRequest={
+              onImageViewerRequest
+                ? (alt) => {
+                    onImageViewerRequest(mEvent, alt);
                   }
                 : undefined
             }
+            thumbnailPreference={thumbnailPreference}
             renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />
@@ -350,7 +354,8 @@ export function CompactedImageGroup({
   onReactionToggle,
   onEditId,
   outlineAttachment,
-  onImageViewerOpen,
+  onImageViewerRequest,
+  thumbnailPreference,
 }: CompactedImageGroupProps) {
   const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -402,7 +407,8 @@ export function CompactedImageGroup({
             onReactionToggle={onReactionToggle}
             onEditId={onEditId}
             outlineAttachment={outlineAttachment}
-            onImageViewerOpen={onImageViewerOpen}
+            onImageViewerRequest={onImageViewerRequest}
+            thumbnailPreference={thumbnailPreference}
           />
         );
       })}
