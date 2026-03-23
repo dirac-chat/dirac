@@ -330,7 +330,7 @@ function MetadataFieldItem({
 
 export type ImageViewerProps = {
   alt: string;
-  src: string;
+  src?: string;
   requestClose: () => void;
   metadata?: ImageViewerMetadata;
   canNavigatePrev?: boolean;
@@ -338,6 +338,7 @@ export type ImageViewerProps = {
   onNavigatePrev?: () => void;
   onNavigateNext?: () => void;
   navigationBusy?: boolean;
+  imageLoading?: boolean;
   galleryItems?: ImageViewerGalleryItem[];
   galleryCurrentId?: string;
   onGalleryItemSelect?: (itemId: string) => void;
@@ -393,6 +394,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       onNavigatePrev,
       onNavigateNext,
       navigationBusy,
+      imageLoading,
       galleryItems,
       galleryCurrentId,
       onGalleryItemSelect,
@@ -674,6 +676,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     );
 
     const loadCurrentImageMetadataBytes = useCallback(async (): Promise<Uint8Array> => {
+      if (!src) {
+        throw new Error('Image is still loading.');
+      }
+
       const cachedPromise = extraMetadataDataLoadRef.current.get(characterCardCacheKey);
       if (cachedPromise) return cachedPromise;
 
@@ -803,12 +809,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     );
 
     const handleLoadExtraMetadata = useCallback(async () => {
+      if (!src) return;
       await Promise.all([ensureCharacterCardData(), ensureGenerationMetadataData()]);
-    }, [ensureCharacterCardData, ensureGenerationMetadataData]);
+    }, [ensureCharacterCardData, ensureGenerationMetadataData, src]);
     const handleEnableAutoLoadExtraMetadata = useCallback(() => {
       setAutoLoadExtraMetadata(true);
-      handleLoadExtraMetadata();
-    }, [setAutoLoadExtraMetadata, handleLoadExtraMetadata]);
+      if (src) {
+        handleLoadExtraMetadata();
+      }
+    }, [setAutoLoadExtraMetadata, handleLoadExtraMetadata, src]);
 
     useEffect(() => {
       const cachedCharacter = characterCardCacheRef.current.get(characterCardCacheKey);
@@ -841,6 +850,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     }, [characterCardCacheKey, generationMetadataCacheKey]);
 
     useEffect(() => {
+      if (!src) return;
       if (!metadataPanelVisible || !autoLoadExtraMetadata) return;
       if (
         characterCardState.status === 'loading' ||
@@ -857,6 +867,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       handleLoadExtraMetadata();
     }, [
+      src,
       metadataPanelVisible,
       autoLoadExtraMetadata,
       characterCardState.status,
@@ -997,6 +1008,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     };
 
     const handleDownload = async () => {
+      if (!src) return;
       const fileContent = await downloadMedia(src, mx.getAccessToken());
       FileSaver.saveAs(fileContent, alt);
     };
@@ -1096,6 +1108,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               onClick={handleDownload}
               radii="300"
               before={<Icon size="50" src={Icons.Download} />}
+              aria-disabled={!src}
             >
               <Text size="B300">Download</Text>
             </Chip>
@@ -1135,18 +1148,37 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
               </button>
             )}
-            <img
-              className={css.ImageViewerImg}
-              style={{
-                cursor,
-                transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
-              }}
-              src={src}
-              alt={alt}
-              draggable={false}
-              onMouseDown={handleImageMouseDown}
-              onDoubleClick={handleImageDoubleClick}
-            />
+            {src && (
+              <img
+                className={css.ImageViewerImg}
+                style={{
+                  cursor,
+                  transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
+                }}
+                src={src}
+                alt={alt}
+                draggable={false}
+                onMouseDown={handleImageMouseDown}
+                onDoubleClick={handleImageDoubleClick}
+              />
+            )}
+            {imageLoading && (
+              <Box
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 1,
+                  background: 'rgba(0, 0, 0, 0.12)',
+                }}
+                alignItems="Center"
+                justifyContent="Center"
+                direction="Column"
+                gap="300"
+              >
+                <Spinner variant="Secondary" size="400" />
+                <Text size="B300">Loading image...</Text>
+              </Box>
+            )}
             {onNavigateNext && (
               <button
                 className={classNames(
@@ -1247,10 +1279,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                             outlined
                             radii="300"
                             onClick={
-                              extraMetadataLoading ? undefined : handleEnableAutoLoadExtraMetadata
+                              extraMetadataLoading || !src
+                                ? undefined
+                                : handleEnableAutoLoadExtraMetadata
                             }
                             before={<Icon size="50" src={Icons.Info} />}
-                            aria-disabled={extraMetadataLoading}
+                            aria-disabled={extraMetadataLoading || !src}
                           >
                             <Text size="B300">Load Extra Metadata</Text>
                           </Chip>
@@ -1410,7 +1444,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                       onClick={() => onGalleryItemSelect?.(item.id)}
                       aria-label={item.alt}
                       aria-current={active ? 'true' : undefined}
-                      disabled={navigationBusy}
                     >
                       {thumbnailSrc ? (
                         <img

@@ -1174,7 +1174,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const handleTimelineGallerySelect = useCallback(
     async (targetEventId: string) => {
       const { current } = imageViewerRef;
-      if (!current || current.eventId === targetEventId || current.navigating) return;
+      if (!current || current.eventId === targetEventId) return;
 
       const targetIndex = timelineImageIndexByEventId.get(targetEventId);
       if (typeof targetIndex !== 'number') return;
@@ -1184,7 +1184,21 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
       const sequence = imageViewerNavSequenceRef.current + 1;
       imageViewerNavSequenceRef.current = sequence;
-      setImageViewer((state) => (state ? { ...state, navigating: true } : state));
+      setImageViewer((state) =>
+        state
+          ? {
+              ...state,
+              alt: targetImage.alt,
+              eventId: targetImage.eventId,
+              index: targetIndex,
+              prevIndex: findImageNeighborIndex(targetIndex, -1),
+              nextIndex: findImageNeighborIndex(targetIndex, 1),
+              src: undefined,
+              navigating: true,
+              metadata: getTimelineImageViewerMetadata(targetImage),
+            }
+          : state
+      );
 
       try {
         const resolved = await resolveTimelineImageSource(targetImage);
@@ -3456,42 +3470,21 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 size="500"
                 onContextMenu={(evt) => evt.stopPropagation()}
               >
-                {imageViewer.src ? (
-                  <ImageViewer
-                    src={imageViewer.src}
-                    alt={imageViewer.alt}
-                    requestClose={handleImageViewerClose}
-                    metadata={imageViewer.metadata}
-                    canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
-                    canNavigateNext={typeof imageViewer.nextIndex === 'number'}
-                    onNavigatePrev={handleImageViewerPrev}
-                    onNavigateNext={handleImageViewerNext}
-                    navigationBusy={imageViewer.navigating}
-                    galleryItems={timelineImageGalleryItems}
-                    galleryCurrentId={imageViewer.eventId}
-                    onGalleryItemSelect={handleTimelineGallerySelect}
-                  />
-                ) : (
-                  <Box
-                    style={{ minHeight: toRem(240) }}
-                    alignItems="Center"
-                    justifyContent="Center"
-                    direction="Column"
-                    gap="300"
-                  >
-                    <Spinner variant="Secondary" />
-                    <Text size="T300">Loading image...</Text>
-                    <Chip
-                      as="button"
-                      type="button"
-                      variant="SurfaceVariant"
-                      radii="Pill"
-                      onClick={handleImageViewerClose}
-                    >
-                      <Text size="B300">Close</Text>
-                    </Chip>
-                  </Box>
-                )}
+                <ImageViewer
+                  src={imageViewer.src}
+                  alt={imageViewer.alt}
+                  requestClose={handleImageViewerClose}
+                  metadata={imageViewer.metadata}
+                  canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
+                  canNavigateNext={typeof imageViewer.nextIndex === 'number'}
+                  onNavigatePrev={handleImageViewerPrev}
+                  onNavigateNext={handleImageViewerNext}
+                  navigationBusy={imageViewer.navigating}
+                  imageLoading={!imageViewer.src}
+                  galleryItems={timelineImageGalleryItems}
+                  galleryCurrentId={imageViewer.eventId}
+                  onGalleryItemSelect={handleTimelineGallerySelect}
+                />
               </Modal>
             </FocusTrap>
           </OverlayCenter>
