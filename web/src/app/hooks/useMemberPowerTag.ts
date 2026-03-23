@@ -65,23 +65,31 @@ export const useAccessiblePowerTagColors = (
   return accessibleColors;
 };
 
+export function flattenPowerTagMembers(
+  members: RoomMember[],
+  getTag: GetMemberPowerTag
+): Array<MemberPowerTag | RoomMember> {
+  let prevTag: MemberPowerTag | undefined;
+  const tagOrMember: Array<MemberPowerTag | RoomMember> = [];
+  members.forEach((member) => {
+    const tag = getTag(member.userId);
+    if (tag !== prevTag) {
+      prevTag = tag;
+      tagOrMember.push(tag);
+    }
+    tagOrMember.push(member);
+  });
+  return tagOrMember;
+}
+
 export const useFlattenPowerTagMembers = (
   members: RoomMember[],
   getTag: GetMemberPowerTag
 ): Array<MemberPowerTag | RoomMember> => {
-  const PLTagOrRoomMember = useMemo(() => {
-    let prevTag: MemberPowerTag | undefined;
-    const tagOrMember: Array<MemberPowerTag | RoomMember> = [];
-    members.forEach((member) => {
-      const tag = getTag(member.userId);
-      if (tag !== prevTag) {
-        prevTag = tag;
-        tagOrMember.push(tag);
-      }
-      tagOrMember.push(member);
-    });
-    return tagOrMember;
-  }, [members, getTag]);
+  const PLTagOrRoomMember = useMemo(
+    () => flattenPowerTagMembers(members, getTag),
+    [members, getTag]
+  );
 
   return PLTagOrRoomMember;
 };

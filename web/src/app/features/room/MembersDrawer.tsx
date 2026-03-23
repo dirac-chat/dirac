@@ -57,8 +57,9 @@ import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
 import { useSpaceOptionally } from '../../hooks/useSpace';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { useFlattenPowerTagMembers, useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
+import { useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { useMemberListItems } from '../../hooks/useMemberListItems';
 
 type MemberDrawerHeaderProps = {
   room: Room;
@@ -203,24 +204,30 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
 
   const typingMembers = useRoomTypingMember(room.roomId);
 
-  const filteredMembers = useMemo(
-    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn).sort(memberPowerSort),
-    [members, membershipFilter, memberSort, memberPowerSort]
+  const sortedMembers = useMemo(
+    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn),
+    [members, membershipFilter, memberSort]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(
-    filteredMembers,
+    sortedMembers,
     getRoomMemberStr,
     SEARCH_OPTIONS
   );
   if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
-  const processMembers = result ? result.items : filteredMembers;
-
-  const PLTagOrRoomMember = useFlattenPowerTagMembers(processMembers, getPowerTag);
+  const processMembers = result ? result.items : sortedMembers;
+  const memberListItems = useMemberListItems(
+    mx,
+    processMembers,
+    membershipFilter,
+    memberSort,
+    memberPowerSort,
+    getPowerTag
+  );
 
   const virtualizer = useVirtualizer({
-    count: PLTagOrRoomMember.length,
+    count: memberListItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 40,
     overscan: 10,
@@ -370,7 +377,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
               </IconButton>
             </ScrollTopContainer>
 
-            {!fetchingMembers && !result && processMembers.length === 0 && (
+            {!fetchingMembers && !result && memberListItems.length === 0 && (
               <Text style={{ padding: config.space.S300 }} align="Center">
                 {`No "${membershipFilter.name}" Members`}
               </Text>
@@ -384,7 +391,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
                 }}
               >
                 {virtualizer.getVirtualItems().map((vItem) => {
-                  const tagOrMember = PLTagOrRoomMember[vItem.index];
+                  const tagOrMember = memberListItems[vItem.index];
                   if (!('userId' in tagOrMember)) {
                     return (
                       <Text
