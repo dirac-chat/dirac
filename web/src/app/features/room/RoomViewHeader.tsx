@@ -59,6 +59,7 @@ import { useRoomPinnedEvents } from '../../hooks/useRoomPinnedEvents';
 import { RoomPinMenu } from './room-pin-menu';
 import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../state/roomSettings';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import {
   getRoomNotificationMode,
@@ -78,6 +79,7 @@ type RoomMenuProps = {
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose }, ref) => {
   const mx = useMatrixClient();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const powerLevels = usePowerLevelsContext();
   const creators = useRoomCreators(room);
@@ -108,6 +110,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
 
   const openSettings = useOpenRoomSettings();
   const parentSpace = useSpaceOptionally();
+  const isEncrypted = room.hasEncryptionStateEvent();
   const handleOpenSettings = () => {
     openSettings(room.roomId, parentSpace?.roomId);
     requestClose();
@@ -157,6 +160,21 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
             </MenuItem>
           )}
         </RoomNotificationModeSwitcher>
+        {isEncrypted && encryptedSearchIndex && (
+          <MenuItem
+            onClick={() => {
+              openSettings(room.roomId, parentSpace?.roomId, RoomSettingsPage.SearchIndexPage);
+              requestClose();
+            }}
+            size="300"
+            after={<Icon size="100" src={Icons.Search} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Search Index
+            </Text>
+          </MenuItem>
+        )}
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
