@@ -278,6 +278,7 @@ export const getEventIdAbsoluteIndex = (
 type RoomTimelineProps = {
   room: Room;
   eventId?: string;
+  fallbackEventId?: string;
   thread?: Thread | null;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
@@ -441,24 +442,25 @@ const useEventTimelineLoader = (
   room: Room,
   timelineSet: EventTimelineSet,
   onLoad: (eventId: string, linkedTimelines: EventTimeline[], evtAbsIndex: number) => void,
-  onError: (err: Error | null) => void
+  onError: (eventId: string, err: Error | null) => void
 ) => {
   const loadEventTimeline = useCallback(
     async (eventId: string) => {
       const [err, replyEvtTimeline] = await to(mx.getEventTimeline(timelineSet, eventId));
       if (!replyEvtTimeline) {
-        onError(err ?? null);
-        return;
+        onError(eventId, err ?? null);
+        return false;
       }
       const linkedTimelines = getLinkedTimelines(replyEvtTimeline);
       const absIndex = getEventIdAbsoluteIndex(linkedTimelines, replyEvtTimeline, eventId);
 
       if (absIndex === undefined) {
-        onError(err ?? null);
-        return;
+        onError(eventId, err ?? null);
+        return false;
       }
 
       onLoad(eventId, linkedTimelines, absIndex);
+      return true;
     },
     [mx, timelineSet, onLoad, onError]
   );
@@ -645,7 +647,14 @@ const getThreadUnreadInfo = (
   };
 };
 
-export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: RoomTimelineProps) {
+export function RoomTimeline({
+  room,
+  eventId,
+  fallbackEventId,
+  thread,
+  roomInputRef,
+  editor,
+}: RoomTimelineProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -1732,11 +1741,29 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   );
 
   useEffect(() => {
-    if (eventId) {
+    if (!eventId) return undefined;
+
+    let disposed = false;
+
+    const loadRequestedEvent = async () => {
       setTimeline(getEmptyTimeline());
-      loadEventTimeline(eventId);
-    }
-  }, [eventId, loadEventTimeline]);
+      const loaded = await loadEventTimeline(eventId);
+
+      if (disposed || loaded || !fallbackEventId || fallbackEventId === eventId) {
+        return;
+      }
+
+      if (!alive()) return;
+      setTimeline(getEmptyTimeline());
+      await loadEventTimeline(fallbackEventId);
+    };
+
+    loadRequestedEvent();
+
+    return () => {
+      disposed = true;
+    };
+  }, [alive, eventId, fallbackEventId, loadEventTimeline]);
 
   // Scroll to bottom on initial timeline load
   useLayoutEffect(() => {

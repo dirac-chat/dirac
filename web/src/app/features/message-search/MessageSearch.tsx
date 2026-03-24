@@ -3,7 +3,7 @@ import { Text, Box, Icon, Icons, config, Spinner, IconButton, Line, toRem, Butto
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { NavigateOptions, useSearchParams } from 'react-router-dom';
 import { SearchOrderBy } from 'matrix-js-sdk';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { Modal500 } from '../../components/Modal500';
@@ -176,6 +176,17 @@ export function MessageSearch({
   const [searchParams, setSearchParams] = useSearchParams();
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();
+  const handleOpenResult = (
+    roomId: string,
+    eventId: string,
+    threadRootId?: string,
+    fallbackEventId?: string
+  ) => {
+    const opts: NavigateOptions | undefined = fallbackEventId
+      ? { state: { fallbackEventId } }
+      : undefined;
+    navigateRoom(roomId, eventId, opts, threadRootId);
+  };
   const isGlobal = searchPathSearchParams.global === 'true';
 
   useEffect(() => {
@@ -658,7 +669,7 @@ export function MessageSearch({
                     items={group.items}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}
-                    onOpen={navigateRoom}
+                    onOpen={handleOpenResult}
                     legacyUsernameColor={legacyUsernameColor || mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}

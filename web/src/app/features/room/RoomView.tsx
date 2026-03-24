@@ -60,7 +60,15 @@ const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
   return true;
 };
 
-export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
+export function RoomView({
+  room,
+  eventId,
+  fallbackEventId,
+}: {
+  room: Room;
+  eventId?: string;
+  fallbackEventId?: string;
+}) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
 
@@ -195,6 +203,7 @@ export function RoomView({ room, eventId }: { room: Room; eventId?: string }) {
           key={`${roomId}:${selectedThread?.id ?? 'main'}`}
           room={room}
           eventId={eventId}
+          fallbackEventId={fallbackEventId}
           thread={selectedThread}
           roomInputRef={roomInputRef}
           editor={editor}
