@@ -20,7 +20,6 @@ import {
   Header,
   toRem,
   Scroll,
-  Button,
   Input,
   Badge,
   RectCords,
@@ -130,7 +129,6 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
   const mx = useMatrixClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
-  const [localSelected, setLocalSelected] = useState(selectedRooms);
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
     (rId) => mx.getRoom(rId)?.name ?? rId,
@@ -165,29 +163,19 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
   const handleRoomClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const roomId = evt.currentTarget.getAttribute('data-room-id');
     if (!roomId) return;
-    if (localSelected?.includes(roomId)) {
-      setLocalSelected(localSelected?.filter((rId) => rId !== roomId));
+    if (selectedRooms?.includes(roomId)) {
+      const nextRooms = selectedRooms.filter((rId) => rId !== roomId);
+      onChange(nextRooms.length > 0 ? nextRooms : undefined);
       return;
     }
-    const addedRooms = [...(localSelected ?? [])];
+    const addedRooms = [...(selectedRooms ?? [])];
     addedRooms.push(roomId);
-    setLocalSelected(addedRooms);
-  };
-
-  const handleSave = () => {
-    setMenuAnchor(undefined);
-    onChange(localSelected);
-  };
-
-  const handleDeselectAll = () => {
-    setMenuAnchor(undefined);
-    onChange(undefined);
+    onChange(addedRooms);
   };
 
   useEffect(() => {
-    setLocalSelected(selectedRooms);
     resetSearch();
-  }, [menuAnchor, selectedRooms, resetSearch]);
+  }, [menuAnchor, resetSearch]);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -215,11 +203,11 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                 gap="100"
                 style={{ padding: config.space.S200, paddingBottom: 0 }}
               >
-                <Text size="L400">Search</Text>
                 <Input
                   onChange={handleSearchChange}
                   size="300"
                   radii="300"
+                  placeholder="Filter rooms"
                   after={
                     searchResult && searchResult.items.length > 0 ? (
                       <Badge variant="Secondary" size="400" radii="Pill">
@@ -238,8 +226,6 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                     paddingRight: 0,
                   }}
                 >
-                  {!searchResult && <Text size="L400">Rooms</Text>}
-                  {searchResult && <Text size="L400">{`Rooms for "${searchResult.query}"`}</Text>}
                   {searchResult && searchResult.items.length === 0 && (
                     <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
                       No match found!
@@ -255,7 +241,7 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                       const roomId = rooms[vItem.index];
                       const room = mx.getRoom(roomId);
                       if (!room) return null;
-                      const selected = localSelected?.includes(roomId);
+                      const selected = selectedRooms?.includes(roomId);
 
                       return (
                         <VirtualTile
@@ -290,26 +276,6 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                   </div>
                 </Box>
               </Scroll>
-              <Line variant="Surface" size="300" />
-              <Box shrink="No" direction="Column" gap="100" style={{ padding: config.space.S200 }}>
-                <Button size="300" variant="Secondary" radii="300" onClick={handleSave}>
-                  {localSelected && localSelected.length > 0 ? (
-                    <Text size="B300">Save ({localSelected.length})</Text>
-                  ) : (
-                    <Text size="B300">Save</Text>
-                  )}
-                </Button>
-                <Button
-                  size="300"
-                  radii="300"
-                  variant="Secondary"
-                  fill="Soft"
-                  onClick={handleDeselectAll}
-                  disabled={!localSelected || localSelected.length === 0}
-                >
-                  <Text size="B300">Deselect All</Text>
-                </Button>
-              </Box>
             </Box>
           </Menu>
         </FocusTrap>
@@ -405,6 +371,17 @@ export function SearchFilters({
             </Chip>
           );
         })}
+        {selectedRooms && selectedRooms.length > 1 && (
+          <Chip
+            variant="Secondary"
+            radii="Pill"
+            outlined
+            after={<Icon size="50" src={Icons.Cross} />}
+            onClick={() => onSelectedRoomsChange(undefined)}
+          >
+            <Text size="T200">Clear</Text>
+          </Chip>
+        )}
         <SelectRoomButton
           roomList={roomList}
           selectedRooms={selectedRooms}
