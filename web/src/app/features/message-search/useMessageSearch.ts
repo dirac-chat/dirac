@@ -6,7 +6,7 @@ import {
   ISearchResult,
   SearchOrderBy,
 } from 'matrix-js-sdk';
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -68,7 +68,7 @@ const parseSearchResult = (result: ISearchResponse): SearchResult => {
 };
 
 function storedMessageToResultItem(msg: StoredMessage): ResultItem {
-  const content: Record<string, any> = {};
+  const content: Record<string, unknown> = {};
   if (msg.msgtype) content.msgtype = msg.msgtype;
   if (msg.body) content.body = msg.body;
   if (msg.formatted_body) {
@@ -86,7 +86,7 @@ function storedMessageToResultItem(msg: StoredMessage): ResultItem {
     content['m.mentions'] = { ...(content['m.mentions'] ?? {}), room: true };
   }
   if (msg.thread_root_id || msg.reply_to_event_id || msg.relation_type) {
-    const relatesTo: Record<string, any> = {};
+    const relatesTo: Record<string, unknown> = {};
     if (msg.relation_type && msg.thread_root_id) {
       relatesTo.rel_type = msg.relation_type;
       relatesTo.event_id = msg.thread_root_id;
@@ -120,7 +120,7 @@ function storedMessageToResultItem(msg: StoredMessage): ResultItem {
 function groupLocalResults(results: StoredMessage[]): ResultGroup[] {
   const groups: ResultGroup[] = [];
 
-  for (const msg of results) {
+  results.forEach((msg) => {
     const item = storedMessageToResultItem(msg);
     const lastGroup = groups[groups.length - 1];
     if (lastGroup && lastGroup.roomId === msg.room_id) {
@@ -128,71 +128,33 @@ function groupLocalResults(results: StoredMessage[]): ResultGroup[] {
     } else {
       groups.push({ roomId: msg.room_id, items: [item] });
     }
-  }
+  });
 
   return groups;
 }
 
 export type MessageSearchParams = {
+  kind: 'unencrypted' | 'encrypted';
   term?: string;
   order?: string;
-  rooms?: string[];
+  rooms: string[];
   senders?: string[];
 };
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { term, order, rooms, senders } = params;
+  const { kind, term, order, rooms, senders } = params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
-
-  // Split rooms into encrypted and unencrypted
-  const { encryptedRooms, unencryptedRooms } = useMemo(() => {
-    if (!rooms) return { encryptedRooms: [] as string[], unencryptedRooms: undefined as string[] | undefined };
-    const enc: string[] = [];
-    const unenc: string[] = [];
-    for (const roomId of rooms) {
-      const room = mx.getRoom(roomId);
-      if (room?.hasEncryptionStateEvent()) {
-        enc.push(roomId);
-      } else {
-        unenc.push(roomId);
-      }
-    }
-    return {
-      encryptedRooms: enc,
-      unencryptedRooms: unenc.length > 0 ? unenc : undefined,
-    };
-  }, [mx, rooms]);
 
   const searchMessages = useCallback(
     async (nextBatch?: string) => {
-      if (!term)
+      if (!term || rooms.length === 0)
         return {
           highlights: [],
           groups: [],
         };
       const limit = 20;
 
-      // Parse nextBatch for both server and local offsets
-      let serverNextBatch: string | undefined;
-      let localOffset = 0;
-      if (nextBatch) {
-        try {
-          const parsed = JSON.parse(nextBatch);
-          serverNextBatch = parsed.server;
-          localOffset = parsed.local ?? 0;
-        } catch {
-          serverNextBatch = nextBatch;
-        }
-      }
-
-      let serverResult: SearchResult = { highlights: [], groups: [] };
-      let localResult: SearchResult = { highlights: [], groups: [] };
-      let nextServerBatch: string | undefined;
-      let nextLocalOffset: number | undefined;
-
-      // Server search for unencrypted rooms
-      const hasUnencryptedRooms = !rooms || (unencryptedRooms && unencryptedRooms.length > 0);
-      if (hasUnencryptedRooms) {
+      if (kind === 'unencrypted') {
         const requestBody: ISearchRequestBody = {
           search_categories: {
             room_events: {
@@ -203,7 +165,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
               },
               filter: {
                 limit,
-                rooms: unencryptedRooms,
+                rooms,
                 senders,
               },
               include_state: false,
@@ -215,78 +177,63 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 
         const r = await mx.search({
           body: requestBody,
-          next_batch: serverNextBatch === '' ? undefined : serverNextBatch,
+          next_batch: nextBatch === '' ? undefined : nextBatch,
         });
-        serverResult = parseSearchResult(r);
-        nextServerBatch = serverResult.nextToken;
+        return parseSearchResult(r);
       }
 
-      // Local search for encrypted rooms
-      if (encryptedSearchIndex && encryptedRooms.length > 0) {
-        const client = getMessageIndexClient();
-        if (client.isInitialized() && client.isPersistentStorageAvailable()) {
-          const sanitizedQuery = term
-            .split(/\s+/)
-            .filter((w) => w.length > 0)
-            .map((w) => `"${w.replace(/"/g, '""')}"`)
-            .join(' ');
+      if (!encryptedSearchIndex) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
 
-          if (sanitizedQuery) {
-            const allLocalResults: StoredMessage[] = [];
-            let localHasMore = false;
+      const client = getMessageIndexClient();
+      if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
 
-            for (const roomId of encryptedRooms) {
-              try {
-                const { results, total } = await client.search(
-                  roomId,
-                  sanitizedQuery,
-                  limit,
-                  localOffset
-                );
-                allLocalResults.push(...results);
-                if (localOffset + results.length < total) {
-                  localHasMore = true;
-                }
-              } catch {
-                // skip rooms that fail to search
-              }
-            }
+      const offset = nextBatch ? parseInt(nextBatch, 10) : 0;
+      const sanitizedQuery = term
+        .split(/\s+/)
+        .filter((w) => w.length > 0)
+        .map((w) => `"${w.replace(/"/g, '""')}"`)
+        .join(' ');
 
-            const highlights = term.split(/\s+/).filter((w) => w.length > 0);
-            localResult = {
-              highlights,
-              groups: groupLocalResults(allLocalResults),
-            };
+      if (!sanitizedQuery) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
 
-            if (localHasMore) {
-              nextLocalOffset = localOffset + limit;
-            }
+      const settledResults = await Promise.all(
+        rooms.map(async (roomId) => {
+          try {
+            return await client.search(roomId, sanitizedQuery, limit, offset);
+          } catch {
+            return undefined;
           }
-        }
-      }
-
-      // Merge results
-      const mergedGroups = [...serverResult.groups, ...localResult.groups];
-      const mergedHighlights = Array.from(
-        new Set([...serverResult.highlights, ...localResult.highlights])
+        })
       );
 
-      // Build combined nextToken
-      let combinedNextToken: string | undefined;
-      if (nextServerBatch || nextLocalOffset !== undefined) {
-        combinedNextToken = JSON.stringify({
-          server: nextServerBatch,
-          local: nextLocalOffset ?? localOffset,
-        });
-      }
+      const allLocalResults = settledResults.flatMap((result) => result?.results ?? []);
+      const localHasMore = settledResults.some(
+        (result) => !!result && offset + result.results.length < result.total
+      );
 
+      const highlights = term.split(/\s+/).filter((w) => w.length > 0);
       return {
-        nextToken: combinedNextToken,
-        highlights: mergedHighlights,
-        groups: mergedGroups,
+        nextToken: localHasMore ? String(offset + limit) : undefined,
+        highlights,
+        groups: groupLocalResults(allLocalResults),
       };
     },
-    [mx, term, order, rooms, senders, encryptedRooms, unencryptedRooms, encryptedSearchIndex]
+    [kind, mx, term, order, rooms, senders, encryptedSearchIndex]
   );
 
   return searchMessages;

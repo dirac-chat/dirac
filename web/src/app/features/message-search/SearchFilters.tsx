@@ -337,6 +337,7 @@ type SearchFiltersProps = {
   onGlobalChange: (global?: boolean) => void;
   order?: string;
   onOrderChange: (order?: string) => void;
+  showOrder?: boolean;
 };
 export function SearchFilters({
   defaultRoomsFilterName,
@@ -348,6 +349,7 @@ export function SearchFilters({
   order,
   onGlobalChange,
   onOrderChange,
+  showOrder = true,
 }: SearchFiltersProps) {
   const mx = useMatrixClient();
 
@@ -409,7 +411,7 @@ export function SearchFilters({
           onChange={onSelectedRoomsChange}
         />
         <Box grow="Yes" data-spacing-node />
-        <OrderButton order={order} onChange={onOrderChange} />
+        {showOrder && <OrderButton order={order} onChange={onOrderChange} />}
       </Box>
     </Box>
   );
