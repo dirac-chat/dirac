@@ -4,11 +4,19 @@ import { Box, Text, Input, Icon, Icons, Spinner, Chip, config } from 'folds';
 type SearchProps = {
   active?: boolean;
   loading?: boolean;
+  value?: string;
   searchInputRef: RefObject<HTMLInputElement>;
   onSearch: (term: string) => void;
   onReset: () => void;
 };
-export function SearchInput({ active, loading, searchInputRef, onSearch, onReset }: SearchProps) {
+export function SearchInput({
+  active,
+  loading,
+  value,
+  searchInputRef,
+  onSearch,
+  onReset,
+}: SearchProps) {
   const handleSearchSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     const { searchInput } = evt.target as HTMLFormElement & {
@@ -27,6 +35,7 @@ export function SearchInput({ active, loading, searchInputRef, onSearch, onReset
       <Text size="L400">Search</Text>
       <Input
         ref={searchInputRef}
+        defaultValue={value}
         style={{ paddingRight: config.space.S300 }}
         name="searchInput"
         autoFocus

@@ -83,12 +83,13 @@ export class MessageIndexClient {
   }
 
   async search(
-    roomId: string,
+    roomIds: string[],
     query: string,
+    orderBy?: string,
     limit = 20,
     offset = 0
   ): Promise<{ results: StoredMessage[]; total: number }> {
-    const response = await this.request({ type: 'search', roomId, query, limit, offset });
+    const response = await this.request({ type: 'search', roomIds, query, orderBy, limit, offset });
     if (response.type === 'searchResults') {
       return { results: response.results, total: response.total };
     }

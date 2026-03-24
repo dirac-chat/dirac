@@ -96,8 +96,9 @@ export type WorkerRequest =
   | {
       id: number;
       type: 'search';
-      roomId: string;
+      roomIds: string[];
       query: string;
+      orderBy?: string;
       limit: number;
       offset: number;
     }

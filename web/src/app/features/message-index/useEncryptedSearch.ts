@@ -1,11 +1,11 @@
 import { useCallback } from 'react';
-import type { IEventWithRoomId } from 'matrix-js-sdk';
+import { SearchOrderBy, type IEventWithRoomId } from 'matrix-js-sdk';
 import { getMessageIndexClient } from './MessageIndexClient';
 import type { SearchResult, ResultItem, ResultGroup } from '../message-search/useMessageSearch';
 import type { StoredMessage } from './types';
 
 function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRoomId {
-  const content: Record<string, any> = {};
+  const content: Record<string, unknown> = {};
   if (msg.msgtype) content.msgtype = msg.msgtype;
   if (msg.body) content.body = msg.body;
   if (msg.formatted_body) {
@@ -35,7 +35,7 @@ function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRoomId {
   };
 
   if (msg.thread_root_id || msg.reply_to_event_id || msg.relation_type) {
-    const relatesTo: Record<string, any> = {};
+    const relatesTo: Record<string, unknown> = {};
     if (msg.relation_type && msg.thread_root_id) {
       relatesTo.rel_type = msg.relation_type;
       relatesTo.event_id = msg.thread_root_id;
@@ -52,7 +52,7 @@ function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRoomId {
 function groupByRoom(results: StoredMessage[]): ResultGroup[] {
   const groups: ResultGroup[] = [];
 
-  for (const msg of results) {
+  results.forEach((msg) => {
     const item: ResultItem = {
       rank: 0,
       event: storedMessageToEventWithRoomId(msg),
@@ -69,7 +69,7 @@ function groupByRoom(results: StoredMessage[]): ResultGroup[] {
     } else {
       groups.push({ roomId: msg.room_id, items: [item] });
     }
-  }
+  });
 
   return groups;
 }
@@ -77,10 +77,11 @@ function groupByRoom(results: StoredMessage[]): ResultGroup[] {
 export type EncryptedSearchParams = {
   term?: string;
   roomId: string;
+  order?: string;
 };
 
 export const useEncryptedSearch = (params: EncryptedSearchParams) => {
-  const { term, roomId } = params;
+  const { term, roomId, order } = params;
 
   const searchMessages = useCallback(
     async (nextBatch?: string): Promise<SearchResult> => {
@@ -103,7 +104,13 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         return { highlights: [], groups: [] };
       }
 
-      const { results, total } = await client.search(roomId, sanitizedQuery, limit, offset);
+      const { results, total } = await client.search(
+        [roomId],
+        sanitizedQuery,
+        order ?? SearchOrderBy.Recent,
+        limit,
+        offset
+      );
 
       const newOffset = offset + results.length;
       const hasMore = newOffset < total;
@@ -116,7 +123,7 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         groups: groupByRoom(results),
       };
     },
-    [term, roomId]
+    [term, roomId, order]
   );
 
   return searchMessages;

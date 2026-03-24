@@ -211,20 +211,26 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         };
       }
 
-      const settledResults = await Promise.all(
-        rooms.map(async (roomId) => {
-          try {
-            return await client.search(roomId, sanitizedQuery, limit, offset);
-          } catch {
-            return undefined;
+      let searchResult:
+        | {
+            results: StoredMessage[];
+            total: number;
           }
-        })
-      );
+        | undefined;
+      try {
+        searchResult = await client.search(
+          rooms,
+          sanitizedQuery,
+          order ?? SearchOrderBy.Recent,
+          limit,
+          offset
+        );
+      } catch {
+        searchResult = undefined;
+      }
 
-      const allLocalResults = settledResults.flatMap((result) => result?.results ?? []);
-      const localHasMore = settledResults.some(
-        (result) => !!result && offset + result.results.length < result.total
-      );
+      const allLocalResults = searchResult?.results ?? [];
+      const localHasMore = !!searchResult && offset + searchResult.results.length < searchResult.total;
 
       const highlights = term.split(/\s+/).filter((w) => w.length > 0);
       return {

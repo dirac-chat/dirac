@@ -175,6 +175,12 @@ export function MessageSearch({
   const { navigateRoom } = useRoomNavigate();
   const isGlobal = searchPathSearchParams.global === 'true';
 
+  useEffect(() => {
+    if (searchInputRef.current) {
+      searchInputRef.current.value = searchPathSearchParams.term ?? '';
+    }
+  }, [searchPathSearchParams.term]);
+
   const scopeRooms = searchMode === 'encrypted' ? encryptedRoomsInScope : unencryptedRoomsInScope;
   const globalRooms = searchMode === 'encrypted' ? allEncryptedRooms : allUnencryptedRooms;
   const roomList = isGlobal ? globalRooms : scopeRooms;
@@ -214,7 +220,7 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
 
-  const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useInfiniteQuery({
     enabled: !!msgSearchParams.term && !encryptedSearchDisabled && !noRoomsInScope,
     queryKey: [
       'search',
@@ -244,6 +250,10 @@ export function MessageSearch({
   const vItems = virtualizer.getVirtualItems();
 
   const handleSearch = (term: string) => {
+    if (term === searchPathSearchParams.term) {
+      refetch();
+      return;
+    }
     setSearchParams((prevParams) => {
       const newParams = new URLSearchParams(prevParams);
       newParams.delete('term');
@@ -347,6 +357,7 @@ export function MessageSearch({
             <SearchInput
               active={!!msgSearchParams.term}
               loading={status === 'pending'}
+              value={msgSearchParams.term}
               searchInputRef={searchInputRef}
               onSearch={handleSearch}
               onReset={handleSearchClear}
@@ -361,7 +372,6 @@ export function MessageSearch({
               onGlobalChange={handleGlobalChange}
               order={msgSearchParams.order}
               onOrderChange={handleOrderChange}
-              showOrder={searchMode === 'unencrypted'}
             />
           </>
         )}

@@ -211,16 +211,29 @@ function updateEventBody(eventId: string, body: string, formattedBody?: string):
 }
 
 function search(
-  roomId: string,
+  roomIds: string[],
   searchQuery: string,
+  orderBy: string | undefined,
   limit: number,
   offset: number
 ): { results: StoredMessage[]; total: number } {
+  if (roomIds.length === 0) {
+    return { results: [], total: 0 };
+  }
+
+  const roomPlaceholders = roomIds.map(() => '?').join(', ');
+  const roomFilter = `m.room_id IN (${roomPlaceholders})`;
+  const baseBind = [...roomIds, searchQuery];
+  const sortClause =
+    orderBy === 'rank'
+      ? 'bm25(messages_fts) ASC, m.origin_server_ts DESC'
+      : 'm.origin_server_ts DESC, bm25(messages_fts) ASC';
+
   const countRows = query(
     `SELECT COUNT(*) FROM messages m
      JOIN messages_fts f ON f.rowid = m.rowid
-     WHERE m.room_id = ? AND messages_fts MATCH ?;`,
-    [roomId, searchQuery]
+     WHERE ${roomFilter} AND messages_fts MATCH ?;`,
+    baseBind
   );
   const total = (countRows[0]?.[0] as number) ?? 0;
 
@@ -230,10 +243,10 @@ function search(
             m.thread_root_id, m.reply_to_event_id, m.relation_type
      FROM messages m
      JOIN messages_fts f ON f.rowid = m.rowid
-     WHERE m.room_id = ? AND messages_fts MATCH ?
-     ORDER BY bm25(messages_fts) ASC, m.origin_server_ts DESC
+     WHERE ${roomFilter} AND messages_fts MATCH ?
+     ORDER BY ${sortClause}
      LIMIT ? OFFSET ?;`,
-    [roomId, searchQuery, limit, offset]
+    [...baseBind, limit, offset]
   );
 
   const results: StoredMessage[] = resultRows.map((row: any[]) => ({
@@ -808,7 +821,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         break;
 
       case 'search': {
-        const searchResult = search(msg.roomId, msg.query, msg.limit, msg.offset);
+        const searchResult = search(msg.roomIds, msg.query, msg.orderBy, msg.limit, msg.offset);
         send({
           id: msg.id,
           type: 'searchResults',
