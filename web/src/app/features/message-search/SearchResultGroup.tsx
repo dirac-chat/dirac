@@ -1,6 +1,6 @@
 /* eslint-disable react/destructuring-assignment */
 import React, { MouseEventHandler, useMemo } from 'react';
-import { IEventWithRoomId, JoinRule, RelationType, Room } from 'matrix-js-sdk';
+import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Avatar, Box, Chip, Header, Icon, Icons, Text, config } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
@@ -63,6 +63,51 @@ type SearchResultGroupProps = {
   hour24Clock: boolean;
   dateFormatString: string;
 };
+
+function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; name?: string } | null {
+  const { content, type } = event;
+  const msgType = content.msgtype;
+  const hasMediaSource = typeof content.url === 'string' || typeof content.file === 'object';
+
+  if (hasMediaSource) return null;
+
+  if (type === 'm.sticker') {
+    return {
+      label: 'Sticker',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
+  if (msgType === MsgType.Image) {
+    return {
+      label: 'Image attachment',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
+  if (msgType === MsgType.Video) {
+    return {
+      label: 'Video attachment',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
+  if (msgType === MsgType.File) {
+    return {
+      label: 'File attachment',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
+  if (msgType === MsgType.Audio) {
+    return {
+      label: 'Audio attachment',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
+  return null;
+}
 export function SearchResultGroup({
   room,
   highlights,
@@ -127,6 +172,23 @@ export function SearchResultGroup({
           return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
         }
 
+        const attachmentPlaceholder = getAttachmentPlaceholder(event);
+        if (attachmentPlaceholder) {
+          return (
+            <Box grow="Yes" gap="200" alignItems="Center">
+              <Icon size="200" src={Icons.File} />
+              <Box direction="Column">
+                <Text size="T400">{attachmentPlaceholder.label}</Text>
+                {attachmentPlaceholder.name && (
+                  <Text size="T300" priority="300">
+                    {attachmentPlaceholder.name}
+                  </Text>
+                )}
+              </Box>
+            </Box>
+          );
+        }
+
         return (
           <RenderMessageContent
             displayName={displayName}
@@ -145,6 +207,22 @@ export function SearchResultGroup({
       [MessageEvent.Reaction]: (event, displayName, getContent) => {
         if (event.unsigned?.redacted_because) {
           return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
+        }
+        const attachmentPlaceholder = getAttachmentPlaceholder(event);
+        if (attachmentPlaceholder) {
+          return (
+            <Box grow="Yes" gap="200" alignItems="Center">
+              <Icon size="200" src={Icons.File} />
+              <Box direction="Column">
+                <Text size="T400">{attachmentPlaceholder.label}</Text>
+                {attachmentPlaceholder.name && (
+                  <Text size="T300" priority="300">
+                    {attachmentPlaceholder.name}
+                  </Text>
+                )}
+              </Box>
+            </Box>
+          );
         }
         return (
           <MSticker
