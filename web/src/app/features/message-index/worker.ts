@@ -198,6 +198,57 @@ function deleteEvent(roomId: string, eventId: string): void {
   );
 }
 
+function replaceEventId(roomId: string, oldEventId: string, newEventId: string): void {
+  if (oldEventId === newEventId) return;
+
+  beginTransaction();
+  try {
+    const existingOld = get<{ exists: number }>(
+      'SELECT 1 as exists FROM messages WHERE room_id = ? AND event_id = ? LIMIT 1;',
+      [roomId, oldEventId]
+    );
+    if (!existingOld) {
+      commitTransaction();
+      return;
+    }
+
+    const existingNew = get<{ exists: number }>(
+      'SELECT 1 as exists FROM messages WHERE room_id = ? AND event_id = ? LIMIT 1;',
+      [roomId, newEventId]
+    );
+
+    if (existingNew) {
+      run('DELETE FROM messages WHERE room_id = ? AND event_id = ?;', [roomId, oldEventId]);
+    } else {
+      run('UPDATE messages SET event_id = ? WHERE room_id = ? AND event_id = ?;', [
+        newEventId,
+        roomId,
+        oldEventId,
+      ]);
+    }
+
+    run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ? AND sync_head_event_id = ?;', [
+      newEventId,
+      roomId,
+      oldEventId,
+    ]);
+    run(
+      'UPDATE backfill_jobs SET from_event_id = ? WHERE room_id = ? AND from_event_id = ?;',
+      [newEventId, roomId, oldEventId]
+    );
+    run('UPDATE backfill_jobs SET to_event_id = ? WHERE room_id = ? AND to_event_id = ?;', [
+      newEventId,
+      roomId,
+      oldEventId,
+    ]);
+
+    commitTransaction();
+  } catch (e) {
+    rollbackTransaction();
+    throw e;
+  }
+}
+
 function updateEventBody(eventId: string, body: string, formattedBody?: string): void {
   if (formattedBody !== undefined) {
     run('UPDATE messages SET body = ?, formatted_body = ? WHERE event_id = ?;', [
@@ -931,6 +982,11 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
 
       case 'deleteEvent':
         deleteEvent(msg.roomId, msg.eventId);
+        send({ id: msg.id, type: 'ok' });
+        break;
+
+      case 'replaceEventId':
+        replaceEventId(msg.roomId, msg.oldEventId, msg.newEventId);
         send({ id: msg.id, type: 'ok' });
         break;
 

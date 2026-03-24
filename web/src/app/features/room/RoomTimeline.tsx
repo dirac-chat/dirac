@@ -278,7 +278,6 @@ export const getEventIdAbsoluteIndex = (
 type RoomTimelineProps = {
   room: Room;
   eventId?: string;
-  fallbackEventId?: string;
   thread?: Thread | null;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
@@ -650,7 +649,6 @@ const getThreadUnreadInfo = (
 export function RoomTimeline({
   room,
   eventId,
-  fallbackEventId,
   thread,
   roomInputRef,
   editor,
@@ -1741,29 +1739,11 @@ export function RoomTimeline({
   );
 
   useEffect(() => {
-    if (!eventId) return undefined;
-
-    let disposed = false;
-
-    const loadRequestedEvent = async () => {
+    if (eventId) {
       setTimeline(getEmptyTimeline());
-      const loaded = await loadEventTimeline(eventId);
-
-      if (disposed || loaded || !fallbackEventId || fallbackEventId === eventId) {
-        return;
-      }
-
-      if (!alive()) return;
-      setTimeline(getEmptyTimeline());
-      await loadEventTimeline(fallbackEventId);
-    };
-
-    loadRequestedEvent();
-
-    return () => {
-      disposed = true;
-    };
-  }, [alive, eventId, fallbackEventId, loadEventTimeline]);
+      loadEventTimeline(eventId);
+    }
+  }, [eventId, loadEventTimeline]);
 
   // Scroll to bottom on initial timeline load
   useLayoutEffect(() => {

@@ -58,12 +58,7 @@ type SearchResultGroupProps = {
   items: ResultItem[];
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
-  onOpen: (
-    roomId: string,
-    eventId: string,
-    threadRootId?: string,
-    fallbackEventId?: string
-  ) => void;
+  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
@@ -280,9 +275,8 @@ export function SearchResultGroup({
   const handleOpenClick: MouseEventHandler = (evt) => {
     const eventId = evt.currentTarget.getAttribute('data-event-id');
     const threadRootId = evt.currentTarget.getAttribute('data-thread-root-id') ?? undefined;
-    const fallbackEventId = evt.currentTarget.getAttribute('data-fallback-event-id') ?? undefined;
     if (!eventId) return;
-    onOpen(room.roomId, eventId, threadRootId, fallbackEventId);
+    onOpen(room.roomId, eventId, threadRootId);
   };
 
   return (
@@ -393,9 +387,6 @@ export function SearchResultGroup({
                     <Chip
                       data-event-id={mainEventId}
                       data-thread-root-id={openThreadRootId}
-                      data-fallback-event-id={
-                        event.event_id !== mainEventId ? event.event_id : undefined
-                      }
                       onClick={handleOpenClick}
                       variant="Secondary"
                       radii="400"

@@ -88,6 +88,13 @@ export type WorkerRequest =
   | { id: number; type: 'deleteEvent'; roomId: string; eventId: string }
   | {
       id: number;
+      type: 'replaceEventId';
+      roomId: string;
+      oldEventId: string;
+      newEventId: string;
+    }
+  | {
+      id: number;
       type: 'updateEventBody';
       eventId: string;
       body: string;

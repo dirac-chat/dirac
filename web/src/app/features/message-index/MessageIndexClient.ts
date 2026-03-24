@@ -74,6 +74,10 @@ export class MessageIndexClient {
     await this.request({ type: 'deleteEvent', roomId, eventId });
   }
 
+  async replaceEventId(roomId: string, oldEventId: string, newEventId: string): Promise<void> {
+    await this.request({ type: 'replaceEventId', roomId, oldEventId, newEventId });
+  }
+
   async updateEventBody(
     eventId: string,
     body: string,

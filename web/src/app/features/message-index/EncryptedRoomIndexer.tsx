@@ -308,8 +308,28 @@ export function EncryptedRoomIndexer() {
       }
     };
 
+    const handleLocalEchoUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
+      mEvent,
+      room,
+      oldEventId
+    ) => {
+      if (!room || !oldEventId) return;
+      if (!room.hasEncryptionStateEvent()) return;
+      if (!client.isPersistentStorageAvailable()) return;
+
+      const newEventId = mEvent.getId();
+      if (!newEventId || newEventId === oldEventId) return;
+
+      enqueueRoomWork(room.roomId, async () => {
+        await initPromise.catch(() => undefined);
+        if (!client.isPersistentStorageAvailable()) return;
+        await client.replaceEventId(room.roomId, oldEventId, newEventId);
+      });
+    };
+
     mx.on(RoomEvent.Timeline, handleTimelineEvent);
     mx.on(RoomEvent.Redaction, handleRedaction);
+    mx.on(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     requestRoomReconcileHandler = (roomId) => {
       if (disposed) return;
       enqueueRoomReconcile(roomId, 0);
@@ -350,6 +370,7 @@ export function EncryptedRoomIndexer() {
       }
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
       mx.removeListener(RoomEvent.Redaction, handleRedaction);
+      mx.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     };
   }, [mx, encryptedSearchIndex]);
 
