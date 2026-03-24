@@ -22,7 +22,7 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { Settings, SettingsPages } from '../settings';
-import { MessageSearchParams, useMessageSearch } from './useMessageSearch';
+import { MessageSearchParams, SearchOrderOldest, useMessageSearch } from './useMessageSearch';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
@@ -206,16 +206,20 @@ export function MessageSearch({
   const effectiveRooms = searchParamRooms ?? roomList;
   const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
   const noRoomsInScope = effectiveRooms.length === 0;
+  const normalizedOrder =
+    searchMode === 'unencrypted' && searchPathSearchParams.order === SearchOrderOldest
+      ? SearchOrderBy.Recent
+      : searchPathSearchParams.order ?? SearchOrderBy.Recent;
 
   const msgSearchParams: MessageSearchParams = useMemo(
     () => ({
       kind: searchMode,
       term: searchPathSearchParams.term,
-      order: searchPathSearchParams.order ?? SearchOrderBy.Recent,
+      order: normalizedOrder,
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
     }),
-    [searchMode, searchPathSearchParams, effectiveRooms, searchParamsSenders, senders]
+    [searchMode, searchPathSearchParams.term, normalizedOrder, effectiveRooms, searchParamsSenders, senders]
   );
 
   const searchMessages = useMessageSearch(msgSearchParams);
@@ -372,6 +376,7 @@ export function MessageSearch({
               onGlobalChange={handleGlobalChange}
               order={msgSearchParams.order}
               onOrderChange={handleOrderChange}
+              allowOldest={searchMode === 'encrypted'}
             />
           </>
         )}

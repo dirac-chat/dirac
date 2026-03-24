@@ -91,7 +91,6 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
 
       const client = getMessageIndexClient();
       const limit = 20;
-      const offset = nextBatch ? parseInt(nextBatch, 10) : 0;
 
       // Sanitize query for FTS5: wrap each word in quotes for literal matching
       const sanitizedQuery = term
@@ -109,16 +108,27 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         sanitizedQuery,
         order ?? SearchOrderBy.Recent,
         limit,
-        offset
+        nextBatch
       );
 
-      const newOffset = offset + results.length;
-      const hasMore = newOffset < total;
-
       const highlights = term.split(/\s+/).filter((w) => w.length > 0);
+      const lastResult = results[results.length - 1];
+      const hasMore = results.length > 0 && results.length < total;
+      let nextToken: string | undefined;
+
+      if (hasMore && lastResult) {
+        if (order === SearchOrderBy.Rank) {
+          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + results.length);
+        } else {
+          nextToken = JSON.stringify({
+            ts: lastResult.origin_server_ts,
+            eventId: lastResult.event_id,
+          });
+        }
+      }
 
       return {
-        nextToken: hasMore ? String(newOffset) : undefined,
+        nextToken,
         highlights,
         groups: groupByRoom(results),
       };

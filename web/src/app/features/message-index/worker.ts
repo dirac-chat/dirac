@@ -215,7 +215,7 @@ function search(
   searchQuery: string,
   orderBy: string | undefined,
   limit: number,
-  offset: number
+  pageToken?: string
 ): { results: StoredMessage[]; total: number } {
   if (roomIds.length === 0) {
     return { results: [], total: 0 };
@@ -223,11 +223,47 @@ function search(
 
   const roomPlaceholders = roomIds.map(() => '?').join(', ');
   const roomFilter = `m.room_id IN (${roomPlaceholders})`;
-  const baseBind = [...roomIds, searchQuery];
-  const sortClause =
-    orderBy === 'rank'
-      ? 'bm25(messages_fts) ASC, m.origin_server_ts DESC'
-      : 'm.origin_server_ts DESC, bm25(messages_fts) ASC';
+  const baseBind: Array<string | number> = [...roomIds, searchQuery];
+
+  let paginationClause = '';
+  let paginationBind: Array<string | number> = [];
+  let sortClause = 'm.origin_server_ts DESC, m.event_id DESC';
+  let limitOffsetClause = 'LIMIT ?';
+  let limitOffsetBind: Array<string | number> = [limit];
+
+  if (orderBy === 'rank') {
+    const offset = pageToken ? parseInt(pageToken, 10) : 0;
+    sortClause = 'bm25(messages_fts) ASC, m.origin_server_ts DESC, m.event_id DESC';
+    limitOffsetClause = 'LIMIT ? OFFSET ?';
+    limitOffsetBind = [limit, Number.isNaN(offset) ? 0 : offset];
+  } else if (orderBy === 'oldest') {
+    sortClause = 'm.origin_server_ts ASC, m.event_id ASC';
+    if (pageToken) {
+      try {
+        const parsed = JSON.parse(pageToken) as { ts?: number; eventId?: string };
+        if (typeof parsed.ts === 'number' && typeof parsed.eventId === 'string') {
+          paginationClause =
+            ' AND (m.origin_server_ts > ? OR (m.origin_server_ts = ? AND m.event_id > ?))';
+          paginationBind = [parsed.ts, parsed.ts, parsed.eventId];
+        }
+      } catch {
+        // ignore invalid cursor token and continue from the beginning
+      }
+    }
+  } else if (pageToken) {
+    try {
+      const parsed = JSON.parse(pageToken) as { ts?: number; eventId?: string };
+      if (typeof parsed.ts === 'number' && typeof parsed.eventId === 'string') {
+        paginationClause =
+          ' AND (m.origin_server_ts < ? OR (m.origin_server_ts = ? AND m.event_id < ?))';
+        paginationBind = [parsed.ts, parsed.ts, parsed.eventId];
+      }
+    } catch {
+      // ignore invalid cursor token and continue from the beginning
+    }
+  }
+
+  const filteredBind = [...baseBind, ...paginationBind];
 
   const countRows = query(
     `SELECT COUNT(*) FROM messages m
@@ -243,10 +279,10 @@ function search(
             m.thread_root_id, m.reply_to_event_id, m.relation_type
      FROM messages m
      JOIN messages_fts f ON f.rowid = m.rowid
-     WHERE ${roomFilter} AND messages_fts MATCH ?
+     WHERE ${roomFilter} AND messages_fts MATCH ?${paginationClause}
      ORDER BY ${sortClause}
-     LIMIT ? OFFSET ?;`,
-    [...baseBind, limit, offset]
+     ${limitOffsetClause};`,
+    [...filteredBind, ...limitOffsetBind]
   );
 
   const results: StoredMessage[] = resultRows.map((row: any[]) => ({
@@ -821,7 +857,13 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         break;
 
       case 'search': {
-        const searchResult = search(msg.roomIds, msg.query, msg.orderBy, msg.limit, msg.offset);
+        const searchResult = search(
+          msg.roomIds,
+          msg.query,
+          msg.orderBy,
+          msg.limit,
+          msg.pageToken
+        );
         send({
           id: msg.id,
           type: 'searchResults',

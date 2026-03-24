@@ -140,6 +140,8 @@ export type MessageSearchParams = {
   rooms: string[];
   senders?: string[];
 };
+
+export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
   const { kind, term, order, rooms, senders } = params;
@@ -197,7 +199,6 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         };
       }
 
-      const offset = nextBatch ? parseInt(nextBatch, 10) : 0;
       const sanitizedQuery = term
         .split(/\s+/)
         .filter((w) => w.length > 0)
@@ -223,18 +224,31 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           sanitizedQuery,
           order ?? SearchOrderBy.Recent,
           limit,
-          offset
+          nextBatch
         );
       } catch {
         searchResult = undefined;
       }
 
       const allLocalResults = searchResult?.results ?? [];
-      const localHasMore = !!searchResult && offset + searchResult.results.length < searchResult.total;
+      const localHasMore = !!searchResult && searchResult.results.length === limit;
+      const lastResult = searchResult?.results[searchResult.results.length - 1];
+
+      let nextToken: string | undefined;
+      if (localHasMore && lastResult) {
+        if (order === SearchOrderBy.Rank) {
+          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + searchResult.results.length);
+        } else {
+          nextToken = JSON.stringify({
+            ts: lastResult.origin_server_ts,
+            eventId: lastResult.event_id,
+          });
+        }
+      }
 
       const highlights = term.split(/\s+/).filter((w) => w.length > 0);
       return {
-        nextToken: localHasMore ? String(offset + limit) : undefined,
+        nextToken,
         highlights,
         groups: groupLocalResults(allLocalResults),
       };

@@ -100,7 +100,7 @@ export type WorkerRequest =
       query: string;
       orderBy?: string;
       limit: number;
-      offset: number;
+      pageToken?: string;
     }
   | {
       id: number;

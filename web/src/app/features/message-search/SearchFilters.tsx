@@ -38,14 +38,23 @@ import {
 import { DebounceOptions, useDebounce } from '../../hooks/useDebounce';
 import { VirtualTile } from '../../components/virtualizer';
 import { stopPropagation } from '../../utils/keyboard';
+import { SearchOrderOldest } from './useMessageSearch';
 
 type OrderButtonProps = {
   order?: string;
   onChange: (order?: string) => void;
+  allowOldest?: boolean;
 };
-function OrderButton({ order, onChange }: OrderButtonProps) {
+function OrderButton({ order, onChange, allowOldest }: OrderButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const rankOrder = order === SearchOrderBy.Rank;
+  const oldestOrder = order === SearchOrderOldest;
+  let orderLabel = 'Recent';
+  if (rankOrder) {
+    orderLabel = 'Relevance';
+  } else if (oldestOrder) {
+    orderLabel = 'Oldest';
+  }
 
   const setOrder = (o?: string) => {
     setMenuAnchor(undefined);
@@ -80,10 +89,21 @@ function OrderButton({ order, onChange }: OrderButtonProps) {
                 variant="Surface"
                 size="300"
                 radii="300"
-                aria-pressed={!rankOrder}
+                aria-pressed={!rankOrder && !oldestOrder}
               >
                 <Text size="T300">Recent</Text>
               </MenuItem>
+              {allowOldest && (
+                <MenuItem
+                  onClick={() => setOrder(SearchOrderOldest)}
+                  variant="Surface"
+                  size="300"
+                  radii="300"
+                  aria-pressed={oldestOrder}
+                >
+                  <Text size="T300">Oldest</Text>
+                </MenuItem>
+              )}
               <MenuItem
                 onClick={() => setOrder(SearchOrderBy.Rank)}
                 variant="Surface"
@@ -104,7 +124,7 @@ function OrderButton({ order, onChange }: OrderButtonProps) {
         after={<Icon size="50" src={Icons.Sort} />}
         onClick={handleOpenMenu}
       >
-        {rankOrder ? <Text size="T200">Relevance</Text> : <Text size="T200">Recent</Text>}
+        <Text size="T200">{orderLabel}</Text>
       </Chip>
     </PopOut>
   );
@@ -304,6 +324,7 @@ type SearchFiltersProps = {
   order?: string;
   onOrderChange: (order?: string) => void;
   showOrder?: boolean;
+  allowOldest?: boolean;
 };
 export function SearchFilters({
   defaultRoomsFilterName,
@@ -316,6 +337,7 @@ export function SearchFilters({
   onGlobalChange,
   onOrderChange,
   showOrder = true,
+  allowOldest,
 }: SearchFiltersProps) {
   const mx = useMatrixClient();
 
@@ -388,7 +410,9 @@ export function SearchFilters({
           onChange={onSelectedRoomsChange}
         />
         <Box grow="Yes" data-spacing-node />
-        {showOrder && <OrderButton order={order} onChange={onOrderChange} />}
+        {showOrder && (
+          <OrderButton order={order} onChange={onOrderChange} allowOldest={allowOldest} />
+        )}
       </Box>
     </Box>
   );
