@@ -46,6 +46,7 @@ import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
+const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
 
@@ -88,6 +89,9 @@ const getStoredSearchMode = (): SearchMode => {
   const mode = window.localStorage.getItem(SEARCH_MODE_STORAGE_KEY);
   return mode === 'encrypted' ? 'encrypted' : 'unencrypted';
 };
+
+const getStoredEncryptedCountPreference = (): boolean =>
+  window.localStorage.getItem(ENCRYPTED_COUNT_STORAGE_KEY) === 'true';
 
 function SearchModeTabs({
   value,
@@ -170,11 +174,14 @@ export function MessageSearch({
   const openRoomSettings = useOpenRoomSettings();
   const [searchMode, setSearchMode] = useState<SearchMode>(getStoredSearchMode);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [showResultCount, setShowResultCount] = useState(false);
+  const [showResultCount, setShowResultCount] = useState(getStoredEncryptedCountPreference);
 
   useEffect(() => {
     window.localStorage.setItem(SEARCH_MODE_STORAGE_KEY, searchMode);
   }, [searchMode]);
+  useEffect(() => {
+    window.localStorage.setItem(ENCRYPTED_COUNT_STORAGE_KEY, String(showResultCount));
+  }, [showResultCount]);
 
   const encryptedRoomsInScope = useMemo(
     () =>
