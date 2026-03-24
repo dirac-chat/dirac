@@ -158,7 +158,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                 {room.hasEncryptionStateEvent() && roomIndexStatus && !roomIndexStatus.backfetchEnabled && (
                   <>
                     <NoticeState description="Continuous backfetching is disabled for this room. Mentions will be incomplete unless it is enabled for this channel." />
-                    <NoticeState description="To enable it: open Room Settings, open Search Index, then turn on continuous backfetching for this room." />
+                    <NoticeState description="To enable it: open Room Settings, switch to the Search Index tab, then turn on continuous backfetching for this room." />
                   </>
                 )}
                 {incomplete && (!room.hasEncryptionStateEvent() || roomIndexStatus?.backfetchEnabled) && (

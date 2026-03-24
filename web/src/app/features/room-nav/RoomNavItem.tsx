@@ -49,6 +49,7 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../state/roomSettings';
 import { useSpaceOptionally } from '../../hooks/useSpace';
 import {
   getRoomNotificationModeIcon,
@@ -59,7 +60,6 @@ import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationS
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
-import { RoomIndexModal } from '../message-index/RoomIndexModal';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 
@@ -83,7 +83,6 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const space = useSpaceOptionally();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
-    const [indexModal, setIndexModal] = useState(false);
     const pinnedRooms = usePinnedRooms();
     const { pinRoom, unpinRoom } = usePinnedRoomsActions();
     const pinned = pinnedRooms.has(room.roomId);
@@ -132,15 +131,6 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
             }}
           />
         )}
-        {indexModal && (
-          <RoomIndexModal
-            roomId={room.roomId}
-            requestClose={() => {
-              setIndexModal(false);
-              requestClose();
-            }}
-          />
-        )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
             onClick={handleMarkAsRead}
@@ -176,11 +166,13 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           </RoomNotificationModeSwitcher>
           {isEncrypted && encryptedSearchIndex && (
             <MenuItem
-              onClick={() => setIndexModal(true)}
+              onClick={() => {
+                openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
+                requestClose();
+              }}
               size="300"
               after={<Icon size="100" src={Icons.Search} />}
               radii="300"
-              aria-pressed={indexModal}
             >
               <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
                 Search Index
