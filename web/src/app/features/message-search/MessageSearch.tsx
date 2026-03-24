@@ -1,8 +1,20 @@
 import React, { RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { Text, Box, Icon, Icons, config, Spinner, IconButton, Line, toRem, Button } from 'folds';
+import {
+  Text,
+  Box,
+  Icon,
+  Icons,
+  config,
+  Spinner,
+  IconButton,
+  Line,
+  toRem,
+  Button,
+  Switch,
+} from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { SearchOrderBy } from 'matrix-js-sdk';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
@@ -22,7 +34,12 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { Settings, SettingsPages } from '../settings';
-import { MessageSearchParams, SearchOrderOldest, useMessageSearch } from './useMessageSearch';
+import {
+  MessageSearchParams,
+  SearchOrderOldest,
+  useMessageSearch,
+  useMessageSearchCount,
+} from './useMessageSearch';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
@@ -153,6 +170,7 @@ export function MessageSearch({
   const openRoomSettings = useOpenRoomSettings();
   const [searchMode, setSearchMode] = useState<SearchMode>(getStoredSearchMode);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showResultCount, setShowResultCount] = useState(false);
 
   useEffect(() => {
     window.localStorage.setItem(SEARCH_MODE_STORAGE_KEY, searchMode);
@@ -295,6 +313,7 @@ export function MessageSearch({
   );
 
   const searchMessages = useMessageSearch(msgSearchParams);
+  const searchCount = useMessageSearchCount(msgSearchParams);
   const searchEnabled =
     !encryptedSearchDisabled &&
     !noRoomsInScope &&
@@ -321,8 +340,31 @@ export function MessageSearch({
     initialPageParam: '',
     getNextPageParam: (lastPage) => lastPage.nextToken,
   });
+  const {
+    data: totalResultCount,
+    status: totalCountStatus,
+    error: totalCountError,
+  } = useQuery({
+    enabled: showResultCount && searchEnabled,
+    queryKey: [
+      'search-count',
+      msgSearchParams.kind,
+      msgSearchParams.term,
+      msgSearchParams.rooms,
+      msgSearchParams.senders,
+      msgSearchParams.mentionedUser,
+      msgSearchParams.mentionedRoom,
+      msgSearchParams.hasTypes,
+      msgSearchParams.afterTs,
+      msgSearchParams.beforeTs,
+    ],
+    queryFn: () => searchCount(),
+  });
 
   const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
+  const unencryptedTotalCount = data?.pages[0]?.totalCount;
+  const displayedTotalCount =
+    searchMode === 'unencrypted' ? unencryptedTotalCount : totalResultCount;
   const highlights = useMemo(() => {
     const mixed = data?.pages.flatMap((result) => result.highlights);
     return Array.from(new Set(mixed));
@@ -661,6 +703,46 @@ export function MessageSearch({
       {!encryptedSearchDisabled &&
         !noRoomsInScope &&
         (msgSearchParams.term || hasEncryptedFilters) &&
+        (
+          <Box direction="Column" gap="200">
+            <Box alignItems="Center" justifyContent="SpaceBetween" gap="300" wrap="Wrap">
+              <Box direction="Column" gap="100">
+                <Text size="H5">
+                  {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
+                </Text>
+                {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'pending' && (
+                  <Box alignItems="Center" gap="100">
+                    <Spinner size="100" variant="Secondary" />
+                    <Text size="T200" priority="300">
+                      Counting results...
+                    </Text>
+                  </Box>
+                )}
+                {typeof displayedTotalCount === 'number' && (
+                  <Text size="T200" priority="300">
+                    {`${displayedTotalCount} total result${displayedTotalCount === 1 ? '' : 's'}`}
+                  </Text>
+                )}
+                {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'error' && (
+                  <Text size="T200" priority="300">
+                    {(totalCountError as Error)?.message ?? 'Unable to count results.'}
+                  </Text>
+                )}
+              </Box>
+              {searchMode === 'encrypted' && (
+                <Box alignItems="Center" gap="200">
+                  <Text size="T200">Show total count</Text>
+                  <Switch variant="Primary" value={showResultCount} onChange={setShowResultCount} />
+                </Box>
+              )}
+            </Box>
+            <Line size="300" variant="Surface" />
+          </Box>
+        )}
+
+      {!encryptedSearchDisabled &&
+        !noRoomsInScope &&
+        (msgSearchParams.term || hasEncryptedFilters) &&
         groups.length === 0 &&
         status === 'success' && (
           <Box
@@ -695,12 +777,6 @@ export function MessageSearch({
 
       {!encryptedSearchDisabled && !noRoomsInScope && vItems.length > 0 && (
         <Box direction="Column" gap="300">
-          <Box direction="Column" gap="200">
-            <Text size="H5">
-              {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
-            </Text>
-            <Line size="300" variant="Surface" />
-          </Box>
           <div
             style={{
               position: 'relative',

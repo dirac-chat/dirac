@@ -421,6 +421,31 @@ function search(
   return { results, total };
 }
 
+function searchCount(
+  roomIds: string[],
+  searchQuery: string,
+  senders?: string[],
+  mentionedUser?: boolean,
+  mentionedRoom?: boolean,
+  hasTypes?: string[],
+  afterTs?: number,
+  beforeTs?: number
+): number {
+  return search(
+    roomIds,
+    searchQuery,
+    undefined,
+    1,
+    undefined,
+    senders,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs
+  ).total;
+}
+
 function searchSenders(roomIds: string[], senderQuery: string | undefined, limit: number): string[] {
   if (roomIds.length === 0) {
     return [];
@@ -1027,6 +1052,21 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           results: searchResult.results,
           total: searchResult.total,
         });
+        break;
+      }
+
+      case 'searchCount': {
+        const count = searchCount(
+          msg.roomIds,
+          msg.query,
+          msg.senders,
+          msg.mentionedUser,
+          msg.mentionedRoom,
+          msg.hasTypes,
+          msg.afterTs,
+          msg.beforeTs
+        );
+        send({ id: msg.id, type: 'countResult', count });
         break;
       }
 

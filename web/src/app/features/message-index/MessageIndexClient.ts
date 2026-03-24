@@ -119,6 +119,33 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
+  async searchCount(
+    roomIds: string[],
+    query: string,
+    senders?: string[],
+    mentionedUser?: boolean,
+    mentionedRoom?: boolean,
+    hasTypes?: string[],
+    afterTs?: number,
+    beforeTs?: number
+  ): Promise<number> {
+    const response = await this.request({
+      type: 'searchCount',
+      roomIds,
+      query,
+      senders,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
+      afterTs,
+      beforeTs,
+    });
+    if (response.type === 'countResult') {
+      return response.count;
+    }
+    throw new Error('Unexpected response type');
+  }
+
   async searchSenders(roomIds: string[], query: string | undefined, limit = 50): Promise<string[]> {
     const response = await this.request({ type: 'searchSenders', roomIds, query, limit });
     if (response.type === 'senderResults') {

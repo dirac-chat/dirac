@@ -28,6 +28,12 @@ export type SearchResult = {
   nextToken?: string;
   highlights: string[];
   groups: ResultGroup[];
+  totalCount?: number;
+};
+
+const parseSearchCount = (result: ISearchResponse): number | undefined => {
+  const roomEvents = result.search_categories.room_events as { count?: number } | undefined;
+  return typeof roomEvents?.count === 'number' ? roomEvents.count : undefined;
 };
 
 const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
@@ -62,6 +68,7 @@ const parseSearchResult = (result: ISearchResponse): SearchResult => {
     nextToken: roomEvents?.next_batch,
     highlights: roomEvents?.highlights ?? [],
     groups: groupSearchResult(roomEvents?.results ?? []),
+    totalCount: parseSearchCount(result),
   };
 
   return searchResult;
@@ -276,6 +283,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         nextToken,
         highlights,
         groups: groupLocalResults(allLocalResults),
+        totalCount: undefined,
       };
     },
     [
@@ -296,4 +304,74 @@ export const useMessageSearch = (params: MessageSearchParams) => {
   );
 
   return searchMessages;
+};
+
+export const useMessageSearchCount = (params: MessageSearchParams) => {
+  const { kind, term, rooms, senders, mentionedUser, mentionedRoom, hasTypes, afterTs, beforeTs } = params;
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const hasEncryptedFilters =
+    !!mentionedUser ||
+    !!mentionedRoom ||
+    !!(senders && senders.length > 0) ||
+    !!(hasTypes && hasTypes.length > 0) ||
+    typeof afterTs === 'number' ||
+    typeof beforeTs === 'number';
+
+  const searchCount = useCallback(async (): Promise<number | undefined> => {
+    if (
+      rooms.length === 0 ||
+      (kind === 'unencrypted' && !term) ||
+      (kind === 'encrypted' && !term && !hasEncryptedFilters)
+    ) {
+      return undefined;
+    }
+
+    if (kind === 'unencrypted') return undefined;
+
+    if (!encryptedSearchIndex) {
+      return undefined;
+    }
+
+    const client = getMessageIndexClient();
+    if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
+      return undefined;
+    }
+
+    const sanitizedQuery = term
+      ? term
+          .split(/\s+/)
+          .filter((w) => w.length > 0)
+          .map((w) => `"${w.replace(/"/g, '""')}"`)
+          .join(' ')
+      : undefined;
+
+    if (term && !sanitizedQuery) {
+      return undefined;
+    }
+
+    return client.searchCount(
+      rooms,
+      sanitizedQuery ?? '',
+      senders,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
+      afterTs,
+      beforeTs
+    );
+  }, [
+    rooms,
+    kind,
+    term,
+    hasEncryptedFilters,
+    senders,
+    encryptedSearchIndex,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  ]);
+
+  return searchCount;
 };

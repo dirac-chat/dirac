@@ -117,6 +117,18 @@ export type WorkerRequest =
     }
   | {
       id: number;
+      type: 'searchCount';
+      roomIds: string[];
+      query: string;
+      senders?: string[];
+      mentionedUser?: boolean;
+      mentionedRoom?: boolean;
+      hasTypes?: string[];
+      afterTs?: number;
+      beforeTs?: number;
+    }
+  | {
+      id: number;
       type: 'searchSenders';
       roomIds: string[];
       query?: string;
@@ -181,6 +193,7 @@ export type WorkerResponse =
   | { id: number; type: 'backfillJobs'; jobs: BackfillJob[] }
   | { id: number; type: 'storedMessage'; message: StoredMessage | null }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
+  | { id: number; type: 'countResult'; count: number }
   | { id: number; type: 'senderResults'; senders: string[] }
   | { id: number; type: 'mentionResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
