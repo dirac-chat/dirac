@@ -113,6 +113,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
       unavailableReason,
       incomplete,
       roomIndexStatus,
+      scannedMessageCount,
       loadMore,
     } = useRoomMentions(room);
     const {
@@ -143,14 +144,14 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
 
     const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
       (evt) => {
-        if (loading || loadingMore || !hasMore) return;
+        if (!room.hasEncryptionStateEvent() || loading || loadingMore || !hasMore) return;
         const target = evt.currentTarget;
         const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
         if (nearBottom) {
           loadMore().catch(() => undefined);
         }
       },
-      [hasMore, loadMore, loading, loadingMore]
+      [hasMore, loadMore, loading, loadingMore, room]
     );
 
     return (
@@ -216,7 +217,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                   <EmptyState
                     icon={Icons.MessageUnread}
                     title="No Mentions Yet"
-                    description="Messages that mention you in this room will appear here in reverse chronological order."
+                    description={
+                      room.hasEncryptionStateEvent()
+                        ? 'Messages that mention you in this room will appear here in reverse chronological order.'
+                        : `No mentions were found within the last ${scannedMessageCount} messages scanned.`
+                    }
                   />
                 )}
                 {mentions.length > 0 && (
@@ -263,6 +268,29 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                   <Box justifyContent="Center" alignItems="Center" style={{ padding: config.space.S300 }}>
                     <Spinner size="300" />
                   </Box>
+                )}
+                {!room.hasEncryptionStateEvent() && !loading && !unavailableReason && !error && (
+                  <NoticeState
+                    description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
+                    action={
+                      hasMore ? (
+                        <Button
+                          size="300"
+                          variant="Secondary"
+                          fill="Soft"
+                          radii="300"
+                          onClick={() => loadMore().catch(() => undefined)}
+                          disabled={loadingMore}
+                        >
+                          <Text size="T200">
+                            {loadingMore
+                              ? 'Scanning...'
+                              : 'Scan 100 more messages'}
+                          </Text>
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 )}
               </Box>
             </Scroll>

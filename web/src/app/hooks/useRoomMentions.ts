@@ -24,6 +24,7 @@ type RoomMentionsState = {
   unavailableReason?: string;
   incomplete: boolean;
   roomIndexStatus: RoomIndexStatus | null;
+  scannedMessageCount: number;
 };
 
 const getMentionFromEvent = (event: MatrixEvent, myUserId: string): RoomMentionItem | null => {
@@ -57,32 +58,22 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     hasMore: true,
     incomplete: false,
     roomIndexStatus: null,
+    scannedMessageCount: 0,
   });
 
   const seenEventIdsRef = useRef<Set<string>>(new Set());
-  const liveMentionsRef = useRef<RoomMentionItem[]>([]);
-  const queuedHistoryMentionsRef = useRef<RoomMentionItem[]>([]);
-  const liveOffsetRef = useRef(0);
+  const pendingEventsRef = useRef<MatrixEvent[]>([]);
   const nextTokenRef = useRef<string | undefined>();
   const localOffsetRef = useRef(0);
   const loadingRef = useRef(false);
   const resetState = useCallback(() => {
     seenEventIdsRef.current = new Set();
-    queuedHistoryMentionsRef.current = [];
-    liveOffsetRef.current = 0;
     localOffsetRef.current = 0;
     nextTokenRef.current = room.getLiveTimeline().getPaginationToken(Direction.Backward) ?? undefined;
     if (userId && !isEncrypted) {
-      const liveEvents = room.getLiveTimeline().getEvents();
-      liveMentionsRef.current = liveEvents
-        .slice()
-        .reverse()
-        .flatMap((event) => {
-          const mention = getMentionFromEvent(event, userId);
-          return mention ? [mention] : [];
-        });
+      pendingEventsRef.current = room.getLiveTimeline().getEvents().slice().reverse();
     } else {
-      liveMentionsRef.current = [];
+      pendingEventsRef.current = [];
     }
     setState({
       mentions: [],
@@ -91,6 +82,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
       hasMore: true,
       incomplete: false,
       roomIndexStatus: null,
+      scannedMessageCount: 0,
     });
   }, [room, userId, isEncrypted]);
 
@@ -165,50 +157,38 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         return;
       }
 
-      let added = 0;
-      const liveMentions = liveMentionsRef.current;
-      if (liveOffsetRef.current < liveMentions.length) {
-        const slice = liveMentions.slice(liveOffsetRef.current, liveOffsetRef.current + PAGE_SIZE);
-        liveOffsetRef.current += slice.length;
-        added += appendMentions(slice);
-      }
+      let scannedThisLoad = 0;
+      const localEvents = pendingEventsRef.current.splice(0, HISTORY_BATCH_SIZE);
+      scannedThisLoad += localEvents.length;
 
-      if (added < PAGE_SIZE && queuedHistoryMentionsRef.current.length > 0) {
-        const slice = queuedHistoryMentionsRef.current.slice(0, PAGE_SIZE - added);
-        queuedHistoryMentionsRef.current = queuedHistoryMentionsRef.current.slice(slice.length);
-        added += appendMentions(slice);
-      }
+      const localMentions = localEvents.flatMap((event) => {
+        const mention = getMentionFromEvent(event, userId);
+        return mention ? [mention] : [];
+      });
+      appendMentions(localMentions);
 
-      let token = nextTokenRef.current;
-      while (added < PAGE_SIZE && token) {
-        // History pagination is token-based and must run sequentially.
-        // eslint-disable-next-line no-await-in-loop
+      if (scannedThisLoad < HISTORY_BATCH_SIZE && nextTokenRef.current) {
         const response = (await mx.createMessagesRequest(
           room.roomId,
-          token,
-          HISTORY_BATCH_SIZE,
+          nextTokenRef.current,
+          HISTORY_BATCH_SIZE - scannedThisLoad,
           Direction.Backward,
           undefined
         )) as { chunk?: unknown[]; end?: string };
 
         const chunk = response.chunk ?? [];
-        token = response.end;
-        nextTokenRef.current = token;
+        nextTokenRef.current = response.end;
+        const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent));
+        scannedThisLoad += fetchedEvents.length;
 
-        const mentions = chunk.flatMap((rawEvent) => {
-          const event = new MatrixEvent(rawEvent);
+        const fetchedMentions = fetchedEvents.flatMap((event) => {
           const mention = getMentionFromEvent(event, userId);
           return mention ? [mention] : [];
         });
-
-        const nextSlice = mentions.slice(0, PAGE_SIZE - added);
-        queuedHistoryMentionsRef.current.push(...mentions.slice(nextSlice.length));
-        added += appendMentions(nextSlice);
+        appendMentions(fetchedMentions);
 
         if (chunk.length === 0) {
-          token = undefined;
           nextTokenRef.current = undefined;
-          break;
         }
       }
 
@@ -216,9 +196,9 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         ...current,
         loading: false,
         loadingMore: false,
-        hasMore:
-          liveOffsetRef.current < liveMentionsRef.current.length || nextTokenRef.current !== undefined,
+        hasMore: pendingEventsRef.current.length > 0 || nextTokenRef.current !== undefined,
         roomIndexStatus: null,
+        scannedMessageCount: current.scannedMessageCount + scannedThisLoad,
       }));
     } catch (err) {
       setState((current) => ({
