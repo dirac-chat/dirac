@@ -1,6 +1,7 @@
 import React, { UIEventHandler, forwardRef, useCallback, useRef } from 'react';
 import { Room } from 'matrix-js-sdk';
 import {
+  Button,
   Box,
   config,
   Header,
@@ -19,6 +20,9 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
+import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../../state/roomSettings';
+import { useSpaceOptionally } from '../../../hooks/useSpace';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
 import {
   RoomEventSummaryCard,
@@ -66,9 +70,10 @@ function EmptyState({ icon, title, description }: EmptyStateProps) {
 
 type NoticeStateProps = {
   description: string;
+  action?: React.ReactNode;
 };
 
-function NoticeState({ description }: NoticeStateProps) {
+function NoticeState({ description, action }: NoticeStateProps) {
   return (
     <Box
       className={ContainerColor({ variant: 'SurfaceVariant' })}
@@ -77,10 +82,18 @@ function NoticeState({ description }: NoticeStateProps) {
         padding: config.space.S300,
         borderRadius: config.radii.R300,
       }}
-      direction="Column"
-      gap="100"
+      gap="300"
+      alignItems="Center"
+      justifyContent="SpaceBetween"
     >
-      <Text size="T300">{description}</Text>
+      <Box grow="Yes">
+        <Text size="T300">{description}</Text>
+      </Box>
+      {action && (
+        <Box shrink="No" alignItems="Center">
+          {action}
+        </Box>
+      )}
     </Box>
   );
 }
@@ -89,6 +102,8 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   ({ room, requestClose }, ref) => {
     const scrollRef = useRef<HTMLDivElement>(null);
     const { navigateRoom } = useRoomNavigate();
+    const openRoomSettings = useOpenRoomSettings();
+    const space = useSpaceOptionally();
     const {
       mentions,
       loading,
@@ -108,6 +123,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
       hour24Clock,
       dateFormatString,
     } = useRoomEventSummaryRenderer(room);
+
+    const handleOpenSearchSettings = useCallback(() => {
+      openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
+      requestClose();
+    }, [openRoomSettings, requestClose, room.roomId, space?.roomId]);
 
     const virtualizer = useVirtualizer({
       count: mentions.length,
@@ -156,10 +176,14 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
             >
               <Box className={css.PinMenuContent} direction="Column" gap="100">
                 {room.hasEncryptionStateEvent() && roomIndexStatus && !roomIndexStatus.backfetchEnabled && (
-                  <>
-                    <NoticeState description="Continuous backfetching is disabled for this room. Mentions will be incomplete unless it is enabled for this channel." />
-                    <NoticeState description="To enable it: open Room Settings, switch to the Search Index tab, then turn on continuous backfetching for this room." />
-                  </>
+                  <NoticeState
+                    description="Continuous backfetching is disabled for this room. Mentions will be incomplete unless it is enabled for this channel."
+                    action={
+                      <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleOpenSearchSettings}>
+                        <Text size="T200">Room Settings</Text>
+                      </Button>
+                    }
+                  />
                 )}
                 {incomplete && (!room.hasEncryptionStateEvent() || roomIndexStatus?.backfetchEnabled) && (
                   <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
