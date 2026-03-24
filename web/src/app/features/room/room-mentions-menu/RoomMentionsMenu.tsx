@@ -177,7 +177,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
               <Box className={css.PinMenuContent} direction="Column" gap="100">
                 {room.hasEncryptionStateEvent() && roomIndexStatus && !roomIndexStatus.backfetchEnabled && (
                   <NoticeState
-                    description="Continuous backfetching is disabled for this room. Mentions will be incomplete unless it is enabled for this channel."
+                    description="Continuous backfetching is disabled for this room. Mentions will be incomplete."
                     action={
                       <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleOpenSearchSettings}>
                         <Text size="T200">Room Settings</Text>
