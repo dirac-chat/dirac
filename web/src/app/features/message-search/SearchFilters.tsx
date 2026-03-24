@@ -147,6 +147,8 @@ const HAS_OPTIONS = [
   { key: 'video', label: 'Video Attachment' },
   { key: 'audio', label: 'Audio Attachment' },
   { key: 'file', label: 'File Attachment' },
+  { key: 'sticker', label: 'Sticker' },
+  { key: 'location', label: 'Location' },
 ] as const;
 
 type SelectRoomButtonProps = {

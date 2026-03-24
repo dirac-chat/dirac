@@ -256,14 +256,23 @@ function search(
           if (hasType === 'video') return ['m.video'];
           if (hasType === 'audio') return ['m.audio'];
           if (hasType === 'file') return ['m.file'];
+          if (hasType === 'location') return ['m.location'];
           return [];
         })
       )
     );
+    const includeSticker = hasTypes.includes('sticker');
+    const typeFilters: string[] = [];
     if (msgtypes.length > 0) {
       const msgtypePlaceholders = msgtypes.map(() => '?').join(', ');
-      filters.push(`m.msgtype IN (${msgtypePlaceholders})`);
+      typeFilters.push(`m.msgtype IN (${msgtypePlaceholders})`);
       baseBind.push(...msgtypes);
+    }
+    if (includeSticker) {
+      typeFilters.push("m.type = 'm.sticker'");
+    }
+    if (typeFilters.length > 0) {
+      filters.push(`(${typeFilters.join(' OR ')})`);
     }
   }
 

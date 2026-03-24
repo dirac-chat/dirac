@@ -106,6 +106,13 @@ function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; nam
     };
   }
 
+  if (msgType === MsgType.Location) {
+    return {
+      label: 'Location',
+      name: typeof content.body === 'string' ? content.body : undefined,
+    };
+  }
+
   return null;
 }
 export function SearchResultGroup({
