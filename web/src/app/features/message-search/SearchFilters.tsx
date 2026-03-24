@@ -145,6 +145,7 @@ const SEARCH_DEBOUNCE_OPTS: DebounceOptions = {
 const HAS_OPTIONS = [
   { key: 'image', label: 'Image Attachment' },
   { key: 'video', label: 'Video Attachment' },
+  { key: 'audio', label: 'Audio Attachment' },
   { key: 'file', label: 'File Attachment' },
 ] as const;
 

@@ -254,6 +254,7 @@ function search(
         hasTypes.flatMap((hasType) => {
           if (hasType === 'image') return ['m.image'];
           if (hasType === 'video') return ['m.video'];
+          if (hasType === 'audio') return ['m.audio'];
           if (hasType === 'file') return ['m.file'];
           return [];
         })
