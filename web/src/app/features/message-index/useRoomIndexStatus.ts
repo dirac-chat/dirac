@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { getMessageIndexClient } from './MessageIndexClient';
 import type { RoomIndexStatus } from './types';
 
@@ -9,12 +9,16 @@ export function useRoomIndexStatus(roomId: string): {
 } {
   const [status, setStatus] = useState<RoomIndexStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
 
   const refresh = useCallback(() => {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     const client = getMessageIndexClient();
     if (!client.isInitialized()) {
       setLoading(false);
+      hasLoadedRef.current = true;
       return;
     }
     client
@@ -22,9 +26,11 @@ export function useRoomIndexStatus(roomId: string): {
       .then((s) => {
         setStatus(s);
         setLoading(false);
+        hasLoadedRef.current = true;
       })
       .catch(() => {
         setLoading(false);
+        hasLoadedRef.current = true;
       });
   }, [roomId]);
 

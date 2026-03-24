@@ -34,6 +34,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const { status, loading, refresh } = useRoomIndexStatus(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
   const [jobs, setJobs] = useState<BackfillJob[]>([]);
   const [syncHeadMessage, setSyncHeadMessage] = useState<StoredMessage | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
@@ -73,6 +74,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     if (!developerTools) {
       setJobs([]);
       setSyncHeadMessage(null);
+      setJobsLoaded(false);
       return;
     }
 
@@ -80,10 +82,13 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     if (!client.isInitialized()) {
       setJobs([]);
       setSyncHeadMessage(null);
+      setJobsLoaded(false);
       return;
     }
 
-    setJobsLoading(true);
+    if (!jobsLoaded) {
+      setJobsLoading(true);
+    }
     Promise.all([
       client.listRoomBackfillJobs(room.roomId),
       syncHeadEventId
@@ -94,12 +99,14 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
         setJobs(nextJobs);
         setSyncHeadMessage(nextSyncHeadMessage);
         setJobsLoading(false);
+        setJobsLoaded(true);
       })
       .catch(() => {
         setSyncHeadMessage(null);
         setJobsLoading(false);
+        setJobsLoaded(true);
       });
-  }, [developerTools, room.roomId, syncHeadEventId]);
+  }, [developerTools, jobsLoaded, room.roomId, syncHeadEventId]);
 
   useEffect(() => {
     refreshJobs();
