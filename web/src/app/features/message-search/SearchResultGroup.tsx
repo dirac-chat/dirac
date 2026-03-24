@@ -58,7 +58,7 @@ type SearchResultGroupProps = {
   items: ResultItem[];
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
-  onOpen: (roomId: string, eventId: string) => void;
+  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
@@ -274,8 +274,9 @@ export function SearchResultGroup({
 
   const handleOpenClick: MouseEventHandler = (evt) => {
     const eventId = evt.currentTarget.getAttribute('data-event-id');
+    const threadRootId = evt.currentTarget.getAttribute('data-thread-root-id') ?? undefined;
     if (!eventId) return;
-    onOpen(room.roomId, eventId);
+    onOpen(room.roomId, eventId, threadRootId);
   };
 
   return (
@@ -310,6 +311,10 @@ export function SearchResultGroup({
           const relation = event.content['m.relates_to'];
           const mainEventId =
             relation?.rel_type === RelationType.Replace ? relation.event_id : event.event_id;
+          const openThreadRootId =
+            (relation?.rel_type === RelationType.Thread ? relation.event_id : undefined) ??
+            room.findEventById(mainEventId)?.threadRootId ??
+            (room.getThread(mainEventId) ? mainEventId : undefined);
 
           const getContent = (() =>
             event.content['m.new_content'] ?? event.content) as GetContentCallback;
@@ -381,6 +386,7 @@ export function SearchResultGroup({
                   <Box shrink="No" gap="200" alignItems="Center">
                     <Chip
                       data-event-id={mainEventId}
+                      data-thread-root-id={openThreadRootId}
                       onClick={handleOpenClick}
                       variant="Secondary"
                       radii="400"
