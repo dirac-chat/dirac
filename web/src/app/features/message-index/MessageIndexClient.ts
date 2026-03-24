@@ -86,19 +86,35 @@ export class MessageIndexClient {
     roomIds: string[],
     query: string,
     orderBy?: string,
-    limit = 20,
-    pageToken = undefined
+    limit?: number,
+    pageToken?: string,
+    senders?: string[],
+    mentionedUser?: boolean,
+    mentionedRoom?: boolean,
+    hasTypes?: string[]
   ): Promise<{ results: StoredMessage[]; total: number }> {
     const response = await this.request({
       type: 'search',
       roomIds,
       query,
       orderBy,
-      limit,
+      limit: limit ?? 20,
       pageToken,
+      senders,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
     });
     if (response.type === 'searchResults') {
       return { results: response.results, total: response.total };
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async searchSenders(roomIds: string[], query: string | undefined, limit = 50): Promise<string[]> {
+    const response = await this.request({ type: 'searchSenders', roomIds, query, limit });
+    if (response.type === 'senderResults') {
+      return response.senders;
     }
     throw new Error('Unexpected response type');
   }

@@ -28,6 +28,7 @@ import { SearchOrderBy } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import { joinRuleToIconSrc } from '../../utils/room';
 import { factoryRoomIdByAtoZ } from '../../utils/sort';
 import {
@@ -38,6 +39,7 @@ import {
 import { DebounceOptions, useDebounce } from '../../hooks/useDebounce';
 import { VirtualTile } from '../../components/virtualizer';
 import { stopPropagation } from '../../utils/keyboard';
+
 import { SearchOrderOldest } from './useMessageSearch';
 
 type OrderButtonProps = {
@@ -139,6 +141,12 @@ const SEARCH_OPTS: UseAsyncSearchOptions = {
 const SEARCH_DEBOUNCE_OPTS: DebounceOptions = {
   wait: 200,
 };
+
+const HAS_OPTIONS = [
+  { key: 'image', label: 'Image Attachment' },
+  { key: 'video', label: 'Video Attachment' },
+  { key: 'file', label: 'File Attachment' },
+] as const;
 
 type SelectRoomButtonProps = {
   roomList: string[];
@@ -313,6 +321,244 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
   );
 }
 
+type SelectAuthorButtonProps = {
+  roomScope: string[];
+  selectedSenders?: string[];
+  onChange: (senders?: string[]) => void;
+};
+function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuthorButtonProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [query, setQuery] = useState('');
+  const [authors, setAuthors] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!menuAnchor) return undefined;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const client = getMessageIndexClient();
+      if (!client.isInitialized() || roomScope.length === 0) {
+        if (!cancelled) setAuthors([]);
+        return;
+      }
+
+      client
+        .searchSenders(roomScope, query.trim() || undefined, 50)
+        .then((nextAuthors) => {
+          if (!cancelled) setAuthors(nextAuthors);
+        })
+        .catch(() => {
+          if (!cancelled) setAuthors([]);
+        });
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [menuAnchor, query, roomScope]);
+
+  useEffect(() => {
+    if (!menuAnchor) {
+      setQuery('');
+      setAuthors([]);
+    }
+  }, [menuAnchor]);
+
+  const virtualizer = useVirtualizer({
+    count: authors.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 32,
+    overscan: 5,
+  });
+  const vItems = virtualizer.getVirtualItems();
+
+  const handleAuthorClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const sender = evt.currentTarget.getAttribute('data-sender');
+    if (!sender) return;
+    if (selectedSenders?.includes(sender)) {
+      const nextSenders = selectedSenders.filter((item) => item !== sender);
+      onChange(nextSenders.length > 0 ? nextSenders : undefined);
+      return;
+    }
+    onChange([...(selectedSenders ?? []), sender]);
+  };
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface" style={{ width: toRem(280) }}>
+            <Box direction="Column" style={{ maxHeight: toRem(450), maxWidth: toRem(320) }}>
+              <Box
+                shrink="No"
+                direction="Column"
+                gap="100"
+                style={{ padding: config.space.S200, paddingBottom: 0 }}
+              >
+                <Input
+                  value={query}
+                  onChange={(evt) => setQuery(evt.currentTarget.value)}
+                  size="300"
+                  radii="300"
+                  placeholder="Filter authors"
+                />
+              </Box>
+              <Scroll ref={scrollRef} size="300" hideTrack>
+                <Box
+                  direction="Column"
+                  gap="100"
+                  style={{
+                    padding: config.space.S200,
+                    paddingRight: 0,
+                  }}
+                >
+                  {authors.length === 0 && (
+                    <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
+                      No authors found.
+                    </Text>
+                  )}
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: virtualizer.getTotalSize(),
+                    }}
+                  >
+                    {vItems.map((vItem) => {
+                      const sender = authors[vItem.index];
+                      if (!sender) return null;
+                      const selected = selectedSenders?.includes(sender);
+
+                      return (
+                        <VirtualTile
+                          virtualItem={vItem}
+                          style={{ paddingBottom: config.space.S100 }}
+                          ref={virtualizer.measureElement}
+                          key={sender}
+                        >
+                          <MenuItem
+                            data-sender={sender}
+                            onClick={handleAuthorClick}
+                            variant={selected ? 'Success' : 'Surface'}
+                            size="300"
+                            radii="300"
+                            aria-pressed={selected}
+                            before={<Icon size="50" src={Icons.User} />}
+                          >
+                            <Text truncate size="T300">
+                              {sender}
+                            </Text>
+                          </MenuItem>
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                </Box>
+              </Scroll>
+            </Box>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        onClick={handleOpenMenu}
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+      >
+        <Text size="T200">Authors</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
+type HasButtonProps = {
+  selectedHasTypes?: string[];
+  onChange: (hasTypes?: string[]) => void;
+};
+function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleOptionClick = (key: string) => {
+    if (selectedHasTypes?.includes(key)) {
+      const next = selectedHasTypes.filter((item) => item !== key);
+      onChange(next.length > 0 ? next : undefined);
+      return;
+    }
+    onChange([...(selectedHasTypes ?? []), key]);
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface">
+            <Header size="300" variant="Surface" style={{ padding: `0 ${config.space.S300}` }}>
+              <Text size="L400">Has</Text>
+            </Header>
+            <Line variant="Surface" size="300" />
+            <div style={{ padding: config.space.S100 }}>
+              {HAS_OPTIONS.map((option) => {
+                const selected = selectedHasTypes?.includes(option.key);
+                return (
+                  <MenuItem
+                    key={option.key}
+                    onClick={() => handleOptionClick(option.key)}
+                    variant="Surface"
+                    size="300"
+                    radii="300"
+                    aria-pressed={selected}
+                  >
+                    <Text size="T300">{option.label}</Text>
+                  </MenuItem>
+                );
+              })}
+            </div>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        onClick={handleOpenMenu}
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+      >
+        <Text size="T200">Has</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
 type SearchFiltersProps = {
   defaultRoomsFilterName: string;
   allowGlobal?: boolean;
@@ -325,6 +571,15 @@ type SearchFiltersProps = {
   onOrderChange: (order?: string) => void;
   showOrder?: boolean;
   allowOldest?: boolean;
+  encryptedFilters?: boolean;
+  selectedSenders?: string[];
+  onSelectedSendersChange?: (senders?: string[]) => void;
+  mentionedUser?: boolean;
+  onMentionedUserChange?: (enabled?: boolean) => void;
+  mentionedRoom?: boolean;
+  onMentionedRoomChange?: (enabled?: boolean) => void;
+  selectedHasTypes?: string[];
+  onSelectedHasTypesChange?: (hasTypes?: string[]) => void;
 };
 export function SearchFilters({
   defaultRoomsFilterName,
@@ -338,8 +593,18 @@ export function SearchFilters({
   onOrderChange,
   showOrder = true,
   allowOldest,
+  encryptedFilters,
+  selectedSenders,
+  onSelectedSendersChange,
+  mentionedUser,
+  onMentionedUserChange,
+  mentionedRoom,
+  onMentionedRoomChange,
+  selectedHasTypes,
+  onSelectedHasTypesChange,
 }: SearchFiltersProps) {
   const mx = useMatrixClient();
+  const authorScope = selectedRooms ?? roomList;
 
   return (
     <Box direction="Column" gap="100">
@@ -409,6 +674,76 @@ export function SearchFilters({
           selectedRooms={selectedRooms}
           onChange={onSelectedRoomsChange}
         />
+        {encryptedFilters && (
+          <>
+            {selectedSenders?.map((sender) => (
+              <Chip
+                key={sender}
+                variant="Success"
+                onClick={() =>
+                  onSelectedSendersChange?.(
+                    selectedSenders.filter((item) => item !== sender).length > 0
+                      ? selectedSenders.filter((item) => item !== sender)
+                      : undefined
+                  )
+                }
+                radii="Pill"
+                before={<Icon size="50" src={Icons.User} />}
+                after={<Icon size="50" src={Icons.Cross} />}
+              >
+                <Text size="T200">{sender}</Text>
+              </Chip>
+            ))}
+            <SelectAuthorButton
+              roomScope={authorScope}
+              selectedSenders={selectedSenders}
+              onChange={(next) => onSelectedSendersChange?.(next)}
+            />
+            <Chip
+              variant={mentionedUser ? 'Success' : 'Surface'}
+              aria-pressed={mentionedUser}
+              before={mentionedUser && <Icon size="100" src={Icons.Check} />}
+              outlined
+              onClick={() => onMentionedUserChange?.(mentionedUser ? undefined : true)}
+            >
+              <Text size="T200">Mentioned Me</Text>
+            </Chip>
+            <Chip
+              variant={mentionedRoom ? 'Success' : 'Surface'}
+              aria-pressed={mentionedRoom}
+              before={mentionedRoom && <Icon size="100" src={Icons.Check} />}
+              outlined
+              onClick={() => onMentionedRoomChange?.(mentionedRoom ? undefined : true)}
+            >
+              <Text size="T200">Mentioned Room</Text>
+            </Chip>
+            {selectedHasTypes?.map((key) => {
+              const option = HAS_OPTIONS.find((item) => item.key === key);
+              if (!option) return null;
+              return (
+                <Chip
+                  key={key}
+                  variant="Success"
+                  onClick={() =>
+                    onSelectedHasTypesChange?.(
+                      selectedHasTypes.filter((item) => item !== key).length > 0
+                        ? selectedHasTypes.filter((item) => item !== key)
+                        : undefined
+                    )
+                  }
+                  radii="Pill"
+                  after={<Icon size="50" src={Icons.Cross} />}
+                >
+                  <Text size="T200">{option.label}</Text>
+                </Chip>
+              );
+            })}
+            <HasButton
+              selectedHasTypes={selectedHasTypes}
+              onChange={(next) => onSelectedHasTypesChange?.(next)}
+            />
+          </>
+        )}
         <Box grow="Yes" data-spacing-node />
         {showOrder && (
           <OrderButton order={order} onChange={onOrderChange} allowOldest={allowOldest} />

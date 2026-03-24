@@ -139,17 +139,26 @@ export type MessageSearchParams = {
   order?: string;
   rooms: string[];
   senders?: string[];
+  mentionedUser?: boolean;
+  mentionedRoom?: boolean;
+  hasTypes?: string[];
 };
 
 export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { kind, term, order, rooms, senders } = params;
+  const { kind, term, order, rooms, senders, mentionedUser, mentionedRoom, hasTypes } = params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const hasEncryptedFilters =
+    !!mentionedUser || !!mentionedRoom || !!(senders && senders.length > 0) || !!(hasTypes && hasTypes.length > 0);
 
   const searchMessages = useCallback(
     async (nextBatch?: string) => {
-      if (!term || rooms.length === 0)
+      if (
+        rooms.length === 0 ||
+        (kind === 'unencrypted' && !term) ||
+        (kind === 'encrypted' && !term && !hasEncryptedFilters)
+      )
         return {
           highlights: [],
           groups: [],
@@ -200,12 +209,14 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       }
 
       const sanitizedQuery = term
-        .split(/\s+/)
-        .filter((w) => w.length > 0)
-        .map((w) => `"${w.replace(/"/g, '""')}"`)
-        .join(' ');
+        ? term
+            .split(/\s+/)
+            .filter((w) => w.length > 0)
+            .map((w) => `"${w.replace(/"/g, '""')}"`)
+            .join(' ')
+        : undefined;
 
-      if (!sanitizedQuery) {
+      if (term && !sanitizedQuery) {
         return {
           highlights: [],
           groups: [],
@@ -221,10 +232,14 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       try {
         searchResult = await client.search(
           rooms,
-          sanitizedQuery,
+          sanitizedQuery ?? '',
           order ?? SearchOrderBy.Recent,
           limit,
-          nextBatch
+          nextBatch,
+          senders,
+          mentionedUser,
+          mentionedRoom,
+          hasTypes
         );
       } catch {
         searchResult = undefined;
@@ -246,14 +261,26 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         }
       }
 
-      const highlights = term.split(/\s+/).filter((w) => w.length > 0);
+      const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
       return {
         nextToken,
         highlights,
         groups: groupLocalResults(allLocalResults),
       };
     },
-    [kind, mx, term, order, rooms, senders, encryptedSearchIndex]
+    [
+      kind,
+      mx,
+      term,
+      order,
+      rooms,
+      senders,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
+      hasEncryptedFilters,
+      encryptedSearchIndex,
+    ]
   );
 
   return searchMessages;

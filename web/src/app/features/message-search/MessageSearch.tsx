@@ -40,6 +40,9 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
       order: searchParams.get('order') ?? undefined,
       rooms: searchParams.get('rooms') ?? undefined,
       senders: searchParams.get('senders') ?? undefined,
+      mentionedUser: searchParams.get('mentionedUser') ?? undefined,
+      mentionedRoom: searchParams.get('mentionedRoom') ?? undefined,
+      has: searchParams.get('has') ?? undefined,
     }),
     [searchParams]
   );
@@ -202,14 +205,32 @@ export function MessageSearch({
     }
     return undefined;
   }, [searchPathSearchParams.senders]);
+  const searchParamsHasTypes = useMemo(() => {
+    if (searchPathSearchParams.has) {
+      return decodeSearchParamValueArray(searchPathSearchParams.has);
+    }
+    return undefined;
+  }, [searchPathSearchParams.has]);
 
   const effectiveRooms = searchParamRooms ?? roomList;
   const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
   const noRoomsInScope = effectiveRooms.length === 0;
-  const normalizedOrder =
-    searchMode === 'unencrypted' && searchPathSearchParams.order === SearchOrderOldest
-      ? SearchOrderBy.Recent
-      : searchPathSearchParams.order ?? SearchOrderBy.Recent;
+  const hasEncryptedFilters =
+    searchPathSearchParams.mentionedUser === 'true' ||
+    searchPathSearchParams.mentionedRoom === 'true' ||
+    !!(searchParamsSenders && searchParamsSenders.length > 0) ||
+    !!(searchParamsHasTypes && searchParamsHasTypes.length > 0);
+  let normalizedOrder = searchPathSearchParams.order ?? SearchOrderBy.Recent;
+  if (searchMode === 'unencrypted' && searchPathSearchParams.order === SearchOrderOldest) {
+    normalizedOrder = SearchOrderBy.Recent;
+  } else if (
+    searchMode === 'encrypted' &&
+    !searchPathSearchParams.term &&
+    hasEncryptedFilters &&
+    searchPathSearchParams.order === SearchOrderBy.Rank
+  ) {
+    normalizedOrder = SearchOrderBy.Recent;
+  }
 
   const msgSearchParams: MessageSearchParams = useMemo(
     () => ({
@@ -218,14 +239,35 @@ export function MessageSearch({
       order: normalizedOrder,
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
+      mentionedUser:
+        searchMode === 'encrypted' ? searchPathSearchParams.mentionedUser === 'true' : undefined,
+      mentionedRoom:
+        searchMode === 'encrypted' ? searchPathSearchParams.mentionedRoom === 'true' : undefined,
+      hasTypes: searchMode === 'encrypted' ? searchParamsHasTypes : undefined,
     }),
-    [searchMode, searchPathSearchParams.term, normalizedOrder, effectiveRooms, searchParamsSenders, senders]
+    [
+      searchMode,
+      searchPathSearchParams.term,
+      searchPathSearchParams.mentionedUser,
+      searchPathSearchParams.mentionedRoom,
+      normalizedOrder,
+      effectiveRooms,
+      searchParamsSenders,
+      searchParamsHasTypes,
+      senders,
+    ]
   );
 
   const searchMessages = useMessageSearch(msgSearchParams);
+  const searchEnabled =
+    !encryptedSearchDisabled &&
+    !noRoomsInScope &&
+    (searchMode === 'unencrypted'
+      ? !!msgSearchParams.term
+      : !!msgSearchParams.term || hasEncryptedFilters);
 
   const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useInfiniteQuery({
-    enabled: !!msgSearchParams.term && !encryptedSearchDisabled && !noRoomsInScope,
+    enabled: searchEnabled,
     queryKey: [
       'search',
       msgSearchParams.kind,
@@ -233,6 +275,9 @@ export function MessageSearch({
       msgSearchParams.order,
       msgSearchParams.rooms,
       msgSearchParams.senders,
+      msgSearchParams.mentionedUser,
+      msgSearchParams.mentionedRoom,
+      msgSearchParams.hasTypes,
     ],
     queryFn: ({ pageParam }) => searchMessages(pageParam),
     initialPageParam: '',
@@ -308,6 +353,46 @@ export function MessageSearch({
       return newParams;
     });
   };
+  const handleSelectedSendersChange = (selectedSenders?: string[]) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('senders');
+      if (selectedSenders && selectedSenders.length > 0) {
+        newParams.append('senders', encodeSearchParamValueArray(selectedSenders));
+      }
+      return newParams;
+    });
+  };
+  const handleMentionedUserChange = (enabled?: boolean) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('mentionedUser');
+      if (enabled) {
+        newParams.append('mentionedUser', 'true');
+      }
+      return newParams;
+    });
+  };
+  const handleMentionedRoomChange = (enabled?: boolean) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('mentionedRoom');
+      if (enabled) {
+        newParams.append('mentionedRoom', 'true');
+      }
+      return newParams;
+    });
+  };
+  const handleHasTypesChange = (hasTypes?: string[]) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('has');
+      if (hasTypes && hasTypes.length > 0) {
+        newParams.append('has', encodeSearchParamValueArray(hasTypes));
+      }
+      return newParams;
+    });
+  };
 
   const handleSearchModeChange = (mode: SearchMode) => {
     setSearchMode(mode);
@@ -377,6 +462,15 @@ export function MessageSearch({
               order={msgSearchParams.order}
               onOrderChange={handleOrderChange}
               allowOldest={searchMode === 'encrypted'}
+              encryptedFilters={searchMode === 'encrypted'}
+              selectedSenders={searchMode === 'encrypted' ? searchParamsSenders : undefined}
+              onSelectedSendersChange={handleSelectedSendersChange}
+              mentionedUser={msgSearchParams.mentionedUser}
+              onMentionedUserChange={handleMentionedUserChange}
+              mentionedRoom={msgSearchParams.mentionedRoom}
+              onMentionedRoomChange={handleMentionedRoomChange}
+              selectedHasTypes={searchMode === 'encrypted' ? searchParamsHasTypes : undefined}
+              onSelectedHasTypesChange={handleHasTypesChange}
             />
           </>
         )}
@@ -445,7 +539,7 @@ export function MessageSearch({
 
       {searchMode === 'encrypted' &&
         encryptedSearchIndex &&
-        msgSearchParams.term &&
+        (msgSearchParams.term || hasEncryptedFilters) &&
         !noRoomsInScope && (
           <Box
             className={ContainerColor({ variant: 'Warning' })}
@@ -480,7 +574,11 @@ export function MessageSearch({
           </Box>
         )}
 
-      {!encryptedSearchDisabled && !noRoomsInScope && !msgSearchParams.term && status === 'pending' && (
+      {!encryptedSearchDisabled &&
+        !noRoomsInScope &&
+        !msgSearchParams.term &&
+        !hasEncryptedFilters &&
+        status === 'pending' && (
         <PageHeroEmpty>
           <PageHeroSection>
             <PageHero
@@ -494,7 +592,7 @@ export function MessageSearch({
 
       {!encryptedSearchDisabled &&
         !noRoomsInScope &&
-        msgSearchParams.term &&
+        (msgSearchParams.term || hasEncryptedFilters) &&
         groups.length === 0 &&
         status === 'success' && (
           <Box
@@ -505,14 +603,20 @@ export function MessageSearch({
           >
             <Icon size="200" src={Icons.Info} />
             <Text>
-              No results found for <b>{`"${msgSearchParams.term}"`}</b>
+              {msgSearchParams.term ? (
+                <>
+                  No results found for <b>{`"${msgSearchParams.term}"`}</b>
+                </>
+              ) : (
+                'No results found for the selected filters.'
+              )}
             </Text>
           </Box>
         )}
 
       {!encryptedSearchDisabled &&
         !noRoomsInScope &&
-        ((msgSearchParams.term && status === 'pending') ||
+        (((msgSearchParams.term || hasEncryptedFilters) && status === 'pending') ||
           (groups.length > 0 && vItems.length === 0)) && (
           <Box direction="Column" gap="100">
             {[...Array(8).keys()].map((key) => (
@@ -524,7 +628,9 @@ export function MessageSearch({
       {!encryptedSearchDisabled && !noRoomsInScope && vItems.length > 0 && (
         <Box direction="Column" gap="300">
           <Box direction="Column" gap="200">
-            <Text size="H5">{`Results for "${msgSearchParams.term}"`}</Text>
+            <Text size="H5">
+              {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
+            </Text>
             <Line size="300" variant="Surface" />
           </Box>
           <div

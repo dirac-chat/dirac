@@ -215,15 +215,56 @@ function search(
   searchQuery: string,
   orderBy: string | undefined,
   limit: number,
-  pageToken?: string
+  pageToken?: string,
+  senders?: string[],
+  mentionedUser?: boolean,
+  mentionedRoom?: boolean,
+  hasTypes?: string[]
 ): { results: StoredMessage[]; total: number } {
   if (roomIds.length === 0) {
     return { results: [], total: 0 };
   }
 
   const roomPlaceholders = roomIds.map(() => '?').join(', ');
-  const roomFilter = `m.room_id IN (${roomPlaceholders})`;
-  const baseBind: Array<string | number> = [...roomIds, searchQuery];
+  const useFullTextSearch = searchQuery.trim().length > 0;
+  const filters = [`m.room_id IN (${roomPlaceholders})`];
+  const baseBind: Array<string | number> = [...roomIds];
+  if (useFullTextSearch) {
+    filters.push('messages_fts MATCH ?');
+    baseBind.push(searchQuery);
+  }
+
+  if (senders && senders.length > 0) {
+    const senderPlaceholders = senders.map(() => '?').join(', ');
+    filters.push(`m.sender IN (${senderPlaceholders})`);
+    baseBind.push(...senders);
+  }
+
+  if (mentionedUser) {
+    filters.push('m.mentions_user = 1');
+  }
+
+  if (mentionedRoom) {
+    filters.push('m.mentions_room = 1');
+  }
+
+  if (hasTypes && hasTypes.length > 0) {
+    const msgtypes = Array.from(
+      new Set(
+        hasTypes.flatMap((hasType) => {
+          if (hasType === 'image') return ['m.image'];
+          if (hasType === 'video') return ['m.video'];
+          if (hasType === 'file') return ['m.file'];
+          return [];
+        })
+      )
+    );
+    if (msgtypes.length > 0) {
+      const msgtypePlaceholders = msgtypes.map(() => '?').join(', ');
+      filters.push(`m.msgtype IN (${msgtypePlaceholders})`);
+      baseBind.push(...msgtypes);
+    }
+  }
 
   let paginationClause = '';
   let paginationBind: Array<string | number> = [];
@@ -233,9 +274,11 @@ function search(
 
   if (orderBy === 'rank') {
     const offset = pageToken ? parseInt(pageToken, 10) : 0;
-    sortClause = 'bm25(messages_fts) ASC, m.origin_server_ts DESC, m.event_id DESC';
-    limitOffsetClause = 'LIMIT ? OFFSET ?';
-    limitOffsetBind = [limit, Number.isNaN(offset) ? 0 : offset];
+    if (useFullTextSearch) {
+      sortClause = 'bm25(messages_fts) ASC, m.origin_server_ts DESC, m.event_id DESC';
+      limitOffsetClause = 'LIMIT ? OFFSET ?';
+      limitOffsetBind = [limit, Number.isNaN(offset) ? 0 : offset];
+    }
   } else if (orderBy === 'oldest') {
     sortClause = 'm.origin_server_ts ASC, m.event_id ASC';
     if (pageToken) {
@@ -267,8 +310,8 @@ function search(
 
   const countRows = query(
     `SELECT COUNT(*) FROM messages m
-     JOIN messages_fts f ON f.rowid = m.rowid
-     WHERE ${roomFilter} AND messages_fts MATCH ?;`,
+     ${useFullTextSearch ? 'JOIN messages_fts f ON f.rowid = m.rowid' : ''}
+     WHERE ${filters.join(' AND ')};`,
     baseBind
   );
   const total = (countRows[0]?.[0] as number) ?? 0;
@@ -278,8 +321,8 @@ function search(
             m.body, m.formatted_body, m.mentions_room, m.mentions_user, m.mention_user_ids,
             m.thread_root_id, m.reply_to_event_id, m.relation_type
      FROM messages m
-     JOIN messages_fts f ON f.rowid = m.rowid
-     WHERE ${roomFilter} AND messages_fts MATCH ?${paginationClause}
+     ${useFullTextSearch ? 'JOIN messages_fts f ON f.rowid = m.rowid' : ''}
+     WHERE ${filters.join(' AND ')}${paginationClause}
      ORDER BY ${sortClause}
      ${limitOffsetClause};`,
     [...filteredBind, ...limitOffsetBind]
@@ -303,6 +346,36 @@ function search(
   }));
 
   return { results, total };
+}
+
+function searchSenders(roomIds: string[], senderQuery: string | undefined, limit: number): string[] {
+  if (roomIds.length === 0) {
+    return [];
+  }
+
+  const roomPlaceholders = roomIds.map(() => '?').join(', ');
+  const bind: Array<string | number> = [...roomIds];
+  let whereClause = `room_id IN (${roomPlaceholders})`;
+
+  const trimmedQuery = senderQuery?.trim();
+  if (trimmedQuery) {
+    whereClause += ' AND sender LIKE ?';
+    bind.push(`%${trimmedQuery}%`);
+  }
+
+  bind.push(limit);
+
+  const rows = query(
+    `SELECT sender
+     FROM messages
+     WHERE ${whereClause}
+     GROUP BY sender
+     ORDER BY MAX(origin_server_ts) DESC, sender ASC
+     LIMIT ?;`,
+    bind
+  );
+
+  return rows.map((row) => row[0] as string);
 }
 
 function listMentions(
@@ -862,7 +935,11 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           msg.query,
           msg.orderBy,
           msg.limit,
-          msg.pageToken
+          msg.pageToken,
+          msg.senders,
+          msg.mentionedUser,
+          msg.mentionedRoom,
+          msg.hasTypes
         );
         send({
           id: msg.id,
@@ -870,6 +947,12 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           results: searchResult.results,
           total: searchResult.total,
         });
+        break;
+      }
+
+      case 'searchSenders': {
+        const senders = searchSenders(msg.roomIds, msg.query, msg.limit);
+        send({ id: msg.id, type: 'senderResults', senders });
         break;
       }
 
