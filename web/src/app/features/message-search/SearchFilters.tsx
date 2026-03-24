@@ -612,146 +612,168 @@ export function SearchFilters({
   return (
     <Box direction="Column" gap="100">
       <Text size="L400">Filter</Text>
-      <Box gap="200" wrap="Wrap">
-        <Chip
-          variant={!global ? 'Success' : 'Surface'}
-          aria-pressed={!global}
-          before={!global && <Icon size="100" src={Icons.Check} />}
-          outlined
-          onClick={() => onGlobalChange()}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: config.space.S200,
+        }}
+      >
+        <Box
+          grow="Yes"
+          gap="200"
+          wrap="Wrap"
+          style={{
+            minWidth: 0,
+          }}
         >
-          <Text size="T200">{defaultRoomsFilterName}</Text>
-        </Chip>
-        {allowGlobal && (
           <Chip
-            variant={global ? 'Success' : 'Surface'}
-            aria-pressed={global}
-            before={global && <Icon size="100" src={Icons.Check} />}
+            variant={!global ? 'Success' : 'Surface'}
+            aria-pressed={!global}
+            before={!global && <Icon size="100" src={Icons.Check} />}
             outlined
-            onClick={() => onGlobalChange(true)}
+            onClick={() => onGlobalChange()}
           >
-            <Text size="T200">Global</Text>
+            <Text size="T200">{defaultRoomsFilterName}</Text>
           </Chip>
-        )}
-        <Line
-          style={{ margin: `${config.space.S100} 0` }}
-          direction="Vertical"
-          variant="Surface"
-          size="300"
-        />
-        {selectedRooms?.map((roomId) => {
-          const room = mx.getRoom(roomId);
-          if (!room) return null;
-
-          return (
+          {allowGlobal && (
             <Chip
-              key={roomId}
-              variant="Success"
-              onClick={() => onSelectedRoomsChange(selectedRooms.filter((rId) => rId !== roomId))}
-              radii="Pill"
-              before={
-                <Icon
-                  size="50"
-                  src={joinRuleToIconSrc(Icons, room.getJoinRule(), false) ?? Icons.Hash}
-                />
-              }
-              after={<Icon size="50" src={Icons.Cross} />}
+              variant={global ? 'Success' : 'Surface'}
+              aria-pressed={global}
+              before={global && <Icon size="100" src={Icons.Check} />}
+              outlined
+              onClick={() => onGlobalChange(true)}
             >
-              <Text size="T200">{room.name}</Text>
+              <Text size="T200">Global</Text>
             </Chip>
-          );
-        })}
-        {selectedRooms && selectedRooms.length > 1 && (
-          <Chip
-            variant="Secondary"
-            radii="Pill"
-            outlined
-            after={<Icon size="50" src={Icons.Cross} />}
-            onClick={() => onSelectedRoomsChange(undefined)}
-          >
-            <Text size="T200">Clear</Text>
-          </Chip>
-        )}
-        <SelectRoomButton
-          roomList={roomList}
-          selectedRooms={selectedRooms}
-          onChange={onSelectedRoomsChange}
-        />
-        {encryptedFilters && (
-          <>
-            {selectedSenders?.map((sender) => (
+          )}
+          <Line
+            style={{ margin: `${config.space.S100} 0` }}
+            direction="Vertical"
+            variant="Surface"
+            size="300"
+          />
+          {selectedRooms?.map((roomId) => {
+            const room = mx.getRoom(roomId);
+            if (!room) return null;
+
+            return (
               <Chip
-                key={sender}
+                key={roomId}
                 variant="Success"
-                onClick={() =>
-                  onSelectedSendersChange?.(
-                    selectedSenders.filter((item) => item !== sender).length > 0
-                      ? selectedSenders.filter((item) => item !== sender)
-                      : undefined
-                  )
-                }
+                onClick={() => onSelectedRoomsChange(selectedRooms.filter((rId) => rId !== roomId))}
                 radii="Pill"
-                before={<Icon size="50" src={Icons.User} />}
+                before={
+                  <Icon
+                    size="50"
+                    src={joinRuleToIconSrc(Icons, room.getJoinRule(), false) ?? Icons.Hash}
+                  />
+                }
                 after={<Icon size="50" src={Icons.Cross} />}
               >
-                <Text size="T200">{sender}</Text>
+                <Text size="T200">{room.name}</Text>
               </Chip>
-            ))}
-            <SelectAuthorButton
-              roomScope={authorScope}
-              selectedSenders={selectedSenders}
-              onChange={(next) => onSelectedSendersChange?.(next)}
-            />
+            );
+          })}
+          {selectedRooms && selectedRooms.length > 1 && (
             <Chip
-              variant={mentionedUser ? 'Success' : 'Surface'}
-              aria-pressed={mentionedUser}
-              before={mentionedUser && <Icon size="100" src={Icons.Check} />}
+              variant="Secondary"
+              radii="Pill"
               outlined
-              onClick={() => onMentionedUserChange?.(mentionedUser ? undefined : true)}
+              after={<Icon size="50" src={Icons.Cross} />}
+              onClick={() => onSelectedRoomsChange(undefined)}
             >
-              <Text size="T200">Mentioned Me</Text>
+              <Text size="T200">Clear</Text>
             </Chip>
-            <Chip
-              variant={mentionedRoom ? 'Success' : 'Surface'}
-              aria-pressed={mentionedRoom}
-              before={mentionedRoom && <Icon size="100" src={Icons.Check} />}
-              outlined
-              onClick={() => onMentionedRoomChange?.(mentionedRoom ? undefined : true)}
-            >
-              <Text size="T200">Mentioned Room</Text>
-            </Chip>
-            {selectedHasTypes?.map((key) => {
-              const option = HAS_OPTIONS.find((item) => item.key === key);
-              if (!option) return null;
-              return (
+          )}
+          <SelectRoomButton
+            roomList={roomList}
+            selectedRooms={selectedRooms}
+            onChange={onSelectedRoomsChange}
+          />
+          {encryptedFilters && (
+            <>
+              {selectedSenders?.map((sender) => (
                 <Chip
-                  key={key}
+                  key={sender}
                   variant="Success"
                   onClick={() =>
-                    onSelectedHasTypesChange?.(
-                      selectedHasTypes.filter((item) => item !== key).length > 0
-                        ? selectedHasTypes.filter((item) => item !== key)
+                    onSelectedSendersChange?.(
+                      selectedSenders.filter((item) => item !== sender).length > 0
+                        ? selectedSenders.filter((item) => item !== sender)
                         : undefined
                     )
                   }
                   radii="Pill"
+                  before={<Icon size="50" src={Icons.User} />}
                   after={<Icon size="50" src={Icons.Cross} />}
                 >
-                  <Text size="T200">{option.label}</Text>
+                  <Text size="T200">{sender}</Text>
                 </Chip>
-              );
-            })}
-            <HasButton
-              selectedHasTypes={selectedHasTypes}
-              onChange={(next) => onSelectedHasTypesChange?.(next)}
-            />
-          </>
-        )}
-        <Box grow="Yes" data-spacing-node />
+              ))}
+              <SelectAuthorButton
+                roomScope={authorScope}
+                selectedSenders={selectedSenders}
+                onChange={(next) => onSelectedSendersChange?.(next)}
+              />
+              <Chip
+                variant={mentionedUser ? 'Success' : 'Surface'}
+                aria-pressed={mentionedUser}
+                before={mentionedUser && <Icon size="100" src={Icons.Check} />}
+                outlined
+                onClick={() => onMentionedUserChange?.(mentionedUser ? undefined : true)}
+              >
+                <Text size="T200">Mentioned Me</Text>
+              </Chip>
+              <Chip
+                variant={mentionedRoom ? 'Success' : 'Surface'}
+                aria-pressed={mentionedRoom}
+                before={mentionedRoom && <Icon size="100" src={Icons.Check} />}
+                outlined
+                onClick={() => onMentionedRoomChange?.(mentionedRoom ? undefined : true)}
+              >
+                <Text size="T200">Mentioned Room</Text>
+              </Chip>
+              {selectedHasTypes?.map((key) => {
+                const option = HAS_OPTIONS.find((item) => item.key === key);
+                if (!option) return null;
+                return (
+                  <Chip
+                    key={key}
+                    variant="Success"
+                    onClick={() =>
+                      onSelectedHasTypesChange?.(
+                        selectedHasTypes.filter((item) => item !== key).length > 0
+                          ? selectedHasTypes.filter((item) => item !== key)
+                          : undefined
+                      )
+                    }
+                    radii="Pill"
+                    after={<Icon size="50" src={Icons.Cross} />}
+                  >
+                    <Text size="T200">{option.label}</Text>
+                  </Chip>
+                );
+              })}
+              <HasButton
+                selectedHasTypes={selectedHasTypes}
+                onChange={(next) => onSelectedHasTypesChange?.(next)}
+              />
+            </>
+          )}
+        </Box>
         {showOrder && (
-          <OrderButton order={order} onChange={onOrderChange} allowOldest={allowOldest} />
+          <div
+            style={{
+              flex: '0 0 auto',
+              display: 'flex',
+              alignSelf: 'flex-start',
+            }}
+          >
+            <OrderButton order={order} onChange={onOrderChange} allowOldest={allowOldest} />
+          </div>
         )}
-      </Box>
+      </div>
     </Box>
   );
 }

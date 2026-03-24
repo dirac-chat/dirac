@@ -16,6 +16,7 @@ import {
   SettingsTab,
   UnverifiedTab,
   SearchTab,
+  MessageSearchTab,
 } from './sidebar';
 import { CreateTab } from './sidebar/CreateTab';
 
@@ -43,6 +44,7 @@ export function SidebarNav() {
           <>
             <SidebarStackSeparator />
             <SidebarStack>
+              <MessageSearchTab />
               <SearchTab />
               <UnverifiedTab />
               <InboxTab />
