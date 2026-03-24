@@ -256,6 +256,50 @@ function search(
   return { results, total };
 }
 
+function listMentions(
+  roomId: string,
+  limit: number,
+  offset: number
+): { results: StoredMessage[]; total: number } {
+  const countRows = query(
+    `SELECT COUNT(*)
+     FROM messages
+     WHERE room_id = ? AND mentions_user = 1;`,
+    [roomId]
+  );
+  const total = (countRows[0]?.[0] as number) ?? 0;
+
+  const resultRows = query(
+    `SELECT event_id, room_id, sender, origin_server_ts, type, msgtype,
+            body, formatted_body, mentions_room, mentions_user, mention_user_ids,
+            thread_root_id, reply_to_event_id, relation_type
+     FROM messages
+     WHERE room_id = ? AND mentions_user = 1
+     ORDER BY origin_server_ts DESC
+     LIMIT ? OFFSET ?;`,
+    [roomId, limit, offset]
+  );
+
+  const results: StoredMessage[] = resultRows.map((row: any[]) => ({
+    event_id: row[0] as string,
+    room_id: row[1] as string,
+    sender: row[2] as string,
+    origin_server_ts: row[3] as number,
+    type: row[4] as string,
+    msgtype: row[5] as string | null,
+    body: row[6] as string | null,
+    formatted_body: row[7] as string | null,
+    mentions_room: row[8] as number,
+    mentions_user: row[9] as number,
+    mention_user_ids: row[10] as string | null,
+    thread_root_id: row[11] as string | null,
+    reply_to_event_id: row[12] as string | null,
+    relation_type: row[13] as string | null,
+  }));
+
+  return { results, total };
+}
+
 function getStoredMessage(roomId: string, eventId: string): StoredMessage | null {
   const rows = query(
     `SELECT event_id, room_id, sender, origin_server_ts, type, msgtype,
@@ -770,6 +814,17 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           type: 'searchResults',
           results: searchResult.results,
           total: searchResult.total,
+        });
+        break;
+      }
+
+      case 'listMentions': {
+        const mentionResult = listMentions(msg.roomId, msg.limit, msg.offset);
+        send({
+          id: msg.id,
+          type: 'mentionResults',
+          results: mentionResult.results,
+          total: mentionResult.total,
         });
         break;
       }

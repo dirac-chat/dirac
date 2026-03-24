@@ -95,6 +95,18 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
+  async listMentions(
+    roomId: string,
+    limit = 20,
+    offset = 0
+  ): Promise<{ results: StoredMessage[]; total: number }> {
+    const response = await this.request({ type: 'listMentions', roomId, limit, offset });
+    if (response.type === 'mentionResults') {
+      return { results: response.results, total: response.total };
+    }
+    throw new Error('Unexpected response type');
+  }
+
   async getRoomStatus(roomId: string): Promise<RoomIndexStatus | null> {
     const response = await this.request({ type: 'getRoomStatus', roomId });
     if (response.type === 'roomStatus') {

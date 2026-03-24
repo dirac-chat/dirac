@@ -1,0 +1,250 @@
+import React, { UIEventHandler, forwardRef, useCallback, useRef } from 'react';
+import { Room } from 'matrix-js-sdk';
+import {
+  Box,
+  config,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Menu,
+  Scroll,
+  Spinner,
+  Text,
+  toRem,
+} from 'folds';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { SequenceCard } from '../../../components/sequence-card';
+import { ContainerColor } from '../../../styles/ContainerColor.css';
+import { VirtualTile } from '../../../components/virtualizer';
+import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { useRoomMentions } from '../../../hooks/useRoomMentions';
+import * as css from '../room-pin-menu/RoomPinMenu.css';
+import {
+  RoomEventSummaryCard,
+  useRoomEventSummaryRenderer,
+} from '../room-event-summary/RoomEventSummary';
+
+type RoomMentionsMenuProps = {
+  room: Room;
+  requestClose: () => void;
+};
+
+type EmptyStateProps = {
+  icon: string;
+  title: string;
+  description: string;
+};
+
+function EmptyState({ icon, title, description }: EmptyStateProps) {
+  return (
+    <Box
+      className={ContainerColor({ variant: 'SurfaceVariant' })}
+      style={{
+        marginBottom: config.space.S200,
+        padding: `${config.space.S700} ${config.space.S400} ${toRem(60)}`,
+        borderRadius: config.radii.R300,
+      }}
+      grow="Yes"
+      direction="Column"
+      gap="400"
+      justifyContent="Center"
+      alignItems="Center"
+    >
+      <Icon src={icon} size="600" />
+      <Box style={{ maxWidth: toRem(320) }} direction="Column" gap="200" alignItems="Center">
+        <Text size="H4" align="Center">
+          {title}
+        </Text>
+        <Text size="T400" align="Center">
+          {description}
+        </Text>
+      </Box>
+    </Box>
+  );
+}
+
+type NoticeStateProps = {
+  description: string;
+};
+
+function NoticeState({ description }: NoticeStateProps) {
+  return (
+    <Box
+      className={ContainerColor({ variant: 'SurfaceVariant' })}
+      style={{
+        marginBottom: config.space.S100,
+        padding: config.space.S300,
+        borderRadius: config.radii.R300,
+      }}
+      direction="Column"
+      gap="100"
+    >
+      <Text size="T300">{description}</Text>
+    </Box>
+  );
+}
+
+export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps>(
+  ({ room, requestClose }, ref) => {
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const { navigateRoom } = useRoomNavigate();
+    const {
+      mentions,
+      loading,
+      loadingMore,
+      hasMore,
+      error,
+      unavailableReason,
+      incomplete,
+      roomIndexStatus,
+      loadMore,
+    } = useRoomMentions(room);
+    const {
+      renderMatrixEvent,
+      getMemberPowerTag,
+      accessibleTagColors,
+      legacyUsernameColor,
+      hour24Clock,
+      dateFormatString,
+    } = useRoomEventSummaryRenderer(room);
+
+    const virtualizer = useVirtualizer({
+      count: mentions.length,
+      getScrollElement: () => scrollRef.current,
+      estimateSize: () => 75,
+      overscan: 4,
+    });
+
+    const handleOpen = (roomId: string, eventId: string, threadRootId?: string) => {
+      navigateRoom(roomId, eventId, undefined, threadRootId);
+      requestClose();
+    };
+
+    const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
+      (evt) => {
+        if (loading || loadingMore || !hasMore) return;
+        const target = evt.currentTarget;
+        const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
+        if (nearBottom) {
+          loadMore().catch(() => undefined);
+        }
+      },
+      [hasMore, loadMore, loading, loadingMore]
+    );
+
+    return (
+      <Menu ref={ref} className={css.PinMenu}>
+        <Box grow="Yes" direction="Column">
+          <Header className={css.PinMenuHeader} size="500">
+            <Box grow="Yes">
+              <Text size="H5">Recent Mentions</Text>
+            </Box>
+            <Box shrink="No">
+              <IconButton size="300" onClick={requestClose} radii="300">
+                <Icon src={Icons.Cross} size="400" />
+              </IconButton>
+            </Box>
+          </Header>
+          <Box grow="Yes">
+            <Scroll
+              ref={scrollRef}
+              size="300"
+              hideTrack
+              visibility="Hover"
+              onScroll={handleScroll}
+            >
+              <Box className={css.PinMenuContent} direction="Column" gap="100">
+                {room.hasEncryptionStateEvent() && roomIndexStatus && !roomIndexStatus.backfetchEnabled && (
+                  <>
+                    <NoticeState description="Continuous backfetching is disabled for this room. Mentions will be incomplete unless it is enabled for this channel." />
+                    <NoticeState description="To enable it: open Room Settings, open Search Index, then turn on continuous backfetching for this room." />
+                  </>
+                )}
+                {incomplete && (!room.hasEncryptionStateEvent() || roomIndexStatus?.backfetchEnabled) && (
+                  <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
+                )}
+                {loading && mentions.length === 0 && (
+                  <Box
+                    style={{ minHeight: toRem(180) }}
+                    justifyContent="Center"
+                    alignItems="Center"
+                    grow="Yes"
+                  >
+                    <Spinner size="400" />
+                  </Box>
+                )}
+                {!loading && unavailableReason && (
+                  <EmptyState
+                    icon={Icons.MessageUnread}
+                    title="Mentions Unavailable"
+                    description={unavailableReason}
+                  />
+                )}
+                {!loading && !unavailableReason && error && (
+                  <EmptyState
+                    icon={Icons.MessageUnread}
+                    title="Failed to Load Mentions"
+                    description={error}
+                  />
+                )}
+                {!loading && !unavailableReason && !error && mentions.length === 0 && (
+                  <EmptyState
+                    icon={Icons.MessageUnread}
+                    title="No Mentions Yet"
+                    description="Messages that mention you in this room will appear here in reverse chronological order."
+                  />
+                )}
+                {mentions.length > 0 && (
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: virtualizer.getTotalSize(),
+                    }}
+                  >
+                    {virtualizer.getVirtualItems().map((vItem) => {
+                      const mention = mentions[vItem.index];
+                      if (!mention) return null;
+
+                      return (
+                        <VirtualTile
+                          virtualItem={vItem}
+                          style={{ paddingBottom: config.space.S200 }}
+                          ref={virtualizer.measureElement}
+                          key={mention.eventId}
+                        >
+                          <SequenceCard
+                            style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
+                            variant="SurfaceVariant"
+                            direction="Column"
+                          >
+                            <RoomEventSummaryCard
+                              room={room}
+                              eventId={mention.eventId}
+                              renderContent={renderMatrixEvent}
+                              onOpen={handleOpen}
+                              getMemberPowerTag={getMemberPowerTag}
+                              accessibleTagColors={accessibleTagColors}
+                              legacyUsernameColor={legacyUsernameColor}
+                              hour24Clock={hour24Clock}
+                              dateFormatString={dateFormatString}
+                            />
+                          </SequenceCard>
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                )}
+                {loadingMore && (
+                  <Box justifyContent="Center" alignItems="Center" style={{ padding: config.space.S300 }}>
+                    <Spinner size="300" />
+                  </Box>
+                )}
+              </Box>
+            </Scroll>
+          </Box>
+        </Box>
+      </Menu>
+    );
+  }
+);
