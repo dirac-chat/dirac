@@ -36,6 +36,8 @@ export type _SearchPathSearchParams = {
   mentionedUser?: string;
   mentionedRoom?: string;
   has?: string;
+  afterTs?: string;
+  beforeTs?: string;
 };
 export const _SEARCH_PATH = 'search/';
 

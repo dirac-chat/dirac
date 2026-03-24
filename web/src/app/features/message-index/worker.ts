@@ -270,7 +270,9 @@ function search(
   senders?: string[],
   mentionedUser?: boolean,
   mentionedRoom?: boolean,
-  hasTypes?: string[]
+  hasTypes?: string[],
+  afterTs?: number,
+  beforeTs?: number
 ): { results: StoredMessage[]; total: number } {
   if (roomIds.length === 0) {
     return { results: [], total: 0 };
@@ -297,6 +299,16 @@ function search(
 
   if (mentionedRoom) {
     filters.push('m.mentions_room = 1');
+  }
+
+  if (typeof afterTs === 'number' && Number.isFinite(afterTs)) {
+    filters.push('m.origin_server_ts >= ?');
+    baseBind.push(afterTs);
+  }
+
+  if (typeof beforeTs === 'number' && Number.isFinite(beforeTs)) {
+    filters.push('m.origin_server_ts <= ?');
+    baseBind.push(beforeTs);
   }
 
   if (hasTypes && hasTypes.length > 0) {
@@ -1005,7 +1017,9 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           msg.senders,
           msg.mentionedUser,
           msg.mentionedRoom,
-          msg.hasTypes
+          msg.hasTypes,
+          msg.afterTs,
+          msg.beforeTs
         );
         send({
           id: msg.id,

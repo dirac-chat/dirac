@@ -43,9 +43,29 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
       mentionedUser: searchParams.get('mentionedUser') ?? undefined,
       mentionedRoom: searchParams.get('mentionedRoom') ?? undefined,
       has: searchParams.get('has') ?? undefined,
+      afterTs: searchParams.get('afterTs') ?? undefined,
+      beforeTs: searchParams.get('beforeTs') ?? undefined,
     }),
     [searchParams]
   );
+
+const parseTimestampSearchParam = (value?: string): number | undefined => {
+  if (!value) return undefined;
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed)) return undefined;
+  return parsed;
+};
+
+const formatDateTimeLocal = (timestamp?: number): string => {
+  if (typeof timestamp !== 'number') return '';
+
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, '0');
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+};
 
 const getStoredSearchMode = (): SearchMode => {
   const mode = window.localStorage.getItem(SEARCH_MODE_STORAGE_KEY);
@@ -211,6 +231,16 @@ export function MessageSearch({
     }
     return undefined;
   }, [searchPathSearchParams.has]);
+  const afterTs = useMemo(
+    () => parseTimestampSearchParam(searchPathSearchParams.afterTs),
+    [searchPathSearchParams.afterTs]
+  );
+  const beforeTs = useMemo(
+    () => parseTimestampSearchParam(searchPathSearchParams.beforeTs),
+    [searchPathSearchParams.beforeTs]
+  );
+  const afterDateTime = useMemo(() => formatDateTimeLocal(afterTs), [afterTs]);
+  const beforeDateTime = useMemo(() => formatDateTimeLocal(beforeTs), [beforeTs]);
 
   const effectiveRooms = searchParamRooms ?? roomList;
   const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
@@ -219,7 +249,9 @@ export function MessageSearch({
     searchPathSearchParams.mentionedUser === 'true' ||
     searchPathSearchParams.mentionedRoom === 'true' ||
     !!(searchParamsSenders && searchParamsSenders.length > 0) ||
-    !!(searchParamsHasTypes && searchParamsHasTypes.length > 0);
+    !!(searchParamsHasTypes && searchParamsHasTypes.length > 0) ||
+    typeof afterTs === 'number' ||
+    typeof beforeTs === 'number';
   let normalizedOrder = searchPathSearchParams.order ?? SearchOrderBy.Recent;
   if (searchMode === 'unencrypted' && searchPathSearchParams.order === SearchOrderOldest) {
     normalizedOrder = SearchOrderBy.Recent;
@@ -244,6 +276,8 @@ export function MessageSearch({
       mentionedRoom:
         searchMode === 'encrypted' ? searchPathSearchParams.mentionedRoom === 'true' : undefined,
       hasTypes: searchMode === 'encrypted' ? searchParamsHasTypes : undefined,
+      afterTs: searchMode === 'encrypted' ? afterTs : undefined,
+      beforeTs: searchMode === 'encrypted' ? beforeTs : undefined,
     }),
     [
       searchMode,
@@ -254,6 +288,8 @@ export function MessageSearch({
       effectiveRooms,
       searchParamsSenders,
       searchParamsHasTypes,
+      afterTs,
+      beforeTs,
       senders,
     ]
   );
@@ -278,6 +314,8 @@ export function MessageSearch({
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
+      msgSearchParams.afterTs,
+      msgSearchParams.beforeTs,
     ],
     queryFn: ({ pageParam }) => searchMessages(pageParam),
     initialPageParam: '',
@@ -393,6 +431,32 @@ export function MessageSearch({
       return newParams;
     });
   };
+  const handleAfterDateTimeChange = (value?: string) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('afterTs');
+      if (value) {
+        const parsed = new Date(value).getTime();
+        if (!Number.isNaN(parsed)) {
+          newParams.append('afterTs', String(parsed));
+        }
+      }
+      return newParams;
+    });
+  };
+  const handleBeforeDateTimeChange = (value?: string) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('beforeTs');
+      if (value) {
+        const parsed = new Date(value).getTime();
+        if (!Number.isNaN(parsed)) {
+          newParams.append('beforeTs', String(parsed));
+        }
+      }
+      return newParams;
+    });
+  };
 
   const handleSearchModeChange = (mode: SearchMode) => {
     setSearchMode(mode);
@@ -471,6 +535,10 @@ export function MessageSearch({
               onMentionedRoomChange={handleMentionedRoomChange}
               selectedHasTypes={searchMode === 'encrypted' ? searchParamsHasTypes : undefined}
               onSelectedHasTypesChange={handleHasTypesChange}
+              afterDateTime={searchMode === 'encrypted' ? afterDateTime : undefined}
+              onAfterDateTimeChange={handleAfterDateTimeChange}
+              beforeDateTime={searchMode === 'encrypted' ? beforeDateTime : undefined}
+              onBeforeDateTimeChange={handleBeforeDateTimeChange}
             />
           </>
         )}

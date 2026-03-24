@@ -562,6 +562,118 @@ function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
   );
 }
 
+const formatDateTimeChipLabel = (value: string): string => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toLocaleString([], {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+type DateFilterButtonProps = {
+  label: string;
+  value?: string;
+  min?: string;
+  max?: string;
+  onChange: (value?: string) => void;
+};
+function DateFilterButton({ label, value, min, max, onChange }: DateFilterButtonProps) {
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [draftValue, setDraftValue] = useState(value ?? '');
+
+  useEffect(() => {
+    if (menuAnchor) {
+      setDraftValue(value ?? '');
+    }
+  }, [menuAnchor, value]);
+
+  if (value) {
+    return (
+      <Chip
+        variant="Success"
+        radii="Pill"
+        onClick={() => onChange(undefined)}
+        before={<Icon size="50" src={Icons.RecentClock} />}
+        after={<Icon size="50" src={Icons.Cross} />}
+      >
+        <Text size="T200">{`${label}: ${formatDateTimeChipLabel(value)}`}</Text>
+      </Chip>
+    );
+  }
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSave = () => {
+    onChange(draftValue || undefined);
+    setMenuAnchor(undefined);
+  };
+
+  const handleClear = () => {
+    setDraftValue('');
+    onChange(undefined);
+    setMenuAnchor(undefined);
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface" style={{ width: toRem(280) }}>
+            <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
+              <Text size="L400">{label}</Text>
+              <Input
+                type="datetime-local"
+                size="300"
+                variant="Background"
+                radii="300"
+                value={draftValue}
+                min={min}
+                max={max}
+                onChange={(evt) => setDraftValue(evt.currentTarget.value)}
+                before={<Icon size="100" src={Icons.RecentClock} />}
+              />
+              <Box gap="100" justifyContent="End">
+                <Chip variant="Secondary" size="400" radii="Pill" outlined onClick={handleClear}>
+                  <Text size="B300">Clear</Text>
+                </Chip>
+                <Chip variant="Primary" size="400" radii="Pill" outlined onClick={handleSave}>
+                  <Text size="B300">Save</Text>
+                </Chip>
+              </Box>
+            </Box>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+        onClick={handleOpenMenu}
+      >
+        <Text size="T200">{label}</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
 type SearchFiltersProps = {
   defaultRoomsFilterName: string;
   allowGlobal?: boolean;
@@ -583,6 +695,10 @@ type SearchFiltersProps = {
   onMentionedRoomChange?: (enabled?: boolean) => void;
   selectedHasTypes?: string[];
   onSelectedHasTypesChange?: (hasTypes?: string[]) => void;
+  afterDateTime?: string;
+  onAfterDateTimeChange?: (value?: string) => void;
+  beforeDateTime?: string;
+  onBeforeDateTimeChange?: (value?: string) => void;
 };
 export function SearchFilters({
   defaultRoomsFilterName,
@@ -605,6 +721,10 @@ export function SearchFilters({
   onMentionedRoomChange,
   selectedHasTypes,
   onSelectedHasTypesChange,
+  afterDateTime,
+  onAfterDateTimeChange,
+  beforeDateTime,
+  onBeforeDateTimeChange,
 }: SearchFiltersProps) {
   const mx = useMatrixClient();
   const authorScope = selectedRooms ?? roomList;
@@ -758,6 +878,18 @@ export function SearchFilters({
               <HasButton
                 selectedHasTypes={selectedHasTypes}
                 onChange={(next) => onSelectedHasTypesChange?.(next)}
+              />
+              <DateFilterButton
+                label="After"
+                value={afterDateTime}
+                max={beforeDateTime}
+                onChange={(value) => onAfterDateTimeChange?.(value)}
+              />
+              <DateFilterButton
+                label="Before"
+                value={beforeDateTime}
+                min={afterDateTime}
+                onChange={(value) => onBeforeDateTimeChange?.(value)}
               />
             </>
           )}

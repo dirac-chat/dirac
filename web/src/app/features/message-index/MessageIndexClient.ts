@@ -95,7 +95,9 @@ export class MessageIndexClient {
     senders?: string[],
     mentionedUser?: boolean,
     mentionedRoom?: boolean,
-    hasTypes?: string[]
+    hasTypes?: string[],
+    afterTs?: number,
+    beforeTs?: number
   ): Promise<{ results: StoredMessage[]; total: number }> {
     const response = await this.request({
       type: 'search',
@@ -108,6 +110,8 @@ export class MessageIndexClient {
       mentionedUser,
       mentionedRoom,
       hasTypes,
+      afterTs,
+      beforeTs,
     });
     if (response.type === 'searchResults') {
       return { results: response.results, total: response.total };

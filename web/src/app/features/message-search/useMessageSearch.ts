@@ -142,15 +142,23 @@ export type MessageSearchParams = {
   mentionedUser?: boolean;
   mentionedRoom?: boolean;
   hasTypes?: string[];
+  afterTs?: number;
+  beforeTs?: number;
 };
 
 export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { kind, term, order, rooms, senders, mentionedUser, mentionedRoom, hasTypes } = params;
+  const { kind, term, order, rooms, senders, mentionedUser, mentionedRoom, hasTypes, afterTs, beforeTs } =
+    params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const hasEncryptedFilters =
-    !!mentionedUser || !!mentionedRoom || !!(senders && senders.length > 0) || !!(hasTypes && hasTypes.length > 0);
+    !!mentionedUser ||
+    !!mentionedRoom ||
+    !!(senders && senders.length > 0) ||
+    !!(hasTypes && hasTypes.length > 0) ||
+    typeof afterTs === 'number' ||
+    typeof beforeTs === 'number';
 
   const searchMessages = useCallback(
     async (nextBatch?: string) => {
@@ -239,7 +247,9 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           senders,
           mentionedUser,
           mentionedRoom,
-          hasTypes
+          hasTypes,
+          afterTs,
+          beforeTs
         );
       } catch {
         searchResult = undefined;
@@ -278,6 +288,8 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       mentionedUser,
       mentionedRoom,
       hasTypes,
+      afterTs,
+      beforeTs,
       hasEncryptedFilters,
       encryptedSearchIndex,
     ]

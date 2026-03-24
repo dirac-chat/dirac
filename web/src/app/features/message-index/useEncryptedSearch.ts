@@ -78,10 +78,12 @@ export type EncryptedSearchParams = {
   term?: string;
   roomId: string;
   order?: string;
+  afterTs?: number;
+  beforeTs?: number;
 };
 
 export const useEncryptedSearch = (params: EncryptedSearchParams) => {
-  const { term, roomId, order } = params;
+  const { term, roomId, order, afterTs, beforeTs } = params;
 
   const searchMessages = useCallback(
     async (nextBatch?: string): Promise<SearchResult> => {
@@ -108,7 +110,13 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         sanitizedQuery,
         order ?? SearchOrderBy.Recent,
         limit,
-        nextBatch
+        nextBatch,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        afterTs,
+        beforeTs
       );
 
       const highlights = term.split(/\s+/).filter((w) => w.length > 0);
@@ -133,7 +141,7 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         groups: groupByRoom(results),
       };
     },
-    [term, roomId, order]
+    [term, roomId, order, afterTs, beforeTs]
   );
 
   return searchMessages;

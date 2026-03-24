@@ -110,6 +110,8 @@ export type WorkerRequest =
       mentionedUser?: boolean;
       mentionedRoom?: boolean;
       hasTypes?: string[];
+      afterTs?: number;
+      beforeTs?: number;
       limit: number;
       pageToken?: string;
     }
