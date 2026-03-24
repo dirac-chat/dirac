@@ -1,5 +1,6 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
+import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
 
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -21,8 +22,9 @@ function now(): number {
 }
 
 function resolveWorkerAsset(file: string): string {
-  const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
-  return `${baseUrl}/${file}`;
+  if (file === 'sqlite3.wasm') return sqlite3WasmUrl;
+
+  return new URL(file, self.location.href).href;
 }
 
 function send(response: WorkerResponse) {
