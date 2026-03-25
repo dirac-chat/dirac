@@ -2859,6 +2859,7 @@ export function RoomTimeline({
                           {...props}
                           autoPlay={mediaAutoLoad}
                           onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                          thumbnailPreference={timelineThumbnailPreference}
                           renderImage={(p) => <Image {...p} loading="lazy" />}
                           renderViewer={(p) => <ImageViewer {...p} />}
                         />
@@ -3012,6 +3013,7 @@ export function RoomTimeline({
                     {...props}
                     autoPlay={mediaAutoLoad}
                     onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                    thumbnailPreference={timelineThumbnailPreference}
                     renderImage={(p) => <Image {...p} loading="lazy" />}
                     renderViewer={(p) => <ImageViewer {...p} />}
                   />
