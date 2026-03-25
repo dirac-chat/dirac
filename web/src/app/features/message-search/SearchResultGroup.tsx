@@ -75,6 +75,8 @@ import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import type { StoredMessage, StoredMessageDebug } from '../message-index/types';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 
 type SearchResultGroupProps = {
   room: Room;
@@ -190,6 +192,7 @@ export function SearchResultGroup({
   dateFormatString,
 }: SearchResultGroupProps) {
   const mx = useMatrixClient();
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
   const useAuthentication = useMediaAuthentication();
@@ -583,7 +586,7 @@ export function SearchResultGroup({
                       data-event-id={mainEventId}
                       data-thread-root-id={openThreadRootId}
                       onClick={handleOpenClick}
-                      onContextMenu={(evt) => {
+                      onContextMenu={!developerTools ? undefined : (evt) => {
                         evt.preventDefault();
                         evt.stopPropagation();
                         setDebugMenuAnchor({
@@ -625,30 +628,32 @@ export function SearchResultGroup({
           );
         })}
       </Box>
-      <PopOut
-        anchor={debugMenuAnchor}
-        position="Bottom"
-        align="Start"
-        offset={4}
-        content={
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              onDeactivate: closeDebugMenu,
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Menu variant="Surface">
-              <Box direction="Column" style={{ padding: config.space.S100 }}>
-                <MenuItem size="300" variant="Surface" radii="300" onClick={handleCopyDebugData}>
-                  <Text size="T300">Copy Debug Data</Text>
-                </MenuItem>
-              </Box>
-            </Menu>
-          </FocusTrap>
-        }
-      />
+      {developerTools && (
+        <PopOut
+          anchor={debugMenuAnchor}
+          position="Bottom"
+          align="Start"
+          offset={4}
+          content={
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: closeDebugMenu,
+                clickOutsideDeactivates: true,
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Menu variant="Surface">
+                <Box direction="Column" style={{ padding: config.space.S100 }}>
+                  <MenuItem size="300" variant="Surface" radii="300" onClick={handleCopyDebugData}>
+                    <Text size="T300">Copy Debug Data</Text>
+                  </MenuItem>
+                </Box>
+              </Menu>
+            </FocusTrap>
+          }
+        />
+      )}
     </Box>
   );
 }

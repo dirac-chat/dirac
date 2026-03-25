@@ -34,7 +34,7 @@ type IndexedRoomsSectionProps = {
   pageSize: number;
   loading: boolean;
   developerTools: boolean;
-  databaseAction: 'delete' | 'reset' | null;
+  databaseAction: 'delete' | 'reset' | 'rebuild-fts' | null;
   deletingRoomId: string | null;
   togglingRoomId: string | null;
   roomToggleErrors: Record<string, string>;
@@ -42,6 +42,7 @@ type IndexedRoomsSectionProps = {
   onPrevPage: () => void;
   onDeleteDatabase: () => Promise<void>;
   onResetIndex: () => Promise<void>;
+  onRebuildEventsFts: () => Promise<void>;
   onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
@@ -214,6 +215,7 @@ function IndexedRoomsSection({
   onPrevPage,
   onDeleteDatabase,
   onResetIndex,
+  onRebuildEventsFts,
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
@@ -350,6 +352,36 @@ function IndexedRoomsSection({
                 </Button>
               )}
             </TooltipProvider>
+            <TooltipProvider
+              position="Top"
+              offset={4}
+              tooltip={
+                <Tooltip style={{ maxWidth: toRem(240) }}>
+                  <Text size="T200">
+                    Rebuilds the encrypted search FTS index from the stored event rows without deleting the search database.
+                  </Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <Button
+                  ref={triggerRef}
+                  size="400"
+                  variant="Secondary"
+                  fill="Soft"
+                  outlined
+                  radii="300"
+                  disabled={databaseAction !== null}
+                  onClick={onRebuildEventsFts}
+                >
+                  <Text size="T300">
+                    {databaseAction === 'rebuild-fts'
+                      ? 'Rebuilding Search FTS...'
+                      : 'Rebuild Search FTS'}
+                  </Text>
+                </Button>
+              )}
+            </TooltipProvider>
           </Box>
         )}
         {content}
@@ -402,7 +434,7 @@ export function Search({ requestClose }: SearchProps) {
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
   const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
   const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
-  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | null>(null);
+  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | 'rebuild-fts' | null>(null);
 
   const waitForLatestEventId = useCallback(
     (roomId: string, timeoutMs: number): Promise<string | undefined> => {
@@ -642,6 +674,17 @@ export function Search({ requestClose }: SearchProps) {
     }
   }, [PAGE_SIZE, indexedRoomTotal, mx, reinitializeDatabase, refreshIndexedRooms, waitForLatestEventId]);
 
+  const handleRebuildEventsFts = useCallback(async () => {
+    const client = getMessageIndexClient();
+    setDatabaseAction('rebuild-fts');
+    try {
+      await client.rebuildEventsFts();
+      refreshIndexedRooms();
+    } finally {
+      setDatabaseAction(null);
+    }
+  }, [refreshIndexedRooms]);
+
   const handleNextPage = useCallback(() => {
     setPage((current) => current + 1);
   }, []);
@@ -712,6 +755,7 @@ export function Search({ requestClose }: SearchProps) {
                   onPrevPage={handlePrevPage}
                   onDeleteDatabase={handleDeleteDatabase}
                   onResetIndex={handleResetIndex}
+                  onRebuildEventsFts={handleRebuildEventsFts}
                   onToggleBackfetch={handleToggleBackfetch}
                   onDeleteRoom={handleDeleteRoom}
                 />
