@@ -267,9 +267,20 @@ export class MessageIndexClient {
   async updateBackfillJobProgress(
     jobId: number,
     resumeToken: string | null,
-    processedCountDelta = 0
+    processedCountDelta = 0,
+    indexedCountDelta = 0,
+    indexedMessageCountDelta = 0,
+    indexedReactionCountDelta = 0
   ): Promise<void> {
-    await this.request({ type: 'updateBackfillJobProgress', jobId, resumeToken, processedCountDelta });
+    await this.request({
+      type: 'updateBackfillJobProgress',
+      jobId,
+      resumeToken,
+      processedCountDelta,
+      indexedCountDelta,
+      indexedMessageCountDelta,
+      indexedReactionCountDelta,
+    });
   }
 
   async completeBackfillJob(jobId: number): Promise<void> {

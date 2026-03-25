@@ -76,6 +76,11 @@ function tableExists(tableName: string): boolean {
   return rows.length > 0;
 }
 
+function tableColumnExists(tableName: string, columnName: string): boolean {
+  const rows = query(`PRAGMA table_info(${tableName});`);
+  return rows.some((row) => row[1] === columnName);
+}
+
 function getSchemaVersion(): number {
   if (!tableExists('meta')) return 0;
   const rows = query("SELECT value FROM meta WHERE key = 'schema_version' LIMIT 1;");
@@ -140,6 +145,17 @@ function resetSchema(preservedRooms: Array<{ roomId: string; backfetchEnabled: b
 
 function initializeSchema(): void {
   ALL_SCHEMA_SQL.forEach((statement) => run(statement));
+  if (tableExists('backfill_jobs')) {
+    if (!tableColumnExists('backfill_jobs', 'indexed_event_count')) {
+      run('ALTER TABLE backfill_jobs ADD COLUMN indexed_event_count INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!tableColumnExists('backfill_jobs', 'indexed_message_count')) {
+      run('ALTER TABLE backfill_jobs ADD COLUMN indexed_message_count INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!tableColumnExists('backfill_jobs', 'indexed_reaction_count')) {
+      run('ALTER TABLE backfill_jobs ADD COLUMN indexed_reaction_count INTEGER NOT NULL DEFAULT 0;');
+    }
+  }
   const version = getSchemaVersion();
   if (version === 0) {
     run("INSERT INTO meta (key, value) VALUES ('schema_version', ?);", [String(SCHEMA_VERSION)]);
@@ -1173,8 +1189,9 @@ function ensureMainJob(roomId: string): void {
   run(
     `INSERT INTO backfill_jobs (
       room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at,
-      failure_count, processed_event_count, last_error, created_at, updated_at
-    ) VALUES (?, 'main', 'pending', ?, NULL, NULL, NULL, 0, 0, NULL, ?, ?);`,
+      failure_count, processed_event_count, indexed_event_count, indexed_message_count,
+      indexed_reaction_count, last_error, created_at, updated_at
+    ) VALUES (?, 'main', 'pending', ?, NULL, NULL, NULL, 0, 0, 0, 0, 0, NULL, ?, ?);`,
     [roomId, syncHead, ts, ts]
   );
   run('UPDATE rooms SET is_backward_complete = 0, updated_at = ? WHERE room_id = ?;', [ts, roomId]);
@@ -1303,8 +1320,9 @@ function scheduleGapAndAdvanceSyncHead(
         run(
           `INSERT INTO backfill_jobs (
             room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at,
-            failure_count, processed_event_count, last_error, created_at, updated_at
-          ) VALUES (?, 'gap', 'pending', ?, ?, ?, NULL, 0, 0, NULL, ?, ?);`,
+            failure_count, processed_event_count, indexed_event_count, indexed_message_count,
+            indexed_reaction_count, last_error, created_at, updated_at
+          ) VALUES (?, 'gap', 'pending', ?, ?, ?, NULL, 0, 0, 0, 0, 0, NULL, ?, ?);`,
           [roomId, oldestEventId, previousSyncHead, resumeToken, ts, ts]
         );
         pruneCompletedGapJobs(roomId);
@@ -1338,16 +1356,20 @@ function mapBackfillJobRow(row: unknown[]): BackfillJob {
     retryAt: row[7] as number | null,
     failureCount: (row[8] as number) ?? 0,
     processedEventCount: (row[9] as number) ?? 0,
-    lastError: (row[10] as string | null) ?? null,
-    createdAt: (row[11] as number) ?? 0,
-    updatedAt: (row[12] as number) ?? 0,
+    indexedEventCount: (row[10] as number) ?? 0,
+    indexedMessageCount: (row[11] as number) ?? 0,
+    indexedReactionCount: (row[12] as number) ?? 0,
+    lastError: (row[13] as string | null) ?? null,
+    createdAt: (row[14] as number) ?? 0,
+    updatedAt: (row[15] as number) ?? 0,
   };
 }
 
 function listRoomBackfillJobs(roomId: string): BackfillJob[] {
   const rows = query(
     `SELECT job_id, room_id, kind, status, from_event_id, to_event_id, resume_token, retry_at,
-            failure_count, processed_event_count, last_error, created_at, updated_at
+            failure_count, processed_event_count, indexed_event_count, indexed_message_count,
+            indexed_reaction_count, last_error, created_at, updated_at
      FROM backfill_jobs
      WHERE room_id = ?
      ORDER BY updated_at DESC, job_id DESC;`,
@@ -1363,6 +1385,7 @@ function claimNextBackfillJob(): BackfillJob | null {
     const rows = query(
       `SELECT j.job_id, j.room_id, j.kind, j.status, j.from_event_id, j.to_event_id,
               j.resume_token, j.retry_at, j.failure_count, j.processed_event_count,
+              j.indexed_event_count, j.indexed_message_count, j.indexed_reaction_count,
               j.last_error, j.created_at, j.updated_at
        FROM backfill_jobs j
        JOIN rooms r ON r.room_id = j.room_id
@@ -1403,15 +1426,33 @@ function claimNextBackfillJob(): BackfillJob | null {
 function updateBackfillJobProgress(
   jobId: number,
   resumeToken: string | null,
-  processedCountDelta = 0
+  processedCountDelta = 0,
+  indexedCountDelta = 0,
+  indexedMessageCountDelta = 0,
+  indexedReactionCountDelta = 0
 ): void {
   const processedDelta = Math.max(0, processedCountDelta);
+  const indexedDelta = Math.max(0, indexedCountDelta);
+  const indexedMessageDelta = Math.max(0, indexedMessageCountDelta);
+  const indexedReactionDelta = Math.max(0, indexedReactionCountDelta);
   run(
     `UPDATE backfill_jobs
      SET resume_token = ?, status = 'running', retry_at = NULL,
-         processed_event_count = processed_event_count + ?, updated_at = ?
+         processed_event_count = processed_event_count + ?,
+         indexed_event_count = indexed_event_count + ?,
+         indexed_message_count = indexed_message_count + ?,
+         indexed_reaction_count = indexed_reaction_count + ?,
+         updated_at = ?
      WHERE job_id = ? AND status = 'running';`,
-    [resumeToken, processedDelta, now(), jobId]
+    [
+      resumeToken,
+      processedDelta,
+      indexedDelta,
+      indexedMessageDelta,
+      indexedReactionDelta,
+      now(),
+      jobId,
+    ]
   );
 }
 
@@ -1654,7 +1695,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         send({ id: msg.id, type: 'backfillJob', job: claimNextBackfillJob() });
         break;
       case 'updateBackfillJobProgress':
-        updateBackfillJobProgress(msg.jobId, msg.resumeToken, msg.processedCountDelta ?? 0);
+        updateBackfillJobProgress(
+          msg.jobId,
+          msg.resumeToken,
+          msg.processedCountDelta ?? 0,
+          msg.indexedCountDelta ?? 0,
+          msg.indexedMessageCountDelta ?? 0,
+          msg.indexedReactionCountDelta ?? 0
+        );
         send({ id: msg.id, type: 'ok' });
         break;
       case 'completeBackfillJob':

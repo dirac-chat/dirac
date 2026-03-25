@@ -184,6 +184,9 @@ export class BackfillManager {
         let decryptionFailures = 0;
         let reachedStopEvent = false;
         let processedCount = 0;
+        let indexedCount = 0;
+        let indexedMessageCount = 0;
+        let indexedReactionCount = 0;
         const events = [];
 
         for (const rawEvent of chunk) {
@@ -192,6 +195,18 @@ export class BackfillManager {
             reachedStopEvent = true;
             break;
           }
+
+          if (job.kind === 'gap' && gapTargetTs !== null) {
+            const eventTs = mEvent.getTs();
+            if (typeof eventTs === 'number' && Number.isFinite(eventTs) && eventTs < gapTargetTs) {
+              await client.blockBackfillJobKeys(
+                job.jobId,
+                'Gap pagination moved older than the target event without finding it. Toggle backfetch off/on to recreate.'
+              );
+              return;
+            }
+          }
+
           processedCount += 1;
 
           if (mEvent.isEncrypted() && crypto) {
@@ -205,6 +220,12 @@ export class BackfillManager {
 
           const indexable = extractIndexableEvent(mEvent, myUserId);
           if (indexable) {
+            indexedCount += 1;
+            if (indexable.contentKind === 'reaction') {
+              indexedReactionCount += 1;
+            } else {
+              indexedMessageCount += 1;
+            }
             events.push(indexable);
           }
         }
@@ -214,7 +235,14 @@ export class BackfillManager {
         }
 
         if (encryptedEvents > 0 && decryptionFailures === encryptedEvents) {
-          await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
+          await client.updateBackfillJobProgress(
+            job.jobId,
+            token ?? null,
+            processedCount,
+            indexedCount,
+            indexedMessageCount,
+            indexedReactionCount
+          );
           await client.blockBackfillJobKeys(
             job.jobId,
             'Encrypted batch could not be decrypted. Toggle backfetch off/on to retry.'
@@ -223,13 +251,27 @@ export class BackfillManager {
         }
 
         if (reachedStopEvent) {
-          await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
+          await client.updateBackfillJobProgress(
+            job.jobId,
+            token ?? null,
+            processedCount,
+            indexedCount,
+            indexedMessageCount,
+            indexedReactionCount
+          );
           await client.completeBackfillJob(job.jobId);
           return;
         }
 
         token = end ?? undefined;
-        await client.updateBackfillJobProgress(job.jobId, token ?? null, processedCount);
+        await client.updateBackfillJobProgress(
+          job.jobId,
+          token ?? null,
+          processedCount,
+          indexedCount,
+          indexedMessageCount,
+          indexedReactionCount
+        );
 
         if (!token) {
           await client.completeBackfillJob(job.jobId);

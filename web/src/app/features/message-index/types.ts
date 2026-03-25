@@ -152,6 +152,9 @@ export type BackfillJob = {
   retryAt: number | null;
   failureCount: number;
   processedEventCount: number;
+  indexedEventCount: number;
+  indexedMessageCount: number;
+  indexedReactionCount: number;
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
@@ -267,6 +270,9 @@ export type WorkerRequest =
       jobId: number;
       resumeToken: string | null;
       processedCountDelta?: number;
+      indexedCountDelta?: number;
+      indexedMessageCountDelta?: number;
+      indexedReactionCountDelta?: number;
     }
   | { id: number; type: 'completeBackfillJob'; jobId: number }
   | { id: number; type: 'blockBackfillJobRetry'; jobId: number; retryAt: number; error?: string }

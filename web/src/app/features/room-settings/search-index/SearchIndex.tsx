@@ -18,6 +18,7 @@ import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRoom } from '../../../hooks/useRoom';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { copyToClipboard } from '../../../utils/dom';
 import { getBackfillManager } from '../../message-index/BackfillManager';
 import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
@@ -26,6 +27,11 @@ import { useRoomIndexStatus } from '../../message-index/useRoomIndexStatus';
 
 type SearchIndexProps = {
   requestClose: () => void;
+};
+
+type JobDebugMessages = {
+  fromMessage: StoredMessage | null;
+  toMessage: StoredMessage | null;
 };
 
 function getStoredMessagePreview(message: StoredMessage | null): string {
@@ -55,6 +61,35 @@ function getStoredMessagePreview(message: StoredMessage | null): string {
   return 'not indexed or not text';
 }
 
+function formatTimestamp(ts: number | null | undefined): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return 'unknown';
+  return `${new Date(ts).toLocaleString()} (${ts})`;
+}
+
+function formatDuration(startTs: number, endTs: number): string {
+  const diffMs = Math.max(0, endTs - startTs);
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0 || parts.length === 0) parts.push(`${minutes}m`);
+  return parts.join(' ');
+}
+
+function getGapRangeText(job: BackfillJob, details: JobDebugMessages | undefined): string | null {
+  if (job.kind !== 'gap') return null;
+  const fromTs = details?.fromMessage?.origin_server_ts ?? null;
+  const toTs = details?.toMessage?.origin_server_ts ?? null;
+  if (fromTs === null || toTs === null) return 'range: unknown';
+
+  const startTs = Math.min(fromTs, toTs);
+  const endTs = Math.max(fromTs, toTs);
+  return `range: ${formatTimestamp(startTs)} -> ${formatTimestamp(endTs)} (${formatDuration(startTs, endTs)})`;
+}
+
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const mx = useMatrixClient();
   const room = useRoom();
@@ -64,7 +99,9 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [jobs, setJobs] = useState<BackfillJob[]>([]);
   const [syncHeadMessage, setSyncHeadMessage] = useState<StoredMessage | null>(null);
+  const [jobMessages, setJobMessages] = useState<Record<number, JobDebugMessages>>({});
   const [toggleError, setToggleError] = useState<string | null>(null);
+  const [copiedDebugDump, setCopiedDebugDump] = useState(false);
   const syncHeadEventId = status?.syncHeadEventId ?? null;
 
   const waitForLatestEventId = useCallback(
@@ -100,6 +137,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const refreshJobs = useCallback(() => {
     if (!developerTools) {
       setJobs([]);
+      setJobMessages({});
       setSyncHeadMessage(null);
       setJobsLoaded(false);
       return;
@@ -108,6 +146,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     const client = getMessageIndexClient();
     if (!client.isInitialized()) {
       setJobs([]);
+      setJobMessages({});
       setSyncHeadMessage(null);
       setJobsLoaded(false);
       return;
@@ -116,19 +155,39 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     if (!jobsLoaded) {
       setJobsLoading(true);
     }
-    Promise.all([
-      client.listRoomBackfillJobs(room.roomId),
-      syncHeadEventId
-        ? client.getStoredMessage(room.roomId, syncHeadEventId)
-        : Promise.resolve(null),
-    ])
-      .then(([nextJobs, nextSyncHeadMessage]) => {
+    Promise.all([client.listRoomBackfillJobs(room.roomId), syncHeadEventId
+      ? client.getStoredMessage(room.roomId, syncHeadEventId)
+      : Promise.resolve(null)])
+      .then(async ([nextJobs, nextSyncHeadMessage]) => {
+        const uniqueEventIds = Array.from(
+          new Set(
+            nextJobs.flatMap((job) => [job.fromEventId, job.toEventId]).filter(
+              (eventId): eventId is string => !!eventId
+            )
+          )
+        );
+        const messages = await Promise.all(
+          uniqueEventIds.map(async (eventId) => [eventId, await client.getStoredMessage(room.roomId, eventId)] as const)
+        );
+        const messageMap = new Map<string, StoredMessage | null>(messages);
+        const nextJobMessages = Object.fromEntries(
+          nextJobs.map((job) => [
+            job.jobId,
+            {
+              fromMessage: job.fromEventId ? (messageMap.get(job.fromEventId) ?? null) : null,
+              toMessage: job.toEventId ? (messageMap.get(job.toEventId) ?? null) : null,
+            },
+          ])
+        ) as Record<number, JobDebugMessages>;
+
         setJobs(nextJobs);
+        setJobMessages(nextJobMessages);
         setSyncHeadMessage(nextSyncHeadMessage);
         setJobsLoading(false);
         setJobsLoaded(true);
       })
       .catch(() => {
+        setJobMessages({});
         setSyncHeadMessage(null);
         setJobsLoading(false);
         setJobsLoaded(true);
@@ -184,6 +243,51 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     refresh();
     refreshJobs();
   }, [room.roomId, refresh, refreshJobs]);
+
+  const handleCopyDebugDump = useCallback(() => {
+    const payload = {
+      roomId: room.roomId,
+      roomName: room.name ?? null,
+      status,
+      syncHead: syncHeadEventId
+        ? {
+            eventId: syncHeadEventId,
+            timestamp: syncHeadMessage?.origin_server_ts ?? null,
+            timestampText: formatTimestamp(syncHeadMessage?.origin_server_ts ?? null),
+            sender: syncHeadMessage?.sender ?? null,
+            preview: getStoredMessagePreview(syncHeadMessage),
+          }
+        : null,
+      jobs: jobs.map((job) => {
+        const details = jobMessages[job.jobId];
+        return {
+          ...job,
+          rangeText: getGapRangeText(job, details),
+          fromMessage: job.fromEventId
+            ? {
+                eventId: job.fromEventId,
+                timestamp: details?.fromMessage?.origin_server_ts ?? null,
+                timestampText: formatTimestamp(details?.fromMessage?.origin_server_ts ?? null),
+                sender: details?.fromMessage?.sender ?? null,
+                preview: getStoredMessagePreview(details?.fromMessage ?? null),
+              }
+            : null,
+          toMessage: job.toEventId
+            ? {
+                eventId: job.toEventId,
+                timestamp: details?.toMessage?.origin_server_ts ?? null,
+                timestampText: formatTimestamp(details?.toMessage?.origin_server_ts ?? null),
+                sender: details?.toMessage?.sender ?? null,
+                preview: getStoredMessagePreview(details?.toMessage ?? null),
+              }
+            : null,
+        };
+      }),
+    };
+    copyToClipboard(JSON.stringify(payload, null, 2));
+    setCopiedDebugDump(true);
+    window.setTimeout(() => setCopiedDebugDump(false), 1500);
+  }, [jobMessages, jobs, room.name, room.roomId, status, syncHeadEventId, syncHeadMessage]);
 
   const statusText = status
     ? `${status.eventCount} messages indexed${status.isBackwardComplete ? ' (main backfill complete)' : ''}`
@@ -275,9 +379,14 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
 
               {developerTools && (
                 <Box direction="Column" gap="200">
-                  <Text size="T300" priority="300">
-                    Developer Tools
-                  </Text>
+                  <Box alignItems="Center" justifyContent="SpaceBetween" gap="200" wrap="Wrap">
+                    <Text size="T300" priority="300">
+                      Developer Tools
+                    </Text>
+                    <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleCopyDebugDump}>
+                      <Text size="T200">{copiedDebugDump ? 'Copied' : 'Copy Debug JSON'}</Text>
+                    </Button>
+                  </Box>
                   {jobsLoading ? (
                     <Spinner size="200" variant="Secondary" />
                   ) : (
@@ -317,42 +426,64 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                             No backfetch jobs found for this room.
                           </Text>
                         )}
-                        {jobs.map((job) => (
-                          <Box
-                            key={job.jobId}
-                            direction="Column"
-                            gap="50"
-                            style={{
-                              padding: config.space.S100,
-                              borderRadius: config.radii.R200,
-                              border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
-                            }}
-                          >
-                            <Text size="T300">
-                              #{job.jobId} {job.kind} - {job.status}
-                            </Text>
-                            <Text size="T200" priority="300">
-                              from: {job.fromEventId ?? 'null'}
-                            </Text>
-                            <Text size="T200" priority="300">
-                              to: {job.toEventId ?? 'null'}
-                            </Text>
-                            <Text size="T200" priority="300">
-                              resume: {job.resumeToken ?? 'null'}
-                            </Text>
-                            <Text size="T200" priority="300">
-                              retryAt: {job.retryAt ?? 'null'} | failures: {job.failureCount}
-                            </Text>
-                            <Text size="T200" priority="300">
-                              processed: {job.processedEventCount}
-                            </Text>
-                            {job.lastError && (
-                              <Text size="T200" priority="300">
-                                error: {job.lastError}
+                        {jobs.map((job) => {
+                          const details = jobMessages[job.jobId];
+                          const gapRangeText = getGapRangeText(job, details);
+                          return (
+                            <Box
+                              key={job.jobId}
+                              direction="Column"
+                              gap="50"
+                              style={{
+                                padding: config.space.S100,
+                                borderRadius: config.radii.R200,
+                                border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
+                              }}
+                            >
+                              <Text size="T300">
+                                #{job.jobId} {job.kind} - {job.status}
                               </Text>
-                            )}
-                          </Box>
-                        ))}
+                              <Text size="T200" priority="300">
+                                from: {job.fromEventId ?? 'null'}
+                              </Text>
+                              {job.fromEventId && (
+                                <Text size="T200" priority="300">
+                                  fromTs: {formatTimestamp(details?.fromMessage?.origin_server_ts ?? null)}
+                                </Text>
+                              )}
+                              <Text size="T200" priority="300">
+                                to: {job.toEventId ?? 'null'}
+                              </Text>
+                              {job.toEventId && (
+                                <Text size="T200" priority="300">
+                                  toTs: {formatTimestamp(details?.toMessage?.origin_server_ts ?? null)}
+                                </Text>
+                              )}
+                              {gapRangeText && (
+                                <Text size="T200" priority="300">
+                                  {gapRangeText}
+                                </Text>
+                              )}
+                              <Text size="T200" priority="300">
+                                resume: {job.resumeToken ?? 'null'}
+                              </Text>
+                              <Text size="T200" priority="300">
+                                retryAt: {job.retryAt ?? 'null'} | failures: {job.failureCount}
+                              </Text>
+                              <Text size="T200" priority="300">
+                                scanned: {job.processedEventCount}
+                              </Text>
+                              <Text size="T200" priority="300">
+                                indexed: {job.indexedEventCount} total | {job.indexedMessageCount} messages | {job.indexedReactionCount} reactions
+                              </Text>
+                              {job.lastError && (
+                                <Text size="T200" priority="300">
+                                  error: {job.lastError}
+                                </Text>
+                              )}
+                            </Box>
+                          );
+                        })}
                       </Box>
                     </Scroll>
                   )}

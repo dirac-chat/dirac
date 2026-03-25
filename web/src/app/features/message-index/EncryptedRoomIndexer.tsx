@@ -3,6 +3,7 @@ import {
   Direction,
   MatrixEvent,
   MatrixEventEvent,
+  Room,
   RoomEvent,
   RoomEventHandlerMap,
 } from 'matrix-js-sdk';
@@ -22,6 +23,58 @@ let requestRoomReconcileHandler: ((roomId: string) => void) | null = null;
 
 function isCoverageEvent(event: IndexableEvent): boolean {
   return event.contentKind !== 'reaction';
+}
+
+function getKnownEventOrdering(room: Room, leftEventId: string, rightEventId: string): number | null {
+  const liveEvents = room.getLiveTimeline().getEvents();
+  const leftIndex = liveEvents.findIndex((evt) => evt.getId() === leftEventId);
+  const rightIndex = liveEvents.findIndex((evt) => evt.getId() === rightEventId);
+  if (leftIndex >= 0 && rightIndex >= 0) {
+    if (leftIndex < rightIndex) return -1;
+    if (leftIndex > rightIndex) return 1;
+    return 0;
+  }
+
+  return room.compareEventOrdering(leftEventId, rightEventId);
+}
+
+function getKnownEventTimestamp(room: Room, eventId: string): number | null {
+  const event = room.findEventById(eventId);
+  if (!event) return null;
+  const ts = event.getTs();
+  return typeof ts === 'number' && Number.isFinite(ts) ? ts : null;
+}
+
+function getNewestLiveCoverageEvent(room: Room, myUserId: string): IndexableEvent | null {
+  const liveEvents = room.getLiveTimeline().getEvents();
+  for (let index = liveEvents.length - 1; index >= 0; index -= 1) {
+    const event = liveEvents[index];
+    const indexable = extractIndexableEvent(event, myUserId);
+    if (indexable && isCoverageEvent(indexable)) {
+      return indexable;
+    }
+  }
+  return null;
+}
+
+function logSyncHeadRegressionAttempt(
+  reason: string,
+  roomId: string,
+  syncHeadEventId: string,
+  syncHeadTs: number | null,
+  candidateEventId: string,
+  candidateTs: number,
+  ordering: number | null
+): void {
+  console.warn('[MessageIndex] Prevented sync_head regression', {
+    reason,
+    roomId,
+    syncHeadEventId,
+    syncHeadTs,
+    candidateEventId,
+    candidateTs,
+    ordering,
+  });
 }
 
 export function requestRoomIndexReconcile(roomId: string): void {
@@ -161,17 +214,54 @@ export function EncryptedRoomIndexer() {
         if (!status?.backfetchEnabled) return;
 
         if (!status.syncHeadEventId) {
-          await client.setSyncHead(roomId, indexable.eventId);
+          const room = mx.getRoom(roomId);
+          const newestLiveCoverage =
+            room !== null ? getNewestLiveCoverageEvent(room, myUserId) : null;
+          if (newestLiveCoverage?.eventId === indexable.eventId) {
+            await client.setSyncHead(roomId, indexable.eventId);
+          }
           return;
         }
 
         const room = mx.getRoom(roomId);
-        const hasSyncHeadInLiveTimeline =
-          room?.getLiveTimeline().getEvents()
-            .some((evt) => evt.getId() === status.syncHeadEventId) ?? false;
+        const newestLiveCoverage = room !== null ? getNewestLiveCoverageEvent(room, myUserId) : null;
+        if (newestLiveCoverage && newestLiveCoverage.eventId !== indexable.eventId) {
+          return;
+        }
 
-        if (hasSyncHeadInLiveTimeline) {
-          await client.setSyncHead(roomId, indexable.eventId);
+        const ordering =
+          room !== null ? getKnownEventOrdering(room, status.syncHeadEventId, indexable.eventId) : null;
+        if (ordering !== null) {
+          if (ordering < 0) {
+            await client.setSyncHead(roomId, indexable.eventId);
+          } else if (ordering > 0) {
+            const syncHeadTs =
+              room !== null ? getKnownEventTimestamp(room, status.syncHeadEventId) : null;
+            logSyncHeadRegressionAttempt(
+              'live_event_ordering',
+              roomId,
+              status.syncHeadEventId,
+              syncHeadTs,
+              indexable.eventId,
+              indexable.originServerTs,
+              ordering
+            );
+          }
+          return;
+        }
+
+        const syncHeadTs =
+          room !== null ? getKnownEventTimestamp(room, status.syncHeadEventId) : null;
+        if (syncHeadTs !== null && indexable.originServerTs <= syncHeadTs) {
+          logSyncHeadRegressionAttempt(
+            'live_event_timestamp',
+            roomId,
+            status.syncHeadEventId,
+            syncHeadTs,
+            indexable.eventId,
+            indexable.originServerTs,
+            ordering
+          );
           return;
         }
 
@@ -241,13 +331,6 @@ export function EncryptedRoomIndexer() {
       const newestLiveEventId = coverageEvents[coverageEvents.length - 1]?.eventId;
       if (!oldestLiveEventId || !newestLiveEventId) return 'done';
 
-      const hasSyncHeadInLiveTimeline =
-        status.syncHeadEventId !== null &&
-        liveEvents.some((evt) => evt.getId() === status.syncHeadEventId);
-      const needsReconcile =
-        !status.syncHeadEventId || !hasSyncHeadInLiveTimeline || status.syncHeadEventId !== newestLiveEventId;
-      if (!needsReconcile) return 'done';
-
       await client.indexEvents(indexables);
 
       if (!status.syncHeadEventId) {
@@ -256,8 +339,43 @@ export function EncryptedRoomIndexer() {
         return 'done';
       }
 
-      if (hasSyncHeadInLiveTimeline) {
-        await client.setSyncHead(roomId, newestLiveEventId);
+      const newestOrdering = getKnownEventOrdering(room, status.syncHeadEventId, newestLiveEventId);
+      if (newestOrdering !== null) {
+        if (newestOrdering < 0) {
+          await client.setSyncHead(roomId, newestLiveEventId);
+        } else if (newestOrdering > 0) {
+          const syncHeadTs = getKnownEventTimestamp(room, status.syncHeadEventId);
+          const newestLiveTs = coverageEvents[coverageEvents.length - 1]?.originServerTs ?? null;
+          logSyncHeadRegressionAttempt(
+            'reconcile_ordering',
+            roomId,
+            status.syncHeadEventId,
+            syncHeadTs,
+            newestLiveEventId,
+            newestLiveTs ?? Number.NaN,
+            newestOrdering
+          );
+        }
+        return 'done';
+      }
+
+      const syncHeadTs = getKnownEventTimestamp(room, status.syncHeadEventId);
+      const newestLiveTs = coverageEvents[coverageEvents.length - 1]?.originServerTs ?? null;
+      if (
+        syncHeadTs !== null &&
+        typeof newestLiveTs === 'number' &&
+        Number.isFinite(newestLiveTs) &&
+        newestLiveTs <= syncHeadTs
+      ) {
+        logSyncHeadRegressionAttempt(
+          'reconcile_timestamp',
+          roomId,
+          status.syncHeadEventId,
+          syncHeadTs,
+          newestLiveEventId,
+          newestLiveTs,
+          newestOrdering
+        );
         return 'done';
       }
 
