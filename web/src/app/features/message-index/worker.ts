@@ -162,6 +162,10 @@ function initializeSchema(): void {
   }
 }
 
+function rebuildEventsFts(): void {
+  run(`INSERT INTO events_fts(events_fts) VALUES ('rebuild');`);
+}
+
 function parseJsonRecord(json: unknown): Record<string, unknown> {
   try {
     const value = JSON.parse(String(json ?? '{}')) as unknown;
@@ -214,6 +218,19 @@ function migrateSchema(existingVersion: number): void {
         );
       });
 
+      run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
+      commitTransaction();
+    } catch (error) {
+      rollbackTransaction();
+      throw error;
+    }
+    return;
+  }
+
+  if (existingVersion === 5) {
+    beginTransaction();
+    try {
+      rebuildEventsFts();
       run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
       commitTransaction();
     } catch (error) {
@@ -413,13 +430,36 @@ function indexMainEvent(event: IndexableEvent): void {
   ensureRoom(event.roomId);
   deleteEventSideRows(event.eventId);
 
+  // External-content FTS5 tables can desync if the content table uses REPLACE.
   run(
-    `INSERT OR REPLACE INTO events (
+    `INSERT INTO events (
       event_id, room_id, sender, origin_server_ts, type, msgtype, content_kind,
       search_text, body, formatted_body, effective_content_json,
       mentions_room, mentions_user, thread_root_id, reply_to_event_id, relation_type,
       has_url, has_media, has_attachment, has_poll, has_sticker, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(event_id) DO UPDATE SET
+      room_id = excluded.room_id,
+      sender = excluded.sender,
+      origin_server_ts = excluded.origin_server_ts,
+      type = excluded.type,
+      msgtype = excluded.msgtype,
+      content_kind = excluded.content_kind,
+      search_text = excluded.search_text,
+      body = excluded.body,
+      formatted_body = excluded.formatted_body,
+      effective_content_json = excluded.effective_content_json,
+      mentions_room = excluded.mentions_room,
+      mentions_user = excluded.mentions_user,
+      thread_root_id = excluded.thread_root_id,
+      reply_to_event_id = excluded.reply_to_event_id,
+      relation_type = excluded.relation_type,
+      has_url = excluded.has_url,
+      has_media = excluded.has_media,
+      has_attachment = excluded.has_attachment,
+      has_poll = excluded.has_poll,
+      has_sticker = excluded.has_sticker,
+      updated_at = excluded.updated_at;`,
     [
       event.eventId,
       event.roomId,
@@ -727,8 +767,8 @@ function updateEventContent(eventId: string, content: Record<string, unknown>): 
 
 function getStoredMessageSelect(prefix?: string): string {
   const column = (name: string) => (prefix ? `${prefix}.${name}` : name);
-  return `${column('event_id')}, ${column('room_id')}, ${column('sender')}, ${column('origin_server_ts')}, ${column('type')}, ${column('msgtype')},
-          ${column('content_kind')}, ${column('body')}, ${column('formatted_body')}, ${column('effective_content_json')},
+  return `${prefix ? `${prefix}.rowid` : 'rowid'}, ${column('event_id')}, ${column('room_id')}, ${column('sender')}, ${column('origin_server_ts')}, ${column('type')}, ${column('msgtype')},
+          ${column('content_kind')}, ${column('search_text')}, ${column('body')}, ${column('formatted_body')}, ${column('effective_content_json')},
           ${column('mentions_room')}, ${column('mentions_user')}, ${column('thread_root_id')}, ${column('reply_to_event_id')},
           ${column('relation_type')}, ${column('has_url')}, ${column('has_media')}, ${column('has_attachment')},
           ${column('has_poll')}, ${column('has_sticker')}`;
@@ -736,26 +776,28 @@ function getStoredMessageSelect(prefix?: string): string {
 
 function mapStoredMessageRow(row: unknown[]): StoredMessage {
   return {
-    event_id: row[0] as string,
-    room_id: row[1] as string,
-    sender: row[2] as string,
-    origin_server_ts: row[3] as number,
-    type: row[4] as string,
-    msgtype: row[5] as string | null,
-    content_kind: row[6] as StoredMessage['content_kind'],
-    body: row[7] as string | null,
-    formatted_body: row[8] as string | null,
-    effective_content_json: row[9] as string,
-    mentions_room: row[10] as number,
-    mentions_user: row[11] as number,
-    thread_root_id: row[12] as string | null,
-    reply_to_event_id: row[13] as string | null,
-    relation_type: row[14] as string | null,
-    has_url: row[15] as number,
-    has_media: row[16] as number,
-    has_attachment: row[17] as number,
-    has_poll: row[18] as number,
-    has_sticker: row[19] as number,
+    row_id: row[0] as number,
+    event_id: row[1] as string,
+    room_id: row[2] as string,
+    sender: row[3] as string,
+    origin_server_ts: row[4] as number,
+    type: row[5] as string,
+    msgtype: row[6] as string | null,
+    content_kind: row[7] as StoredMessage['content_kind'],
+    search_text: row[8] as string | null,
+    body: row[9] as string | null,
+    formatted_body: row[10] as string | null,
+    effective_content_json: row[11] as string,
+    mentions_room: row[12] as number,
+    mentions_user: row[13] as number,
+    thread_root_id: row[14] as string | null,
+    reply_to_event_id: row[15] as string | null,
+    relation_type: row[16] as string | null,
+    has_url: row[17] as number,
+    has_media: row[18] as number,
+    has_attachment: row[19] as number,
+    has_poll: row[20] as number,
+    has_sticker: row[21] as number,
   };
 }
 
@@ -1103,6 +1145,50 @@ function getStoredMessage(roomId: string, eventId: string): StoredMessage | null
   );
   if (rows.length === 0) return null;
   return mapStoredMessageRow(rows[0]);
+}
+
+function getStoredMessageDebug(
+  roomId: string,
+  eventId: string
+): { message: StoredMessage | null; fts_search_text: string | null } {
+  const message = getStoredMessage(roomId, eventId);
+  if (!message?.row_id) {
+    return {
+      message,
+      fts_search_text: null,
+    };
+  }
+
+  const ftsRows = query(
+    `SELECT search_text
+     FROM events_fts
+     WHERE rowid = ?
+     LIMIT 1;`,
+    [message.row_id]
+  );
+
+  return {
+    message,
+    fts_search_text: (ftsRows[0]?.[0] as string | null | undefined) ?? null,
+  };
+}
+
+function debugSearchMatch(roomId: string, eventId: string, queryText: string): { query: string; matches: boolean } {
+  const rows = query(
+    `SELECT 1
+     FROM events e
+     JOIN events_fts ON events_fts.rowid = e.rowid
+     WHERE e.room_id = ?
+       AND e.event_id = ?
+       AND events_fts MATCH ?
+     LIMIT 1;`,
+    [roomId, eventId, queryText]
+  );
+
+  return {
+    query: queryText,
+    matches: rows.length > 0,
+  };
 }
 
 function getMainJobStatus(roomId: string): BackfillJobStatus | null {
@@ -1718,6 +1804,24 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'getStoredMessage':
         send({ id: msg.id, type: 'storedMessage', message: getStoredMessage(msg.roomId, msg.eventId) });
+        break;
+      case 'getStoredMessageDebug':
+        send({
+          id: msg.id,
+          type: 'storedMessageDebug',
+          debug: getStoredMessageDebug(msg.roomId, msg.eventId),
+        });
+        break;
+      case 'debugSearchMatch':
+        send({
+          id: msg.id,
+          type: 'searchMatchDebug',
+          debug: debugSearchMatch(msg.roomId, msg.eventId, msg.query),
+        });
+        break;
+      case 'rebuildEventsFts':
+        rebuildEventsFts();
+        send({ id: msg.id, type: 'ok' });
         break;
       case 'getRoomStatus':
         send({ id: msg.id, type: 'roomStatus', status: getRoomStatus(msg.roomId) });

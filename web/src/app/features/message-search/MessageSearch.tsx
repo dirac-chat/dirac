@@ -864,17 +864,21 @@ export function MessageSearch({
               if (!group) return null;
               const groupRoom = mx.getRoom(group.roomId);
               if (!groupRoom) return null;
+              const firstEventId = group.items[0]?.event.event_id ?? 'empty';
+              const lastEventId = group.items[group.items.length - 1]?.event.event_id ?? 'empty';
+              const groupKey = `${group.roomId}:${firstEventId}:${lastEventId}:${group.items.length}`;
 
               return (
                 <VirtualTile
                   virtualItem={vItem}
                   style={{ paddingBottom: config.space.S500 }}
                   ref={virtualizer.measureElement}
-                  key={vItem.index}
+                  key={groupKey}
                 >
                   <SearchResultGroup
                     room={groupRoom}
                     highlights={highlights}
+                    searchTerm={msgSearchParams.term}
                     items={group.items}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}

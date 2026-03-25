@@ -79,6 +79,7 @@ export type IndexableEvent = {
 };
 
 export type StoredMessage = {
+  row_id?: number | null;
   event_id: string;
   room_id: string;
   sender: string;
@@ -86,6 +87,7 @@ export type StoredMessage = {
   type: string;
   msgtype: string | null;
   content_kind: Exclude<ContentKind, 'reaction'>;
+  search_text?: string | null;
   body: string | null;
   formatted_body: string | null;
   effective_content_json: string;
@@ -99,6 +101,16 @@ export type StoredMessage = {
   has_attachment: number;
   has_poll: number;
   has_sticker: number;
+};
+
+export type StoredMessageDebug = {
+  message: StoredMessage | null;
+  fts_search_text: string | null;
+};
+
+export type SearchMatchDebug = {
+  query: string;
+  matches: boolean;
 };
 
 export type CustomEmojiAlias = {
@@ -228,6 +240,9 @@ export type WorkerRequest =
       limit: number;
       offset: number;
     }
+  | { id: number; type: 'getStoredMessageDebug'; roomId: string; eventId: string }
+  | { id: number; type: 'debugSearchMatch'; roomId: string; eventId: string; query: string }
+  | { id: number; type: 'rebuildEventsFts' }
   | {
       id: number;
       type: 'lookupCustomEmoji';
@@ -288,6 +303,8 @@ export type WorkerResponse =
   | { id: number; type: 'backfillJob'; job: BackfillJob | null }
   | { id: number; type: 'backfillJobs'; jobs: BackfillJob[] }
   | { id: number; type: 'storedMessage'; message: StoredMessage | null }
+  | { id: number; type: 'storedMessageDebug'; debug: StoredMessageDebug }
+  | { id: number; type: 'searchMatchDebug'; debug: SearchMatchDebug }
   | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'countResult'; count: number }
   | { id: number; type: 'senderResults'; senders: string[] }

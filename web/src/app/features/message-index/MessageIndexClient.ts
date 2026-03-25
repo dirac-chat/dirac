@@ -5,6 +5,8 @@ import type {
   IndexableEvent,
   ReactionSearchFilter,
   RoomIndexStatus,
+  SearchMatchDebug,
+  StoredMessageDebug,
   StoredMessage,
   WorkerResponse,
 } from './types';
@@ -262,6 +264,26 @@ export class MessageIndexClient {
       return response.message;
     }
     throw new Error('Unexpected response type');
+  }
+
+  async getStoredMessageDebug(roomId: string, eventId: string): Promise<StoredMessageDebug> {
+    const response = await this.request({ type: 'getStoredMessageDebug', roomId, eventId });
+    if (response.type === 'storedMessageDebug') {
+      return response.debug;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async debugSearchMatch(roomId: string, eventId: string, query: string): Promise<SearchMatchDebug> {
+    const response = await this.request({ type: 'debugSearchMatch', roomId, eventId, query });
+    if (response.type === 'searchMatchDebug') {
+      return response.debug;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async rebuildEventsFts(): Promise<void> {
+    await this.request({ type: 'rebuildEventsFts' });
   }
 
   async updateBackfillJobProgress(

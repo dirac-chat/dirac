@@ -18,6 +18,7 @@ export type ResultItem = {
   rank: number;
   event: IEventWithRoomId;
   context: IResultContext;
+  storedMessage?: StoredMessage;
 };
 
 export type ResultGroup = {
@@ -79,6 +80,7 @@ function storedMessageToResultItem(msg: StoredMessage): ResultItem {
   return {
     rank: 0,
     event: storedMessageToEventWithRoomId(msg),
+    storedMessage: msg,
     context: {
       events_before: [],
       events_after: [],

@@ -1,9 +1,23 @@
 /* eslint-disable react/destructuring-assignment */
-import React, { MouseEventHandler, useMemo } from 'react';
+import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import FocusTrap from 'focus-trap-react';
 import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { HTMLReactParserOptions } from 'html-react-parser';
-import { Avatar, Box, Chip, Header, Icon, Icons, Text, config } from 'folds';
+import {
+  Avatar,
+  Box,
+  Chip,
+  Header,
+  Icon,
+  Icons,
+  Menu,
+  MenuItem,
+  PopOut,
+  RectCords,
+  Text,
+  config,
+} from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import {
@@ -57,10 +71,15 @@ import {
 } from '../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
+import { copyToClipboard } from '../../utils/dom';
+import { stopPropagation } from '../../utils/keyboard';
+import { getMessageIndexClient } from '../message-index/MessageIndexClient';
+import type { StoredMessage, StoredMessageDebug } from '../message-index/types';
 
 type SearchResultGroupProps = {
   room: Room;
   highlights: string[];
+  searchTerm?: string;
   items: ResultItem[];
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
@@ -68,6 +87,15 @@ type SearchResultGroupProps = {
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
+};
+
+type DebugSelection = {
+  roomId: string;
+  roomName: string;
+  event: IEventWithRoomId;
+  item: ResultItem;
+  mainEventId: string;
+  openThreadRootId?: string;
 };
 
 function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; name?: string } | null {
@@ -148,9 +176,11 @@ function getPollPreview(event: IEventWithRoomId): { question: string; answers: s
 
   return question ? { question, answers } : null;
 }
+
 export function SearchResultGroup({
   room,
   highlights,
+  searchTerm,
   items,
   mediaAutoLoad,
   urlPreview,
@@ -160,6 +190,8 @@ export function SearchResultGroup({
   dateFormatString,
 }: SearchResultGroupProps) {
   const mx = useMatrixClient();
+  const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
+  const [debugSelection, setDebugSelection] = useState<DebugSelection>();
   const useAuthentication = useMediaAuthentication();
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);
 
@@ -356,6 +388,93 @@ export function SearchResultGroup({
     onOpen(room.roomId, eventId, threadRootId);
   };
 
+  const closeDebugMenu = useCallback(() => {
+    setDebugMenuAnchor(undefined);
+    setDebugSelection(undefined);
+  }, []);
+
+  const handleCopyDebugData = useCallback(async () => {
+    if (!debugSelection) return;
+
+    const {
+      event,
+      item,
+      mainEventId,
+      openThreadRootId,
+      roomId,
+      roomName,
+    } = debugSelection;
+    const { storedMessage: cachedStoredMessage } = item;
+    let storedMessage: StoredMessage | null | undefined = cachedStoredMessage;
+    let storedMessageDebug: StoredMessageDebug | undefined;
+    let searchMatchDebug:
+      | {
+          query: string;
+          matches: boolean;
+        }
+      | undefined;
+    try {
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (userId && !client.isInitialized()) {
+        await client.init(userId);
+      }
+      if (client.isInitialized() && client.isPersistentStorageAvailable()) {
+        storedMessageDebug = await client.getStoredMessageDebug(roomId, event.event_id);
+        storedMessage = storedMessageDebug.message;
+        const sanitizedQuery = searchTerm
+          ? searchTerm
+              .split(/\s+/)
+              .filter((w) => w.length > 0)
+              .map((w) => `"${w.replace(/"/g, '""')}"`)
+              .join(' ')
+          : '';
+        if (sanitizedQuery) {
+          searchMatchDebug = await client.debugSearchMatch(roomId, event.event_id, sanitizedQuery);
+        }
+      }
+    } catch {
+      // Preserve the rest of the debug payload if the worker lookup fails.
+    }
+
+    copyToClipboard(
+      JSON.stringify(
+        {
+          roomId,
+          roomName,
+          eventId: event.event_id,
+          mainEventId,
+          openThreadRootId: openThreadRootId ?? null,
+          highlights,
+          result: {
+            rank: item.rank,
+            context: item.context,
+          },
+          event: {
+            event_id: event.event_id,
+            room_id: event.room_id,
+            sender: event.sender,
+            origin_server_ts: event.origin_server_ts,
+            type: event.type,
+            content: event.content,
+          },
+          storedMessage: storedMessage ?? null,
+          ftsDebug: storedMessageDebug
+            ? {
+                rowId: storedMessageDebug.message?.row_id ?? null,
+                searchText: storedMessageDebug.message?.search_text ?? null,
+                ftsSearchText: storedMessageDebug.fts_search_text,
+              }
+            : null,
+          queryDebug: searchMatchDebug ?? null,
+        },
+        null,
+        2
+      )
+    );
+    closeDebugMenu();
+  }, [closeDebugMenu, debugSelection, highlights, mx, searchTerm]);
+
   return (
     <Box direction="Column" gap="200">
       <Header size="300">
@@ -411,7 +530,6 @@ export function SearchResultGroup({
             : undefined;
 
           const usernameColor = legacyUsernameColor ? colorMXID(event.sender) : tagColor;
-
           return (
             <SequenceCard
               key={event.event_id}
@@ -465,6 +583,24 @@ export function SearchResultGroup({
                       data-event-id={mainEventId}
                       data-thread-root-id={openThreadRootId}
                       onClick={handleOpenClick}
+                      onContextMenu={(evt) => {
+                        evt.preventDefault();
+                        evt.stopPropagation();
+                        setDebugMenuAnchor({
+                          x: evt.clientX,
+                          y: evt.clientY,
+                          width: 0,
+                          height: 0,
+                        });
+                        setDebugSelection({
+                          roomId: room.roomId,
+                          roomName: room.name,
+                          event,
+                          item,
+                          mainEventId,
+                          openThreadRootId,
+                        });
+                      }}
                       variant="Secondary"
                       radii="400"
                     >
@@ -489,6 +625,30 @@ export function SearchResultGroup({
           );
         })}
       </Box>
+      <PopOut
+        anchor={debugMenuAnchor}
+        position="Bottom"
+        align="Start"
+        offset={4}
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: closeDebugMenu,
+              clickOutsideDeactivates: true,
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu variant="Surface">
+              <Box direction="Column" style={{ padding: config.space.S100 }}>
+                <MenuItem size="300" variant="Surface" radii="300" onClick={handleCopyDebugData}>
+                  <Text size="T300">Copy Debug Data</Text>
+                </MenuItem>
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
     </Box>
   );
 }
