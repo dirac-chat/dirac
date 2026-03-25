@@ -153,6 +153,7 @@ function MessageNotifications() {
   const notifRef = useRef<Notification>();
   const unreadCacheRef = useRef<Map<string, UnreadInfo>>(new Map());
   const latestEventRef = useRef<Map<string, { eventId: string; sender: string }>>(new Map());
+  const playedSoundRef = useRef<Map<string, number>>(new Map());
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
@@ -199,6 +200,33 @@ function MessageNotifications() {
     audioElement.currentTime = 0;
     audioElement.play().catch(() => undefined);
   }, []);
+
+  const playSoundForEvent = useCallback(
+    (eventId?: string) => {
+      if (!eventId) {
+        playSound();
+        return;
+      }
+
+      const now = Date.now();
+      const playedSound = playedSoundRef.current;
+
+      playedSound.forEach((timestamp, playedEventId) => {
+        if (now - timestamp > 30_000) {
+          playedSound.delete(playedEventId);
+        }
+      });
+
+      const lastPlayedAt = playedSound.get(eventId);
+      if (lastPlayedAt && now - lastPlayedAt < 5_000) {
+        return;
+      }
+
+      playedSound.set(eventId, now);
+      playSound();
+    },
+    [playSound]
+  );
 
   useEffect(() => {
     const getLatestEventMeta = (room: Room): { eventId: string; sender: string } | undefined => {
@@ -259,7 +287,7 @@ function MessageNotifications() {
       }
 
       if (notificationSound) {
-        playSound();
+        playSoundForEvent(latestEvent.eventId);
       }
     };
 
@@ -308,13 +336,13 @@ function MessageNotifications() {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
           const decryptedContent = mEvent.getContent();
           if (checkMention(decryptedContent) && !document.hasFocus()) {
-            playSound();
+            playSoundForEvent(eventId);
           }
         };
         const currentContent = mEvent.getContent();
         if (currentContent?.body) {
           if (checkMention(currentContent) && !isWindowFocused) {
-            playSound();
+            playSoundForEvent(eventId);
           }
         } else {
           mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
@@ -322,7 +350,7 @@ function MessageNotifications() {
       } else {
         const content = mEvent.getContent();
         if (checkMention(content) && !isWindowFocused) {
-          playSound();
+          playSoundForEvent(eventId);
         }
       }
 
@@ -371,7 +399,7 @@ function MessageNotifications() {
     notificationSound,
     notificationSelected,
     showNotifications,
-    playSound,
+    playSoundForEvent,
     notify,
     selectedRoomId,
     useAuthentication,
