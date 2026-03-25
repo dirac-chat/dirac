@@ -11,6 +11,9 @@ import {
   Spinner,
   Switch,
   Text,
+  Tooltip,
+  TooltipProvider,
+  toRem,
 } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -18,6 +21,8 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { getBackfillManager } from '../../message-index/BackfillManager';
+import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { IndexedRoomStatus } from '../../message-index/types';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -28,22 +33,34 @@ type IndexedRoomsSectionProps = {
   page: number;
   pageSize: number;
   loading: boolean;
+  resettingDatabase: boolean;
   deletingRoomId: string | null;
+  togglingRoomId: string | null;
+  roomToggleErrors: Record<string, string>;
   onNextPage: () => void;
   onPrevPage: () => void;
+  onResetDatabase: () => Promise<void>;
+  onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
 
 type IndexedRoomRowProps = {
   status: IndexedRoomsSectionProps['rooms'][number] & { name: string };
+  toggling: boolean;
   deleting: boolean;
+  toggleError?: string;
+  onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
 
-function IndexedRoomRow({ status, deleting, onDeleteRoom }: IndexedRoomRowProps) {
-  const description = `${status.eventCount} indexed messages | Continuous backfetching ${
-    status.backfetchEnabled ? 'enabled' : 'disabled'
-  }`;
+function IndexedRoomRow({
+  status,
+  toggling,
+  deleting,
+  toggleError,
+  onToggleBackfetch,
+  onDeleteRoom,
+}: IndexedRoomRowProps) {
   const buttonText = deleting ? 'Deleting...' : 'Delete';
 
   return (
@@ -55,21 +72,54 @@ function IndexedRoomRow({ status, deleting, onDeleteRoom }: IndexedRoomRowProps)
       }}
     >
       <Box
-        alignItems="Center"
-        justifyContent="SpaceBetween"
-        gap="300"
-        style={{ width: '100%' }}
+        style={{
+          width: '100%',
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) 10rem 6rem',
+          alignItems: 'center',
+          columnGap: config.space.S400,
+        }}
       >
-        <Box grow="Yes" direction="Column" gap="100">
+        <Box direction="Column" gap="100" style={{ minWidth: 0 }}>
           <Text size="T300">{status.name}</Text>
           <Text size="T200" priority="300">
-            {description}
+            {status.eventCount} indexed messages
           </Text>
           <Text size="T200" priority="300">
             {status.roomId}
           </Text>
+          {toggleError && (
+            <Text size="T200" priority="300">
+              {toggleError}
+            </Text>
+          )}
         </Box>
-        <Box shrink="No">
+        <Box alignItems="Center" justifyContent="Center">
+          <TooltipProvider
+            position="Top"
+            offset={4}
+            tooltip={
+              <Tooltip style={{ maxWidth: toRem(240) }}>
+                <Text size="T200">
+                  First fetches and indexes the room&apos;s full history, then keeps this room&apos;s search index complete by fetching missing messages.
+                </Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <Box ref={triggerRef} alignItems="Center" justifyContent="Center" gap="200">
+                <Text size="T300">Backfetch</Text>
+                <Switch
+                  variant="Primary"
+                  value={status.backfetchEnabled}
+                  onChange={(enabled) => onToggleBackfetch(status.roomId, enabled)}
+                  disabled={toggling}
+                />
+              </Box>
+            )}
+          </TooltipProvider>
+        </Box>
+        <Box alignItems="Center" justifyContent="Center">
           <Button
             size="300"
             variant="Critical"
@@ -99,21 +149,30 @@ function IndexedRoomPlaceholderRow() {
       }}
     >
       <Box
-        alignItems="Center"
-        justifyContent="SpaceBetween"
-        gap="300"
-        style={{ width: '100%' }}
+        style={{
+          width: '100%',
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) 10rem 6rem',
+          alignItems: 'center',
+          columnGap: config.space.S400,
+        }}
       >
-        <Box grow="Yes" direction="Column" gap="100">
+        <Box direction="Column" gap="100" style={{ minWidth: 0 }}>
           <Text size="T300">Placeholder room</Text>
           <Text size="T200" priority="300">
-            000 indexed messages | Continuous backfetching enabled
+            000 indexed messages
           </Text>
           <Text size="T200" priority="300">
             !placeholder:example.org
           </Text>
         </Box>
-        <Box shrink="No">
+        <Box alignItems="Center" justifyContent="Center">
+          <Box alignItems="Center" justifyContent="Center" gap="200">
+            <Text size="T300">Backfetch</Text>
+            <Switch variant="Primary" value />
+          </Box>
+        </Box>
+        <Box alignItems="Center" justifyContent="Center">
           <Button size="300" variant="Critical" fill="Soft" outlined radii="300">
             <Text size="T200">Delete</Text>
           </Button>
@@ -129,9 +188,14 @@ function IndexedRoomsSection({
   page,
   pageSize,
   loading,
+  resettingDatabase,
   deletingRoomId,
+  togglingRoomId,
+  roomToggleErrors,
   onNextPage,
   onPrevPage,
+  onResetDatabase,
+  onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
   const mx = useMatrixClient();
@@ -179,7 +243,10 @@ function IndexedRoomsSection({
           <IndexedRoomRow
             key={status.roomId}
             status={status}
+            toggling={togglingRoomId === status.roomId}
             deleting={deletingRoomId === status.roomId}
+            toggleError={roomToggleErrors[status.roomId]}
+            onToggleBackfetch={onToggleBackfetch}
             onDeleteRoom={onDeleteRoom}
           />
         ))}
@@ -206,6 +273,17 @@ function IndexedRoomsSection({
         direction="Column"
         gap="300"
       >
+        <Button
+          size="400"
+          variant="Critical"
+          fill="Soft"
+          outlined
+          radii="300"
+          disabled={resettingDatabase}
+          onClick={onResetDatabase}
+        >
+          <Text size="T300">{resettingDatabase ? 'Resetting Search Index...' : 'Reset Entire Search Index'}</Text>
+        </Button>
         {content}
         {!loading && totalRooms > 0 && (
           <Box justifyContent="End" gap="200">
@@ -253,6 +331,40 @@ export function Search({ requestClose }: SearchProps) {
   const [indexedRoomTotal, setIndexedRoomTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
+  const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
+  const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
+  const [resettingDatabase, setResettingDatabase] = useState(false);
+
+  const waitForLatestEventId = useCallback(
+    (roomId: string, timeoutMs: number): Promise<string | undefined> => {
+      const getLatestEventId = () => {
+        const room = mx.getRoom(roomId);
+        const liveEvents = room?.getLiveTimeline().getEvents();
+        return liveEvents?.[liveEvents.length - 1]?.getId();
+      };
+
+      const immediate = getLatestEventId();
+      if (immediate) return Promise.resolve(immediate);
+
+      return new Promise((resolve) => {
+        const startedAt = Date.now();
+        const timer = window.setInterval(() => {
+          const latestEventId = getLatestEventId();
+          if (latestEventId) {
+            window.clearInterval(timer);
+            resolve(latestEventId);
+            return;
+          }
+
+          if (Date.now() - startedAt >= timeoutMs) {
+            window.clearInterval(timer);
+            resolve(undefined);
+          }
+        }, 250);
+      });
+    },
+    [mx]
+  );
 
   const refreshIndexedRooms = useCallback(() => {
     const client = getMessageIndexClient();
@@ -358,6 +470,64 @@ export function Search({ requestClose }: SearchProps) {
     [indexedRooms.length, page, refreshIndexedRooms]
   );
 
+  const handleToggleBackfetch = useCallback(
+    async (roomId: string, enabled: boolean) => {
+      const client = getMessageIndexClient();
+      setTogglingRoomId(roomId);
+      setRoomToggleErrors((current) => {
+        if (!(roomId in current)) return current;
+        const next = { ...current };
+        delete next[roomId];
+        return next;
+      });
+
+      try {
+        let latestEventId: string | undefined;
+        if (enabled) {
+          latestEventId = await waitForLatestEventId(roomId, 5_000);
+
+          if (!latestEventId) {
+            throw new Error(
+              'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
+            );
+          }
+        }
+
+        await client.setBackfetchEnabled(roomId, enabled, latestEventId);
+        if (enabled) {
+          const manager = getBackfillManager(mx);
+          manager.start();
+          manager.wake();
+          requestRoomIndexReconcile(roomId);
+        }
+        refreshIndexedRooms();
+      } catch (err) {
+        setRoomToggleErrors((current) => ({
+          ...current,
+          [roomId]: err instanceof Error ? err.message : String(err),
+        }));
+      } finally {
+        setTogglingRoomId((current) => (current === roomId ? null : current));
+      }
+    },
+    [mx, refreshIndexedRooms, waitForLatestEventId]
+  );
+
+  const handleResetDatabase = useCallback(async () => {
+    const client = getMessageIndexClient();
+    setResettingDatabase(true);
+    setRoomToggleErrors({});
+    try {
+      await client.deleteDatabase();
+      setIndexedRooms([]);
+      setIndexedRoomTotal(0);
+      setPage(0);
+      setRoomsLoaded(false);
+    } finally {
+      setResettingDatabase(false);
+    }
+  }, []);
+
   const handleNextPage = useCallback(() => {
     setPage((current) => current + 1);
   }, []);
@@ -390,9 +560,8 @@ export function Search({ requestClose }: SearchProps) {
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
           <PageContent className={SettingsPageContent}>
-            <Box direction="Column" gap="700">
+            <Box direction="Column" gap="300">
               <Box direction="Column" gap="100">
-                <Text size="L400">Encrypted Search</Text>
                 <SequenceCard
                   className={SequenceCardStyle}
                   variant="SurfaceVariant"
@@ -420,9 +589,14 @@ export function Search({ requestClose }: SearchProps) {
                   page={page}
                   pageSize={PAGE_SIZE}
                   loading={roomsLoading && !roomsLoaded}
+                  resettingDatabase={resettingDatabase}
                   deletingRoomId={deletingRoomId}
+                  togglingRoomId={togglingRoomId}
+                  roomToggleErrors={roomToggleErrors}
                   onNextPage={handleNextPage}
                   onPrevPage={handlePrevPage}
+                  onResetDatabase={handleResetDatabase}
+                  onToggleBackfetch={handleToggleBackfetch}
                   onDeleteRoom={handleDeleteRoom}
                 />
               )}
