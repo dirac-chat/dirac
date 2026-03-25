@@ -96,6 +96,7 @@ import {
   canEditEvent,
   decryptAllTimelineEvent,
   getEditedEvent,
+  getEventDisplayBody,
   getEventEdits,
   getEventReactions,
   getLatestEditableEvt,
@@ -1923,12 +1924,14 @@ export function RoomTimeline({
       if (!replyEvt) return;
       const editedReply = getEditedEvent(replyId, replyEvt, activeTimelineSet);
       const content: IContent = editedReply?.getContent()['m.new_content'] ?? replyEvt.getContent();
-      const { body, formatted_body: formattedBody } = content;
+      const body = getEventDisplayBody(replyEvt.getType(), content);
+      const formattedBody =
+        typeof content.formatted_body === 'string' ? content.formatted_body : undefined;
       const { 'm.relates_to': relation } = startThread
         ? { 'm.relates_to': { rel_type: 'm.thread', event_id: replyId } }
         : replyEvt.getWireContent();
       const senderId = replyEvt.getSender();
-      if (senderId && typeof body === 'string') {
+      if (senderId && body) {
         setReplyDraft({
           userId: senderId,
           eventId: replyId,
