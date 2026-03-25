@@ -166,6 +166,58 @@ test('reindexStoredEventContent keeps reply/thread metadata while refreshing der
   assert.equal(result.urls[0]?.domain, 'cinny.in');
 });
 
+test('does not treat mention-only formatted links as message URLs', () => {
+  const result = buildIndexableEvent({
+    eventId: '$mention',
+    roomId: '!room:example.org',
+    sender: '@alice:example.org',
+    originServerTs: 60,
+    type: 'm.room.message',
+    myUserId: '@me:example.org',
+    content: {
+      msgtype: 'm.text',
+      body: 'hi @me:example.org',
+      formatted_body:
+        '<a href="https://matrix.to/#/%40me%3Aexample.org">@me:example.org</a>',
+      'm.mentions': {
+        user_ids: ['@me:example.org'],
+      },
+    },
+  });
+
+  assert.ok(result);
+  assert.equal(result.mentionsUser, true);
+  assert.equal(result.hasUrl, false);
+  assert.deepEqual(result.urls, []);
+});
+
+test('does not treat reply fallback links in formatted body as message URLs', () => {
+  const result = buildIndexableEvent({
+    eventId: '$replying',
+    roomId: '!room:example.org',
+    sender: '@alice:example.org',
+    originServerTs: 70,
+    type: 'm.room.message',
+    myUserId: '@me:example.org',
+    content: {
+      msgtype: 'm.text',
+      body: '> <@bob:example.org> previous message\n\nReply text',
+      formatted_body:
+        '<mx-reply><blockquote><a href="https://matrix.to/#/!room%3Aexample.org/%24reply">In reply to</a> <a href="https://matrix.to/#/%40bob%3Aexample.org">@bob:example.org</a><br />previous message</blockquote></mx-reply>Reply text',
+      'm.relates_to': {
+        'm.in_reply_to': {
+          event_id: '$reply',
+        },
+      },
+    },
+  });
+
+  assert.ok(result);
+  assert.equal(result.replyToEventId, '$reply');
+  assert.equal(result.hasUrl, false);
+  assert.deepEqual(result.urls, []);
+});
+
 test('storedMessageToEventWithRoomId reconstructs full content and relations from stored JSON', () => {
   const storedMessage: StoredMessage = {
     event_id: '$event',

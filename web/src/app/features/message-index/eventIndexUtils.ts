@@ -238,13 +238,10 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
   const media = toMediaRecord(type, effectiveContent);
   const poll = POLL_START_TYPES.has(type) ? toPollRecord(effectiveContent) : undefined;
 
-  const urls = extractUrls([
-    body,
-    formattedBody,
-    asString(effectiveContent.filename),
-    poll?.question,
-    ...(poll?.answers ?? []),
-  ]);
+  // Only derive has:url from user-visible plaintext fields. `formatted_body`
+  // can contain Matrix-generated links for mentions/replies that do not
+  // represent an actual URL in the message body.
+  const urls = extractUrls([body, asString(effectiveContent.filename), poll?.question, ...(poll?.answers ?? [])]);
 
   const searchText = poll
     ? normalizeSearchText([poll.question, ...poll.answers, body, formattedBody])
