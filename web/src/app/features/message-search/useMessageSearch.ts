@@ -111,6 +111,7 @@ export type MessageSearchParams = {
   order?: string;
   rooms: string[];
   senders?: string[];
+  mentionedUserIds?: string[];
   mentionedUser?: boolean;
   mentionedRoom?: boolean;
   hasTypes?: string[];
@@ -121,13 +122,25 @@ export type MessageSearchParams = {
 export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { kind, term, order, rooms, senders, mentionedUser, mentionedRoom, hasTypes, afterTs, beforeTs } =
-    params;
+  const {
+    kind,
+    term,
+    order,
+    rooms,
+    senders,
+    mentionedUserIds,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  } = params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const hasEncryptedFilters =
     !!mentionedUser ||
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
+    !!(mentionedUserIds && mentionedUserIds.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -236,7 +249,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           senders,
           mentionedUser,
           mentionedRoom,
-          undefined,
+          mentionedUserIds,
           hasTypes,
           undefined,
           afterTs,
@@ -277,6 +290,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       order,
       rooms,
       senders,
+      mentionedUserIds,
       mentionedUser,
       mentionedRoom,
       hasTypes,
@@ -292,12 +306,24 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 
 export const useMessageSearchCount = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { kind, term, rooms, senders, mentionedUser, mentionedRoom, hasTypes, afterTs, beforeTs } = params;
+  const {
+    kind,
+    term,
+    rooms,
+    senders,
+    mentionedUserIds,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  } = params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const hasEncryptedFilters =
     !!mentionedUser ||
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
+    !!(mentionedUserIds && mentionedUserIds.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -351,7 +377,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       senders,
       mentionedUser,
       mentionedRoom,
-      undefined,
+      mentionedUserIds,
       hasTypes,
       undefined,
       afterTs,
@@ -364,6 +390,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     term,
     hasEncryptedFilters,
     senders,
+    mentionedUserIds,
     encryptedSearchIndex,
     mentionedUser,
     mentionedRoom,

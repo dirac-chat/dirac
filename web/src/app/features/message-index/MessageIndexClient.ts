@@ -162,6 +162,18 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
+  async searchMentionedUsers(
+    roomIds: string[],
+    query: string | undefined,
+    limit = 50
+  ): Promise<string[]> {
+    const response = await this.request({ type: 'searchMentionedUsers', roomIds, query, limit });
+    if (response.type === 'mentionedUserResults') {
+      return response.userIds;
+    }
+    throw new Error('Unexpected response type');
+  }
+
   async listMentions(
     roomId: string,
     limit = 20,

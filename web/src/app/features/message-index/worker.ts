@@ -1086,6 +1086,38 @@ function searchSenders(roomIds: string[], senderQuery: string | undefined, limit
   return rows.map((row) => row[0] as string);
 }
 
+function searchMentionedUsers(
+  roomIds: string[],
+  mentionedUserQuery: string | undefined,
+  limit: number
+): string[] {
+  if (roomIds.length === 0) return [];
+
+  const roomPlaceholders = roomIds.map(() => '?').join(', ');
+  const bind: Array<string | number> = [...roomIds];
+  let whereClause = `em.room_id IN (${roomPlaceholders})`;
+
+  const trimmedQuery = mentionedUserQuery?.trim();
+  if (trimmedQuery) {
+    whereClause += ' AND em.mentioned_user_id LIKE ?';
+    bind.push(`%${trimmedQuery}%`);
+  }
+
+  bind.push(limit);
+  const rows = query(
+    `SELECT em.mentioned_user_id
+     FROM event_mentions em
+     JOIN events e ON e.event_id = em.event_id
+     WHERE ${whereClause}
+     GROUP BY em.mentioned_user_id
+     ORDER BY MAX(e.origin_server_ts) DESC, em.mentioned_user_id ASC
+     LIMIT ?;`,
+    bind
+  );
+
+  return rows.map((row) => row[0] as string);
+}
+
 function listMentions(
   roomId: string,
   limit: number,
@@ -1783,6 +1815,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           id: msg.id,
           type: 'senderResults',
           senders: searchSenders(msg.roomIds, msg.query, msg.limit),
+        });
+        break;
+      case 'searchMentionedUsers':
+        send({
+          id: msg.id,
+          type: 'mentionedUserResults',
+          userIds: searchMentionedUsers(msg.roomIds, msg.query, msg.limit),
         });
         break;
       case 'listMentions': {

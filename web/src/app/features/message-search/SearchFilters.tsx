@@ -492,6 +492,176 @@ function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuth
   );
 }
 
+type SelectMentionButtonProps = {
+  roomScope: string[];
+  selectedMentionedUserIds?: string[];
+  onChange: (userIds?: string[]) => void;
+};
+function SelectMentionButton({
+  roomScope,
+  selectedMentionedUserIds,
+  onChange,
+}: SelectMentionButtonProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [query, setQuery] = useState('');
+  const [mentionedUsers, setMentionedUsers] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!menuAnchor) return undefined;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const client = getMessageIndexClient();
+      if (!client.isInitialized() || roomScope.length === 0) {
+        if (!cancelled) setMentionedUsers([]);
+        return;
+      }
+
+      client
+        .searchMentionedUsers(roomScope, query.trim() || undefined, 50)
+        .then((nextUsers) => {
+          if (!cancelled) setMentionedUsers(nextUsers);
+        })
+        .catch(() => {
+          if (!cancelled) setMentionedUsers([]);
+        });
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [menuAnchor, query, roomScope]);
+
+  useEffect(() => {
+    if (!menuAnchor) {
+      setQuery('');
+      setMentionedUsers([]);
+    }
+  }, [menuAnchor]);
+
+  const virtualizer = useVirtualizer({
+    count: mentionedUsers.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 32,
+    overscan: 5,
+  });
+  const vItems = virtualizer.getVirtualItems();
+
+  const handleMentionClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const userId = evt.currentTarget.getAttribute('data-user-id');
+    if (!userId) return;
+    if (selectedMentionedUserIds?.includes(userId)) {
+      const nextUserIds = selectedMentionedUserIds.filter((item) => item !== userId);
+      onChange(nextUserIds.length > 0 ? nextUserIds : undefined);
+      return;
+    }
+    onChange([...(selectedMentionedUserIds ?? []), userId]);
+  };
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface" style={{ width: toRem(280) }}>
+            <Box direction="Column" style={{ maxHeight: toRem(450), maxWidth: toRem(320) }}>
+              <Box
+                shrink="No"
+                direction="Column"
+                gap="100"
+                style={{ padding: config.space.S200, paddingBottom: 0 }}
+              >
+                <Input
+                  value={query}
+                  onChange={(evt) => setQuery(evt.currentTarget.value)}
+                  size="300"
+                  radii="300"
+                  placeholder="Filter mentions"
+                />
+              </Box>
+              <Scroll ref={scrollRef} size="300" hideTrack>
+                <Box
+                  direction="Column"
+                  gap="100"
+                  style={{
+                    padding: config.space.S200,
+                    paddingRight: 0,
+                  }}
+                >
+                  {mentionedUsers.length === 0 && (
+                    <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
+                      No mentions found.
+                    </Text>
+                  )}
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: virtualizer.getTotalSize(),
+                    }}
+                  >
+                    {vItems.map((vItem) => {
+                      const userId = mentionedUsers[vItem.index];
+                      if (!userId) return null;
+                      const selected = selectedMentionedUserIds?.includes(userId);
+
+                      return (
+                        <VirtualTile
+                          virtualItem={vItem}
+                          style={{ paddingBottom: config.space.S100 }}
+                          ref={virtualizer.measureElement}
+                          key={userId}
+                        >
+                          <MenuItem
+                            data-user-id={userId}
+                            onClick={handleMentionClick}
+                            variant={selected ? 'Success' : 'Surface'}
+                            size="300"
+                            radii="300"
+                            aria-pressed={selected}
+                            before={<Icon size="50" src={Icons.User} />}
+                          >
+                            <Text truncate size="T300">
+                              {userId}
+                            </Text>
+                          </MenuItem>
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                </Box>
+              </Scroll>
+            </Box>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        onClick={handleOpenMenu}
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+      >
+        <Text size="T200">Mentions</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
 type HasButtonProps = {
   selectedHasTypes?: string[];
   onChange: (hasTypes?: string[]) => void;
@@ -691,6 +861,8 @@ type SearchFiltersProps = {
   encryptedFilters?: boolean;
   selectedSenders?: string[];
   onSelectedSendersChange?: (senders?: string[]) => void;
+  selectedMentionedUserIds?: string[];
+  onSelectedMentionedUserIdsChange?: (userIds?: string[]) => void;
   mentionedUser?: boolean;
   onMentionedUserChange?: (enabled?: boolean) => void;
   mentionedRoom?: boolean;
@@ -717,6 +889,8 @@ export function SearchFilters({
   encryptedFilters,
   selectedSenders,
   onSelectedSendersChange,
+  selectedMentionedUserIds,
+  onSelectedMentionedUserIdsChange,
   mentionedUser,
   onMentionedUserChange,
   mentionedRoom,
@@ -837,6 +1011,29 @@ export function SearchFilters({
                 roomScope={authorScope}
                 selectedSenders={selectedSenders}
                 onChange={(next) => onSelectedSendersChange?.(next)}
+              />
+              {selectedMentionedUserIds?.map((userId) => (
+                <Chip
+                  key={userId}
+                  variant="Success"
+                  onClick={() =>
+                    onSelectedMentionedUserIdsChange?.(
+                      selectedMentionedUserIds.filter((item) => item !== userId).length > 0
+                        ? selectedMentionedUserIds.filter((item) => item !== userId)
+                        : undefined
+                    )
+                  }
+                  radii="Pill"
+                  before={<Icon size="50" src={Icons.User} />}
+                  after={<Icon size="50" src={Icons.Cross} />}
+                >
+                  <Text size="T200">{userId}</Text>
+                </Chip>
+              ))}
+              <SelectMentionButton
+                roomScope={authorScope}
+                selectedMentionedUserIds={selectedMentionedUserIds}
+                onChange={(next) => onSelectedMentionedUserIdsChange?.(next)}
               />
               <Chip
                 variant={mentionedUser ? 'Success' : 'Surface'}

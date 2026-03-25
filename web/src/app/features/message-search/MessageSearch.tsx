@@ -60,6 +60,7 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
       order: searchParams.get('order') ?? undefined,
       rooms: searchParams.get('rooms') ?? undefined,
       senders: searchParams.get('senders') ?? undefined,
+      mentions: searchParams.get('mentions') ?? undefined,
       mentionedUser: searchParams.get('mentionedUser') ?? undefined,
       mentionedRoom: searchParams.get('mentionedRoom') ?? undefined,
       has: searchParams.get('has') ?? undefined,
@@ -265,6 +266,12 @@ export function MessageSearch({
     }
     return undefined;
   }, [searchPathSearchParams.senders]);
+  const searchParamsMentions = useMemo(() => {
+    if (searchPathSearchParams.mentions) {
+      return decodeSearchParamValueArray(searchPathSearchParams.mentions);
+    }
+    return undefined;
+  }, [searchPathSearchParams.mentions]);
   const searchParamsHasTypes = useMemo(() => {
     if (searchPathSearchParams.has) {
       return decodeSearchParamValueArray(searchPathSearchParams.has);
@@ -289,6 +296,7 @@ export function MessageSearch({
     searchPathSearchParams.mentionedUser === 'true' ||
     searchPathSearchParams.mentionedRoom === 'true' ||
     !!(searchParamsSenders && searchParamsSenders.length > 0) ||
+    !!(searchParamsMentions && searchParamsMentions.length > 0) ||
     !!(searchParamsHasTypes && searchParamsHasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -311,6 +319,7 @@ export function MessageSearch({
       order: normalizedOrder,
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
+      mentionedUserIds: searchMode === 'encrypted' ? searchParamsMentions : undefined,
       mentionedUser:
         searchMode === 'encrypted' ? searchPathSearchParams.mentionedUser === 'true' : undefined,
       mentionedRoom:
@@ -327,6 +336,7 @@ export function MessageSearch({
       normalizedOrder,
       effectiveRooms,
       searchParamsSenders,
+      searchParamsMentions,
       searchParamsHasTypes,
       afterTs,
       beforeTs,
@@ -352,6 +362,7 @@ export function MessageSearch({
       msgSearchParams.order,
       msgSearchParams.rooms,
       msgSearchParams.senders,
+      msgSearchParams.mentionedUserIds,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
@@ -374,6 +385,7 @@ export function MessageSearch({
       msgSearchParams.term,
       msgSearchParams.rooms,
       msgSearchParams.senders,
+      msgSearchParams.mentionedUserIds,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
@@ -399,6 +411,7 @@ export function MessageSearch({
         msgSearchParams.order,
         msgSearchParams.rooms,
         msgSearchParams.senders,
+        msgSearchParams.mentionedUserIds,
         msgSearchParams.mentionedUser,
         msgSearchParams.mentionedRoom,
         msgSearchParams.hasTypes,
@@ -477,6 +490,16 @@ export function MessageSearch({
       newParams.delete('senders');
       if (selectedSenders && selectedSenders.length > 0) {
         newParams.append('senders', encodeSearchParamValueArray(selectedSenders));
+      }
+      return newParams;
+    });
+  };
+  const handleSelectedMentionsChange = (selectedMentions?: string[]) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('mentions');
+      if (selectedMentions && selectedMentions.length > 0) {
+        newParams.append('mentions', encodeSearchParamValueArray(selectedMentions));
       }
       return newParams;
     });
@@ -647,6 +670,10 @@ export function MessageSearch({
               encryptedFilters={searchMode === 'encrypted'}
               selectedSenders={searchMode === 'encrypted' ? searchParamsSenders : undefined}
               onSelectedSendersChange={handleSelectedSendersChange}
+              selectedMentionedUserIds={
+                searchMode === 'encrypted' ? searchParamsMentions : undefined
+              }
+              onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
               mentionedUser={msgSearchParams.mentionedUser}
               onMentionedUserChange={handleMentionedUserChange}
               mentionedRoom={msgSearchParams.mentionedRoom}
