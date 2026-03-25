@@ -33,13 +33,15 @@ type IndexedRoomsSectionProps = {
   page: number;
   pageSize: number;
   loading: boolean;
-  resettingDatabase: boolean;
+  developerTools: boolean;
+  databaseAction: 'delete' | 'reset' | null;
   deletingRoomId: string | null;
   togglingRoomId: string | null;
   roomToggleErrors: Record<string, string>;
   onNextPage: () => void;
   onPrevPage: () => void;
-  onResetDatabase: () => Promise<void>;
+  onDeleteDatabase: () => Promise<void>;
+  onResetIndex: () => Promise<void>;
   onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
@@ -188,13 +190,15 @@ function IndexedRoomsSection({
   page,
   pageSize,
   loading,
-  resettingDatabase,
+  developerTools,
+  databaseAction,
   deletingRoomId,
   togglingRoomId,
   roomToggleErrors,
   onNextPage,
   onPrevPage,
-  onResetDatabase,
+  onDeleteDatabase,
+  onResetIndex,
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
@@ -273,17 +277,36 @@ function IndexedRoomsSection({
         direction="Column"
         gap="300"
       >
-        <Button
-          size="400"
-          variant="Critical"
-          fill="Soft"
-          outlined
-          radii="300"
-          disabled={resettingDatabase}
-          onClick={onResetDatabase}
-        >
-          <Text size="T300">{resettingDatabase ? 'Resetting Search Index...' : 'Reset Entire Search Index'}</Text>
-        </Button>
+        {developerTools && (
+          <Box gap="200" wrap="Wrap">
+            <Button
+              size="400"
+              variant="Critical"
+              fill="Soft"
+              outlined
+              radii="300"
+              disabled={databaseAction !== null}
+              onClick={onDeleteDatabase}
+            >
+              <Text size="T300">
+                {databaseAction === 'delete' ? 'Deleting Search DB...' : 'Delete Search DB'}
+              </Text>
+            </Button>
+            <Button
+              size="400"
+              variant="Secondary"
+              fill="Soft"
+              outlined
+              radii="300"
+              disabled={databaseAction !== null}
+              onClick={onResetIndex}
+            >
+              <Text size="T300">
+                {databaseAction === 'reset' ? 'Resetting Search Index...' : 'Reset Search Index'}
+              </Text>
+            </Button>
+          </Box>
+        )}
         {content}
         {!loading && totalRooms > 0 && (
           <Box justifyContent="End" gap="200">
@@ -324,6 +347,7 @@ export function Search({ requestClose }: SearchProps) {
   const PAGE_SIZE = 4;
   const mx = useMatrixClient();
   const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [opfsSupported, setOpfsSupported] = useState<boolean | null>(null);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [roomsLoaded, setRoomsLoaded] = useState(false);
@@ -333,7 +357,7 @@ export function Search({ requestClose }: SearchProps) {
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
   const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
   const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
-  const [resettingDatabase, setResettingDatabase] = useState(false);
+  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | null>(null);
 
   const waitForLatestEventId = useCallback(
     (roomId: string, timeoutMs: number): Promise<string | undefined> => {
@@ -513,20 +537,65 @@ export function Search({ requestClose }: SearchProps) {
     [mx, refreshIndexedRooms, waitForLatestEventId]
   );
 
-  const handleResetDatabase = useCallback(async () => {
+  const reinitializeDatabase = useCallback(async () => {
+    const userId = mx.getUserId();
+    if (!userId) throw new Error('Cannot reinitialize search index database without a logged in user.');
     const client = getMessageIndexClient();
-    setResettingDatabase(true);
+    await client.close();
+    await client.init(userId);
+  }, [mx]);
+
+  const handleDeleteDatabase = useCallback(async () => {
+    const client = getMessageIndexClient();
+    setDatabaseAction('delete');
     setRoomToggleErrors({});
     try {
       await client.deleteDatabase();
+      await reinitializeDatabase();
       setIndexedRooms([]);
       setIndexedRoomTotal(0);
       setPage(0);
       setRoomsLoaded(false);
     } finally {
-      setResettingDatabase(false);
+      setDatabaseAction(null);
     }
-  }, []);
+  }, [reinitializeDatabase]);
+
+  const handleResetIndex = useCallback(async () => {
+    const client = getMessageIndexClient();
+    setDatabaseAction('reset');
+    setRoomToggleErrors({});
+    try {
+      const { rooms } = await client.listIndexedRooms(Math.max(indexedRoomTotal, PAGE_SIZE), 0);
+      const enabledRoomIds = rooms.filter((room) => room.backfetchEnabled).map((room) => room.roomId);
+
+      await client.deleteDatabase();
+      await reinitializeDatabase();
+
+      await Promise.all(
+        enabledRoomIds.map(async (roomId) => {
+          const latestEventId = await waitForLatestEventId(roomId, 5_000);
+          if (!latestEventId) return;
+          await client.setBackfetchEnabled(roomId, true, latestEventId);
+          requestRoomIndexReconcile(roomId);
+        })
+      );
+
+      if (enabledRoomIds.length > 0) {
+        const manager = getBackfillManager(mx);
+        manager.start();
+        manager.wake();
+      }
+
+      setIndexedRooms([]);
+      setIndexedRoomTotal(0);
+      setPage(0);
+      setRoomsLoaded(false);
+      refreshIndexedRooms();
+    } finally {
+      setDatabaseAction(null);
+    }
+  }, [PAGE_SIZE, indexedRoomTotal, mx, reinitializeDatabase, refreshIndexedRooms, waitForLatestEventId]);
 
   const handleNextPage = useCallback(() => {
     setPage((current) => current + 1);
@@ -589,13 +658,15 @@ export function Search({ requestClose }: SearchProps) {
                   page={page}
                   pageSize={PAGE_SIZE}
                   loading={roomsLoading && !roomsLoaded}
-                  resettingDatabase={resettingDatabase}
+                  developerTools={developerTools}
+                  databaseAction={databaseAction}
                   deletingRoomId={deletingRoomId}
                   togglingRoomId={togglingRoomId}
                   roomToggleErrors={roomToggleErrors}
                   onNextPage={handleNextPage}
                   onPrevPage={handlePrevPage}
-                  onResetDatabase={handleResetDatabase}
+                  onDeleteDatabase={handleDeleteDatabase}
+                  onResetIndex={handleResetIndex}
                   onToggleBackfetch={handleToggleBackfetch}
                   onDeleteRoom={handleDeleteRoom}
                 />
