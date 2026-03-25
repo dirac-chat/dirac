@@ -1,4 +1,4 @@
-import React, { RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import React, { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Text,
   Box,
@@ -20,6 +20,7 @@ import { SearchOrderBy } from 'matrix-js-sdk';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { Modal500 } from '../../components/Modal500';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useSyncState } from '../../hooks/useSyncState';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -224,6 +225,7 @@ export function MessageSearch({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
+  const encryptedRefreshRetryKeyRef = useRef<string>();
   const [searchParams, setSearchParams] = useSearchParams();
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();
@@ -389,6 +391,22 @@ export function MessageSearch({
     const mixed = data?.pages.flatMap((result) => result.highlights);
     return Array.from(new Set(mixed));
   }, [data]);
+  const encryptedSearchRetryKey = useMemo(
+    () =>
+      JSON.stringify([
+        searchMode,
+        msgSearchParams.term,
+        msgSearchParams.order,
+        msgSearchParams.rooms,
+        msgSearchParams.senders,
+        msgSearchParams.mentionedUser,
+        msgSearchParams.mentionedRoom,
+        msgSearchParams.hasTypes,
+        msgSearchParams.afterTs,
+        msgSearchParams.beforeTs,
+      ]),
+    [searchMode, msgSearchParams]
+  );
 
   const virtualizer = useVirtualizer({
     count: groups.length,
@@ -544,6 +562,42 @@ export function MessageSearch({
       fetchNextPage();
     }
   }, [lastVItemIndex, lastGroupIndex, fetchNextPage, isFetchingNextPage, hasNextPage]);
+
+  useEffect(() => {
+    encryptedRefreshRetryKeyRef.current = undefined;
+  }, [encryptedSearchRetryKey]);
+
+  const handleSyncStateChange = useCallback(
+    (state: string, prevState?: string) => {
+      const searchActive = !!msgSearchParams.term || hasEncryptedFilters;
+      const shouldRetry =
+        searchMode === 'encrypted' &&
+        searchActive &&
+        status === 'success' &&
+        groups.length === 0 &&
+        error == null &&
+        encryptedRefreshRetryKeyRef.current !== encryptedSearchRetryKey &&
+        (state === 'PREPARED' || state === 'SYNCING') &&
+        state !== prevState;
+
+      if (!shouldRetry) return;
+
+      encryptedRefreshRetryKeyRef.current = encryptedSearchRetryKey;
+      refetch();
+    },
+    [
+      encryptedSearchRetryKey,
+      error,
+      groups.length,
+      hasEncryptedFilters,
+      msgSearchParams.term,
+      refetch,
+      searchMode,
+      status,
+    ]
+  );
+
+  useSyncState(mx, handleSyncStateChange);
 
   return (
     <Box direction="Column" gap="700">

@@ -179,6 +179,23 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       }
 
       const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          return {
+            highlights: [],
+            groups: [],
+          };
+        }
+      }
       if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
         return {
           highlights: [],
@@ -272,6 +289,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 };
 
 export const useMessageSearchCount = (params: MessageSearchParams) => {
+  const mx = useMatrixClient();
   const { kind, term, rooms, senders, mentionedUser, mentionedRoom, hasTypes, afterTs, beforeTs } = params;
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const hasEncryptedFilters =
@@ -282,24 +300,35 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
 
-  const searchCount = useCallback(async (): Promise<number | undefined> => {
+  const searchCount = useCallback(async (): Promise<number | null> => {
     if (
       rooms.length === 0 ||
       (kind === 'unencrypted' && !term) ||
       (kind === 'encrypted' && !term && !hasEncryptedFilters)
     ) {
-      return undefined;
+      return null;
     }
 
-    if (kind === 'unencrypted') return undefined;
+    if (kind === 'unencrypted') return null;
 
     if (!encryptedSearchIndex) {
-      return undefined;
+      return null;
     }
 
     const client = getMessageIndexClient();
+    const userId = mx.getUserId();
+    if (!userId) {
+      return null;
+    }
+    if (!client.isInitialized()) {
+      try {
+        await client.init(userId);
+      } catch {
+        return null;
+      }
+    }
     if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
-      return undefined;
+      return null;
     }
 
     const sanitizedQuery = term
@@ -311,7 +340,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       : undefined;
 
     if (term && !sanitizedQuery) {
-      return undefined;
+      return null;
     }
 
     return client.searchCount(
@@ -328,6 +357,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     );
   }, [
     rooms,
+    mx,
     kind,
     term,
     hasEncryptedFilters,
