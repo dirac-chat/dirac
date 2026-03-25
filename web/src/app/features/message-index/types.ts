@@ -1,18 +1,81 @@
+export type ContentKind = 'message' | 'sticker' | 'poll' | 'reaction';
+
+export type MentionRecord = {
+  userId: string;
+};
+
+export type UrlRecord = {
+  url: string;
+  domain?: string;
+};
+
+export type MediaKind = 'image' | 'video' | 'audio' | 'file' | 'sticker';
+
+export type MediaRecord = {
+  mediaKind: MediaKind;
+  body?: string;
+  filename?: string;
+  mimeType?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+  mxcUrl?: string;
+  encryptedFile?: Record<string, unknown>;
+  thumbnailMxcUrl?: string;
+  thumbnailFile?: Record<string, unknown>;
+  thumbnailInfo?: Record<string, unknown>;
+  blurhash?: string;
+  spoiler: boolean;
+  spoilerReason?: string;
+};
+
+export type PollRecord = {
+  question: string;
+  answers: string[];
+  maxSelections?: number;
+  pollKind?: string;
+  isUndisclosed: boolean;
+};
+
+export type ReactionKind = 'unicode' | 'custom';
+
+export type ReactionRecord = {
+  targetEventId: string;
+  reactionKind: ReactionKind;
+  reactionCanonicalKey: string;
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode?: string;
+};
+
 export type IndexableEvent = {
   eventId: string;
   roomId: string;
   sender: string;
   originServerTs: number;
   type: string;
+  contentKind: ContentKind;
   msgtype?: string;
   body?: string;
   formattedBody?: string;
+  searchText?: string;
+  effectiveContent: Record<string, unknown>;
   mentionsRoom: boolean;
   mentionsUser: boolean;
-  mentionUserIds?: string[];
+  mentions: MentionRecord[];
   threadRootId?: string;
   replyToEventId?: string;
   relationType?: string;
+  hasUrl: boolean;
+  hasMedia: boolean;
+  hasAttachment: boolean;
+  hasPoll: boolean;
+  hasSticker: boolean;
+  urls: UrlRecord[];
+  media?: MediaRecord;
+  poll?: PollRecord;
+  reaction?: ReactionRecord;
 };
 
 export type StoredMessage = {
@@ -22,14 +85,27 @@ export type StoredMessage = {
   origin_server_ts: number;
   type: string;
   msgtype: string | null;
+  content_kind: Exclude<ContentKind, 'reaction'>;
   body: string | null;
   formatted_body: string | null;
+  effective_content_json: string;
   mentions_room: number;
   mentions_user: number;
-  mention_user_ids: string | null;
   thread_root_id: string | null;
   reply_to_event_id: string | null;
   relation_type: string | null;
+  has_url: number;
+  has_media: number;
+  has_attachment: number;
+  has_poll: number;
+  has_sticker: number;
+};
+
+export type CustomEmojiAlias = {
+  reactionMxcUrl: string;
+  shortcode: string;
+  usageCount: number;
+  lastSeenTs: number;
 };
 
 export type BackfillJobKind = 'main' | 'gap';
@@ -81,6 +157,11 @@ export type BackfillJob = {
   updatedAt: number;
 };
 
+export type ReactionSearchFilter = {
+  canonicalKeys?: string[];
+  senders?: string[];
+};
+
 // Main thread → Worker
 export type WorkerRequest =
   | { id: number; type: 'init'; userId: string }
@@ -95,10 +176,9 @@ export type WorkerRequest =
     }
   | {
       id: number;
-      type: 'updateEventBody';
+      type: 'updateEventContent';
       eventId: string;
-      body: string;
-      formattedBody?: string;
+      content: Record<string, unknown>;
     }
   | {
       id: number;
@@ -109,7 +189,9 @@ export type WorkerRequest =
       senders?: string[];
       mentionedUser?: boolean;
       mentionedRoom?: boolean;
+      mentionedUserIds?: string[];
       hasTypes?: string[];
+      reactions?: ReactionSearchFilter;
       afterTs?: number;
       beforeTs?: number;
       limit: number;
@@ -123,7 +205,9 @@ export type WorkerRequest =
       senders?: string[];
       mentionedUser?: boolean;
       mentionedRoom?: boolean;
+      mentionedUserIds?: string[];
       hasTypes?: string[];
+      reactions?: ReactionSearchFilter;
       afterTs?: number;
       beforeTs?: number;
     }
@@ -140,6 +224,12 @@ export type WorkerRequest =
       roomId: string;
       limit: number;
       offset: number;
+    }
+  | {
+      id: number;
+      type: 'lookupCustomEmoji';
+      shortcodeQuery: string;
+      limit: number;
     }
   | { id: number; type: 'listIndexedRooms'; limit: number; offset: number }
   | { id: number; type: 'getRoomStatus'; roomId: string }
@@ -196,6 +286,7 @@ export type WorkerResponse =
   | { id: number; type: 'countResult'; count: number }
   | { id: number; type: 'senderResults'; senders: string[] }
   | { id: number; type: 'mentionResults'; results: StoredMessage[]; total: number }
+  | { id: number; type: 'customEmojiResults'; aliases: CustomEmojiAlias[] }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };

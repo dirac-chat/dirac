@@ -11,6 +11,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
+import { storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
 import type { StoredMessage } from '../message-index/types';
 
 export type ResultItem = {
@@ -75,47 +76,9 @@ const parseSearchResult = (result: ISearchResponse): SearchResult => {
 };
 
 function storedMessageToResultItem(msg: StoredMessage): ResultItem {
-  const content: Record<string, unknown> = {};
-  if (msg.msgtype) content.msgtype = msg.msgtype;
-  if (msg.body) content.body = msg.body;
-  if (msg.formatted_body) {
-    content.formatted_body = msg.formatted_body;
-    content.format = 'org.matrix.custom.html';
-  }
-  if (msg.mention_user_ids) {
-    try {
-      content['m.mentions'] = { user_ids: JSON.parse(msg.mention_user_ids) };
-    } catch {
-      // ignore
-    }
-  }
-  if (msg.mentions_room) {
-    content['m.mentions'] = { ...(content['m.mentions'] ?? {}), room: true };
-  }
-  if (msg.thread_root_id || msg.reply_to_event_id || msg.relation_type) {
-    const relatesTo: Record<string, unknown> = {};
-    if (msg.relation_type && msg.thread_root_id) {
-      relatesTo.rel_type = msg.relation_type;
-      relatesTo.event_id = msg.thread_root_id;
-    }
-    if (msg.reply_to_event_id) {
-      relatesTo['m.in_reply_to'] = { event_id: msg.reply_to_event_id };
-    }
-    content['m.relates_to'] = relatesTo;
-  }
-
   return {
     rank: 0,
-    event: {
-      event_id: msg.event_id,
-      room_id: msg.room_id,
-      sender: msg.sender,
-      origin_server_ts: msg.origin_server_ts,
-      type: msg.type,
-      content,
-      state_key: undefined,
-      unsigned: {},
-    },
+    event: storedMessageToEventWithRoomId(msg),
     context: {
       events_before: [],
       events_after: [],
@@ -254,7 +217,9 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           senders,
           mentionedUser,
           mentionedRoom,
+          undefined,
           hasTypes,
+          undefined,
           afterTs,
           beforeTs
         );
@@ -355,7 +320,9 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       senders,
       mentionedUser,
       mentionedRoom,
+      undefined,
       hasTypes,
+      undefined,
       afterTs,
       beforeTs
     );

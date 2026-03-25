@@ -143,10 +143,12 @@ const SEARCH_DEBOUNCE_OPTS: DebounceOptions = {
 };
 
 const HAS_OPTIONS = [
+  { key: 'url', label: 'URL' },
   { key: 'image', label: 'Image Attachment' },
   { key: 'video', label: 'Video Attachment' },
   { key: 'audio', label: 'Audio Attachment' },
   { key: 'file', label: 'File Attachment' },
+  { key: 'poll', label: 'Poll' },
   { key: 'sticker', label: 'Sticker' },
   { key: 'location', label: 'Location' },
 ] as const;

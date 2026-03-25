@@ -1,53 +1,9 @@
 import { useCallback } from 'react';
-import { SearchOrderBy, type IEventWithRoomId } from 'matrix-js-sdk';
+import { SearchOrderBy } from 'matrix-js-sdk';
 import { getMessageIndexClient } from './MessageIndexClient';
 import type { SearchResult, ResultItem, ResultGroup } from '../message-search/useMessageSearch';
 import type { StoredMessage } from './types';
-
-function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRoomId {
-  const content: Record<string, unknown> = {};
-  if (msg.msgtype) content.msgtype = msg.msgtype;
-  if (msg.body) content.body = msg.body;
-  if (msg.formatted_body) {
-    content.formatted_body = msg.formatted_body;
-    content.format = 'org.matrix.custom.html';
-  }
-  if (msg.mention_user_ids) {
-    try {
-      content['m.mentions'] = { user_ids: JSON.parse(msg.mention_user_ids) };
-    } catch {
-      // ignore parse errors
-    }
-  }
-  if (msg.mentions_room) {
-    content['m.mentions'] = { ...(content['m.mentions'] ?? {}), room: true };
-  }
-
-  const event: IEventWithRoomId = {
-    event_id: msg.event_id,
-    room_id: msg.room_id,
-    sender: msg.sender,
-    origin_server_ts: msg.origin_server_ts,
-    type: msg.type,
-    content,
-    state_key: undefined,
-    unsigned: {},
-  };
-
-  if (msg.thread_root_id || msg.reply_to_event_id || msg.relation_type) {
-    const relatesTo: Record<string, unknown> = {};
-    if (msg.relation_type && msg.thread_root_id) {
-      relatesTo.rel_type = msg.relation_type;
-      relatesTo.event_id = msg.thread_root_id;
-    }
-    if (msg.reply_to_event_id) {
-      relatesTo['m.in_reply_to'] = { event_id: msg.reply_to_event_id };
-    }
-    event.content['m.relates_to'] = relatesTo;
-  }
-
-  return event;
-}
+import { storedMessageToEventWithRoomId } from './storedEventMapper';
 
 function groupByRoom(results: StoredMessage[]): ResultGroup[] {
   const groups: ResultGroup[] = [];
@@ -111,6 +67,8 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         order ?? SearchOrderBy.Recent,
         limit,
         nextBatch,
+        undefined,
+        undefined,
         undefined,
         undefined,
         undefined,

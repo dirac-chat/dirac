@@ -12,12 +12,17 @@ import { settingsAtom } from '../../state/settings';
 import { getBackfillManager } from './BackfillManager';
 import { getMessageIndexClient } from './MessageIndexClient';
 import { extractIndexableEvent, getEditContent, getEditedEventId } from './eventExtractor';
+import type { IndexableEvent } from './types';
 
 const RECONCILE_RETRY_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000, 60_000];
 
 type ReconcileStatus = 'done' | 'pending';
 
 let requestRoomReconcileHandler: ((roomId: string) => void) | null = null;
+
+function isCoverageEvent(event: IndexableEvent): boolean {
+  return event.contentKind !== 'reaction';
+}
 
 export function requestRoomIndexReconcile(roomId: string): void {
   requestRoomReconcileHandler?.(roomId);
@@ -136,11 +141,9 @@ export function EncryptedRoomIndexer() {
       if (editedEventId) {
         const editContent = getEditContent(mEvent);
         if (editContent) {
-          client
-            .updateEventBody(editedEventId, editContent.body, editContent.formattedBody)
-            .catch((err) => {
-              console.error('[MessageIndex] Failed to update edited event:', err);
-            });
+          client.updateEventContent(editedEventId, editContent).catch((err) => {
+            console.error('[MessageIndex] Failed to update edited event:', err);
+          });
         }
         return;
       }
@@ -152,6 +155,7 @@ export function EncryptedRoomIndexer() {
         const alreadyIndexed = await client.hasEvent(roomId, indexable.eventId);
         await client.indexEvents([indexable]);
         if (alreadyIndexed) return;
+        if (!isCoverageEvent(indexable)) return;
 
         const status = await client.getRoomStatus(roomId);
         if (!status?.backfetchEnabled) return;
@@ -212,9 +216,7 @@ export function EncryptedRoomIndexer() {
         if (editedEventId) {
           const editContent = getEditContent(mEvent);
           if (editContent) {
-            editUpdates.push(
-              client.updateEventBody(editedEventId, editContent.body, editContent.formattedBody)
-            );
+            editUpdates.push(client.updateEventContent(editedEventId, editContent));
           }
           return [];
         }
@@ -229,8 +231,14 @@ export function EncryptedRoomIndexer() {
 
       if (indexables.length === 0) return 'done';
 
-      const oldestLiveEventId = indexables[0]?.eventId;
-      const newestLiveEventId = indexables[indexables.length - 1]?.eventId;
+      const coverageEvents = indexables.filter(isCoverageEvent);
+      if (coverageEvents.length === 0) {
+        await client.indexEvents(indexables);
+        return 'done';
+      }
+
+      const oldestLiveEventId = coverageEvents[0]?.eventId;
+      const newestLiveEventId = coverageEvents[coverageEvents.length - 1]?.eventId;
       if (!oldestLiveEventId || !newestLiveEventId) return 'done';
 
       const hasSyncHeadInLiveTimeline =

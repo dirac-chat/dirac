@@ -1,6 +1,7 @@
 /* eslint-disable react/destructuring-assignment */
 import React, { MouseEventHandler, useMemo } from 'react';
 import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
+import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Avatar, Box, Chip, Header, Icon, Icons, Text, config } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
@@ -15,7 +16,12 @@ import {
 } from '../../plugins/react-custom-html-parser';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
-import { GetContentCallback, MessageEvent, StateEvent } from '../../../types/matrix/room';
+import {
+  GetContentCallback,
+  MessageEvent,
+  StablePollStart,
+  StateEvent,
+} from '../../../types/matrix/room';
 import {
   AvatarBase,
   ImageContent,
@@ -115,6 +121,33 @@ function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; nam
 
   return null;
 }
+
+function getPollPreview(event: IEventWithRoomId): { question: string; answers: string[] } | null {
+  const pollData =
+    (event.content[M_POLL_START.name] as Record<string, unknown> | undefined) ||
+    (event.content[M_POLL_START.altName] as Record<string, unknown> | undefined);
+  if (!pollData) return null;
+
+  const questionContent = pollData.question as Record<string, unknown> | undefined;
+  const question =
+    (questionContent?.['m.text'] as string | undefined) ||
+    (questionContent?.['org.matrix.msc1767.text'] as string | undefined) ||
+    (questionContent?.body as string | undefined) ||
+    '';
+  const answers = Array.isArray(pollData.answers)
+    ? pollData.answers.flatMap((answer) => {
+        if (!answer || typeof answer !== 'object') return [];
+        const answerRecord = answer as Record<string, unknown>;
+        const text =
+          (answerRecord['m.text'] as string | undefined) ||
+          (answerRecord['org.matrix.msc1767.text'] as string | undefined) ||
+          (answerRecord.body as string | undefined);
+        return text ? [text] : [];
+      })
+    : [];
+
+  return question ? { question, answers } : null;
+}
 export function SearchResultGroup({
   room,
   highlights,
@@ -211,7 +244,7 @@ export function SearchResultGroup({
           />
         );
       },
-      [MessageEvent.Reaction]: (event, displayName, getContent) => {
+      [MessageEvent.Sticker]: (event, displayName, getContent) => {
         if (event.unsigned?.redacted_because) {
           return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
         }
@@ -243,6 +276,50 @@ export function SearchResultGroup({
               />
             )}
           />
+        );
+      },
+      [MessageEvent.PollStart]: (event) => {
+        const poll = getPollPreview(event);
+        if (!poll) {
+          return (
+            <Text size="T300" priority="300">
+              Poll
+            </Text>
+          );
+        }
+        return (
+          <Box grow="Yes" direction="Column" gap="100">
+            <Text size="T400">
+              <b>{poll.question}</b>
+            </Text>
+            {poll.answers.slice(0, 5).map((answer) => (
+              <Text key={answer} size="T300" priority="300">
+                {answer}
+              </Text>
+            ))}
+          </Box>
+        );
+      },
+      [StablePollStart]: (event) => {
+        const poll = getPollPreview(event);
+        if (!poll) {
+          return (
+            <Text size="T300" priority="300">
+              Poll
+            </Text>
+          );
+        }
+        return (
+          <Box grow="Yes" direction="Column" gap="100">
+            <Text size="T400">
+              <b>{poll.question}</b>
+            </Text>
+            {poll.answers.slice(0, 5).map((answer) => (
+              <Text key={answer} size="T300" priority="300">
+                {answer}
+              </Text>
+            ))}
+          </Box>
         );
       },
       [StateEvent.RoomTombstone]: (event) => {

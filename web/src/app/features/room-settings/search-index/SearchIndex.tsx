@@ -28,6 +28,33 @@ type SearchIndexProps = {
   requestClose: () => void;
 };
 
+function getStoredMessagePreview(message: StoredMessage | null): string {
+  if (!message) return 'not indexed or not text';
+  if (message.body) return message.body;
+
+  try {
+    const content = JSON.parse(message.effective_content_json) as Record<string, unknown>;
+    const { body } = content;
+    if (typeof body === 'string' && body.trim()) return body;
+
+    const stablePoll = content['m.poll.start'] as Record<string, unknown> | undefined;
+    const unstablePoll = content['org.matrix.msc3381.poll.start'] as Record<string, unknown> | undefined;
+    const poll = stablePoll ?? unstablePoll;
+    if (poll && typeof poll === 'object') {
+      const question = poll.question as Record<string, unknown> | undefined;
+      const text =
+        (question?.['m.text'] as string | undefined) ||
+        (question?.['org.matrix.msc1767.text'] as string | undefined) ||
+        (question?.body as string | undefined);
+      if (text && text.trim()) return text;
+    }
+  } catch {
+    // ignore malformed stored content in debug preview
+  }
+
+  return 'not indexed or not text';
+}
+
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const mx = useMatrixClient();
   const room = useRoom();
@@ -277,7 +304,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         >
                           <Text size="T300">sync_head: {syncHeadEventId ?? 'null'}</Text>
                           <Text size="T200" priority="300">
-                            message: {syncHeadMessage?.body ?? 'not indexed or not text'}
+                            message: {getStoredMessagePreview(syncHeadMessage)}
                           </Text>
                           {syncHeadMessage && (
                             <Text size="T200" priority="300">

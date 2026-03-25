@@ -1,14 +1,16 @@
 import type {
   BackfillJob,
+  CustomEmojiAlias,
   IndexedRoomStatusPage,
   IndexableEvent,
+  ReactionSearchFilter,
   RoomIndexStatus,
   StoredMessage,
   WorkerResponse,
 } from './types';
 
 type PendingRequest = {
-  resolve: (value: any) => void;
+  resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 };
 
@@ -78,12 +80,8 @@ export class MessageIndexClient {
     await this.request({ type: 'replaceEventId', roomId, oldEventId, newEventId });
   }
 
-  async updateEventBody(
-    eventId: string,
-    body: string,
-    formattedBody?: string
-  ): Promise<void> {
-    await this.request({ type: 'updateEventBody', eventId, body, formattedBody });
+  async updateEventContent(eventId: string, content: Record<string, unknown>): Promise<void> {
+    await this.request({ type: 'updateEventContent', eventId, content });
   }
 
   async search(
@@ -95,7 +93,9 @@ export class MessageIndexClient {
     senders?: string[],
     mentionedUser?: boolean,
     mentionedRoom?: boolean,
+    mentionedUserIds?: string[],
     hasTypes?: string[],
+    reactions?: ReactionSearchFilter,
     afterTs?: number,
     beforeTs?: number
   ): Promise<{ results: StoredMessage[]; total: number }> {
@@ -109,7 +109,9 @@ export class MessageIndexClient {
       senders,
       mentionedUser,
       mentionedRoom,
+      mentionedUserIds,
       hasTypes,
+      reactions,
       afterTs,
       beforeTs,
     });
@@ -125,7 +127,9 @@ export class MessageIndexClient {
     senders?: string[],
     mentionedUser?: boolean,
     mentionedRoom?: boolean,
+    mentionedUserIds?: string[],
     hasTypes?: string[],
+    reactions?: ReactionSearchFilter,
     afterTs?: number,
     beforeTs?: number
   ): Promise<number> {
@@ -136,7 +140,9 @@ export class MessageIndexClient {
       senders,
       mentionedUser,
       mentionedRoom,
+      mentionedUserIds,
       hasTypes,
+      reactions,
       afterTs,
       beforeTs,
     });
@@ -162,6 +168,14 @@ export class MessageIndexClient {
     const response = await this.request({ type: 'listMentions', roomId, limit, offset });
     if (response.type === 'mentionResults') {
       return { results: response.results, total: response.total };
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async lookupCustomEmoji(shortcodeQuery: string, limit = 20): Promise<CustomEmojiAlias[]> {
+    const response = await this.request({ type: 'lookupCustomEmoji', shortcodeQuery, limit });
+    if (response.type === 'customEmojiResults') {
+      return response.aliases;
     }
     throw new Error('Unexpected response type');
   }
