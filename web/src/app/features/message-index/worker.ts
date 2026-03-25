@@ -646,12 +646,13 @@ function updateEventContent(eventId: string, content: Record<string, unknown>): 
   }
 }
 
-function getStoredMessageSelect(prefix = 'e'): string {
-  return `${prefix}.event_id, ${prefix}.room_id, ${prefix}.sender, ${prefix}.origin_server_ts, ${prefix}.type, ${prefix}.msgtype,
-          ${prefix}.content_kind, ${prefix}.body, ${prefix}.formatted_body, ${prefix}.effective_content_json,
-          ${prefix}.mentions_room, ${prefix}.mentions_user, ${prefix}.thread_root_id, ${prefix}.reply_to_event_id,
-          ${prefix}.relation_type, ${prefix}.has_url, ${prefix}.has_media, ${prefix}.has_attachment,
-          ${prefix}.has_poll, ${prefix}.has_sticker`;
+function getStoredMessageSelect(prefix?: string): string {
+  const column = (name: string) => (prefix ? `${prefix}.${name}` : name);
+  return `${column('event_id')}, ${column('room_id')}, ${column('sender')}, ${column('origin_server_ts')}, ${column('type')}, ${column('msgtype')},
+          ${column('content_kind')}, ${column('body')}, ${column('formatted_body')}, ${column('effective_content_json')},
+          ${column('mentions_room')}, ${column('mentions_user')}, ${column('thread_root_id')}, ${column('reply_to_event_id')},
+          ${column('relation_type')}, ${column('has_url')}, ${column('has_media')}, ${column('has_attachment')},
+          ${column('has_poll')}, ${column('has_sticker')}`;
 }
 
 function mapStoredMessageRow(row: unknown[]): StoredMessage {
