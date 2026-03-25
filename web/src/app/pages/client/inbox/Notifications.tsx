@@ -539,6 +539,7 @@ function RoomNotificationsGroupComp({
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent}
+                    decryptionFailureReason={mEvent.decryptionFailureReason}
                     getContent={getContent}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}

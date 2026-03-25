@@ -129,6 +129,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
             displayName={displayName}
             msgType={event.getContent().msgtype ?? ''}
             ts={event.getTs()}
+            decryptionFailureReason={event.decryptionFailureReason}
             getContent={getContent}
             edited={!!event.replacingEvent()}
             mediaAutoLoad={mediaAutoLoad}
@@ -196,6 +197,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent || !!mEvent.replacingEvent()}
+                    decryptionFailureReason={mEvent.decryptionFailureReason}
                     getContent={getContent}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}

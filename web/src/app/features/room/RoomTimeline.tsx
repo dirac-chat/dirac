@@ -2745,6 +2745,7 @@ export function RoomTimeline({
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent}
+                    decryptionFailureReason={mEvent.decryptionFailureReason}
                     getContent={getContent}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={showUrlPreview}
@@ -2907,6 +2908,7 @@ export function RoomTimeline({
                         msgType={mEvent.getContent().msgtype ?? ''}
                         ts={mEvent.getTs()}
                         edited={!!editedEvent}
+                        decryptionFailureReason={mEvent.decryptionFailureReason}
                         getContent={getContent}
                         mediaAutoLoad={mediaAutoLoad}
                         urlPreview={showUrlPreview}
