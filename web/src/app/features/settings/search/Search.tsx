@@ -122,17 +122,32 @@ function IndexedRoomRow({
           </TooltipProvider>
         </Box>
         <Box alignItems="Center" justifyContent="Center">
-          <Button
-            size="300"
-            variant="Critical"
-            fill="Soft"
-            outlined
-            radii="300"
-            disabled={deleting}
-            onClick={() => onDeleteRoom(status.roomId)}
+          <TooltipProvider
+            position="Top"
+            offset={4}
+            tooltip={
+              <Tooltip style={{ maxWidth: toRem(220) }}>
+                <Text size="T200">
+                  Deletes this room&apos;s indexed search data and backfetch jobs only.
+                </Text>
+              </Tooltip>
+            }
           >
-            <Text size="T200">{buttonText}</Text>
-          </Button>
+            {(triggerRef) => (
+              <Button
+                ref={triggerRef}
+                size="300"
+                variant="Critical"
+                fill="Soft"
+                outlined
+                radii="300"
+                disabled={deleting}
+                onClick={() => onDeleteRoom(status.roomId)}
+              >
+                <Text size="T200">{buttonText}</Text>
+              </Button>
+            )}
+          </TooltipProvider>
         </Box>
       </Box>
     </Box>
@@ -279,32 +294,62 @@ function IndexedRoomsSection({
       >
         {developerTools && (
           <Box gap="200" wrap="Wrap">
-            <Button
-              size="400"
-              variant="Critical"
-              fill="Soft"
-              outlined
-              radii="300"
-              disabled={databaseAction !== null}
-              onClick={onDeleteDatabase}
+            <TooltipProvider
+              position="Top"
+              offset={4}
+              tooltip={
+                <Tooltip style={{ maxWidth: toRem(240) }}>
+                  <Text size="T200">
+                    Deletes the entire search database, including all indexed rooms, messages, and backfetch jobs.
+                  </Text>
+                </Tooltip>
+              }
             >
-              <Text size="T300">
-                {databaseAction === 'delete' ? 'Deleting Search DB...' : 'Delete Search DB'}
-              </Text>
-            </Button>
-            <Button
-              size="400"
-              variant="Secondary"
-              fill="Soft"
-              outlined
-              radii="300"
-              disabled={databaseAction !== null}
-              onClick={onResetIndex}
+              {(triggerRef) => (
+                <Button
+                  ref={triggerRef}
+                  size="400"
+                  variant="Critical"
+                  fill="Soft"
+                  outlined
+                  radii="300"
+                  disabled={databaseAction !== null}
+                  onClick={onDeleteDatabase}
+                >
+                  <Text size="T300">
+                    {databaseAction === 'delete' ? 'Deleting Search DB...' : 'Delete Search DB'}
+                  </Text>
+                </Button>
+              )}
+            </TooltipProvider>
+            <TooltipProvider
+              position="Top"
+              offset={4}
+              tooltip={
+                <Tooltip style={{ maxWidth: toRem(240) }}>
+                  <Text size="T200">
+                    Deletes the entire search database, then restores backfetch for rooms that had it enabled so reindexing resumes automatically.
+                  </Text>
+                </Tooltip>
+              }
             >
-              <Text size="T300">
-                {databaseAction === 'reset' ? 'Resetting Search Index...' : 'Reset Search Index'}
-              </Text>
-            </Button>
+              {(triggerRef) => (
+                <Button
+                  ref={triggerRef}
+                  size="400"
+                  variant="Secondary"
+                  fill="Soft"
+                  outlined
+                  radii="300"
+                  disabled={databaseAction !== null}
+                  onClick={onResetIndex}
+                >
+                  <Text size="T300">
+                    {databaseAction === 'reset' ? 'Resetting Search Index...' : 'Reset Search Index'}
+                  </Text>
+                </Button>
+              )}
+            </TooltipProvider>
           </Box>
         )}
         {content}
