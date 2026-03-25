@@ -54,6 +54,7 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
   useMemo(
     () => ({
       global: searchParams.get('global') ?? undefined,
+      mode: searchParams.get('mode') ?? undefined,
       term: searchParams.get('term') ?? undefined,
       order: searchParams.get('order') ?? undefined,
       rooms: searchParams.get('rooms') ?? undefined,
@@ -92,6 +93,11 @@ const getStoredSearchMode = (): SearchMode => {
 
 const getStoredEncryptedCountPreference = (): boolean =>
   window.localStorage.getItem(ENCRYPTED_COUNT_STORAGE_KEY) === 'true';
+
+const parseSearchMode = (value?: string): SearchMode | undefined => {
+  if (value === 'encrypted' || value === 'unencrypted') return value;
+  return undefined;
+};
 
 function SearchModeTabs({
   value,
@@ -222,6 +228,13 @@ export function MessageSearch({
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();
   const isGlobal = searchPathSearchParams.global === 'true';
+  const routeSearchMode = parseSearchMode(searchPathSearchParams.mode);
+
+  useEffect(() => {
+    if (routeSearchMode && routeSearchMode !== searchMode) {
+      setSearchMode(routeSearchMode);
+    }
+  }, [routeSearchMode, searchMode]);
 
   useEffect(() => {
     if (searchInputRef.current) {
@@ -511,7 +524,9 @@ export function MessageSearch({
     setSearchMode(mode);
     setSearchParams((prevParams) => {
       const newParams = new URLSearchParams(prevParams);
+      newParams.delete('mode');
       newParams.delete('rooms');
+      newParams.append('mode', mode);
       return newParams;
     });
   };

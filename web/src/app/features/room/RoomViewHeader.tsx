@@ -288,8 +288,10 @@ export function RoomViewHeader() {
   const pinnedEvents = useRoomPinnedEvents(room);
   const encryptionEvent = useStateEvent(room, StateEvent.RoomEncryption);
   const ecryptedRoom = !!encryptionEvent;
-  const avatarMxc = useRoomAvatar(room, mDirects.has(room.roomId));
+  const isDirectRoom = mDirects.has(room.roomId);
+  const avatarMxc = useRoomAvatar(room, isDirectRoom);
   const name = useRoomName(room);
+  const searchRoomLabel = `${isDirectRoom ? '@' : '#'}${name}`;
   const topic = useRoomTopic(room);
   const avatarUrl = avatarMxc
     ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
@@ -299,6 +301,7 @@ export function RoomViewHeader() {
 
   const handleSearchClick = () => {
     const searchParams: _SearchPathSearchParams = {
+      mode: ecryptedRoom ? 'encrypted' : 'unencrypted',
       rooms: room.roomId,
     };
     const path = space
@@ -394,23 +397,6 @@ export function RoomViewHeader() {
           </Box>
         </Box>
         <Box shrink="No">
-          {!ecryptedRoom && (
-            <TooltipProvider
-              position="Bottom"
-              offset={4}
-              tooltip={
-                <Tooltip>
-                  <Text>Search</Text>
-                </Tooltip>
-              }
-            >
-              {(triggerRef) => (
-                <IconButton ref={triggerRef} onClick={handleSearchClick}>
-                  <Icon size="400" src={Icons.Search} />
-                </IconButton>
-              )}
-            </TooltipProvider>
-          )}
           <TooltipProvider
             position="Bottom"
             offset={4}
@@ -489,6 +475,21 @@ export function RoomViewHeader() {
               </FocusTrap>
             }
           />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Search in {searchRoomLabel}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton ref={triggerRef} onClick={handleSearchClick}>
+                <Icon size="400" src={Icons.Search} />
+              </IconButton>
+            )}
+          </TooltipProvider>
           <PopOut
             anchor={pinMenuAnchor}
             position="Bottom"

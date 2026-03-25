@@ -14,7 +14,7 @@ export function SearchTab() {
       <SidebarItemTooltip tooltip="Find Rooms">
         {(triggerRef) => (
           <SidebarAvatar ref={triggerRef} outlined>
-            <Icon src={Icons.Search} filled={opened} />
+            <Icon src={Icons.HashSearch} filled={opened} />
           </SidebarAvatar>
         )}
       </SidebarItemTooltip>

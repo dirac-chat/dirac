@@ -29,6 +29,7 @@ export const _LOBBY_PATH = 'lobby/';
  */
 export type _SearchPathSearchParams = {
   global?: string;
+  mode?: string;
   term?: string;
   order?: string;
   rooms?: string;
