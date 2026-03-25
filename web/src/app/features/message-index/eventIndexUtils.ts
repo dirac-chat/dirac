@@ -1,7 +1,9 @@
 import { MatrixEvent, MsgType } from 'matrix-js-sdk';
 import { M_POLL_KIND_UNDISCLOSED, M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
+import sanitizeHtml from 'sanitize-html';
 import { URL_REG } from '../../utils/regex';
+import { sanitizeCustomHtml } from '../../utils/sanitize';
 import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
   MATRIX_SPOILER_PROPERTY_NAME,
@@ -56,6 +58,64 @@ function normalizeSearchText(parts: Array<string | undefined>): string | undefin
     .replace(/\s+/g, ' ')
     .trim();
   return text || undefined;
+}
+
+function trimReplyFromFormattedBody(formattedBody: string): string {
+  const suffix = '</mx-reply>';
+  const i = formattedBody.lastIndexOf(suffix);
+  if (i < 0) return formattedBody;
+  return formattedBody.slice(i + suffix.length);
+}
+
+function trimReplyFromBody(body: string): string {
+  const match = body.match(/^> <.+?> .+\n(>.*\n)*?\n/m);
+  if (!match) return body;
+  return body.slice(match[0].length);
+}
+
+function decodeHtmlEntities(text: string): string {
+  const namedEntities: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+  };
+
+  return text.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity: string) => {
+    const lowerEntity = entity.toLowerCase();
+    if (lowerEntity in namedEntities) return namedEntities[lowerEntity];
+
+    if (lowerEntity.startsWith('#x')) {
+      const codePoint = Number.parseInt(lowerEntity.slice(2), 16);
+      return Number.isNaN(codePoint) ? match : String.fromCodePoint(codePoint);
+    }
+
+    if (lowerEntity.startsWith('#')) {
+      const codePoint = Number.parseInt(lowerEntity.slice(1), 10);
+      return Number.isNaN(codePoint) ? match : String.fromCodePoint(codePoint);
+    }
+
+    return match;
+  });
+}
+
+function extractVisibleTextFromFormattedBody(formattedBody: string): string | undefined {
+  const sanitizedHtml = sanitizeCustomHtml(trimReplyFromFormattedBody(formattedBody));
+  const htmlWithSpacing = sanitizedHtml
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(
+      /<\/(blockquote|caption|details|div|h[1-6]|li|ol|p|pre|summary|table|tbody|td|th|thead|tr|ul)>/gi,
+      '$&\n'
+    );
+  const text = sanitizeHtml(htmlWithSpacing, {
+    allowedTags: [],
+    allowedAttributes: {},
+    disallowedTagsMode: 'discard',
+  });
+
+  return decodeHtmlEntities(text);
 }
 
 function uniqueUrls(urls: string[]): UrlRecord[] {
@@ -190,6 +250,7 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
   const effectiveContent = newContent ?? content;
   const msgtype = asString(effectiveContent.msgtype);
   const body = asString(effectiveContent.body);
+  const visibleBody = body ? trimReplyFromBody(body) : undefined;
   const formattedBody = asString(effectiveContent.formatted_body);
 
   if (type === 'm.reaction') {
@@ -242,10 +303,18 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
   // can contain Matrix-generated links for mentions/replies that do not
   // represent an actual URL in the message body.
   const urls = extractUrls([body, asString(effectiveContent.filename), poll?.question, ...(poll?.answers ?? [])]);
+  const visibleBodyForSearch = visibleBody;
 
+  const visibleFormattedBody = formattedBody
+    ? extractVisibleTextFromFormattedBody(formattedBody)
+    : undefined;
   const searchText = poll
-    ? normalizeSearchText([poll.question, ...poll.answers, body, formattedBody])
-    : normalizeSearchText([body, formattedBody, asString(effectiveContent.filename)]);
+    ? normalizeSearchText([poll.question, ...poll.answers, visibleBodyForSearch, visibleFormattedBody])
+    : normalizeSearchText([
+        visibleBodyForSearch,
+        visibleFormattedBody,
+        asString(effectiveContent.filename),
+      ]);
   let contentKind: IndexableEvent['contentKind'] = 'message';
   if (poll) {
     contentKind = 'poll';
@@ -327,8 +396,10 @@ export function reindexStoredEventContent(
   updatedContent: Record<string, unknown>,
   myUserId: string
 ): IndexableEvent | null {
-  const mergedContent = {
-    ...storedEvent.effectiveContent,
+  const nextEffectiveContent = {
+    ...(storedEvent.msgtype && updatedContent.msgtype === undefined
+      ? { msgtype: storedEvent.msgtype }
+      : {}),
     ...updatedContent,
   };
 
@@ -339,7 +410,7 @@ export function reindexStoredEventContent(
     originServerTs: storedEvent.originServerTs,
     type: storedEvent.type,
     content: {
-      ...mergedContent,
+      ...nextEffectiveContent,
       ...(storedEvent.replyToEventId || storedEvent.threadRootId || storedEvent.relationType
         ? {
             'm.relates_to': {

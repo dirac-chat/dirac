@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
-import { reindexStoredEventContent } from './eventIndexUtils';
+import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
   BackfillJob,
@@ -159,9 +159,71 @@ function initializeSchema(): void {
   const version = getSchemaVersion();
   if (version === 0) {
     run("INSERT INTO meta (key, value) VALUES ('schema_version', ?);", [String(SCHEMA_VERSION)]);
-  } else if (version !== SCHEMA_VERSION) {
-    run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
   }
+}
+
+function parseJsonRecord(json: unknown): Record<string, unknown> {
+  try {
+    const value = JSON.parse(String(json ?? '{}')) as unknown;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    // ignore malformed content
+  }
+  return {};
+}
+
+function migrateSchema(existingVersion: number): void {
+  if (existingVersion >= SCHEMA_VERSION) return;
+  if (!currentUserId) throw new Error('Missing current user id');
+
+  if (existingVersion === 4) {
+    const rows = query(
+      `SELECT event_id, room_id, sender, origin_server_ts, type, effective_content_json
+       FROM events;`
+    );
+    const ts = now();
+
+    beginTransaction();
+    try {
+      rows.forEach((row) => {
+        const reindexed = buildIndexableEvent({
+          eventId: row[0] as string,
+          roomId: row[1] as string,
+          sender: row[2] as string,
+          originServerTs: row[3] as number,
+          type: row[4] as string,
+          content: parseJsonRecord(row[5]),
+          myUserId: currentUserId,
+        });
+
+        if (!reindexed) return;
+
+        run(
+          `UPDATE events
+           SET search_text = ?, body = ?, formatted_body = ?, updated_at = ?
+           WHERE event_id = ?;`,
+          [
+            reindexed.searchText ?? null,
+            reindexed.body ?? null,
+            reindexed.formattedBody ?? null,
+            ts,
+            reindexed.eventId,
+          ]
+        );
+      });
+
+      run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
+      commitTransaction();
+    } catch (error) {
+      rollbackTransaction();
+      throw error;
+    }
+    return;
+  }
+
+  run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
 }
 
 async function initDatabase(userId: string): Promise<void> {
@@ -190,12 +252,13 @@ async function initDatabase(userId: string): Promise<void> {
   const preservedRooms = getPreservedRoomSettings();
   const existingVersion = getSchemaVersion();
   const hasOldSchema = tableExists('messages') || (tableExists('rooms') && !tableExists('events'));
-  const requiresReset = hasOldSchema || (existingVersion > 0 && existingVersion < SCHEMA_VERSION);
+  const requiresReset = hasOldSchema || (existingVersion > 0 && existingVersion < 4);
 
   if (requiresReset) {
     resetSchema(preservedRooms);
   } else {
     initializeSchema();
+    migrateSchema(existingVersion);
   }
 
   run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [now()]);

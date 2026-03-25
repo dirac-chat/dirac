@@ -439,7 +439,7 @@ export function EncryptedRoomIndexer() {
       room,
       oldEventId
     ) => {
-      if (!room || typeof oldEventId !== 'string' || oldEventId.length === 0) return;
+      if (!room || !oldEventId) return;
       if (!room.hasEncryptionStateEvent()) return;
       if (!client.isPersistentStorageAvailable()) return;
 

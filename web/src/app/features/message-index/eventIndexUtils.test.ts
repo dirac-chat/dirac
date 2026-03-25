@@ -166,6 +166,47 @@ test('reindexStoredEventContent keeps reply/thread metadata while refreshing der
   assert.equal(result.urls[0]?.domain, 'cinny.in');
 });
 
+test('reindexStoredEventContent drops stale formatted fields removed by an edit', () => {
+  const result = reindexStoredEventContent(
+    {
+      eventId: '$event',
+      roomId: '!room:example.org',
+      sender: '@alice:example.org',
+      originServerTs: 45,
+      type: 'm.room.message',
+      contentKind: 'message',
+      effectiveContent: {
+        msgtype: 'm.text',
+        body: 'Old body',
+        formatted_body:
+          '<a href="https://example.org/secret-search-term">Old body</a>',
+      },
+      mentionsRoom: false,
+      mentionsUser: false,
+      mentions: [],
+      threadRootId: undefined,
+      replyToEventId: undefined,
+      relationType: undefined,
+      msgtype: 'm.text',
+      hasUrl: false,
+      hasMedia: false,
+      hasAttachment: false,
+      hasPoll: false,
+      hasSticker: false,
+      urls: [],
+    },
+    {
+      body: 'Now plain text',
+    },
+    '@me:example.org'
+  );
+
+  assert.ok(result);
+  assert.equal(result.formattedBody, undefined);
+  assert.match(result.searchText ?? '', /Now plain text/);
+  assert.doesNotMatch(result.searchText ?? '', /secret-search-term/);
+});
+
 test('does not treat mention-only formatted links as message URLs', () => {
   const result = buildIndexableEvent({
     eventId: '$mention',
@@ -189,6 +230,27 @@ test('does not treat mention-only formatted links as message URLs', () => {
   assert.equal(result.mentionsUser, true);
   assert.equal(result.hasUrl, false);
   assert.deepEqual(result.urls, []);
+});
+
+test('does not index hidden href text from formatted body for plain text messages', () => {
+  const result = buildIndexableEvent({
+    eventId: '$hidden-href',
+    roomId: '!room:example.org',
+    sender: '@alice:example.org',
+    originServerTs: 65,
+    type: 'm.room.message',
+    myUserId: '@me:example.org',
+    content: {
+      msgtype: 'm.text',
+      body: 'Visible text only',
+      formatted_body:
+        '<a href="https://example.org/secret-search-term">Visible text only</a>',
+    },
+  });
+
+  assert.ok(result);
+  assert.match(result.searchText ?? '', /Visible text only/);
+  assert.doesNotMatch(result.searchText ?? '', /secret-search-term/);
 });
 
 test('does not treat reply fallback links in formatted body as message URLs', () => {
@@ -216,6 +278,9 @@ test('does not treat reply fallback links in formatted body as message URLs', ()
   assert.equal(result.replyToEventId, '$reply');
   assert.equal(result.hasUrl, false);
   assert.deepEqual(result.urls, []);
+  assert.match(result.searchText ?? '', /Reply text/);
+  assert.doesNotMatch(result.searchText ?? '', /previous message/);
+  assert.doesNotMatch(result.searchText ?? '', /In reply to/);
 });
 
 test('storedMessageToEventWithRoomId reconstructs full content and relations from stored JSON', () => {
