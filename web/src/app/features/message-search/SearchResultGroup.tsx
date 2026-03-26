@@ -74,7 +74,11 @@ import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
-import type { StoredMessage, StoredMessageDebug } from '../message-index/types';
+import type {
+  StoredMessage,
+  StoredMessageDebug,
+  StoredReactionSummary,
+} from '../message-index/types';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 
@@ -99,6 +103,43 @@ type DebugSelection = {
   mainEventId: string;
   openThreadRootId?: string;
 };
+
+function SearchResultReactions({
+  reactions,
+  useAuthentication,
+}: {
+  reactions: StoredReactionSummary[];
+  useAuthentication?: boolean;
+}) {
+  const mx = useMatrixClient();
+
+  return (
+    <Box gap="100" wrap="Wrap" style={{ marginTop: config.space.S100 }}>
+      {reactions.map((reaction) => (
+        <Chip key={reaction.reactionCanonicalKey} variant="Surface" radii="Pill">
+          <Box alignItems="Center" gap="100">
+            {reaction.reactionKind === 'custom' && reaction.reactionMxcUrl ? (
+              <img
+                src={
+                  mxcUrlToHttp(mx, reaction.reactionMxcUrl, useAuthentication) ??
+                  reaction.reactionMxcUrl
+                }
+                alt={reaction.shortcode ?? reaction.reactionMxcUrl}
+                style={{ width: 16, height: 16, objectFit: 'contain' }}
+              />
+            ) : (
+              <Text size="T200">{reaction.reactionUnicode}</Text>
+            )}
+            {reaction.reactionKind === 'custom' && (
+              <Text size="T200">{`:${reaction.shortcode ?? 'custom'}:`}</Text>
+            )}
+            <Text size="T200">{reaction.count}</Text>
+          </Box>
+        </Chip>
+      ))}
+    </Box>
+  );
+}
 
 function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; name?: string } | null {
   const { content, type } = event;
@@ -623,6 +664,13 @@ export function SearchResultGroup({
                   />
                 )}
                 {renderMatrixEvent(event.type, false, event, displayName, getContent)}
+                {item.storedMessage?.reaction_summaries &&
+                  item.storedMessage.reaction_summaries.length > 0 && (
+                    <SearchResultReactions
+                      reactions={item.storedMessage.reaction_summaries}
+                      useAuthentication={useAuthentication}
+                    />
+                  )}
               </ModernLayout>
             </SequenceCard>
           );

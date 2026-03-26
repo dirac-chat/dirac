@@ -11,6 +11,7 @@ import type {
   ReactionSearchFilter,
   RoomIndexStatus,
   StoredMessage,
+  StoredReactionSummary,
   WorkerRequest,
   WorkerResponse,
 } from './types';
@@ -801,6 +802,102 @@ function mapStoredMessageRow(row: unknown[]): StoredMessage {
   };
 }
 
+function getForcedReactionKeys(reactions?: ReactionSearchFilter): Set<string> {
+  return new Set(
+    reactions?.predicates.flatMap((predicate) =>
+      (predicate.reactions ?? []).map((reaction) => reaction.canonicalKey)
+    ) ?? []
+  );
+}
+
+function getPreferredShortcodesForMxcUrls(mxcUrls: string[]): Map<string, string> {
+  if (mxcUrls.length === 0) return new Map();
+
+  const placeholders = mxcUrls.map(() => '?').join(', ');
+  const rows = query(
+    `SELECT reaction_mxc_url, shortcode
+     FROM custom_emoji_aliases
+     WHERE reaction_mxc_url IN (${placeholders})
+     ORDER BY reaction_mxc_url ASC, usage_count DESC, last_seen_ts DESC, shortcode_lc ASC;`,
+    mxcUrls
+  );
+
+  const shortcodeMap = new Map<string, string>();
+  rows.forEach((row) => {
+    const reactionMxcUrl = row[0] as string;
+    const shortcode = row[1] as string;
+    if (!shortcodeMap.has(reactionMxcUrl)) {
+      shortcodeMap.set(reactionMxcUrl, shortcode);
+    }
+  });
+
+  return shortcodeMap;
+}
+
+function getReactionSummariesForMessages(
+  eventIds: string[],
+  reactions?: ReactionSearchFilter,
+  topLimit = 3
+): Map<string, StoredReactionSummary[]> {
+  if (eventIds.length === 0) return new Map();
+
+  const placeholders = eventIds.map(() => '?').join(', ');
+  const rows = query(
+    `SELECT target_event_id, reaction_canonical_key, reaction_kind, reaction_unicode, reaction_mxc_url, count, latest_ts
+     FROM event_reaction_summary
+     WHERE target_event_id IN (${placeholders})
+     ORDER BY target_event_id ASC, count DESC, latest_ts DESC, reaction_canonical_key ASC;`,
+    eventIds
+  );
+
+  const shortcodeMap = getPreferredShortcodesForMxcUrls(
+    Array.from(
+      new Set(
+        rows.flatMap((row) => {
+          const reactionMxcUrl = row[4];
+          return typeof reactionMxcUrl === 'string' ? [reactionMxcUrl] : [];
+        })
+      )
+    )
+  );
+  const forcedKeys = getForcedReactionKeys(reactions);
+  const summariesByEventId = new Map<string, StoredReactionSummary[]>();
+
+  rows.forEach((row) => {
+    const targetEventId = row[0] as string;
+    const summary: StoredReactionSummary = {
+      reactionCanonicalKey: row[1] as string,
+      reactionKind: row[2] as StoredReactionSummary['reactionKind'],
+      reactionUnicode: (row[3] as string | null) ?? undefined,
+      reactionMxcUrl: (row[4] as string | null) ?? undefined,
+      count: row[5] as number,
+      latestTs: row[6] as number,
+      shortcode: typeof row[4] === 'string' ? shortcodeMap.get(row[4] as string) : undefined,
+    };
+
+    const current = summariesByEventId.get(targetEventId) ?? [];
+    if (current.some((item) => item.reactionCanonicalKey === summary.reactionCanonicalKey)) {
+      return;
+    }
+
+    if (current.length < topLimit || forcedKeys.has(summary.reactionCanonicalKey)) {
+      current.push(summary);
+      summariesByEventId.set(targetEventId, current);
+    }
+  });
+
+  summariesByEventId.forEach((summaries, targetEventId) => {
+    summaries.sort((a, b) => {
+      const countDiff = b.count - a.count;
+      if (countDiff !== 0) return countDiff;
+      return b.latestTs - a.latestTs;
+    });
+    summariesByEventId.set(targetEventId, summaries);
+  });
+
+  return summariesByEventId;
+}
+
 function applyReactionFilters(
   filters: string[],
   bind: Array<string | number>,
@@ -1033,8 +1130,17 @@ function search(
     [...filteredBind, ...limitOffsetBind]
   );
 
+  const results = rows.map((row) => mapStoredMessageRow(row));
+  const reactionSummaries = getReactionSummariesForMessages(
+    results.map((message) => message.event_id),
+    reactions
+  );
+
   return {
-    results: rows.map((row) => mapStoredMessageRow(row)),
+    results: results.map((message) => ({
+      ...message,
+      reaction_summaries: reactionSummaries.get(message.event_id),
+    })),
     total,
   };
 }

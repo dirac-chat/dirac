@@ -78,6 +78,16 @@ export type IndexableEvent = {
   reaction?: ReactionRecord;
 };
 
+export type StoredReactionSummary = {
+  reactionCanonicalKey: string;
+  reactionKind: ReactionKind;
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode?: string;
+  count: number;
+  latestTs: number;
+};
+
 export type StoredMessage = {
   row_id?: number | null;
   event_id: string;
@@ -101,6 +111,7 @@ export type StoredMessage = {
   has_attachment: number;
   has_poll: number;
   has_sticker: number;
+  reaction_summaries?: StoredReactionSummary[];
 };
 
 export type StoredMessageDebug = {
