@@ -343,6 +343,8 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
               <Box direction="Column" gap="100">
                 <Input
                   ref={searchInputRef}
+                  id="members-drawer-search"
+                  name="members-drawer-search"
                   onChange={handleSearchChange}
                   style={{ paddingRight: config.space.S200 }}
                   placeholder="Type name..."
