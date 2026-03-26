@@ -126,6 +126,9 @@ export default defineConfig({
       allow: ['..'],
     },
   },
+  preview: {
+    allowedHosts: ['localhost', '127.0.0.1'],
+  },
   plugins: [
     serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
     topLevelAwait({
