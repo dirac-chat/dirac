@@ -806,49 +806,54 @@ function applyReactionFilters(
   bind: Array<string | number>,
   reactions?: ReactionSearchFilter
 ): void {
-  if (!reactions) return;
+  if (!reactions || reactions.predicates.length === 0) return;
 
-  if (reactions.canonicalKeys && reactions.canonicalKeys.length > 0) {
-    const placeholders = reactions.canonicalKeys.map(() => '?').join(', ');
-    bind.push(...reactions.canonicalKeys);
+  const predicateClauses = reactions.predicates.flatMap((predicate) => {
+    const hasCanonicalKey =
+      typeof predicate.canonicalKey === 'string' && predicate.canonicalKey.length > 0;
+    const hasSender = typeof predicate.sender === 'string' && predicate.sender.length > 0;
 
-    if (reactions.senders && reactions.senders.length > 0) {
-      const senderPlaceholders = reactions.senders.map(() => '?').join(', ');
-      filters.push(
+    if (!hasCanonicalKey && !hasSender) return [];
+
+    if (hasCanonicalKey && hasSender) {
+      const { canonicalKey, sender } = predicate;
+      bind.push(canonicalKey as string, sender as string);
+      return [
         `EXISTS (
           SELECT 1
           FROM event_reactions er
           WHERE er.target_event_id = e.event_id
-            AND er.reaction_canonical_key IN (${placeholders})
-            AND er.sender IN (${senderPlaceholders})
-        )`
-      );
-      bind.push(...reactions.senders);
-      return;
+            AND er.reaction_canonical_key = ?
+            AND er.sender = ?
+        )`,
+      ];
     }
 
-    filters.push(
-      `EXISTS (
-        SELECT 1
-        FROM event_reaction_summary ers
-        WHERE ers.target_event_id = e.event_id
-          AND ers.reaction_canonical_key IN (${placeholders})
-      )`
-    );
-    return;
-  }
+    if (hasCanonicalKey) {
+      bind.push(predicate.canonicalKey as string);
+      return [
+        `EXISTS (
+          SELECT 1
+          FROM event_reaction_summary ers
+          WHERE ers.target_event_id = e.event_id
+            AND ers.reaction_canonical_key = ?
+        )`,
+      ];
+    }
 
-  if (reactions.senders && reactions.senders.length > 0) {
-    const senderPlaceholders = reactions.senders.map(() => '?').join(', ');
-    filters.push(
+    bind.push(predicate.sender as string);
+    return [
       `EXISTS (
         SELECT 1
         FROM event_reactions er
         WHERE er.target_event_id = e.event_id
-          AND er.sender IN (${senderPlaceholders})
-      )`
-    );
-    bind.push(...reactions.senders);
+          AND er.sender = ?
+      )`,
+    ];
+  });
+
+  if (predicateClauses.length > 0) {
+    filters.push(`(${predicateClauses.join(' OR ')})`);
   }
 }
 
@@ -1111,6 +1116,37 @@ function searchMentionedUsers(
      WHERE ${whereClause}
      GROUP BY em.mentioned_user_id
      ORDER BY MAX(e.origin_server_ts) DESC, em.mentioned_user_id ASC
+     LIMIT ?;`,
+    bind
+  );
+
+  return rows.map((row) => row[0] as string);
+}
+
+function searchReactionSenders(
+  roomIds: string[],
+  senderQuery: string | undefined,
+  limit: number
+): string[] {
+  if (roomIds.length === 0) return [];
+
+  const roomPlaceholders = roomIds.map(() => '?').join(', ');
+  const bind: Array<string | number> = [...roomIds];
+  let whereClause = `room_id IN (${roomPlaceholders})`;
+
+  const trimmedQuery = senderQuery?.trim();
+  if (trimmedQuery) {
+    whereClause += ' AND sender LIKE ?';
+    bind.push(`%${trimmedQuery}%`);
+  }
+
+  bind.push(limit);
+  const rows = query(
+    `SELECT sender
+     FROM event_reactions
+     WHERE ${whereClause}
+     GROUP BY sender
+     ORDER BY MAX(origin_server_ts) DESC, sender ASC
      LIMIT ?;`,
     bind
   );
@@ -1822,6 +1858,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           id: msg.id,
           type: 'mentionedUserResults',
           userIds: searchMentionedUsers(msg.roomIds, msg.query, msg.limit),
+        });
+        break;
+      case 'searchReactionSenders':
+        send({
+          id: msg.id,
+          type: 'reactionSenderResults',
+          senders: searchReactionSenders(msg.roomIds, msg.query, msg.limit),
         });
         break;
       case 'listMentions': {

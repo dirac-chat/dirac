@@ -35,6 +35,7 @@ export type _SearchPathSearchParams = {
   rooms?: string;
   senders?: string;
   mentions?: string;
+  reactions?: string;
   mentionedUser?: string;
   mentionedRoom?: string;
   has?: string;

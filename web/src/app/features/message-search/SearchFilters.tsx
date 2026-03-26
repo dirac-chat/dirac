@@ -3,6 +3,7 @@ import React, {
   MouseEventHandler,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -23,6 +24,8 @@ import {
   Input,
   Badge,
   RectCords,
+  Button,
+  Spinner,
 } from 'folds';
 import { SearchOrderBy } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
@@ -32,6 +35,7 @@ import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import { joinRuleToIconSrc } from '../../utils/room';
 import { factoryRoomIdByAtoZ } from '../../utils/sort';
 import {
+  orderSearchItems,
   SearchItemStrGetter,
   UseAsyncSearchOptions,
   useAsyncSearch,
@@ -39,6 +43,15 @@ import {
 import { DebounceOptions, useDebounce } from '../../hooks/useDebounce';
 import { VirtualTile } from '../../components/virtualizer';
 import { stopPropagation } from '../../utils/keyboard';
+import { getEmoticonSearchStr } from '../../plugins/utils';
+import { emojis, IEmoji } from '../../plugins/emoji';
+import { mxcUrlToHttp } from '../../utils/matrix';
+import { matchQuery, normalize } from '../../utils/AsyncSearch';
+import type {
+  CustomEmojiAlias,
+  ReactionSearchFilter,
+  ReactionSearchPredicate,
+} from '../message-index/types';
 
 import { SearchOrderOldest } from './useMessageSearch';
 
@@ -141,6 +154,79 @@ const SEARCH_OPTS: UseAsyncSearchOptions = {
 const SEARCH_DEBOUNCE_OPTS: DebounceOptions = {
   wait: 200,
 };
+
+type ReactionOption = {
+  canonicalKey: string;
+  reactionKind: 'unicode' | 'custom';
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode: string;
+};
+
+const getReactionPredicateKey = (predicate: ReactionSearchPredicate): string =>
+  `${predicate.canonicalKey ?? ''}|${predicate.sender ?? ''}`;
+
+const normalizeReactionUnicode = (value: string): string => value.normalize('NFC');
+
+const createUnicodeReactionOption = (emoji: IEmoji): ReactionOption => ({
+  canonicalKey: `u:${normalizeReactionUnicode(emoji.unicode)}`,
+  reactionKind: 'unicode',
+  reactionUnicode: normalizeReactionUnicode(emoji.unicode),
+  shortcode: emoji.shortcode,
+});
+
+const createCustomReactionOption = (alias: CustomEmojiAlias): ReactionOption => ({
+  canonicalKey: `c:${alias.reactionMxcUrl}`,
+  reactionKind: 'custom',
+  reactionMxcUrl: alias.reactionMxcUrl,
+  shortcode: alias.shortcode,
+});
+
+const getReactionDisplayLabel = (predicate: ReactionSearchPredicate): string => {
+  if (!predicate.canonicalKey) return 'any reaction';
+  if (predicate.reactionKind === 'custom') return `:${predicate.shortcode ?? 'custom'}:`;
+  return predicate.reactionUnicode ?? predicate.shortcode ?? 'reaction';
+};
+
+const describeReactionPredicate = (predicate: ReactionSearchPredicate): string => {
+  const reactionPart = getReactionDisplayLabel(predicate);
+  const senderPart = predicate.sender ? `by ${predicate.sender}` : 'by any user';
+  return `${reactionPart} ${senderPart}`;
+};
+
+const getReactionChipLabel = (predicate: ReactionSearchPredicate): string => {
+  if (predicate.canonicalKey && predicate.sender) return `by ${predicate.sender}`;
+  if (predicate.canonicalKey) return 'Any reactor';
+  if (predicate.sender) return `Any reaction by ${predicate.sender}`;
+  return 'Any reaction';
+};
+
+function ReactionGlyph({ predicate }: { predicate: ReactionSearchPredicate }) {
+  const mx = useMatrixClient();
+
+  if (predicate.reactionKind === 'custom' && predicate.reactionMxcUrl) {
+    return (
+      <img
+        src={mxcUrlToHttp(mx, predicate.reactionMxcUrl, true) ?? predicate.reactionMxcUrl}
+        alt={predicate.shortcode ?? predicate.reactionMxcUrl}
+        style={{ width: toRem(16), height: toRem(16), objectFit: 'contain' }}
+      />
+    );
+  }
+
+  return <Text size="T200">{predicate.reactionUnicode ?? `:${predicate.shortcode ?? 'reaction'}:`}</Text>;
+}
+
+function ReactionVisual({ predicate }: { predicate: ReactionSearchPredicate }) {
+  return (
+    <Box alignItems="Center" gap="100">
+      <ReactionGlyph predicate={predicate} />
+      <Text size="T200">
+        {getReactionDisplayLabel(predicate)}
+      </Text>
+    </Box>
+  );
+}
 
 const HAS_OPTIONS = [
   { key: 'url', label: 'URL' },
@@ -662,6 +748,428 @@ function SelectMentionButton({
   );
 }
 
+type ReactionFilterButtonProps = {
+  roomScope: string[];
+  reactionFilters?: ReactionSearchFilter;
+  onChange: (reactions?: ReactionSearchFilter) => void;
+};
+function ReactionFilterButton({ roomScope, reactionFilters, onChange }: ReactionFilterButtonProps) {
+  const mx = useMatrixClient();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [reactionQuery, setReactionQuery] = useState('');
+  const [reactorQuery, setReactorQuery] = useState('');
+  const [customReactionOptions, setCustomReactionOptions] = useState<ReactionOption[]>([]);
+  const [customReactionLoading, setCustomReactionLoading] = useState(false);
+  const [reactorOptions, setReactorOptions] = useState<string[]>([]);
+  const [reactorLoading, setReactorLoading] = useState(false);
+  const [draftReaction, setDraftReaction] = useState<ReactionOption>();
+  const [draftReactor, setDraftReactor] = useState<string>();
+
+  useEffect(() => {
+    if (!menuAnchor) return undefined;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId || roomScope.length === 0) {
+        if (!cancelled) setCustomReactionOptions([]);
+        return;
+      }
+
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          if (!cancelled) setCustomReactionOptions([]);
+          return;
+        }
+      }
+
+      const trimmedQuery = reactionQuery.trim();
+      if (!trimmedQuery) {
+        if (!cancelled) {
+          setCustomReactionOptions([]);
+          setCustomReactionLoading(false);
+        }
+        return;
+      }
+
+      if (!cancelled) setCustomReactionLoading(true);
+
+      try {
+        const aliases = await client.lookupCustomEmoji(trimmedQuery, 12);
+        if (!cancelled) {
+          setCustomReactionOptions(aliases.map(createCustomReactionOption));
+        }
+      } catch {
+        if (!cancelled) setCustomReactionOptions([]);
+      } finally {
+        if (!cancelled) setCustomReactionLoading(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [menuAnchor, mx, reactionQuery, roomScope]);
+
+  useEffect(() => {
+    if (!menuAnchor) return undefined;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId || roomScope.length === 0) {
+        if (!cancelled) setReactorOptions([]);
+        return;
+      }
+
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          if (!cancelled) setReactorOptions([]);
+          return;
+        }
+      }
+
+      if (!cancelled) setReactorLoading(true);
+
+      try {
+        const nextSenders = await client.searchReactionSenders(
+          roomScope,
+          reactorQuery.trim() || undefined,
+          30
+        );
+        if (!cancelled) setReactorOptions(nextSenders);
+      } catch {
+        if (!cancelled) setReactorOptions([]);
+      } finally {
+        if (!cancelled) setReactorLoading(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [menuAnchor, mx, reactorQuery, roomScope]);
+
+  useEffect(() => {
+    if (!menuAnchor) {
+      setReactionQuery('');
+      setReactorQuery('');
+      setCustomReactionOptions([]);
+      setReactorOptions([]);
+      setDraftReaction(undefined);
+      setDraftReactor(undefined);
+      setCustomReactionLoading(false);
+      setReactorLoading(false);
+    }
+  }, [menuAnchor]);
+
+  const unicodeReactionOptions = useMemo(() => {
+    const trimmedQuery = reactionQuery.trim();
+    if (!trimmedQuery) return [];
+
+    const normalizedQuery = normalize(trimmedQuery, SEARCH_OPTS.normalizeOptions);
+    const filtered = emojis.filter((emoji) => {
+      const targets = getEmoticonSearchStr(emoji, trimmedQuery);
+      const list = Array.isArray(targets) ? targets : [targets];
+      return list.some((target) =>
+        matchQuery(normalize(target, SEARCH_OPTS.normalizeOptions), normalizedQuery, SEARCH_OPTS.matchOptions)
+      );
+    });
+    const ordered = orderSearchItems(trimmedQuery, filtered, getEmoticonSearchStr, SEARCH_OPTS);
+    return ordered.slice(0, 12).map(createUnicodeReactionOption);
+  }, [reactionQuery]);
+
+  const reactionOptions = useMemo(() => {
+    const optionMap = new Map<string, ReactionOption>();
+
+    customReactionOptions.forEach((option) => {
+      optionMap.set(option.canonicalKey, option);
+    });
+
+    unicodeReactionOptions.forEach((option) => {
+      if (!optionMap.has(option.canonicalKey)) {
+        optionMap.set(option.canonicalKey, option);
+      }
+    });
+
+    return Array.from(optionMap.values());
+  }, [customReactionOptions, unicodeReactionOptions]);
+
+  const previewPredicate = useMemo<ReactionSearchPredicate>(
+    () => ({
+      canonicalKey: draftReaction?.canonicalKey,
+      reactionKind: draftReaction?.reactionKind,
+      reactionUnicode: draftReaction?.reactionUnicode,
+      reactionMxcUrl: draftReaction?.reactionMxcUrl,
+      shortcode: draftReaction?.shortcode,
+      sender: draftReactor,
+    }),
+    [draftReaction, draftReactor]
+  );
+
+  const canAdd = !!draftReaction || !!draftReactor;
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleAdd = () => {
+    if (!canAdd) return;
+
+    const nextPredicate: ReactionSearchPredicate = {
+      canonicalKey: draftReaction?.canonicalKey,
+      reactionKind: draftReaction?.reactionKind,
+      reactionUnicode: draftReaction?.reactionUnicode,
+      reactionMxcUrl: draftReaction?.reactionMxcUrl,
+      shortcode: draftReaction?.shortcode,
+      sender: draftReactor,
+    };
+
+    const nextPredicates = [
+      ...(reactionFilters?.predicates ?? []).filter(
+        (predicate) => getReactionPredicateKey(predicate) !== getReactionPredicateKey(nextPredicate)
+      ),
+      nextPredicate,
+    ];
+
+    onChange({ predicates: nextPredicates });
+    setDraftReaction(undefined);
+    setDraftReactor(undefined);
+    setReactionQuery('');
+    setReactorQuery('');
+  };
+
+  const handleClearDraft = () => {
+    setDraftReaction(undefined);
+    setDraftReactor(undefined);
+    setReactionQuery('');
+    setReactorQuery('');
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface" style={{ width: toRem(360) }}>
+            <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
+              <Box direction="Column" gap="50">
+                <Text size="L400">Add reaction filter</Text>
+                <Text size="T200" priority="300">
+                  Choose a reaction, a reactor, or both.
+                </Text>
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="T200">Reaction</Text>
+                {draftReaction && (
+                  <Chip
+                    variant="Secondary"
+                    radii="Pill"
+                    after={<Icon size="50" src={Icons.Cross} />}
+                    onClick={() => setDraftReaction(undefined)}
+                  >
+                    <ReactionVisual predicate={previewPredicate} />
+                  </Chip>
+                )}
+                {!draftReaction && (
+                  <>
+                    <Input
+                      value={reactionQuery}
+                      onChange={(evt) => setReactionQuery(evt.currentTarget.value)}
+                      size="300"
+                      radii="300"
+                      placeholder="Search emoji or shortcode"
+                    />
+                    <Scroll ref={scrollRef} size="300" hideTrack style={{ maxHeight: toRem(180) }}>
+                      <Box direction="Column" gap="100">
+                        {customReactionLoading && reactionOptions.length === 0 && (
+                          <Box alignItems="Center" gap="100" style={{ padding: config.space.S200 }}>
+                            <Spinner size="100" variant="Secondary" />
+                            <Text size="T200" priority="300">
+                              Searching reactions...
+                            </Text>
+                          </Box>
+                        )}
+                        {!customReactionLoading &&
+                          reactionQuery.trim() &&
+                          reactionOptions.length === 0 && (
+                            <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
+                              No reactions found.
+                            </Text>
+                          )}
+                        {reactionOptions.map((option) => (
+                          <MenuItem
+                            key={option.canonicalKey}
+                            onClick={() => {
+                              setDraftReaction(option);
+                              setReactionQuery('');
+                            }}
+                            variant={
+                              draftReaction?.canonicalKey === option.canonicalKey
+                                ? 'Success'
+                                : 'Surface'
+                            }
+                            size="300"
+                            radii="300"
+                            aria-pressed={draftReaction?.canonicalKey === option.canonicalKey}
+                            before={
+                              option.reactionKind === 'custom' && option.reactionMxcUrl ? (
+                                <img
+                                  src={
+                                    mxcUrlToHttp(mx, option.reactionMxcUrl, true) ??
+                                    option.reactionMxcUrl
+                                  }
+                                  alt={option.shortcode}
+                                  style={{ width: toRem(18), height: toRem(18), objectFit: 'contain' }}
+                                />
+                              ) : (
+                                <Text size="T300">{option.reactionUnicode}</Text>
+                              )
+                            }
+                          >
+                            <Box direction="Column" gap="25" style={{ minWidth: 0 }}>
+                              <Text truncate size="T300">
+                                {option.reactionKind === 'custom'
+                                  ? `:${option.shortcode}:`
+                                  : option.reactionUnicode}
+                              </Text>
+                              <Text truncate size="T200" priority="300">
+                                {`:${option.shortcode}:`}
+                              </Text>
+                            </Box>
+                          </MenuItem>
+                        ))}
+                      </Box>
+                    </Scroll>
+                  </>
+                )}
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="T200">Reactor</Text>
+                {draftReactor && (
+                  <Chip
+                    variant="Secondary"
+                    radii="Pill"
+                    before={<Icon size="50" src={Icons.User} />}
+                    after={<Icon size="50" src={Icons.Cross} />}
+                    onClick={() => setDraftReactor(undefined)}
+                  >
+                    <Text size="T200">{draftReactor}</Text>
+                  </Chip>
+                )}
+                {!draftReactor && (
+                  <>
+                    <Input
+                      value={reactorQuery}
+                      onChange={(evt) => setReactorQuery(evt.currentTarget.value)}
+                      size="300"
+                      radii="300"
+                      placeholder="Search users"
+                    />
+                    <Scroll size="300" hideTrack style={{ maxHeight: toRem(160) }}>
+                      <Box direction="Column" gap="100">
+                        {reactorLoading && reactorOptions.length === 0 && (
+                          <Box alignItems="Center" gap="100" style={{ padding: config.space.S200 }}>
+                            <Spinner size="100" variant="Secondary" />
+                            <Text size="T200" priority="300">
+                              Searching reactors...
+                            </Text>
+                          </Box>
+                        )}
+                        {!reactorLoading && reactorOptions.length === 0 && (
+                          <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
+                            No reactors found.
+                          </Text>
+                        )}
+                        {reactorOptions.map((sender) => (
+                          <MenuItem
+                            key={sender}
+                            onClick={() => {
+                              setDraftReactor(sender);
+                              setReactorQuery('');
+                            }}
+                            variant={draftReactor === sender ? 'Success' : 'Surface'}
+                            size="300"
+                            radii="300"
+                            aria-pressed={draftReactor === sender}
+                            before={<Icon size="50" src={Icons.User} />}
+                          >
+                            <Text truncate size="T300">
+                              {sender}
+                            </Text>
+                          </MenuItem>
+                        ))}
+                      </Box>
+                    </Scroll>
+                  </>
+                )}
+              </Box>
+              <Box
+                direction="Column"
+                gap="100"
+                style={{
+                  padding: config.space.S200,
+                  borderRadius: config.radii.R300,
+                  background: 'rgba(255, 255, 255, 0.04)',
+                }}
+              >
+                <Text size="T200">Preview</Text>
+                <Text size="T200" priority="300">
+                  {canAdd
+                    ? `Matches messages with ${describeReactionPredicate(previewPredicate)}.`
+                    : 'Select at least one field to add a filter.'}
+                </Text>
+              </Box>
+              <Box gap="100" justifyContent="End">
+                <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleClearDraft}>
+                  <Text size="T200">Clear</Text>
+                </Button>
+                <Button
+                  size="300"
+                  variant="Primary"
+                  fill="Soft"
+                  radii="300"
+                  disabled={!canAdd}
+                  onClick={handleAdd}
+                >
+                  <Text size="T200">Add Filter</Text>
+                </Button>
+              </Box>
+            </Box>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        onClick={handleOpenMenu}
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+      >
+        <Text size="T200">Reactions</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
 type HasButtonProps = {
   selectedHasTypes?: string[];
   onChange: (hasTypes?: string[]) => void;
@@ -863,6 +1371,8 @@ type SearchFiltersProps = {
   onSelectedSendersChange?: (senders?: string[]) => void;
   selectedMentionedUserIds?: string[];
   onSelectedMentionedUserIdsChange?: (userIds?: string[]) => void;
+  reactionFilters?: ReactionSearchFilter;
+  onReactionFiltersChange?: (reactions?: ReactionSearchFilter) => void;
   mentionedUser?: boolean;
   onMentionedUserChange?: (enabled?: boolean) => void;
   mentionedRoom?: boolean;
@@ -891,6 +1401,8 @@ export function SearchFilters({
   onSelectedSendersChange,
   selectedMentionedUserIds,
   onSelectedMentionedUserIdsChange,
+  reactionFilters,
+  onReactionFiltersChange,
   mentionedUser,
   onMentionedUserChange,
   mentionedRoom,
@@ -1034,6 +1546,36 @@ export function SearchFilters({
                 roomScope={authorScope}
                 selectedMentionedUserIds={selectedMentionedUserIds}
                 onChange={(next) => onSelectedMentionedUserIdsChange?.(next)}
+              />
+              {reactionFilters?.predicates.map((predicate) => (
+                <Chip
+                  key={getReactionPredicateKey(predicate)}
+                  variant="Success"
+                  onClick={() => {
+                    const nextPredicates = reactionFilters.predicates.filter(
+                      (item) => getReactionPredicateKey(item) !== getReactionPredicateKey(predicate)
+                    );
+                    onReactionFiltersChange?.(
+                      nextPredicates.length > 0 ? { predicates: nextPredicates } : undefined
+                    );
+                  }}
+                  radii="Pill"
+                  before={
+                    predicate.canonicalKey ? (
+                      <ReactionGlyph predicate={predicate} />
+                    ) : (
+                      <Icon size="50" src={Icons.User} />
+                    )
+                  }
+                  after={<Icon size="50" src={Icons.Cross} />}
+                >
+                  <Text size="T200">{getReactionChipLabel(predicate)}</Text>
+                </Chip>
+              ))}
+              <ReactionFilterButton
+                roomScope={authorScope}
+                reactionFilters={reactionFilters}
+                onChange={(next) => onReactionFiltersChange?.(next)}
               />
               <Chip
                 variant={mentionedUser ? 'Success' : 'Surface'}

@@ -45,6 +45,11 @@ import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
+import type {
+  ReactionKind,
+  ReactionSearchFilter,
+  ReactionSearchPredicate,
+} from '../message-index/types';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
@@ -61,6 +66,7 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
       rooms: searchParams.get('rooms') ?? undefined,
       senders: searchParams.get('senders') ?? undefined,
       mentions: searchParams.get('mentions') ?? undefined,
+      reactions: searchParams.get('reactions') ?? undefined,
       mentionedUser: searchParams.get('mentionedUser') ?? undefined,
       mentionedRoom: searchParams.get('mentionedRoom') ?? undefined,
       has: searchParams.get('has') ?? undefined,
@@ -86,6 +92,51 @@ const formatDateTimeLocal = (timestamp?: number): string => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
     date.getHours()
   )}:${pad(date.getMinutes())}`;
+};
+
+const isReactionKind = (value: unknown): value is ReactionKind =>
+  value === 'unicode' || value === 'custom';
+
+const parseReactionPredicate = (value: unknown): ReactionSearchPredicate | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+
+  const record = value as Record<string, unknown>;
+  const canonicalKey = typeof record.canonicalKey === 'string' ? record.canonicalKey : undefined;
+  const sender = typeof record.sender === 'string' ? record.sender : undefined;
+  if (!canonicalKey && !sender) return null;
+
+  return {
+    canonicalKey,
+    sender,
+    reactionKind: isReactionKind(record.reactionKind) ? record.reactionKind : undefined,
+    reactionUnicode:
+      typeof record.reactionUnicode === 'string' ? record.reactionUnicode : undefined,
+    reactionMxcUrl: typeof record.reactionMxcUrl === 'string' ? record.reactionMxcUrl : undefined,
+    shortcode: typeof record.shortcode === 'string' ? record.shortcode : undefined,
+  };
+};
+
+const parseReactionSearchParam = (value?: string): ReactionSearchFilter | undefined => {
+  if (!value) return undefined;
+
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+
+    const predicates = parsed
+      .map((item) => parseReactionPredicate(item))
+      .filter((item): item is ReactionSearchPredicate => !!item);
+
+    if (predicates.length === 0) return undefined;
+    return { predicates };
+  } catch {
+    return undefined;
+  }
+};
+
+const stringifyReactionSearchParam = (reactions?: ReactionSearchFilter): string | undefined => {
+  if (!reactions || reactions.predicates.length === 0) return undefined;
+  return JSON.stringify(reactions.predicates);
 };
 
 const getStoredSearchMode = (): SearchMode => {
@@ -278,6 +329,10 @@ export function MessageSearch({
     }
     return undefined;
   }, [searchPathSearchParams.has]);
+  const searchParamsReactions = useMemo(
+    () => parseReactionSearchParam(searchPathSearchParams.reactions),
+    [searchPathSearchParams.reactions]
+  );
   const afterTs = useMemo(
     () => parseTimestampSearchParam(searchPathSearchParams.afterTs),
     [searchPathSearchParams.afterTs]
@@ -297,6 +352,7 @@ export function MessageSearch({
     searchPathSearchParams.mentionedRoom === 'true' ||
     !!(searchParamsSenders && searchParamsSenders.length > 0) ||
     !!(searchParamsMentions && searchParamsMentions.length > 0) ||
+    !!(searchParamsReactions && searchParamsReactions.predicates.length > 0) ||
     !!(searchParamsHasTypes && searchParamsHasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -320,6 +376,7 @@ export function MessageSearch({
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
       mentionedUserIds: searchMode === 'encrypted' ? searchParamsMentions : undefined,
+      reactions: searchMode === 'encrypted' ? searchParamsReactions : undefined,
       mentionedUser:
         searchMode === 'encrypted' ? searchPathSearchParams.mentionedUser === 'true' : undefined,
       mentionedRoom:
@@ -337,6 +394,7 @@ export function MessageSearch({
       effectiveRooms,
       searchParamsSenders,
       searchParamsMentions,
+      searchParamsReactions,
       searchParamsHasTypes,
       afterTs,
       beforeTs,
@@ -363,6 +421,7 @@ export function MessageSearch({
       msgSearchParams.rooms,
       msgSearchParams.senders,
       msgSearchParams.mentionedUserIds,
+      msgSearchParams.reactions,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
@@ -386,6 +445,7 @@ export function MessageSearch({
       msgSearchParams.rooms,
       msgSearchParams.senders,
       msgSearchParams.mentionedUserIds,
+      msgSearchParams.reactions,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
@@ -412,6 +472,7 @@ export function MessageSearch({
         msgSearchParams.rooms,
         msgSearchParams.senders,
         msgSearchParams.mentionedUserIds,
+        msgSearchParams.reactions,
         msgSearchParams.mentionedUser,
         msgSearchParams.mentionedRoom,
         msgSearchParams.hasTypes,
@@ -500,6 +561,17 @@ export function MessageSearch({
       newParams.delete('mentions');
       if (selectedMentions && selectedMentions.length > 0) {
         newParams.append('mentions', encodeSearchParamValueArray(selectedMentions));
+      }
+      return newParams;
+    });
+  };
+  const handleReactionFiltersChange = (reactions?: ReactionSearchFilter) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('reactions');
+      const encoded = stringifyReactionSearchParam(reactions);
+      if (encoded) {
+        newParams.append('reactions', encoded);
       }
       return newParams;
     });
@@ -674,6 +746,8 @@ export function MessageSearch({
                 searchMode === 'encrypted' ? searchParamsMentions : undefined
               }
               onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
+              reactionFilters={searchMode === 'encrypted' ? searchParamsReactions : undefined}
+              onReactionFiltersChange={handleReactionFiltersChange}
               mentionedUser={msgSearchParams.mentionedUser}
               onMentionedUserChange={handleMentionedUserChange}
               mentionedRoom={msgSearchParams.mentionedRoom}

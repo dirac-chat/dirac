@@ -12,7 +12,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import { storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
-import type { StoredMessage } from '../message-index/types';
+import type { ReactionSearchFilter, StoredMessage } from '../message-index/types';
 
 export type ResultItem = {
   rank: number;
@@ -112,6 +112,7 @@ export type MessageSearchParams = {
   rooms: string[];
   senders?: string[];
   mentionedUserIds?: string[];
+  reactions?: ReactionSearchFilter;
   mentionedUser?: boolean;
   mentionedRoom?: boolean;
   hasTypes?: string[];
@@ -129,6 +130,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     rooms,
     senders,
     mentionedUserIds,
+    reactions,
     mentionedUser,
     mentionedRoom,
     hasTypes,
@@ -141,6 +143,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
     !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(reactions && reactions.predicates.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -251,7 +254,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           mentionedRoom,
           mentionedUserIds,
           hasTypes,
-          undefined,
+          reactions,
           afterTs,
           beforeTs
         );
@@ -291,6 +294,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       rooms,
       senders,
       mentionedUserIds,
+      reactions,
       mentionedUser,
       mentionedRoom,
       hasTypes,
@@ -312,6 +316,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     rooms,
     senders,
     mentionedUserIds,
+    reactions,
     mentionedUser,
     mentionedRoom,
     hasTypes,
@@ -324,6 +329,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
     !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(reactions && reactions.predicates.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
@@ -379,7 +385,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       mentionedRoom,
       mentionedUserIds,
       hasTypes,
-      undefined,
+      reactions,
       afterTs,
       beforeTs
     );
@@ -391,6 +397,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     hasEncryptedFilters,
     senders,
     mentionedUserIds,
+    reactions,
     encryptedSearchIndex,
     mentionedUser,
     mentionedRoom,

@@ -120,6 +120,15 @@ export type CustomEmojiAlias = {
   lastSeenTs: number;
 };
 
+export type ReactionSearchPredicate = {
+  canonicalKey?: string;
+  sender?: string;
+  reactionKind?: ReactionKind;
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode?: string;
+};
+
 export type BackfillJobKind = 'main' | 'gap';
 
 export type BackfillJobStatus =
@@ -173,8 +182,7 @@ export type BackfillJob = {
 };
 
 export type ReactionSearchFilter = {
-  canonicalKeys?: string[];
-  senders?: string[];
+  predicates: ReactionSearchPredicate[];
 };
 
 // Main thread → Worker
@@ -236,6 +244,13 @@ export type WorkerRequest =
   | {
       id: number;
       type: 'searchMentionedUsers';
+      roomIds: string[];
+      query?: string;
+      limit: number;
+    }
+  | {
+      id: number;
+      type: 'searchReactionSenders';
       roomIds: string[];
       query?: string;
       limit: number;
@@ -316,6 +331,7 @@ export type WorkerResponse =
   | { id: number; type: 'countResult'; count: number }
   | { id: number; type: 'senderResults'; senders: string[] }
   | { id: number; type: 'mentionedUserResults'; userIds: string[] }
+  | { id: number; type: 'reactionSenderResults'; senders: string[] }
   | { id: number; type: 'mentionResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'customEmojiResults'; aliases: CustomEmojiAlias[] }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
