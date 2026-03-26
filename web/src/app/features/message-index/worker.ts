@@ -958,6 +958,30 @@ function applyReactionFilters(
   }
 }
 
+function applyDomainFilters(
+  filters: string[],
+  bind: Array<string | number>,
+  domains?: string[]
+): void {
+  if (!domains || domains.length === 0) return;
+
+  const normalizedDomains = domains
+    .map((domain) => domain.trim().toLowerCase())
+    .filter((domain) => domain.length > 0);
+  if (normalizedDomains.length === 0) return;
+
+  const placeholders = normalizedDomains.map(() => '?').join(', ');
+  filters.push(
+    `EXISTS (
+      SELECT 1
+      FROM event_urls eu
+      WHERE eu.event_id = e.event_id
+        AND eu.url_domain IN (${placeholders})
+    )`
+  );
+  bind.push(...normalizedDomains);
+}
+
 function applyTypeFilters(
   filters: string[],
   bind: Array<string | number>,
@@ -1010,6 +1034,7 @@ function search(
   mentionedUser?: boolean,
   mentionedRoom?: boolean,
   mentionedUserIds?: string[],
+  domains?: string[],
   hasTypes?: string[],
   reactions?: ReactionSearchFilter,
   afterTs?: number,
@@ -1057,6 +1082,7 @@ function search(
   }
 
   applyTypeFilters(filters, baseBind, hasTypes);
+  applyDomainFilters(filters, baseBind, domains);
   applyReactionFilters(filters, baseBind, reactions);
 
   if (typeof afterTs === 'number' && Number.isFinite(afterTs)) {
@@ -1152,6 +1178,7 @@ function searchCount(
   mentionedUser?: boolean,
   mentionedRoom?: boolean,
   mentionedUserIds?: string[],
+  domains?: string[],
   hasTypes?: string[],
   reactions?: ReactionSearchFilter,
   afterTs?: number,
@@ -1167,6 +1194,7 @@ function searchCount(
     mentionedUser,
     mentionedRoom,
     mentionedUserIds,
+    domains,
     hasTypes,
     reactions,
     afterTs,
@@ -1257,6 +1285,34 @@ function searchReactionSenders(
      WHERE ${whereClause}
      GROUP BY sender
      ORDER BY MAX(origin_server_ts) DESC, sender ASC
+     LIMIT ?;`,
+    bind
+  );
+
+  return rows.map((row) => row[0] as string);
+}
+
+function searchUrlDomains(roomIds: string[], domainQuery: string | undefined, limit: number): string[] {
+  if (roomIds.length === 0) return [];
+
+  const roomPlaceholders = roomIds.map(() => '?').join(', ');
+  const bind: Array<string | number> = [...roomIds];
+  let whereClause = `e.room_id IN (${roomPlaceholders}) AND eu.url_domain IS NOT NULL`;
+
+  const trimmedQuery = domainQuery?.trim().toLowerCase();
+  if (trimmedQuery) {
+    whereClause += ' AND eu.url_domain LIKE ?';
+    bind.push(`%${trimmedQuery}%`);
+  }
+
+  bind.push(limit);
+  const rows = query(
+    `SELECT eu.url_domain
+     FROM event_urls eu
+     JOIN events e ON e.event_id = eu.event_id
+     WHERE ${whereClause}
+     GROUP BY eu.url_domain
+     ORDER BY COUNT(*) DESC, MAX(e.origin_server_ts) DESC, eu.url_domain ASC
      LIMIT ?;`,
     bind
   );
@@ -1932,6 +1988,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           msg.mentionedUser,
           msg.mentionedRoom,
           msg.mentionedUserIds,
+          msg.domains,
           msg.hasTypes,
           msg.reactions,
           msg.afterTs,
@@ -1948,6 +2005,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           msg.mentionedUser,
           msg.mentionedRoom,
           msg.mentionedUserIds,
+          msg.domains,
           msg.hasTypes,
           msg.reactions,
           msg.afterTs,
@@ -1975,6 +2033,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           id: msg.id,
           type: 'reactionSenderResults',
           senders: searchReactionSenders(msg.roomIds, msg.query, msg.limit),
+        });
+        break;
+      case 'searchUrlDomains':
+        send({
+          id: msg.id,
+          type: 'urlDomainResults',
+          domains: searchUrlDomains(msg.roomIds, msg.query, msg.limit),
         });
         break;
       case 'listMentions': {

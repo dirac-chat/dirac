@@ -766,6 +766,169 @@ function SelectMentionButton({
   );
 }
 
+type SelectDomainButtonProps = {
+  roomScope: string[];
+  selectedDomains?: string[];
+  onChange: (domains?: string[]) => void;
+};
+function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDomainButtonProps) {
+  const mx = useMatrixClient();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [query, setQuery] = useState('');
+  const [domains, setDomains] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!menuAnchor) return undefined;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId || roomScope.length === 0) {
+        if (!cancelled) setDomains([]);
+        return;
+      }
+
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          if (!cancelled) setDomains([]);
+          return;
+        }
+      }
+
+      try {
+        const nextDomains = await client.searchUrlDomains(roomScope, query.trim() || undefined, 50);
+        if (!cancelled) setDomains(nextDomains);
+      } catch {
+        if (!cancelled) setDomains([]);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [menuAnchor, mx, query, roomScope]);
+
+  useEffect(() => {
+    if (!menuAnchor) {
+      setQuery('');
+      setDomains([]);
+    }
+  }, [menuAnchor]);
+
+  const virtualizer = useVirtualizer({
+    count: domains.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 32,
+    overscan: 5,
+  });
+  const vItems = virtualizer.getVirtualItems();
+
+  const handleDomainClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const domain = evt.currentTarget.getAttribute('data-domain');
+    if (!domain) return;
+    if (selectedDomains?.includes(domain)) {
+      const nextDomains = selectedDomains.filter((item) => item !== domain);
+      onChange(nextDomains.length > 0 ? nextDomains : undefined);
+      return;
+    }
+    onChange([...(selectedDomains ?? []), domain]);
+  };
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  return (
+    <PopOut
+      anchor={menuAnchor}
+      align="Center"
+      position="Bottom"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: () => setMenuAnchor(undefined),
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Menu variant="Surface" style={{ width: toRem(280) }}>
+            <Box direction="Column" style={{ maxHeight: toRem(450), maxWidth: toRem(320) }}>
+              <Box
+                shrink="No"
+                direction="Column"
+                gap="100"
+                style={{ padding: config.space.S200, paddingBottom: 0 }}
+              >
+                <Input
+                  value={query}
+                  onChange={(evt) => setQuery(evt.currentTarget.value)}
+                  size="300"
+                  radii="300"
+                  placeholder="Filter domains"
+                />
+              </Box>
+              <Scroll ref={scrollRef} size="300" hideTrack>
+                <Box direction="Column" gap="100" style={{ padding: config.space.S200, paddingRight: 0 }}>
+                  {domains.length === 0 && (
+                    <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
+                      No domains found.
+                    </Text>
+                  )}
+                  <div style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+                    {vItems.map((vItem) => {
+                      const domain = domains[vItem.index];
+                      if (!domain) return null;
+                      const selected = selectedDomains?.includes(domain);
+
+                      return (
+                        <VirtualTile
+                          virtualItem={vItem}
+                          style={{ paddingBottom: config.space.S100 }}
+                          ref={virtualizer.measureElement}
+                          key={domain}
+                        >
+                          <MenuItem
+                            data-domain={domain}
+                            onClick={handleDomainClick}
+                            variant={selected ? 'Success' : 'Surface'}
+                            size="300"
+                            radii="300"
+                            aria-pressed={selected}
+                            before={<Icon size="50" src={Icons.Link} />}
+                          >
+                            <Text truncate size="T300">
+                              {domain}
+                            </Text>
+                          </MenuItem>
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                </Box>
+              </Scroll>
+            </Box>
+          </Menu>
+        </FocusTrap>
+      }
+    >
+      <Chip
+        onClick={handleOpenMenu}
+        variant="SurfaceVariant"
+        radii="Pill"
+        before={<Icon size="100" src={Icons.PlusCircle} />}
+      >
+        <Text size="T200">Domains</Text>
+      </Chip>
+    </PopOut>
+  );
+}
+
 type ReactionFilterButtonProps = {
   roomScope: string[];
   reactionFilters?: ReactionSearchFilter;
@@ -1419,6 +1582,8 @@ type SearchFiltersProps = {
   onSelectedSendersChange?: (senders?: string[]) => void;
   selectedMentionedUserIds?: string[];
   onSelectedMentionedUserIdsChange?: (userIds?: string[]) => void;
+  selectedDomains?: string[];
+  onSelectedDomainsChange?: (domains?: string[]) => void;
   reactionFilters?: ReactionSearchFilter;
   onReactionFiltersChange?: (reactions?: ReactionSearchFilter) => void;
   mentionedUser?: boolean;
@@ -1449,6 +1614,8 @@ export function SearchFilters({
   onSelectedSendersChange,
   selectedMentionedUserIds,
   onSelectedMentionedUserIdsChange,
+  selectedDomains,
+  onSelectedDomainsChange,
   reactionFilters,
   onReactionFiltersChange,
   mentionedUser,
@@ -1594,6 +1761,29 @@ export function SearchFilters({
                 roomScope={authorScope}
                 selectedMentionedUserIds={selectedMentionedUserIds}
                 onChange={(next) => onSelectedMentionedUserIdsChange?.(next)}
+              />
+              {selectedDomains?.map((domain) => (
+                <Chip
+                  key={domain}
+                  variant="Success"
+                  onClick={() =>
+                    onSelectedDomainsChange?.(
+                      selectedDomains.filter((item) => item !== domain).length > 0
+                        ? selectedDomains.filter((item) => item !== domain)
+                        : undefined
+                    )
+                  }
+                  radii="Pill"
+                  before={<Icon size="50" src={Icons.Link} />}
+                  after={<Icon size="50" src={Icons.Cross} />}
+                >
+                  <Text size="T200">{domain}</Text>
+                </Chip>
+              ))}
+              <SelectDomainButton
+                roomScope={authorScope}
+                selectedDomains={selectedDomains}
+                onChange={(next) => onSelectedDomainsChange?.(next)}
               />
               {reactionFilters?.predicates.map((predicate) => (
                 <Chip

@@ -226,6 +226,7 @@ export type WorkerRequest =
       mentionedUser?: boolean;
       mentionedRoom?: boolean;
       mentionedUserIds?: string[];
+      domains?: string[];
       hasTypes?: string[];
       reactions?: ReactionSearchFilter;
       afterTs?: number;
@@ -242,6 +243,7 @@ export type WorkerRequest =
       mentionedUser?: boolean;
       mentionedRoom?: boolean;
       mentionedUserIds?: string[];
+      domains?: string[];
       hasTypes?: string[];
       reactions?: ReactionSearchFilter;
       afterTs?: number;
@@ -264,6 +266,13 @@ export type WorkerRequest =
   | {
       id: number;
       type: 'searchReactionSenders';
+      roomIds: string[];
+      query?: string;
+      limit: number;
+    }
+  | {
+      id: number;
+      type: 'searchUrlDomains';
       roomIds: string[];
       query?: string;
       limit: number;
@@ -345,6 +354,7 @@ export type WorkerResponse =
   | { id: number; type: 'senderResults'; senders: string[] }
   | { id: number; type: 'mentionedUserResults'; userIds: string[] }
   | { id: number; type: 'reactionSenderResults'; senders: string[] }
+  | { id: number; type: 'urlDomainResults'; domains: string[] }
   | { id: number; type: 'mentionResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'customEmojiResults'; aliases: CustomEmojiAlias[] }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }

@@ -36,6 +36,7 @@ export type _SearchPathSearchParams = {
   senders?: string;
   mentions?: string;
   reactions?: string;
+  domains?: string;
   mentionedUser?: string;
   mentionedRoom?: string;
   has?: string;

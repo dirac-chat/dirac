@@ -112,6 +112,7 @@ export type MessageSearchParams = {
   rooms: string[];
   senders?: string[];
   mentionedUserIds?: string[];
+  domains?: string[];
   reactions?: ReactionSearchFilter;
   mentionedUser?: boolean;
   mentionedRoom?: boolean;
@@ -130,6 +131,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     rooms,
     senders,
     mentionedUserIds,
+    domains,
     reactions,
     mentionedUser,
     mentionedRoom,
@@ -143,6 +145,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
     !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(domains && domains.length > 0) ||
     !!(reactions && reactions.predicates.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
@@ -253,6 +256,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           mentionedUser,
           mentionedRoom,
           mentionedUserIds,
+          domains,
           hasTypes,
           reactions,
           afterTs,
@@ -294,6 +298,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       rooms,
       senders,
       mentionedUserIds,
+      domains,
       reactions,
       mentionedUser,
       mentionedRoom,
@@ -316,6 +321,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     rooms,
     senders,
     mentionedUserIds,
+    domains,
     reactions,
     mentionedUser,
     mentionedRoom,
@@ -329,6 +335,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     !!mentionedRoom ||
     !!(senders && senders.length > 0) ||
     !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(domains && domains.length > 0) ||
     !!(reactions && reactions.predicates.length > 0) ||
     !!(hasTypes && hasTypes.length > 0) ||
     typeof afterTs === 'number' ||
@@ -384,6 +391,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       mentionedUser,
       mentionedRoom,
       mentionedUserIds,
+      domains,
       hasTypes,
       reactions,
       afterTs,
@@ -397,6 +405,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     hasEncryptedFilters,
     senders,
     mentionedUserIds,
+    domains,
     reactions,
     encryptedSearchIndex,
     mentionedUser,

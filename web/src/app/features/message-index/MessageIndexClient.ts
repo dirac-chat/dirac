@@ -96,6 +96,7 @@ export class MessageIndexClient {
     mentionedUser?: boolean,
     mentionedRoom?: boolean,
     mentionedUserIds?: string[],
+    domains?: string[],
     hasTypes?: string[],
     reactions?: ReactionSearchFilter,
     afterTs?: number,
@@ -112,6 +113,7 @@ export class MessageIndexClient {
       mentionedUser,
       mentionedRoom,
       mentionedUserIds,
+      domains,
       hasTypes,
       reactions,
       afterTs,
@@ -130,6 +132,7 @@ export class MessageIndexClient {
     mentionedUser?: boolean,
     mentionedRoom?: boolean,
     mentionedUserIds?: string[],
+    domains?: string[],
     hasTypes?: string[],
     reactions?: ReactionSearchFilter,
     afterTs?: number,
@@ -143,6 +146,7 @@ export class MessageIndexClient {
       mentionedUser,
       mentionedRoom,
       mentionedUserIds,
+      domains,
       hasTypes,
       reactions,
       afterTs,
@@ -182,6 +186,18 @@ export class MessageIndexClient {
     const response = await this.request({ type: 'searchReactionSenders', roomIds, query, limit });
     if (response.type === 'reactionSenderResults') {
       return response.senders;
+    }
+    throw new Error('Unexpected response type');
+  }
+
+  async searchUrlDomains(
+    roomIds: string[],
+    query: string | undefined,
+    limit = 50
+  ): Promise<string[]> {
+    const response = await this.request({ type: 'searchUrlDomains', roomIds, query, limit });
+    if (response.type === 'urlDomainResults') {
+      return response.domains;
     }
     throw new Error('Unexpected response type');
   }

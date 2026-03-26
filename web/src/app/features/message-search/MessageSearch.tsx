@@ -67,6 +67,7 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
       senders: searchParams.get('senders') ?? undefined,
       mentions: searchParams.get('mentions') ?? undefined,
       reactions: searchParams.get('reactions') ?? undefined,
+      domains: searchParams.get('domains') ?? undefined,
       mentionedUser: searchParams.get('mentionedUser') ?? undefined,
       mentionedRoom: searchParams.get('mentionedRoom') ?? undefined,
       has: searchParams.get('has') ?? undefined,
@@ -372,6 +373,12 @@ export function MessageSearch({
     }
     return undefined;
   }, [searchPathSearchParams.has]);
+  const searchParamsDomains = useMemo(() => {
+    if (searchPathSearchParams.domains) {
+      return decodeSearchParamValueArray(searchPathSearchParams.domains);
+    }
+    return undefined;
+  }, [searchPathSearchParams.domains]);
   const searchParamsReactions = useMemo(
     () => parseReactionSearchParam(searchPathSearchParams.reactions),
     [searchPathSearchParams.reactions]
@@ -395,6 +402,7 @@ export function MessageSearch({
     searchPathSearchParams.mentionedRoom === 'true' ||
     !!(searchParamsSenders && searchParamsSenders.length > 0) ||
     !!(searchParamsMentions && searchParamsMentions.length > 0) ||
+    !!(searchParamsDomains && searchParamsDomains.length > 0) ||
     !!(searchParamsReactions && searchParamsReactions.predicates.length > 0) ||
     !!(searchParamsHasTypes && searchParamsHasTypes.length > 0) ||
     typeof afterTs === 'number' ||
@@ -419,6 +427,7 @@ export function MessageSearch({
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
       mentionedUserIds: searchMode === 'encrypted' ? searchParamsMentions : undefined,
+      domains: searchMode === 'encrypted' ? searchParamsDomains : undefined,
       reactions: searchMode === 'encrypted' ? searchParamsReactions : undefined,
       mentionedUser:
         searchMode === 'encrypted' ? searchPathSearchParams.mentionedUser === 'true' : undefined,
@@ -437,6 +446,7 @@ export function MessageSearch({
       effectiveRooms,
       searchParamsSenders,
       searchParamsMentions,
+      searchParamsDomains,
       searchParamsReactions,
       searchParamsHasTypes,
       afterTs,
@@ -464,6 +474,7 @@ export function MessageSearch({
       msgSearchParams.rooms,
       msgSearchParams.senders,
       msgSearchParams.mentionedUserIds,
+      msgSearchParams.domains,
       msgSearchParams.reactions,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
@@ -488,6 +499,7 @@ export function MessageSearch({
       msgSearchParams.rooms,
       msgSearchParams.senders,
       msgSearchParams.mentionedUserIds,
+      msgSearchParams.domains,
       msgSearchParams.reactions,
       msgSearchParams.mentionedUser,
       msgSearchParams.mentionedRoom,
@@ -515,6 +527,7 @@ export function MessageSearch({
         msgSearchParams.rooms,
         msgSearchParams.senders,
         msgSearchParams.mentionedUserIds,
+        msgSearchParams.domains,
         msgSearchParams.reactions,
         msgSearchParams.mentionedUser,
         msgSearchParams.mentionedRoom,
@@ -615,6 +628,16 @@ export function MessageSearch({
       const encoded = stringifyReactionSearchParam(reactions);
       if (encoded) {
         newParams.append('reactions', encoded);
+      }
+      return newParams;
+    });
+  };
+  const handleSelectedDomainsChange = (domains?: string[]) => {
+    setSearchParams((prevParams) => {
+      const newParams = new URLSearchParams(prevParams);
+      newParams.delete('domains');
+      if (domains && domains.length > 0) {
+        newParams.append('domains', encodeSearchParamValueArray(domains));
       }
       return newParams;
     });
@@ -789,6 +812,8 @@ export function MessageSearch({
                 searchMode === 'encrypted' ? searchParamsMentions : undefined
               }
               onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
+              selectedDomains={searchMode === 'encrypted' ? searchParamsDomains : undefined}
+              onSelectedDomainsChange={handleSelectedDomainsChange}
               reactionFilters={searchMode === 'encrypted' ? searchParamsReactions : undefined}
               onReactionFiltersChange={handleReactionFiltersChange}
               mentionedUser={msgSearchParams.mentionedUser}
