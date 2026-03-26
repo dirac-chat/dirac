@@ -194,7 +194,8 @@ const createCustomReactionOption = (alias: CustomEmojiAlias): ReactionOption => 
 const getReactionDisplayLabel = (predicate: ReactionSearchPredicate): string => {
   if (!predicate.canonicalKey) return 'any reaction';
   if (predicate.reactionKind === 'custom') return `:${predicate.shortcode ?? 'custom'}:`;
-  return predicate.reactionUnicode ?? predicate.shortcode ?? 'reaction';
+  if (predicate.shortcode) return `:${predicate.shortcode}:`;
+  return predicate.reactionUnicode ?? 'reaction';
 };
 
 const describeReactionPredicate = (predicate: ReactionSearchPredicate): string => {
@@ -223,7 +224,7 @@ function ReactionGlyph({ predicate }: { predicate: ReactionSearchPredicate }) {
     );
   }
 
-  return <Text size="T200">{predicate.reactionUnicode ?? `:${predicate.shortcode ?? 'reaction'}:`}</Text>;
+  return <Text size="T200">{predicate.reactionUnicode ?? 'reaction'}</Text>;
 }
 
 function ReactionVisual({ predicate }: { predicate: ReactionSearchPredicate }) {
