@@ -809,34 +809,38 @@ function applyReactionFilters(
   if (!reactions || reactions.predicates.length === 0) return;
 
   const predicateClauses = reactions.predicates.flatMap((predicate) => {
-    const hasCanonicalKey =
-      typeof predicate.canonicalKey === 'string' && predicate.canonicalKey.length > 0;
+    const canonicalKeys =
+      predicate.reactions
+        ?.map((reaction) => reaction.canonicalKey)
+        .filter((key): key is string => typeof key === 'string' && key.length > 0) ?? [];
+    const hasCanonicalKey = canonicalKeys.length > 0;
     const hasSender = typeof predicate.sender === 'string' && predicate.sender.length > 0;
 
     if (!hasCanonicalKey && !hasSender) return [];
 
     if (hasCanonicalKey && hasSender) {
-      const { canonicalKey, sender } = predicate;
-      bind.push(canonicalKey as string, sender as string);
+      const placeholders = canonicalKeys.map(() => '?').join(', ');
+      bind.push(...canonicalKeys, predicate.sender as string);
       return [
         `EXISTS (
           SELECT 1
           FROM event_reactions er
           WHERE er.target_event_id = e.event_id
-            AND er.reaction_canonical_key = ?
+            AND er.reaction_canonical_key IN (${placeholders})
             AND er.sender = ?
         )`,
       ];
     }
 
     if (hasCanonicalKey) {
-      bind.push(predicate.canonicalKey as string);
+      const placeholders = canonicalKeys.map(() => '?').join(', ');
+      bind.push(...canonicalKeys);
       return [
         `EXISTS (
           SELECT 1
           FROM event_reaction_summary ers
           WHERE ers.target_event_id = e.event_id
-            AND ers.reaction_canonical_key = ?
+            AND ers.reaction_canonical_key IN (${placeholders})
         )`,
       ];
     }

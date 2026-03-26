@@ -121,12 +121,14 @@ export type CustomEmojiAlias = {
 };
 
 export type ReactionSearchPredicate = {
-  canonicalKey?: string;
+  reactions?: Array<{
+    canonicalKey: string;
+    reactionKind?: ReactionKind;
+    reactionUnicode?: string;
+    reactionMxcUrl?: string;
+    shortcode?: string;
+  }>;
   sender?: string;
-  reactionKind?: ReactionKind;
-  reactionUnicode?: string;
-  reactionMxcUrl?: string;
-  shortcode?: string;
 };
 
 export type BackfillJobKind = 'main' | 'gap';

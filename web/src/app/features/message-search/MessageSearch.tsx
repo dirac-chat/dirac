@@ -97,22 +97,65 @@ const formatDateTimeLocal = (timestamp?: number): string => {
 const isReactionKind = (value: unknown): value is ReactionKind =>
   value === 'unicode' || value === 'custom';
 
-const parseReactionPredicate = (value: unknown): ReactionSearchPredicate | null => {
+const parseReactionSelection = (
+  value: unknown
+):
+  | {
+      canonicalKey: string;
+      reactionKind?: ReactionKind;
+      reactionUnicode?: string;
+      reactionMxcUrl?: string;
+      shortcode?: string;
+    }
+  | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
 
   const record = value as Record<string, unknown>;
   const canonicalKey = typeof record.canonicalKey === 'string' ? record.canonicalKey : undefined;
-  const sender = typeof record.sender === 'string' ? record.sender : undefined;
-  if (!canonicalKey && !sender) return null;
+  if (!canonicalKey) return null;
 
   return {
     canonicalKey,
-    sender,
     reactionKind: isReactionKind(record.reactionKind) ? record.reactionKind : undefined,
     reactionUnicode:
       typeof record.reactionUnicode === 'string' ? record.reactionUnicode : undefined,
     reactionMxcUrl: typeof record.reactionMxcUrl === 'string' ? record.reactionMxcUrl : undefined,
     shortcode: typeof record.shortcode === 'string' ? record.shortcode : undefined,
+  };
+};
+
+const parseReactionPredicate = (value: unknown): ReactionSearchPredicate | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+
+  const record = value as Record<string, unknown>;
+  const sender = typeof record.sender === 'string' ? record.sender : undefined;
+  const reactions = Array.isArray(record.reactions)
+    ? record.reactions
+        .map((item) => parseReactionSelection(item))
+        .filter(
+          (
+            item
+          ): item is {
+            canonicalKey: string;
+            reactionKind?: ReactionKind;
+            reactionUnicode?: string;
+            reactionMxcUrl?: string;
+            shortcode?: string;
+          } => !!item
+        )
+    : [];
+
+  // Backward compatibility with the previous single-reaction predicate shape.
+  const legacySelection = parseReactionSelection(record);
+  if (reactions.length === 0 && legacySelection) {
+    reactions.push(legacySelection);
+  }
+
+  if (reactions.length === 0 && !sender) return null;
+
+  return {
+    sender,
+    reactions: reactions.length > 0 ? reactions : undefined,
   };
 };
 

@@ -172,7 +172,9 @@ const formatReactionIdLabel = (reactionMxcUrl?: string): string | undefined => {
 };
 
 const getReactionPredicateKey = (predicate: ReactionSearchPredicate): string =>
-  `${predicate.canonicalKey ?? ''}|${predicate.sender ?? ''}`;
+  `${(predicate.reactions ?? []).map((reaction) => reaction.canonicalKey).sort().join(',')}|${
+    predicate.sender ?? ''
+  }`;
 
 const normalizeReactionUnicode = (value: string): string => value.normalize('NFC');
 
@@ -191,51 +193,57 @@ const createCustomReactionOption = (alias: CustomEmojiAlias): ReactionOption => 
   usageCount: alias.usageCount,
 });
 
-const getReactionDisplayLabel = (predicate: ReactionSearchPredicate): string => {
-  if (!predicate.canonicalKey) return 'any reaction';
-  if (predicate.reactionKind === 'custom') return `:${predicate.shortcode ?? 'custom'}:`;
-  if (predicate.shortcode) return `:${predicate.shortcode}:`;
-  return predicate.reactionUnicode ?? 'reaction';
+const getReactionDisplayLabel = (reaction: {
+  reactionKind?: 'unicode' | 'custom';
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode?: string;
+}): string => {
+  if (reaction.reactionKind === 'custom') return `:${reaction.shortcode ?? 'custom'}:`;
+  if (reaction.shortcode) return `:${reaction.shortcode}:`;
+  return reaction.reactionUnicode ?? 'reaction';
 };
 
 const describeReactionPredicate = (predicate: ReactionSearchPredicate): string => {
-  const reactionPart = getReactionDisplayLabel(predicate);
+  const reactions = predicate.reactions ?? [];
+  const reactionPart =
+    reactions.length > 0
+      ? reactions.map((reaction) => getReactionDisplayLabel(reaction)).join(' or ')
+      : 'any reaction';
   const senderPart = predicate.sender ? `by ${predicate.sender}` : 'by any user';
   return `${reactionPart} ${senderPart}`;
 };
 
 const getReactionChipLabel = (predicate: ReactionSearchPredicate): string => {
-  if (predicate.canonicalKey && predicate.sender) return `by ${predicate.sender}`;
-  if (predicate.canonicalKey) return 'Any reactor';
+  if ((predicate.reactions?.length ?? 0) > 0 && predicate.sender) return `by ${predicate.sender}`;
+  if ((predicate.reactions?.length ?? 0) > 0) return 'Any reactor';
   if (predicate.sender) return `Any reaction by ${predicate.sender}`;
   return 'Any reaction';
 };
 
-function ReactionGlyph({ predicate }: { predicate: ReactionSearchPredicate }) {
+function ReactionGlyph({
+  reaction,
+}: {
+  reaction: {
+    reactionKind?: 'unicode' | 'custom';
+    reactionUnicode?: string;
+    reactionMxcUrl?: string;
+    shortcode?: string;
+  };
+}) {
   const mx = useMatrixClient();
 
-  if (predicate.reactionKind === 'custom' && predicate.reactionMxcUrl) {
+  if (reaction.reactionKind === 'custom' && reaction.reactionMxcUrl) {
     return (
       <img
-        src={mxcUrlToHttp(mx, predicate.reactionMxcUrl, true) ?? predicate.reactionMxcUrl}
-        alt={predicate.shortcode ?? predicate.reactionMxcUrl}
+        src={mxcUrlToHttp(mx, reaction.reactionMxcUrl, true) ?? reaction.reactionMxcUrl}
+        alt={reaction.shortcode ?? reaction.reactionMxcUrl}
         style={{ width: toRem(16), height: toRem(16), objectFit: 'contain' }}
       />
     );
   }
 
-  return <Text size="T200">{predicate.reactionUnicode ?? 'reaction'}</Text>;
-}
-
-function ReactionVisual({ predicate }: { predicate: ReactionSearchPredicate }) {
-  return (
-    <Box alignItems="Center" gap="100">
-      <ReactionGlyph predicate={predicate} />
-      <Text size="T200">
-        {getReactionDisplayLabel(predicate)}
-      </Text>
-    </Box>
-  );
+  return <Text size="T200">{reaction.reactionUnicode ?? 'reaction'}</Text>;
 }
 
 const HAS_OPTIONS = [
@@ -773,7 +781,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
   const [customReactionLoading, setCustomReactionLoading] = useState(false);
   const [reactorOptions, setReactorOptions] = useState<string[]>([]);
   const [reactorLoading, setReactorLoading] = useState(false);
-  const [draftReaction, setDraftReaction] = useState<ReactionOption>();
+  const [draftReactions, setDraftReactions] = useState<ReactionOption[]>([]);
   const [draftReactor, setDraftReactor] = useState<string>();
 
   useEffect(() => {
@@ -875,7 +883,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       setReactorQuery('');
       setCustomReactionOptions([]);
       setReactorOptions([]);
-      setDraftReaction(undefined);
+      setDraftReactions([]);
       setDraftReactor(undefined);
       setCustomReactionLoading(false);
       setReactorLoading(false);
@@ -927,17 +935,19 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
 
   const previewPredicate = useMemo<ReactionSearchPredicate>(
     () => ({
-      canonicalKey: draftReaction?.canonicalKey,
-      reactionKind: draftReaction?.reactionKind,
-      reactionUnicode: draftReaction?.reactionUnicode,
-      reactionMxcUrl: draftReaction?.reactionMxcUrl,
-      shortcode: draftReaction?.shortcode,
+      reactions: draftReactions.map((reaction) => ({
+        canonicalKey: reaction.canonicalKey,
+        reactionKind: reaction.reactionKind,
+        reactionUnicode: reaction.reactionUnicode,
+        reactionMxcUrl: reaction.reactionMxcUrl,
+        shortcode: reaction.shortcode,
+      })),
       sender: draftReactor,
     }),
-    [draftReaction, draftReactor]
+    [draftReactions, draftReactor]
   );
 
-  const canAdd = !!draftReaction || !!draftReactor;
+  const canAdd = draftReactions.length > 0 || !!draftReactor;
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -947,11 +957,16 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
     if (!canAdd) return;
 
     const nextPredicate: ReactionSearchPredicate = {
-      canonicalKey: draftReaction?.canonicalKey,
-      reactionKind: draftReaction?.reactionKind,
-      reactionUnicode: draftReaction?.reactionUnicode,
-      reactionMxcUrl: draftReaction?.reactionMxcUrl,
-      shortcode: draftReaction?.shortcode,
+      reactions:
+        draftReactions.length > 0
+          ? draftReactions.map((reaction) => ({
+              canonicalKey: reaction.canonicalKey,
+              reactionKind: reaction.reactionKind,
+              reactionUnicode: reaction.reactionUnicode,
+              reactionMxcUrl: reaction.reactionMxcUrl,
+              shortcode: reaction.shortcode,
+            }))
+          : undefined,
       sender: draftReactor,
     };
 
@@ -963,14 +978,14 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
     ];
 
     onChange({ predicates: nextPredicates });
-    setDraftReaction(undefined);
+    setDraftReactions([]);
     setDraftReactor(undefined);
     setReactionQuery('');
     setReactorQuery('');
   };
 
   const handleClearDraft = () => {
-    setDraftReaction(undefined);
+    setDraftReactions([]);
     setDraftReactor(undefined);
     setReactionQuery('');
     setReactorQuery('');
@@ -1000,90 +1015,100 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
               </Box>
               <Box direction="Column" gap="100">
                 <Text size="T200">Reaction</Text>
-                {draftReaction && (
-                  <Chip
-                    variant="Secondary"
-                    radii="Pill"
-                    after={<Icon size="50" src={Icons.Cross} />}
-                    onClick={() => setDraftReaction(undefined)}
-                  >
-                    <ReactionVisual predicate={previewPredicate} />
-                  </Chip>
+                {draftReactions.length > 0 && (
+                  <Box gap="100" wrap="Wrap">
+                    {draftReactions.map((reaction) => (
+                      <Chip
+                        key={reaction.canonicalKey}
+                        variant="Secondary"
+                        radii="Pill"
+                        before={<ReactionGlyph reaction={reaction} />}
+                        after={<Icon size="50" src={Icons.Cross} />}
+                        onClick={() =>
+                          setDraftReactions((current) =>
+                            current.filter((item) => item.canonicalKey !== reaction.canonicalKey)
+                          )
+                        }
+                      >
+                        <Text size="T200">{getReactionDisplayLabel(reaction)}</Text>
+                      </Chip>
+                    ))}
+                  </Box>
                 )}
-                {!draftReaction && (
-                  <>
-                    <Input
-                      value={reactionQuery}
-                      onChange={(evt) => setReactionQuery(evt.currentTarget.value)}
-                      size="300"
-                      radii="300"
-                      placeholder="Search emoji or shortcode"
-                    />
-                    <Scroll ref={scrollRef} size="300" hideTrack style={{ maxHeight: toRem(180) }}>
-                      <Box direction="Column" gap="100">
-                        {customReactionLoading && reactionOptions.length === 0 && (
-                          <Box alignItems="Center" gap="100" style={{ padding: config.space.S200 }}>
-                            <Spinner size="100" variant="Secondary" />
-                            <Text size="T200" priority="300">
-                              Searching reactions...
+                <Input
+                  value={reactionQuery}
+                  onChange={(evt) => setReactionQuery(evt.currentTarget.value)}
+                  size="300"
+                  radii="300"
+                  placeholder="Search emoji or shortcode"
+                />
+                <Scroll ref={scrollRef} size="300" hideTrack style={{ maxHeight: toRem(180) }}>
+                  <Box direction="Column" gap="100">
+                    {customReactionLoading && reactionOptions.length === 0 && (
+                      <Box alignItems="Center" gap="100" style={{ padding: config.space.S200 }}>
+                        <Spinner size="100" variant="Secondary" />
+                        <Text size="T200" priority="300">
+                          Searching reactions...
+                        </Text>
+                      </Box>
+                    )}
+                    {!customReactionLoading && reactionQuery.trim() && reactionOptions.length === 0 && (
+                      <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
+                        No reactions found.
+                      </Text>
+                    )}
+                    {reactionOptions.map((option) => {
+                      const selected = draftReactions.some(
+                        (reaction) => reaction.canonicalKey === option.canonicalKey
+                      );
+
+                      return (
+                        <MenuItem
+                          key={option.canonicalKey}
+                          onClick={() => {
+                            setDraftReactions((current) => {
+                              if (current.some((item) => item.canonicalKey === option.canonicalKey)) {
+                                return current.filter((item) => item.canonicalKey !== option.canonicalKey);
+                              }
+                              return [...current, option];
+                            });
+                          }}
+                          variant={selected ? 'Success' : 'Surface'}
+                          size="300"
+                          radii="300"
+                          aria-pressed={selected}
+                          before={
+                            option.reactionKind === 'custom' && option.reactionMxcUrl ? (
+                              <img
+                                src={
+                                  mxcUrlToHttp(mx, option.reactionMxcUrl, true) ??
+                                  option.reactionMxcUrl
+                                }
+                                alt={option.shortcode}
+                                style={{ width: toRem(18), height: toRem(18), objectFit: 'contain' }}
+                              />
+                            ) : (
+                              <Text size="T300">{option.reactionUnicode}</Text>
+                            )
+                          }
+                        >
+                          <Box direction="Column" gap="25" style={{ minWidth: 0 }}>
+                            <Text truncate size="T300">
+                              {option.reactionKind === 'custom'
+                                ? `:${option.shortcode}:`
+                                : option.reactionUnicode}
+                            </Text>
+                            <Text truncate size="T200" priority="300">
+                              {option.reactionKind === 'custom'
+                                ? `${formatReactionIdLabel(option.reactionMxcUrl)} · ${option.usageCount ?? 0} uses`
+                                : `:${option.shortcode}:`}
                             </Text>
                           </Box>
-                        )}
-                        {!customReactionLoading &&
-                          reactionQuery.trim() &&
-                          reactionOptions.length === 0 && (
-                            <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
-                              No reactions found.
-                            </Text>
-                          )}
-                        {reactionOptions.map((option) => (
-                          <MenuItem
-                            key={option.canonicalKey}
-                            onClick={() => {
-                              setDraftReaction(option);
-                              setReactionQuery('');
-                            }}
-                            variant={
-                              draftReaction?.canonicalKey === option.canonicalKey
-                                ? 'Success'
-                                : 'Surface'
-                            }
-                            size="300"
-                            radii="300"
-                            aria-pressed={draftReaction?.canonicalKey === option.canonicalKey}
-                            before={
-                              option.reactionKind === 'custom' && option.reactionMxcUrl ? (
-                                <img
-                                  src={
-                                    mxcUrlToHttp(mx, option.reactionMxcUrl, true) ??
-                                    option.reactionMxcUrl
-                                  }
-                                  alt={option.shortcode}
-                                  style={{ width: toRem(18), height: toRem(18), objectFit: 'contain' }}
-                                />
-                              ) : (
-                                <Text size="T300">{option.reactionUnicode}</Text>
-                              )
-                            }
-                          >
-                            <Box direction="Column" gap="25" style={{ minWidth: 0 }}>
-                              <Text truncate size="T300">
-                                {option.reactionKind === 'custom'
-                                  ? `:${option.shortcode}:`
-                                  : option.reactionUnicode}
-                              </Text>
-                              <Text truncate size="T200" priority="300">
-                                {option.reactionKind === 'custom'
-                                  ? `${formatReactionIdLabel(option.reactionMxcUrl)} · ${option.usageCount ?? 0} uses`
-                                  : `:${option.shortcode}:`}
-                              </Text>
-                            </Box>
-                          </MenuItem>
-                        ))}
-                      </Box>
-                    </Scroll>
-                  </>
-                )}
+                        </MenuItem>
+                      );
+                    })}
+                  </Box>
+                </Scroll>
               </Box>
               <Box direction="Column" gap="100">
                 <Text size="T200">Reactor</Text>
@@ -1584,8 +1609,12 @@ export function SearchFilters({
                   }}
                   radii="Pill"
                   before={
-                    predicate.canonicalKey ? (
-                      <ReactionGlyph predicate={predicate} />
+                    (predicate.reactions?.length ?? 0) > 0 ? (
+                      <Box alignItems="Center" gap="50">
+                        {(predicate.reactions ?? []).slice(0, 4).map((reaction) => (
+                          <ReactionGlyph key={reaction.canonicalKey} reaction={reaction} />
+                        ))}
+                      </Box>
                     ) : (
                       <Icon size="50" src={Icons.User} />
                     )
