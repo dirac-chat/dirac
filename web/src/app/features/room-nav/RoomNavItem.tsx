@@ -54,7 +54,9 @@ import { useSpaceOptionally } from '../../hooks/useSpace';
 import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,
+  shouldShowRoomNotificationBadge,
   shouldHideRoomActivityOutsideRoom,
+  useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
@@ -145,7 +147,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
-          <RoomNotificationModeSwitcher roomId={room.roomId} value={notificationMode}>
+          <RoomNotificationModeSwitcher roomId={room.roomId}>
             {(handleOpen, opened, changing) => (
               <MenuItem
                 size="300"
@@ -302,10 +304,16 @@ export function RoomNavItem({
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const typingMember = useRoomTypingMember(room.roomId).filter(
     (receipt) => receipt.userId !== mx.getUserId()
   );
   const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode);
+  const showNotificationBadge = shouldShowRoomNotificationBadge(
+    notificationPreferences,
+    room.roomId,
+    unread
+  );
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
     evt.preventDefault();
@@ -371,10 +379,13 @@ export function RoomNavItem({
       )}
       {!optionsVisible && unread && (
         <UnreadBadgeCenter>
-          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+          <UnreadBadge
+            highlight={unread.highlight > 0 && showNotificationBadge}
+            count={showNotificationBadge ? unread.total : 0}
+          />
         </UnreadBadgeCenter>
       )}
-      {!optionsVisible && notificationMode !== RoomNotificationMode.Unset && (
+      {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
         <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
       )}
     </Box>

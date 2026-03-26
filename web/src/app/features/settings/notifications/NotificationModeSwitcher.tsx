@@ -1,7 +1,6 @@
 import {
   Box,
   Button,
-  config,
   Icon,
   Icons,
   Menu,
@@ -10,47 +9,40 @@ import {
   RectCords,
   Spinner,
   Text,
+  config,
 } from 'folds';
-import { IPushRule } from 'matrix-js-sdk';
-import React, { MouseEventHandler, useMemo, useState } from 'react';
+import React, { MouseEventHandler, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { NotificationMode, useNotificationActionsMode } from '../../../hooks/useNotificationMode';
 import { stopPropagation } from '../../../utils/keyboard';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
-export const useNotificationModes = (): NotificationMode[] =>
-  useMemo(() => [NotificationMode.NotifyLoud, NotificationMode.Notify, NotificationMode.OFF], []);
-
-const useNotificationModeStr = (): Record<NotificationMode, string> =>
-  useMemo(
-    () => ({
-      [NotificationMode.OFF]: 'Disable',
-      [NotificationMode.Notify]: 'Notify Silent',
-      [NotificationMode.NotifyLoud]: 'Notify Loud',
-    }),
-    []
-  );
-
-type NotificationModeSwitcherProps = {
-  pushRule: IPushRule;
-  onChange: (mode: NotificationMode) => Promise<void>;
+export type NotificationLevelOption<T extends string> = {
+  label: string;
+  value: T;
 };
-export function NotificationModeSwitcher({ pushRule, onChange }: NotificationModeSwitcherProps) {
-  const modes = useNotificationModes();
-  const modeToStr = useNotificationModeStr();
-  const selectedMode = useNotificationActionsMode(pushRule.actions);
-  const [changeState, change] = useAsyncCallback(onChange);
-  const changing = changeState.status === AsyncStatus.Loading;
 
+type NotificationModeSwitcherProps<T extends string> = {
+  value: T;
+  options: NotificationLevelOption<T>[];
+  onChange: (mode: T) => void | Promise<void>;
+  changing?: boolean;
+};
+
+export function NotificationModeSwitcher<T extends string>({
+  value,
+  options,
+  onChange,
+  changing,
+}: NotificationModeSwitcherProps<T>) {
   const [menuCords, setMenuCords] = useState<RectCords>();
+  const selected = options.find((option) => option.value === value);
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
   };
 
-  const handleSelect = (mode: NotificationMode) => {
+  const handleSelect = (mode: T) => {
     setMenuCords(undefined);
-    change(mode);
+    onChange(mode);
   };
 
   return (
@@ -71,7 +63,7 @@ export function NotificationModeSwitcher({ pushRule, onChange }: NotificationMod
         onClick={handleMenu}
         disabled={changing}
       >
-        <Text size="T300">{modeToStr[selectedMode]}</Text>
+        <Text size="T300">{selected?.label ?? value}</Text>
       </Button>
       <PopOut
         anchor={menuCords}
@@ -93,17 +85,17 @@ export function NotificationModeSwitcher({ pushRule, onChange }: NotificationMod
           >
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-                {modes.map((mode) => (
+                {options.map((option) => (
                   <MenuItem
-                    key={mode}
+                    key={option.value}
                     size="300"
                     variant="Surface"
-                    aria-selected={mode === selectedMode}
+                    aria-selected={option.value === value}
                     radii="300"
-                    onClick={() => handleSelect(mode)}
+                    onClick={() => handleSelect(option.value)}
                   >
                     <Box grow="Yes">
-                      <Text size="T300">{modeToStr[mode]}</Text>
+                      <Text size="T300">{option.label}</Text>
                     </Box>
                   </MenuItem>
                 ))}

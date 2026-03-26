@@ -439,8 +439,11 @@ export function Space() {
           return false;
         }
         const showRoom =
-          shouldShowRoomWhenSectionCollapsed(mode, roomToUnread.get(roomId)) ||
-          roomId === selectedRoomId;
+          shouldShowRoomWhenSectionCollapsed(
+            notificationPreferences,
+            roomId,
+            roomToUnread.get(roomId)
+          ) || roomId === selectedRoomId;
         if (showRoom) return false;
         return true;
       },

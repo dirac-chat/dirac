@@ -67,6 +67,7 @@ export const getDefaultNotificationSettings = (): NotificationSettings => ({
   ...DEFAULT_NOTIFICATION_SETTINGS,
   defaults: { ...DEFAULT_NOTIFICATION_SETTINGS.defaults },
   specials: { ...DEFAULT_NOTIFICATION_SETTINGS.specials },
+  keywords: [...DEFAULT_NOTIFICATION_SETTINGS.keywords],
   roomOverrides: {},
 });
 
@@ -210,4 +211,3 @@ export const createSpecialNotificationOutcome = (
     showWhenCollapsed: false,
   };
 };
-

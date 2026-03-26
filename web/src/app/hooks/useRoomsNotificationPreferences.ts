@@ -1,27 +1,28 @@
-import { createContext, useCallback, useContext, useMemo } from 'react';
-import { ConditionKind, IPushRules, MatrixClient, PushRuleKind } from 'matrix-js-sdk';
+import { createContext, useContext, useMemo } from 'react';
 import { Icons, IconSrc } from 'folds';
-import { AccountDataEvent } from '../../types/matrix/accountData';
-import { Unread } from '../../types/matrix/room';
-import { useAccountData } from './useAccountData';
-import { isRoomId } from '../utils/matrix';
-import {
-  getNotificationMode,
-  getNotificationModeActions,
-  NotificationMode,
-} from './useNotificationMode';
-import { useAsyncCallback } from './useAsyncCallback';
+import { useAtomValue } from 'jotai';
 import { useMatrixClient } from './useMatrixClient';
+import { mDirectAtom } from '../state/mDirectList';
+import { RoomToUnread, Unread } from '../../types/matrix/room';
+import { useNotificationSettings, resolveNotificationTarget } from './useNotificationSettings';
+import {
+  NotificationTarget,
+  RegularNotificationLevel,
+  ResolvedNotificationPolicy,
+  RoomNotificationOverride,
+  SpecialNotificationLevel,
+} from '../notifications/types';
+import { resolveNotificationPolicy } from '../notifications/policy';
+import { maxSpecialNotificationLevel } from '../notifications/settings';
 
 export type RoomsNotificationPreferences = {
-  mute: Set<string>;
-  specialMessages: Set<string>;
-  allMessages: Set<string>;
+  roomTargets: Map<string, NotificationTarget>;
+  roomOverrides: Record<string, RoomNotificationOverride>;
+  resolveRoomPolicy: (roomId: string) => ResolvedNotificationPolicy;
+  getEffectiveSpecialLevel: (roomId: string) => SpecialNotificationLevel;
 };
 
-const RoomsNotificationPreferencesContext = createContext<RoomsNotificationPreferences | null>(
-  null
-);
+const RoomsNotificationPreferencesContext = createContext<RoomsNotificationPreferences | null>(null);
 export const RoomsNotificationPreferencesProvider = RoomsNotificationPreferencesContext.Provider;
 
 export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPreferences => {
@@ -35,63 +36,68 @@ export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPrefe
 };
 
 export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences => {
-  const pushRules = useAccountData(AccountDataEvent.PushRules)?.getContent<IPushRules>();
+  const mx = useMatrixClient();
+  const directRooms = useAtomValue(mDirectAtom);
+  const notificationSettings = useNotificationSettings();
 
-  const preferences: RoomsNotificationPreferences = useMemo(() => {
-    const global = pushRules?.global;
-    const room = global?.room ?? [];
-    const override = global?.override ?? [];
+  return useMemo(() => {
+    const roomTargets = new Map<string, NotificationTarget>();
 
-    const pref: RoomsNotificationPreferences = {
-      mute: new Set(),
-      specialMessages: new Set(),
-      allMessages: new Set(),
+    mx.getRooms().forEach((room) => {
+      roomTargets.set(room.roomId, resolveNotificationTarget(room, directRooms));
+    });
+
+    const maxGlobalSpecialLevel = Object.values(notificationSettings.specials).reduce<SpecialNotificationLevel>(
+      (current, level) => maxSpecialNotificationLevel(current, level),
+      'disable'
+    );
+
+    return {
+      roomTargets,
+      roomOverrides: notificationSettings.roomOverrides,
+      resolveRoomPolicy: (roomId: string) =>
+        resolveNotificationPolicy(
+          notificationSettings,
+          roomId,
+          roomTargets.get(roomId) ?? 'room'
+        ),
+      getEffectiveSpecialLevel: (roomId: string) => {
+        const override = notificationSettings.roomOverrides[roomId];
+        return override?.specialMessages ?? maxGlobalSpecialLevel;
+      },
     };
-
-    override.forEach((rule) => {
-      if (isRoomId(rule.rule_id) && getNotificationMode(rule.actions) === NotificationMode.OFF) {
-        pref.mute.add(rule.rule_id);
-      }
-    });
-    room.forEach((rule) => {
-      if (getNotificationMode(rule.actions) === NotificationMode.OFF) {
-        pref.specialMessages.add(rule.rule_id);
-      }
-    });
-    room.forEach((rule) => {
-      if (getNotificationMode(rule.actions) !== NotificationMode.OFF) {
-        pref.allMessages.add(rule.rule_id);
-      }
-    });
-
-    return pref;
-  }, [pushRules]);
-
-  return preferences;
+  }, [mx, directRooms, notificationSettings]);
 };
 
 export enum RoomNotificationMode {
-  Unset = 'Unset',
+  Default = 'Default',
+  NotifyLoud = 'NotifyLoud',
+  NotifySilent = 'NotifySilent',
+  ShowUnread = 'ShowUnread',
+  Ignore = 'Ignore',
   Mute = 'Mute',
-  SpecialMessages = 'SpecialMessages',
-  AllMessages = 'AllMessages',
 }
+
+const regularLevelToMode = (
+  level: RegularNotificationLevel | undefined
+): RoomNotificationMode | undefined => {
+  if (!level) return undefined;
+  if (level === 'notify_loud') return RoomNotificationMode.NotifyLoud;
+  if (level === 'notify_silent') return RoomNotificationMode.NotifySilent;
+  if (level === 'show_unread') return RoomNotificationMode.ShowUnread;
+  return RoomNotificationMode.Ignore;
+};
 
 export const getRoomNotificationMode = (
   preferences: RoomsNotificationPreferences,
   roomId: string
 ): RoomNotificationMode => {
-  if (preferences.mute.has(roomId)) {
+  const override = preferences.roomOverrides[roomId];
+  if (override?.muted) {
     return RoomNotificationMode.Mute;
   }
-  if (preferences.specialMessages.has(roomId)) {
-    return RoomNotificationMode.SpecialMessages;
-  }
-  if (preferences.allMessages.has(roomId)) {
-    return RoomNotificationMode.AllMessages;
-  }
 
-  return RoomNotificationMode.Unset;
+  return regularLevelToMode(override?.regularMessages) ?? RoomNotificationMode.Default;
 };
 
 export const shouldHideRoomActivityOutsideRoom = (
@@ -99,92 +105,128 @@ export const shouldHideRoomActivityOutsideRoom = (
 ): boolean => mode === RoomNotificationMode.Mute;
 
 export const shouldShowRoomWhenSectionCollapsed = (
-  mode: RoomNotificationMode | undefined,
+  preferences: RoomsNotificationPreferences,
+  roomId: string,
   unread?: Unread
 ): boolean => {
   if (!unread) return false;
-  if (mode === RoomNotificationMode.Mute) return false;
-  if (mode === RoomNotificationMode.SpecialMessages) return unread.highlight > 0;
 
-  return true;
+  const policy = preferences.resolveRoomPolicy(roomId);
+  if (policy.muted) return false;
+
+  if (unread.highlight > 0 && preferences.getEffectiveSpecialLevel(roomId) !== 'disable') {
+    return true;
+  }
+
+  return policy.regularMessages !== 'ignore';
+};
+
+export const shouldBubbleRoomActivity = (
+  preferences: RoomsNotificationPreferences,
+  roomId: string,
+  unread?: Unread
+): boolean => {
+  if (!unread) return false;
+
+  const policy = preferences.resolveRoomPolicy(roomId);
+  if (policy.muted) return false;
+
+  if (unread.highlight > 0 && preferences.getEffectiveSpecialLevel(roomId) !== 'disable') {
+    return true;
+  }
+
+  return policy.regularMessages !== 'ignore';
+};
+
+export const shouldShowRoomNotificationBadge = (
+  preferences: RoomsNotificationPreferences,
+  roomId: string,
+  unread?: Unread
+): boolean => {
+  if (!unread) return false;
+
+  const policy = preferences.resolveRoomPolicy(roomId);
+  if (policy.muted) return false;
+
+  if (unread.highlight > 0) {
+    return preferences.getEffectiveSpecialLevel(roomId) !== 'disable';
+  }
+
+  return policy.regularMessages === 'notify_loud' || policy.regularMessages === 'notify_silent';
+};
+
+export const getRoomNotificationBadgeCount = (
+  preferences: RoomsNotificationPreferences,
+  roomId: string,
+  unread?: Unread
+): number => (shouldShowRoomNotificationBadge(preferences, roomId, unread) ? unread?.total ?? 0 : 0);
+
+export const getRoomNotificationHighlight = (
+  preferences: RoomsNotificationPreferences,
+  roomId: string,
+  unread?: Unread
+): boolean =>
+  !!unread &&
+  unread.highlight > 0 &&
+  preferences.getEffectiveSpecialLevel(roomId) !== 'disable' &&
+  !preferences.resolveRoomPolicy(roomId).muted;
+
+export const aggregateNotificationUnread = (
+  preferences: RoomsNotificationPreferences,
+  roomIds: string[],
+  roomToUnread: RoomToUnread
+): Unread | undefined => {
+  const aggregate = roomIds.reduce<Unread | undefined>((current, roomId) => {
+    const unread = roomToUnread.get(roomId);
+    if (!shouldBubbleRoomActivity(preferences, roomId, unread)) {
+      return current;
+    }
+
+    const next = current ?? {
+      total: 0,
+      highlight: 0,
+      from: new Set<string>(),
+    };
+
+    const count = getRoomNotificationBadgeCount(preferences, roomId, unread);
+    const highlight = getRoomNotificationHighlight(preferences, roomId, unread) ? unread?.highlight ?? 0 : 0;
+    next.total += count;
+    next.highlight += highlight;
+    if (unread) {
+      next.from?.add(roomId);
+    }
+
+    return next;
+  }, undefined);
+
+  if (!aggregate) return undefined;
+
+  if (aggregate.total <= 0 && aggregate.highlight <= 0 && aggregate.from?.size === 0) {
+    return undefined;
+  }
+
+  if (aggregate.total <= 0 && aggregate.highlight <= 0 && aggregate.from && aggregate.from.size > 0) {
+    return {
+      ...aggregate,
+      total: 0,
+      highlight: 0,
+    };
+  }
+
+  return aggregate;
 };
 
 export const isRoomActivityMuted = (
   preferences: RoomsNotificationPreferences,
   roomId: string
-): boolean => shouldHideRoomActivityOutsideRoom(getRoomNotificationMode(preferences, roomId));
-
-export const useRoomNotificationPreference = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string
-): RoomNotificationMode =>
-  useMemo(() => getRoomNotificationMode(preferences, roomId), [preferences, roomId]);
+): boolean => preferences.resolveRoomPolicy(roomId).muted;
 
 export const getRoomNotificationModeIcon = (mode?: RoomNotificationMode): IconSrc => {
   if (mode === RoomNotificationMode.Mute) return Icons.BellMute;
-  if (mode === RoomNotificationMode.SpecialMessages) return Icons.BellPing;
-  if (mode === RoomNotificationMode.AllMessages) return Icons.BellRing;
+  if (mode === RoomNotificationMode.NotifyLoud) return Icons.BellRing;
+  if (mode === RoomNotificationMode.NotifySilent) return Icons.Bell;
+  if (mode === RoomNotificationMode.ShowUnread) return Icons.MessageUnread;
+  if (mode === RoomNotificationMode.Ignore) return Icons.EyeBlind;
 
   return Icons.Bell;
-};
-
-export const setRoomNotificationPreference = async (
-  mx: MatrixClient,
-  roomId: string,
-  mode: RoomNotificationMode,
-  previousMode: RoomNotificationMode
-): Promise<void> => {
-  // remove the old preference
-  if (
-    previousMode === RoomNotificationMode.AllMessages ||
-    previousMode === RoomNotificationMode.SpecialMessages
-  ) {
-    await mx.deletePushRule('global', PushRuleKind.RoomSpecific, roomId);
-  }
-  if (previousMode === RoomNotificationMode.Mute) {
-    await mx.deletePushRule('global', PushRuleKind.Override, roomId);
-  }
-
-  // set new preference
-  if (mode === RoomNotificationMode.Unset) {
-    return;
-  }
-
-  if (mode === RoomNotificationMode.Mute) {
-    await mx.addPushRule('global', PushRuleKind.Override, roomId, {
-      conditions: [
-        {
-          kind: ConditionKind.EventMatch,
-          key: 'room_id',
-          pattern: roomId,
-        },
-      ],
-      actions: getNotificationModeActions(NotificationMode.OFF),
-    });
-    return;
-  }
-
-  await mx.addPushRule('global', PushRuleKind.RoomSpecific, roomId, {
-    actions:
-      mode === RoomNotificationMode.AllMessages
-        ? getNotificationModeActions(NotificationMode.NotifyLoud)
-        : getNotificationModeActions(NotificationMode.OFF),
-  });
-};
-
-export const useSetRoomNotificationPreference = (roomId: string) => {
-  const mx = useMatrixClient();
-
-  const [modeState, setMode] = useAsyncCallback(
-    useCallback(
-      (mode: RoomNotificationMode, previousMode: RoomNotificationMode) =>
-        setRoomNotificationPreference(mx, roomId, mode, previousMode),
-      [mx, roomId]
-    )
-  );
-
-  return {
-    modeState,
-    setMode,
-  };
 };

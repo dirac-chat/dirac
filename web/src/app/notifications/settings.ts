@@ -24,6 +24,7 @@ export const DEFAULT_SPECIAL_NOTIFICATION_LEVELS: SpecialNotificationDefaults = 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   defaults: DEFAULT_REGULAR_NOTIFICATION_LEVELS,
   specials: DEFAULT_SPECIAL_NOTIFICATION_LEVELS,
+  keywords: [],
   roomOverrides: {},
 };
 
@@ -50,4 +51,3 @@ export const maxSpecialNotificationLevel = (
   left: SpecialNotificationLevel,
   right: SpecialNotificationLevel
 ): SpecialNotificationLevel => (SPECIAL_SEVERITY[left] >= SPECIAL_SEVERITY[right] ? left : right);
-

@@ -43,6 +43,7 @@ export type RoomNotificationOverrides = Record<string, RoomNotificationOverride>
 export type NotificationSettings = {
   defaults: NotificationDefaults;
   specials: SpecialNotificationDefaults;
+  keywords: string[];
   roomOverrides: RoomNotificationOverrides;
 };
 
@@ -85,4 +86,3 @@ export type EventNotificationOutcome = {
   bubbleToSidebar: boolean;
   showWhenCollapsed: boolean;
 };
-

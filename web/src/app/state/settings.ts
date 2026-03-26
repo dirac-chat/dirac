@@ -1,4 +1,6 @@
 import { atom } from 'jotai';
+import { DEFAULT_NOTIFICATION_SETTINGS } from '../notifications/settings';
+import { NotificationSettings } from '../notifications/types';
 
 const STORAGE_KEY = 'settings';
 export type DateFormat = 'D MMM YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD' | '';
@@ -49,6 +51,7 @@ export interface Settings {
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
+  notificationSettings: NotificationSettings;
 
   encryptedSearchIndex: boolean;
 
@@ -97,6 +100,7 @@ const defaultSettings: Settings = {
 
   showNotifications: true,
   isNotificationSounds: true,
+  notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
 
   encryptedSearchIndex: true,
 
@@ -109,9 +113,26 @@ const defaultSettings: Settings = {
 export const getSettings = () => {
   const settings = localStorage.getItem(STORAGE_KEY);
   if (settings === null) return defaultSettings;
+  const parsed = JSON.parse(settings) as Settings;
   return {
     ...defaultSettings,
-    ...(JSON.parse(settings) as Settings),
+    ...parsed,
+    notificationSettings: {
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      ...parsed.notificationSettings,
+      defaults: {
+        ...DEFAULT_NOTIFICATION_SETTINGS.defaults,
+        ...parsed.notificationSettings?.defaults,
+      },
+      specials: {
+        ...DEFAULT_NOTIFICATION_SETTINGS.specials,
+        ...parsed.notificationSettings?.specials,
+      },
+      keywords: [...(parsed.notificationSettings?.keywords ?? DEFAULT_NOTIFICATION_SETTINGS.keywords)],
+      roomOverrides: {
+        ...parsed.notificationSettings?.roomOverrides,
+      },
+    },
   };
 };
 
