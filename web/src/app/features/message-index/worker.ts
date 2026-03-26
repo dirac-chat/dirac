@@ -1,5 +1,4 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
-import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
@@ -20,6 +19,46 @@ import type {
 let db: any = null;
 let persistentStorageAvailable = false;
 let currentUserId: string | null = null;
+let sqlite3ModulePromise: Promise<any> | null = null;
+
+function isIgnorableOpfsBootstrapMessage(args: unknown[]): boolean {
+  return args.some((arg) =>
+    typeof arg === 'string' && arg.includes('Ignoring inability to install OPFS sqlite3_vfs')
+  );
+}
+
+async function loadSqlite3(): Promise<any> {
+  if (!sqlite3ModulePromise) {
+    const workerGlobal = self as typeof globalThis & {
+      sqlite3ApiConfig?: {
+        warn?: (...args: unknown[]) => void;
+        error?: (...args: unknown[]) => void;
+      };
+    };
+
+    // sqlite-wasm always probes the shared-memory OPFS VFS first. In our app we
+    // intentionally use opfs-sahpool, which does not require COOP/COEP, so that
+    // bootstrap warning is noise unless sahpool init later fails.
+    workerGlobal.sqlite3ApiConfig = {
+      warn: (...args: unknown[]) => {
+        if (isIgnorableOpfsBootstrapMessage(args)) return;
+        console.warn(...args);
+      },
+      error: (...args: unknown[]) => {
+        if (isIgnorableOpfsBootstrapMessage(args)) return;
+        console.error(...args);
+      },
+    };
+
+    sqlite3ModulePromise = import('@sqlite.org/sqlite-wasm')
+      .then(({ default: sqlite3InitModule }) => sqlite3InitModule())
+      .finally(() => {
+        delete workerGlobal.sqlite3ApiConfig;
+      });
+  }
+
+  return sqlite3ModulePromise;
+}
 
 function now(): number {
   return Date.now();
@@ -242,7 +281,7 @@ function migrateSchema(existingVersion: number): void {
 async function initDatabase(userId: string): Promise<void> {
   currentUserId = userId;
 
-  const sqlite3 = await sqlite3InitModule();
+  const sqlite3 = await loadSqlite3();
 
   let DbClass;
   try {
