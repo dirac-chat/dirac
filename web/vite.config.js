@@ -157,6 +157,7 @@ export default defineConfig({
     }),
   ],
   optimizeDeps: {
+    exclude: ['@sqlite.org/sqlite-wasm'],
     esbuildOptions: {
       define: {
         global: 'globalThis',

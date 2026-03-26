@@ -1,5 +1,7 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
 
+import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
+
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -51,7 +53,12 @@ async function loadSqlite3(): Promise<any> {
     };
 
     sqlite3ModulePromise = import('@sqlite.org/sqlite-wasm')
-      .then(({ default: sqlite3InitModule }) => sqlite3InitModule())
+      .then(({ default: sqlite3InitModule }) =>
+        sqlite3InitModule({
+          // Use Vite-managed asset URLs so dev and prod resolve the wasm identically.
+          locateFile: (path) => (path === 'sqlite3.wasm' ? sqlite3WasmUrl : path),
+        })
+      )
       .finally(() => {
         delete workerGlobal.sqlite3ApiConfig;
       });
