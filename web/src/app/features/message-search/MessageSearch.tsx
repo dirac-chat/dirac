@@ -41,6 +41,10 @@ import {
   useMessageSearch,
   useMessageSearchCount,
 } from './useMessageSearch';
+import {
+  ENCRYPTED_SEARCH_DISABLED_REASON,
+  useEncryptedSearchAvailability,
+} from '../message-index/useEncryptedSearchAvailability';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
@@ -199,9 +203,11 @@ const parseSearchMode = (value?: string): SearchMode | undefined => {
 function SearchModeTabs({
   value,
   onChange,
+  encryptedUnavailable,
 }: {
   value: SearchMode;
   onChange: (mode: SearchMode) => void;
+  encryptedUnavailable?: boolean;
 }) {
   return (
     <Box
@@ -219,6 +225,7 @@ function SearchModeTabs({
         ] as const
       ).map(([mode, label]) => {
         const selected = value === mode;
+        const showWarning = mode === 'encrypted' && encryptedUnavailable;
 
         return (
           <button
@@ -241,9 +248,12 @@ function SearchModeTabs({
               fontWeight: selected ? config.fontWeight.W600 : config.fontWeight.W500,
             }}
           >
-            <Text size="B300" align="Center">
-              {label}
-            </Text>
+            <Box alignItems="Center" justifyContent="Center" gap="100">
+              <Text size="B300" align="Center">
+                {label}
+              </Text>
+              {showWarning && <Icon size="100" src={Icons.Warning} />}
+            </Box>
           </button>
         );
       })}
@@ -274,6 +284,8 @@ export function MessageSearch({
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const { loading: encryptedSearchAvailabilityLoading, unavailableReason: encryptedSearchUnavailableReason } =
+    useEncryptedSearchAvailability();
   const openRoomSettings = useOpenRoomSettings();
   const [searchMode, setSearchMode] = useState<SearchMode>(getStoredSearchMode);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -396,6 +408,11 @@ export function MessageSearch({
 
   const effectiveRooms = searchParamRooms ?? roomList;
   const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
+  const encryptedSearchUnavailable =
+    searchMode === 'encrypted' &&
+    encryptedSearchIndex &&
+    !encryptedSearchAvailabilityLoading &&
+    !!encryptedSearchUnavailableReason;
   const noRoomsInScope = effectiveRooms.length === 0;
   const hasEncryptedFilters =
     searchPathSearchParams.mentionedUser === 'true' ||
@@ -459,6 +476,7 @@ export function MessageSearch({
   const searchCount = useMessageSearchCount(msgSearchParams);
   const searchEnabled =
     !encryptedSearchDisabled &&
+    !encryptedSearchUnavailable &&
     !noRoomsInScope &&
     (searchMode === 'unencrypted'
       ? !!msgSearchParams.term
@@ -783,8 +801,12 @@ export function MessageSearch({
         </IconButton>
       </ScrollTopContainer>
       <Box ref={scrollTopAnchorRef} direction="Column" gap="300">
-        <SearchModeTabs value={searchMode} onChange={handleSearchModeChange} />
-        {!encryptedSearchDisabled && !noRoomsInScope && (
+        <SearchModeTabs
+          value={searchMode}
+          onChange={handleSearchModeChange}
+          encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
+        />
+        {!encryptedSearchDisabled && !encryptedSearchUnavailable && !noRoomsInScope && (
           <>
             <SearchInput
               active={!!msgSearchParams.term}
@@ -841,9 +863,50 @@ export function MessageSearch({
           <Box alignItems="Center" gap="200">
             <Icon size="200" src={Icons.Info} />
             <Text size="T300">
-              Encrypted channel search is turned off. Enable encrypted channel indexing in Settings,
-              then enable continuous backfetching in each room you want to search.
+              {ENCRYPTED_SEARCH_DISABLED_REASON}
             </Text>
+          </Box>
+          <Box gap="200" wrap="Wrap" justifyContent="Center">
+            <Button
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              radii="300"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Text size="T200">Open Search Settings</Text>
+            </Button>
+            {singleEncryptedScopeRoomId && (
+              <Button
+                size="300"
+                variant="Secondary"
+                fill="Soft"
+                radii="300"
+                onClick={() =>
+                  openRoomSettings(
+                    singleEncryptedScopeRoomId,
+                    undefined,
+                    RoomSettingsPage.SearchIndexPage
+                  )
+                }
+              >
+                <Text size="T200">Open Room Index Settings</Text>
+              </Button>
+            )}
+          </Box>
+        </Box>
+      )}
+
+      {searchMode === 'encrypted' && encryptedSearchUnavailableReason && (
+        <Box
+          className={ContainerColor({ variant: 'Warning' })}
+          style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}
+          direction="Column"
+          gap="300"
+        >
+          <Box alignItems="Center" gap="200">
+            <Icon size="200" src={Icons.Warning} />
+            <Text size="T300">{encryptedSearchUnavailableReason}</Text>
           </Box>
           <Box gap="200" wrap="Wrap" justifyContent="Center">
             <Button
@@ -894,6 +957,7 @@ export function MessageSearch({
 
       {searchMode === 'encrypted' &&
         encryptedSearchIndex &&
+        !encryptedSearchUnavailable &&
         (msgSearchParams.term || hasEncryptedFilters) &&
         !noRoomsInScope && (
           <Box
@@ -930,6 +994,7 @@ export function MessageSearch({
         )}
 
       {!encryptedSearchDisabled &&
+        !encryptedSearchUnavailable &&
         !noRoomsInScope &&
         !msgSearchParams.term &&
         !hasEncryptedFilters &&
@@ -946,6 +1011,7 @@ export function MessageSearch({
       )}
 
       {!encryptedSearchDisabled &&
+        !encryptedSearchUnavailable &&
         !noRoomsInScope &&
         (msgSearchParams.term || hasEncryptedFilters) &&
         (

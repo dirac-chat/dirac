@@ -4,6 +4,7 @@ import { useMatrixClient } from './useMatrixClient';
 import { extractIndexableEvent } from '../features/message-index/eventExtractor';
 import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
 import type { RoomIndexStatus, StoredMessage } from '../features/message-index/types';
+import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../features/message-index/useEncryptedSearchAvailability';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 
@@ -132,7 +133,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
             loading: false,
             loadingMore: false,
             hasMore: false,
-            unavailableReason: 'Persistent local storage is unavailable, so encrypted mentions cannot be listed.',
+            unavailableReason: ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
           }));
           return;
         }

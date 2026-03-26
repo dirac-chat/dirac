@@ -23,6 +23,10 @@ import { getBackfillManager } from '../../message-index/BackfillManager';
 import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { BackfillJob, StoredMessage } from '../../message-index/types';
+import {
+  ENCRYPTED_SEARCH_DISABLED_REASON,
+  useEncryptedSearchAvailability,
+} from '../../message-index/useEncryptedSearchAvailability';
 import { useRoomIndexStatus } from '../../message-index/useRoomIndexStatus';
 
 type SearchIndexProps = {
@@ -93,6 +97,10 @@ function getGapRangeText(job: BackfillJob, details: JobDebugMessages | undefined
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const mx = useMatrixClient();
   const room = useRoom();
+  const {
+    encryptedSearchEnabled,
+    unavailableReason: encryptedSearchUnavailableReason,
+  } = useEncryptedSearchAvailability();
   const { status, loading, refresh } = useRoomIndexStatus(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [jobsLoading, setJobsLoading] = useState(false);
@@ -296,6 +304,10 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const jobStatusText = status
     ? `Jobs: ${status.pendingJobs} pending, ${status.runningJobs} running, ${status.blockedJobs} blocked${status.mainJobStatus ? `, main=${status.mainJobStatus}` : ''}`
     : undefined;
+  const searchIndexUnavailableReason = encryptedSearchEnabled
+    ? encryptedSearchUnavailableReason
+    : ENCRYPTED_SEARCH_DISABLED_REASON;
+  const searchIndexUnavailable = !!searchIndexUnavailableReason;
 
   return (
     <Page>
@@ -328,6 +340,26 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                 <Text size="T400">{room.name ?? room.roomId}</Text>
               </Box>
 
+              {searchIndexUnavailable && (
+                <Box
+                  style={{
+                    padding: config.space.S300,
+                    border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
+                    borderRadius: config.radii.R300,
+                  }}
+                  direction="Column"
+                  gap="200"
+                >
+                  <Box alignItems="Center" gap="200">
+                    <Icon size="200" src={Icons.Warning} />
+                    <Text size="T300">Encrypted search is unavailable in this tab.</Text>
+                  </Box>
+                  <Text size="T200" priority="300">
+                    {searchIndexUnavailableReason}
+                  </Text>
+                </Box>
+              )}
+
               <Box direction="Column" gap="200">
                 <Text size="T300" priority="300">
                   Index Status
@@ -353,6 +385,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                     variant="Primary"
                     value={status?.backfetchEnabled ?? false}
                     onChange={handleToggleBackfetch}
+                    disabled={searchIndexUnavailable}
                   />
                 </Box>
                 {toggleError && (
@@ -370,6 +403,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                       outlined
                       radii="300"
                       onClick={handleDeleteIndex}
+                      disabled={searchIndexUnavailable}
                     >
                       <Text size="T200">Delete index</Text>
                     </Button>

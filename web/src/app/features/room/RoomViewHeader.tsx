@@ -71,6 +71,7 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
 
 type RoomMenuProps = {
   room: Room;
@@ -80,6 +81,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
   const mx = useMatrixClient();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const { unavailableReason: encryptedSearchUnavailableReason } = useEncryptedSearchAvailability();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const powerLevels = usePowerLevelsContext();
   const creators = useRoomCreators(room);
@@ -167,11 +169,16 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
               requestClose();
             }}
             size="300"
-            after={<Icon size="100" src={Icons.Search} />}
+            after={
+              <Icon
+                size="100"
+                src={encryptedSearchUnavailableReason ? Icons.Warning : Icons.Search}
+              />
+            }
             radii="300"
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Search Index
+              {encryptedSearchUnavailableReason ? 'Search Index Unavailable' : 'Search Index'}
             </Text>
           </MenuItem>
         )}

@@ -25,6 +25,7 @@ import { getBackfillManager } from '../../message-index/BackfillManager';
 import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { IndexedRoomStatus } from '../../message-index/types';
+import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../../message-index/useEncryptedSearchAvailability';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 
 type IndexedRoomsSectionProps = {
@@ -695,7 +696,7 @@ export function Search({ requestClose }: SearchProps) {
 
   const description =
     opfsSupported === false
-      ? 'Encrypted room indexing is unavailable in this browser because persistent OPFS storage is not supported. This setting is disabled.'
+      ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON
       : 'Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data.';
 
   return (
