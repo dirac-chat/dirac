@@ -3,13 +3,14 @@ import {
   config,
   Icon,
   Icons,
+  Line,
   Menu,
   MenuItem,
   PopOut,
   RectCords,
   Text,
 } from 'folds';
-import React, { MouseEventHandler, ReactNode, useMemo, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
 import {
@@ -61,15 +62,6 @@ export function RoomNotificationModeSwitcher({
 
   const muted = roomOverride.muted === true;
 
-  const regularLabel = useMemo(
-    () => REGULAR_MODES.find((mode) => mode.value === roomOverride.regularMessages)?.label ?? 'Default',
-    [roomOverride.regularMessages]
-  );
-  const specialLabel = useMemo(
-    () => SPECIAL_MODES.find((mode) => mode.value === roomOverride.specialMessages)?.label ?? 'Default',
-    [roomOverride.specialMessages]
-  );
-
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
   };
@@ -117,6 +109,14 @@ export function RoomNotificationModeSwitcher({
     return Icons.Bell;
   };
 
+  const isRegularSelected = (value?: RegularNotificationLevel) =>
+    roomOverride.regularMessages === value ||
+    (!roomOverride.regularMessages && value === undefined);
+
+  const isSpecialSelected = (value?: SpecialNotificationLevel) =>
+    roomOverride.specialMessages === value ||
+    (!roomOverride.specialMessages && value === undefined);
+
   return (
     <PopOut
       anchor={menuCords}
@@ -137,28 +137,36 @@ export function RoomNotificationModeSwitcher({
         >
           <Menu>
             <Box direction="Column" gap="100" style={{ padding: config.space.S100, minWidth: 220 }}>
-              <Text size="L400">Regular Messages</Text>
+              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
+                <Text size="T200" priority="300">
+                  Regular Messages
+                </Text>
+              </Box>
               {REGULAR_MODES.map((mode) => (
                 <MenuItem
                   key={mode.label}
                   size="300"
                   variant="Surface"
                   radii="300"
+                  aria-selected={isRegularSelected(mode.value)}
                   disabled={muted}
                   onClick={() => handleRegularChange(mode.value)}
                   before={
                     <Icon
                       size="100"
                       src={getRoomNotificationModeIcon(mode.icon)}
-                      filled={roomOverride.regularMessages === mode.value || (!roomOverride.regularMessages && mode.value === undefined)}
+                      filled={isRegularSelected(mode.value)}
                     />
                   }
                 >
-                  <Text size="T300">{mode.label}</Text>
+                  <Text size="T300">{isRegularSelected(mode.value) ? <b>{mode.label}</b> : mode.label}</Text>
                 </MenuItem>
               ))}
-              <Box style={{ paddingTop: config.space.S100 }}>
-                <Text size="L400">@mentions & highlights</Text>
+              <Line variant="Surface" size="300" />
+              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
+                <Text size="T200" priority="300">
+                  @mentions & highlights
+                </Text>
               </Box>
               {SPECIAL_MODES.map((mode) => (
                 <MenuItem
@@ -166,29 +174,31 @@ export function RoomNotificationModeSwitcher({
                   size="300"
                   variant="Surface"
                   radii="300"
+                  aria-selected={isSpecialSelected(mode.value)}
                   disabled={muted}
                   onClick={() => handleSpecialChange(mode.value)}
                   before={
                     <Icon
                       size="100"
                       src={getSpecialIcon(mode.value)}
-                      filled={
-                        roomOverride.specialMessages === mode.value ||
-                        (!roomOverride.specialMessages && mode.value === undefined)
-                      }
+                      filled={isSpecialSelected(mode.value)}
                     />
                   }
                 >
-                  <Text size="T300">{mode.label}</Text>
+                  <Text size="T300">{isSpecialSelected(mode.value) ? <b>{mode.label}</b> : mode.label}</Text>
                 </MenuItem>
               ))}
-              <Box style={{ paddingTop: config.space.S100 }}>
-                <Text size="L400">Room Overrides</Text>
+              <Line variant="Surface" size="300" />
+              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
+                <Text size="T200" priority="300">
+                  Room Overrides
+                </Text>
               </Box>
               <MenuItem
                 size="300"
                 variant="Surface"
                 radii="300"
+                aria-selected={roomOverride.suppressAtRoom === true}
                 disabled={muted}
                 onClick={toggleSuppressAtRoom}
                 before={
@@ -198,18 +208,16 @@ export function RoomNotificationModeSwitcher({
                     filled={roomOverride.suppressAtRoom}
                   />
                 }
-                after={
-                  <Text size="T200" priority="300">
-                    {roomOverride.suppressAtRoom ? 'On' : 'Off'}
-                  </Text>
-                }
               >
-                <Text size="T300">Suppress @room</Text>
+                <Text size="T300">
+                  {roomOverride.suppressAtRoom ? <b>Suppress @room</b> : 'Suppress @room'}
+                </Text>
               </MenuItem>
               <MenuItem
                 size="300"
                 variant="Surface"
                 radii="300"
+                aria-selected={roomOverride.muted === true}
                 onClick={toggleMute}
                 before={
                   <Icon
@@ -218,22 +226,9 @@ export function RoomNotificationModeSwitcher({
                     filled={roomOverride.muted}
                   />
                 }
-                after={
-                  <Text size="T200" priority="300">
-                    {roomOverride.muted ? 'On' : 'Off'}
-                  </Text>
-                }
               >
-                <Text size="T300">Mute Room</Text>
+                <Text size="T300">{roomOverride.muted ? <b>Mute Room</b> : 'Mute Room'}</Text>
               </MenuItem>
-              <Box direction="Column" gap="50" style={{ paddingTop: config.space.S100 }}>
-                <Text size="T200" priority="300">
-                  Regular: {regularLabel}
-                </Text>
-                <Text size="T200" priority="300">
-                  Highlights: {specialLabel}
-                </Text>
-              </Box>
             </Box>
           </Menu>
         </FocusTrap>
