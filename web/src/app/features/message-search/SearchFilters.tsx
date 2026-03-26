@@ -161,6 +161,14 @@ type ReactionOption = {
   reactionUnicode?: string;
   reactionMxcUrl?: string;
   shortcode: string;
+  usageCount?: number;
+};
+
+const formatReactionIdLabel = (reactionMxcUrl?: string): string | undefined => {
+  if (!reactionMxcUrl) return undefined;
+  const slashIndex = reactionMxcUrl.lastIndexOf('/');
+  const mediaId = slashIndex >= 0 ? reactionMxcUrl.slice(slashIndex + 1) : reactionMxcUrl;
+  return mediaId || reactionMxcUrl;
 };
 
 const getReactionPredicateKey = (predicate: ReactionSearchPredicate): string =>
@@ -180,6 +188,7 @@ const createCustomReactionOption = (alias: CustomEmojiAlias): ReactionOption => 
   reactionKind: 'custom',
   reactionMxcUrl: alias.reactionMxcUrl,
   shortcode: alias.shortcode,
+  usageCount: alias.usageCount,
 });
 
 const getReactionDisplayLabel = (predicate: ReactionSearchPredicate): string => {
@@ -901,7 +910,18 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       }
     });
 
-    return Array.from(optionMap.values());
+    return Array.from(optionMap.values()).sort((a, b) => {
+      if (a.reactionKind === 'custom' && b.reactionKind === 'custom') {
+        const usageDiff = (b.usageCount ?? 0) - (a.usageCount ?? 0);
+        if (usageDiff !== 0) return usageDiff;
+      }
+
+      if (a.reactionKind !== b.reactionKind) {
+        return a.reactionKind === 'custom' ? -1 : 1;
+      }
+
+      return a.shortcode.localeCompare(b.shortcode);
+    });
   }, [customReactionOptions, unicodeReactionOptions]);
 
   const previewPredicate = useMemo<ReactionSearchPredicate>(
@@ -1052,7 +1072,9 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                                   : option.reactionUnicode}
                               </Text>
                               <Text truncate size="T200" priority="300">
-                                {`:${option.shortcode}:`}
+                                {option.reactionKind === 'custom'
+                                  ? `${formatReactionIdLabel(option.reactionMxcUrl)} · ${option.usageCount ?? 0} uses`
+                                  : `:${option.shortcode}:`}
                               </Text>
                             </Box>
                           </MenuItem>
