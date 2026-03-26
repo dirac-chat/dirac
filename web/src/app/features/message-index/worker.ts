@@ -25,11 +25,6 @@ function now(): number {
   return Date.now();
 }
 
-function resolveWorkerAsset(file: string): string {
-  const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
-  return `${baseUrl}/${file}`;
-}
-
 function send(response: WorkerResponse) {
   self.postMessage(response);
 }
@@ -247,9 +242,7 @@ function migrateSchema(existingVersion: number): void {
 async function initDatabase(userId: string): Promise<void> {
   currentUserId = userId;
 
-  const sqlite3 = await sqlite3InitModule({
-    locateFile: resolveWorkerAsset,
-  });
+  const sqlite3 = await sqlite3InitModule();
 
   let DbClass;
   try {
