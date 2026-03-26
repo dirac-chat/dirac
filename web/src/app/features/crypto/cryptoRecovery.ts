@@ -3,6 +3,7 @@ import { CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { storePrivateKey } from '../../../client/secretStorageKeys';
 import { CryptoRecoveryStatus, ManualRecoveryResult } from './types';
+import { assertSecureWebCrypto } from '../../utils/webCrypto';
 
 export const backupInfoTrusted = (
   backupInfo: KeyBackupInfo | null,
@@ -79,6 +80,8 @@ export const runManualCryptoRecovery = async ({
   recoveryKey,
   onProgress,
 }: ManualRecoveryOptions): Promise<ManualRecoveryResult> => {
+  assertSecureWebCrypto();
+
   const crypto = mx.getCrypto();
   if (!crypto) {
     throw new Error('Unexpected Error! Crypto object not found.');
