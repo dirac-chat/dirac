@@ -121,6 +121,10 @@ export default defineConfig({
   server: {
     port: 8080,
     host: true,
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
     fs: {
       // Allow serving files from one level up to the project root
       allow: ['..'],
