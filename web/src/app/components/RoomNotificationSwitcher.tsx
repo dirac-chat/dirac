@@ -137,8 +137,13 @@ export function RoomNotificationModeSwitcher({
         >
           <Menu>
             <Box direction="Column" gap="100" style={{ padding: config.space.S100, minWidth: 220 }}>
-              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
-                <Text size="T200" priority="300">
+              <Box
+                direction="Column"
+                gap="50"
+                alignItems="Center"
+                style={{ padding: `${config.space.S100} 0` }}
+              >
+                <Text size="T200" priority="300" align="Center">
                   Regular Messages
                 </Text>
               </Box>
@@ -163,8 +168,13 @@ export function RoomNotificationModeSwitcher({
                 </MenuItem>
               ))}
               <Line variant="Surface" size="300" />
-              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
-                <Text size="T200" priority="300">
+              <Box
+                direction="Column"
+                gap="50"
+                alignItems="Center"
+                style={{ padding: `${config.space.S100} 0` }}
+              >
+                <Text size="T200" priority="300" align="Center">
                   @mentions & highlights
                 </Text>
               </Box>
@@ -189,8 +199,13 @@ export function RoomNotificationModeSwitcher({
                 </MenuItem>
               ))}
               <Line variant="Surface" size="300" />
-              <Box direction="Column" gap="50" style={{ padding: `${config.space.S100} 0` }}>
-                <Text size="T200" priority="300">
+              <Box
+                direction="Column"
+                gap="50"
+                alignItems="Center"
+                style={{ padding: `${config.space.S100} 0` }}
+              >
+                <Text size="T200" priority="300" align="Center">
                   Room Overrides
                 </Text>
               </Box>
