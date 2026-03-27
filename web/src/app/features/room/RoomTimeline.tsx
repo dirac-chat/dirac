@@ -357,6 +357,12 @@ type TimelineImageViewerState = {
 
 const IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS = 150;
 
+const getSafeTimelineImageAlt = (alt: unknown): string => {
+  if (typeof alt !== 'string') return 'Image';
+  const trimmed = alt.trim();
+  return trimmed.length > 0 ? trimmed : 'Image';
+};
+
 const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefined => {
   const content = mEvent.getContent<IImageContent>();
   const eventId = mEvent.getId();
@@ -1019,6 +1025,7 @@ export function RoomTimeline({
       const prevIndex = typeof index === 'number' ? findImageNeighborIndex(index, -1) : undefined;
       const nextIndex = typeof index === 'number' ? findImageNeighborIndex(index, 1) : undefined;
       const currentImage = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
+      const viewerAlt = currentImage?.alt ?? getSafeTimelineImageAlt(alt);
       const metadata = currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined;
       const sequence = imageViewerNavSequenceRef.current;
       if (imageViewerLoadingTimeoutRef.current !== undefined) {
@@ -1029,7 +1036,7 @@ export function RoomTimeline({
       setImageViewer((current) => {
         if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
         return {
-          alt,
+          alt: viewerAlt,
           eventId: targetEventId,
           index,
           prevIndex,

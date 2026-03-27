@@ -58,6 +58,11 @@ const getCardText = (value: string | null | undefined): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
+const getMetadataRowValue = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  return value;
+};
+
 export type ImageViewerResolvedImage = {
   src: string;
   ownedSrc: boolean;
@@ -514,10 +519,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];
 
-      const rows: ImageViewerMetadataRow[] = [
-        { key: 'name', label: 'Name', value: alt },
-        { key: 'source', label: 'Source', value: metadata?.sourceUrl ?? src },
-      ];
+      const rows: ImageViewerMetadataRow[] = [];
+      const nameValue = getMetadataRowValue(alt);
+      if (nameValue) {
+        rows.push({ key: 'name', label: 'Name', value: nameValue });
+      }
+      const sourceValue = getMetadataRowValue(metadata?.sourceUrl ?? src);
+      if (sourceValue) {
+        rows.push({ key: 'source', label: 'Source', value: sourceValue });
+      }
       if (metadata?.mimeType) {
         rows.push({ key: 'mimeType', label: 'MIME Type', value: metadata.mimeType });
       }
