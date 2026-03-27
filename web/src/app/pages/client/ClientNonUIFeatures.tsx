@@ -157,10 +157,23 @@ function MessageNotifications() {
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
   const notificationSettings = useNotificationSettings();
   const directRooms = useAtomValue(mDirectAtom);
+  const notificationSettingsRef = useRef(notificationSettings);
+  const directRoomsRef = useRef(directRooms);
+  const showNotificationsRef = useRef(showNotifications);
+  const notificationSoundRef = useRef(notificationSound);
 
   const navigate = useNavigate();
   const notificationSelected = useInboxNotificationsSelected();
   const selectedRoomId = useSelectedRoom();
+  const notificationSelectedRef = useRef(notificationSelected);
+  const selectedRoomIdRef = useRef(selectedRoomId);
+
+  notificationSettingsRef.current = notificationSettings;
+  directRoomsRef.current = directRooms;
+  showNotificationsRef.current = showNotifications;
+  notificationSoundRef.current = notificationSound;
+  notificationSelectedRef.current = notificationSelected;
+  selectedRoomIdRef.current = selectedRoomId;
 
   const notify = useCallback(
     ({
@@ -212,20 +225,21 @@ function MessageNotifications() {
 
       const isWindowFocused = document.hasFocus();
       const isFocusedInRoom =
-        isWindowFocused && (selectedRoomId === room.roomId || notificationSelected);
+        isWindowFocused &&
+        (selectedRoomIdRef.current === room.roomId || notificationSelectedRef.current);
       if (isFocusedInRoom) return;
 
       const content = event.getContent<Record<string, unknown>>();
       const outcome = classifyNotificationEvent(
-        notificationSettings,
+        notificationSettingsRef.current,
         room.roomId,
-        resolveNotificationTarget(room, directRooms),
+        resolveNotificationTarget(room, directRoomsRef.current),
         getNotificationTraits({
           content,
           myUserId,
           displayName,
           username,
-          keywords: notificationSettings.keywords,
+          keywords: notificationSettingsRef.current.keywords,
           isRegularMessage: true,
         })
       );
@@ -238,7 +252,7 @@ function MessageNotifications() {
 
       if (
         outcome.desktopNotification &&
-        showNotifications &&
+        showNotificationsRef.current &&
         notificationPermission('granted') &&
         deliveryLedgerRef.current.markDesktopDelivered(eventId)
       ) {
@@ -256,7 +270,7 @@ function MessageNotifications() {
 
       if (
         outcome.sound &&
-        notificationSound &&
+        notificationSoundRef.current &&
         deliveryLedgerRef.current.markSoundDelivered(eventId)
       ) {
         playSound();
@@ -301,15 +315,9 @@ function MessageNotifications() {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
     };
   }, [
-    directRooms,
     mx,
-    notificationSettings,
-    notificationSound,
-    notificationSelected,
-    showNotifications,
     notify,
     playSound,
-    selectedRoomId,
     useAuthentication,
   ]);
 

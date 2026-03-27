@@ -104,6 +104,28 @@ test('special room override applies to all matching special kinds', () => {
   assert.deepEqual(result.specialKinds, ['user_mention', 'keyword']);
 });
 
+test('ignore plus show ping keeps mentions in-app only', () => {
+  const settings: NotificationSettings = {
+    ...getDefaultNotificationSettings(),
+    roomOverrides: {
+      '!room:test': {
+        regularMessages: 'ignore',
+        specialMessages: 'show_ping',
+      },
+    },
+  };
+
+  const result = classifyNotificationEvent(settings, '!room:test', 'room', {
+    ...regularTraits,
+    userMention: true,
+  });
+
+  assert.equal(result.effect, 'show_ping');
+  assert.equal(result.sound, false);
+  assert.equal(result.desktopNotification, false);
+  assert.equal(result.bubbleToSpace, true);
+});
+
 test('suppress @room removes room-wide pings but leaves direct mentions', () => {
   const settings: NotificationSettings = {
     ...getDefaultNotificationSettings(),
@@ -129,4 +151,3 @@ test('suppress @room removes room-wide pings but leaves direct mentions', () => 
   assert.equal(directMention.effect, 'notify_loud');
   assert.deepEqual(directMention.specialKinds, ['user_mention']);
 });
-
