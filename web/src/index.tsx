@@ -15,8 +15,8 @@ import App from './app/pages/App';
 
 // import i18n (needs to be bundled ;))
 import './app/i18n';
-import { pushSessionToSW } from './sw-session';
-import { getFallbackSession } from './app/state/sessions';
+import { syncSessionToSW } from './sw-session';
+import { getFallbackMediaSession } from './app/state/sessions';
 
 document.body.classList.add(configClass, varsClass);
 
@@ -28,13 +28,13 @@ if ('serviceWorker' in navigator) {
       : `/dev-sw.js?dev-sw`;
 
   const sendSessionToSW = () => {
-    const session = getFallbackSession();
-    pushSessionToSW(session?.baseUrl, session?.accessToken);
+    syncSessionToSW(getFallbackMediaSession());
   };
 
   navigator.serviceWorker.register(swUrl).then(sendSessionToSW);
   navigator.serviceWorker.ready.then(sendSessionToSW);
   window.addEventListener('load', sendSessionToSW);
+  window.addEventListener('online', sendSessionToSW);
 
   // When returning from background
   document.addEventListener('visibilitychange', () => {

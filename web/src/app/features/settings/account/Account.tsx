@@ -5,6 +5,7 @@ import { MatrixId } from './MatrixId';
 import { Profile } from './Profile';
 import { ContactInformation } from './ContactInfo';
 import { IgnoredUserList } from './IgnoredUserList';
+import { SettingsPageContent } from '../styles.css';
 
 type AccountProps = {
   requestClose: () => void;
@@ -28,7 +29,7 @@ export function Account({ requestClose }: AccountProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Profile />
               <MatrixId />

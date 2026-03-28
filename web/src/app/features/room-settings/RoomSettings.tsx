@@ -17,6 +17,7 @@ import { Permissions } from './permissions';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { useRoom } from '../../hooks/useRoom';
 import { DeveloperTools } from '../common-settings/developer-tools';
+import { SearchIndex } from './search-index';
 
 type RoomSettingsMenuItem = {
   page: RoomSettingsPage;
@@ -24,7 +25,7 @@ type RoomSettingsMenuItem = {
   icon: IconSrc;
 };
 
-const useRoomSettingsMenuItems = (): RoomSettingsMenuItem[] =>
+const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
   useMemo(
     () => [
       {
@@ -47,13 +48,22 @@ const useRoomSettingsMenuItems = (): RoomSettingsMenuItem[] =>
         name: 'Emojis & Stickers',
         icon: Icons.Smile,
       },
+      ...(encrypted
+        ? [
+            {
+              page: RoomSettingsPage.SearchIndexPage,
+              name: 'Search Index',
+              icon: Icons.Search,
+            },
+          ]
+        : []),
       {
         page: RoomSettingsPage.DeveloperToolsPage,
         name: 'Developer Tools',
         icon: Icons.Terminal,
       },
     ],
-    []
+    [encrypted]
   );
 
 type RoomSettingsProps = {
@@ -75,11 +85,14 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
     : undefined;
 
   const screenSize = useScreenSizeContext();
-  const [activePage, setActivePage] = useState<RoomSettingsPage | undefined>(() => {
-    if (initialPage) return initialPage;
-    return screenSize === ScreenSize.Mobile ? undefined : RoomSettingsPage.GeneralPage;
-  });
-  const menuItems = useRoomSettingsMenuItems();
+  const menuItems = useRoomSettingsMenuItems(room.hasEncryptionStateEvent());
+  const defaultPage =
+    screenSize === ScreenSize.Mobile ? undefined : RoomSettingsPage.GeneralPage;
+  const initialActivePage =
+    initialPage !== undefined && menuItems.some((item) => item.page === initialPage)
+      ? initialPage
+      : defaultPage;
+  const [activePage, setActivePage] = useState<RoomSettingsPage | undefined>(initialActivePage);
 
   const handlePageRequestClose = () => {
     if (screenSize === ScreenSize.Mobile) {
@@ -166,6 +179,9 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       )}
       {activePage === RoomSettingsPage.DeveloperToolsPage && (
         <DeveloperTools requestClose={handlePageRequestClose} />
+      )}
+      {activePage === RoomSettingsPage.SearchIndexPage && (
+        <SearchIndex requestClose={handlePageRequestClose} />
       )}
     </PageRoot>
   );

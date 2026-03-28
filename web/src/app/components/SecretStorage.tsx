@@ -9,6 +9,7 @@ import {
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useAlive } from '../hooks/useAlive';
+import { assertSecureWebCrypto } from '../utils/webCrypto';
 
 type SecretStorageRecoveryPassphraseProps = {
   processing?: boolean;
@@ -32,6 +33,8 @@ export function SecretStorageRecoveryPassphrase({
   >(
     useCallback(
       async (passphrase, salt, iterations, bits) => {
+        assertSecureWebCrypto();
+
         const decodedRecoveryKey = await deriveRecoveryKeyFromPassphrase(
           passphrase,
           salt,
@@ -129,6 +132,8 @@ export function SecretStorageRecoveryKey({
   const [driveKeyState, submitRecoveryKey] = useAsyncCallback<Uint8Array, Error, [string]>(
     useCallback(
       async (recoveryKey) => {
+        assertSecureWebCrypto();
+
         const decodedRecoveryKey = decodeRecoveryKey(recoveryKey);
 
         const match = await mx.secretStorage.checkKey(decodedRecoveryKey, keyContent as any);

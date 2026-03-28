@@ -1,4 +1,5 @@
 import React, { MouseEventHandler, ReactNode, useCallback, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import {
   Box,
   Text,
@@ -19,7 +20,10 @@ import { SecretStorageKeyContent } from '../../types/matrix/accountData';
 import { SecretStorageRecoveryKey, SecretStorageRecoveryPassphrase } from './SecretStorage';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
-import { storePrivateKey } from '../../client/secretStorageKeys';
+import { backupRestoreProgressAtom, BackupProgressStatus, setBackupRestoreStateAtom } from '../state/backupRestore';
+import { cryptoRecoveryStatusAtom } from '../state/cryptoRecovery';
+import { runManualCryptoRecovery } from '../features/crypto/cryptoRecovery';
+import { ManualRecoveryResult } from '../features/crypto/types';
 
 export enum ManualVerificationMethod {
   RecoveryPassphrase = 'passphrase',
@@ -121,6 +125,9 @@ export function ManualVerificationTile({
   options,
 }: ManualVerificationTileProps) {
   const mx = useMatrixClient();
+  const setRestoreProgress = useSetAtom(backupRestoreProgressAtom);
+  const setBackupRestoreState = useSetAtom(setBackupRestoreStateAtom);
+  const setCryptoRecoveryStatus = useSetAtom(cryptoRecoveryStatusAtom);
 
   const hasPassphrase = !!secretStorageKeyContent.passphrase;
   const [method, setMethod] = useState(
@@ -130,23 +137,38 @@ export function ManualVerificationTile({
   );
 
   const verifyAndRestoreBackup = useCallback(
-    async (recoveryKey: Uint8Array) => {
-      const crypto = mx.getCrypto();
-      if (!crypto) {
-        throw new Error('Unexpected Error! Crypto object not found.');
-      }
-
-      storePrivateKey(secretStorageKeyId, recoveryKey);
-
-      await crypto.bootstrapCrossSigning({});
-      await crypto.bootstrapSecretStorage({});
-
-      await crypto.loadSessionBackupPrivateKeyFromSecretStorage();
+    async (recoveryKey: Uint8Array): Promise<ManualRecoveryResult> => {
+      setBackupRestoreState({ status: BackupProgressStatus.Fetching });
+      setCryptoRecoveryStatus((prev) => ({
+        ...prev,
+        backupRestoreInFlight: true,
+        lastBackupRestoreError: undefined,
+      }));
+      const result = await runManualCryptoRecovery({
+        mx,
+        secretStorageKeyId,
+        recoveryKey,
+        onProgress(progress) {
+          setRestoreProgress(progress);
+        },
+      });
+      setCryptoRecoveryStatus((prev) => ({
+        ...prev,
+        currentDeviceVerified: true,
+        backupDecryptionKeyCached: result.backupKeyLoaded,
+        backupRestoreInFlight: false,
+        lastBackupRestoreError: result.restoreError,
+      }));
+      return result;
     },
-    [mx, secretStorageKeyId]
+    [mx, secretStorageKeyId, setBackupRestoreState, setCryptoRecoveryStatus, setRestoreProgress]
   );
 
-  const [verifyState, handleDecodedRecoveryKey] = useAsyncCallback<void, Error, [Uint8Array]>(
+  const [verifyState, handleDecodedRecoveryKey] = useAsyncCallback<
+    ManualRecoveryResult,
+    Error,
+    [Uint8Array]
+  >(
     verifyAndRestoreBackup
   );
   const verifying = verifyState.status === AsyncStatus.Loading;
@@ -166,9 +188,16 @@ export function ManualVerificationTile({
         }
       />
       {verifyState.status === AsyncStatus.Success ? (
-        <Text size="T200" style={{ color: color.Success.Main }}>
-          <b>Device verified!</b>
-        </Text>
+        <Box direction="Column" gap="100">
+          <Text size="T200" style={{ color: color.Success.Main }}>
+            <b>Device verified!</b>
+          </Text>
+          {verifyState.data.restoreError && (
+            <Text size="T200" style={{ color: color.Warning.Main }}>
+              <b>{`Backup restore failed: ${verifyState.data.restoreError}`}</b>
+            </Text>
+          )}
+        </Box>
       ) : (
         <Box direction="Column" gap="100">
           {method === ManualVerificationMethod.RecoveryKey && (

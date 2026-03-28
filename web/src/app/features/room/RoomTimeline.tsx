@@ -11,6 +11,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import FocusTrap from 'focus-trap-react';
 import {
   Direction,
   EventTimeline,
@@ -43,6 +44,10 @@ import {
   Icon,
   Icons,
   Line,
+  Modal,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -55,6 +60,9 @@ import { isKeyHotkey } from 'is-hotkey';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { useTranslation } from 'react-i18next';
 import {
+  decryptFile,
+  downloadEncryptedMedia,
+  downloadMedia,
   eventWithShortcode,
   factoryEventSentBy,
   getMxIdLocalPart,
@@ -88,6 +96,7 @@ import {
   canEditEvent,
   decryptAllTimelineEvent,
   getEditedEvent,
+  getEventDisplayBody,
   getEventEdits,
   getEventReactions,
   getLatestEditableEvt,
@@ -123,12 +132,23 @@ import {
   StateEvent,
   StablePollStart,
 } from '../../../types/matrix/room';
-import { IImageContent, IImageInfo, IThumbnailContent } from '../../../types/matrix/common';
+import {
+  IEncryptedFile,
+  IImageContent,
+  IImageInfo,
+  IThumbnailContent,
+} from '../../../types/matrix/common';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
+import { stopPropagation } from '../../utils/keyboard';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
-import { ImageViewer } from '../../components/image-viewer';
+import {
+  ImageViewer,
+  ImageViewerGalleryItem,
+  ImageViewerMetadata,
+  ImageViewerResolvedImage,
+} from '../../components/image-viewer';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
@@ -153,6 +173,8 @@ import { UserAvatar } from '../../components/user-avatar';
 import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThumbnailContent } from '../../components/message/content/ThumbnailContent';
+import { ModalWide } from '../../styles/Modal.css';
+import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -303,6 +325,92 @@ type Timeline = {
   range: ItemRange;
 };
 
+type TimelineImageEvent = {
+  eventId: string;
+  alt: string;
+  url: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  sentAt?: number;
+  mimeType?: string;
+  encInfo?: IEncryptedFile;
+  thumbnailUrl?: string;
+  thumbnailWidth?: number;
+  thumbnailHeight?: number;
+  thumbnailMimeType?: string;
+  thumbnailEncInfo?: IEncryptedFile;
+};
+
+type TimelineImageViewerState = {
+  src?: string;
+  alt: string;
+  eventId: string;
+  index?: number;
+  prevIndex?: number;
+  nextIndex?: number;
+  ownedSrc: boolean;
+  navigating: boolean;
+  showLoadingIndicator: boolean;
+  metadata?: ImageViewerMetadata;
+};
+
+const IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS = 150;
+
+const getSafeTimelineImageAlt = (alt: unknown): string => {
+  if (typeof alt !== 'string') return 'Image';
+  const trimmed = alt.trim();
+  return trimmed.length > 0 ? trimmed : 'Image';
+};
+
+const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefined => {
+  const content = mEvent.getContent<IImageContent>();
+  const eventId = mEvent.getId();
+  if (!eventId) return undefined;
+
+  const isSticker = mEvent.getType() === MessageEvent.Sticker;
+  const isImageMessage = content?.msgtype === MsgType.Image;
+  if (!isSticker && !isImageMessage) return undefined;
+
+  const mediaUrl = content.file?.url ?? content.url;
+  if (typeof mediaUrl !== 'string') return undefined;
+
+  return {
+    eventId,
+    alt: typeof content.body === 'string' && content.body.trim().length > 0 ? content.body : 'Image',
+    url: mediaUrl,
+    size: content.info?.size,
+    width: content.info?.w,
+    height: content.info?.h,
+    sentAt: mEvent.getTs(),
+    mimeType: content.info?.mimetype,
+    encInfo: content.file,
+    thumbnailUrl:
+      typeof content.info?.thumbnail_url === 'string' ? content.info.thumbnail_url : undefined,
+    thumbnailWidth: content.info?.thumbnail_info?.w,
+    thumbnailHeight: content.info?.thumbnail_info?.h,
+    thumbnailMimeType: content.info?.thumbnail_info?.mimetype,
+    thumbnailEncInfo: content.info?.thumbnail_file,
+  };
+};
+
+const getTimelineImageViewerMetadata = (imageEvent: TimelineImageEvent): ImageViewerMetadata => ({
+  sourceUrl: imageEvent.url,
+  mimeType: imageEvent.mimeType,
+  sizeBytes: imageEvent.size,
+  width: imageEvent.width,
+  height: imageEvent.height,
+  eventId: imageEvent.eventId,
+  sentAt: imageEvent.sentAt,
+  encrypted: !!imageEvent.encInfo,
+  hasThumbnail: !!(imageEvent.thumbnailUrl || imageEvent.thumbnailEncInfo),
+  thumbnailUrl: imageEvent.thumbnailEncInfo?.url ?? imageEvent.thumbnailUrl,
+  thumbnailMimeType: imageEvent.thumbnailMimeType,
+  thumbnailWidth: imageEvent.thumbnailWidth,
+  thumbnailHeight: imageEvent.thumbnailHeight,
+  thumbnailEncrypted: !!imageEvent.thumbnailEncInfo,
+});
+
 const getPreviousMessageBodies = (
   mEvent: MatrixEvent,
   mEventId: string,
@@ -340,24 +448,25 @@ const useEventTimelineLoader = (
   room: Room,
   timelineSet: EventTimelineSet,
   onLoad: (eventId: string, linkedTimelines: EventTimeline[], evtAbsIndex: number) => void,
-  onError: (err: Error | null) => void
+  onError: (eventId: string, err: Error | null) => void
 ) => {
   const loadEventTimeline = useCallback(
     async (eventId: string) => {
       const [err, replyEvtTimeline] = await to(mx.getEventTimeline(timelineSet, eventId));
       if (!replyEvtTimeline) {
-        onError(err ?? null);
-        return;
+        onError(eventId, err ?? null);
+        return false;
       }
       const linkedTimelines = getLinkedTimelines(replyEvtTimeline);
       const absIndex = getEventIdAbsoluteIndex(linkedTimelines, replyEvtTimeline, eventId);
 
       if (absIndex === undefined) {
-        onError(err ?? null);
-        return;
+        onError(eventId, err ?? null);
+        return false;
       }
 
       onLoad(eventId, linkedTimelines, absIndex);
+      return true;
     },
     [mx, timelineSet, onLoad, onError]
   );
@@ -544,7 +653,13 @@ const getThreadUnreadInfo = (
   };
 };
 
-export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: RoomTimelineProps) {
+export function RoomTimeline({
+  room,
+  eventId,
+  thread,
+  roomInputRef,
+  editor,
+}: RoomTimelineProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -561,13 +676,20 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
+  const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
   const [compactImageAttachmentMessages] = useSetting(
     settingsAtom,
     'compactImageAttachmentMessages'
   );
+  const [wrapCompactImageAttachmentMessages] = useSetting(
+    settingsAtom,
+    'wrapCompactImageAttachmentMessages'
+  );
+  const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const avatarRadii = roundAvatars ? 'Pill' : '400';
 
   const ignoredUsersList = useIgnoredUsers();
   const ignoredUsersSet = useMemo(() => new Set(ignoredUsersList), [ignoredUsersList]);
@@ -684,14 +806,29 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
 
   const [focusItem, setFocusItem] = useState<
     | {
+        eventId: string;
         index: number;
         scrollTo: boolean;
         highlight: boolean;
       }
     | undefined
   >();
+  const [imageViewer, setImageViewer] = useState<TimelineImageViewerState | null>(null);
+  const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
+  imageViewerRef.current = imageViewer;
+  const imageViewerNavSequenceRef = useRef(0);
+  const imageViewerLoadingTimeoutRef = useRef<number>();
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
+  const timelineThumbnailPreference = useMemo(() => {
+    if (!timelineImageThumbnails) return undefined;
+    const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    return {
+      width: Math.round(300 * dpr),
+      height: Math.round(400 * dpr),
+      resizeMethod: 'scale',
+    };
+  }, [timelineImageThumbnails]);
 
   const linkifyOpts = useMemo<LinkifyOpts>(
     () => ({
@@ -753,6 +890,457 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       onEnd: handleTimelinePagination,
     });
 
+  const getTimelineImageEventByIndex = useCallback(
+    (index: number): TimelineImageEvent | undefined => {
+      const [eventTimeline, baseIndex] = getTimelineAndBaseIndex(timeline.linkedTimelines, index);
+      if (!eventTimeline) return undefined;
+
+      const mEvent = getTimelineEvent(eventTimeline, getTimelineRelativeIndex(index, baseIndex));
+      if (!mEvent) return undefined;
+
+      const senderId = mEvent.getSender();
+      if (senderId && ignoredUsersSet.has(senderId)) return undefined;
+      if (mEvent.isRedacted()) return undefined;
+
+      return getTimelineImageEvent(mEvent);
+    },
+    [timeline.linkedTimelines, ignoredUsersSet]
+  );
+
+  const findImageNeighborIndex = useCallback(
+    (index: number, direction: -1 | 1): number | undefined => {
+      for (let cursor = index + direction; cursor >= 0 && cursor < eventsLength; cursor += direction) {
+        if (getTimelineImageEventByIndex(cursor)) return cursor;
+      }
+      return undefined;
+    },
+    [eventsLength, getTimelineImageEventByIndex]
+  );
+
+  const resolveTimelineImageSource = useCallback(
+    async (
+      imageEvent: TimelineImageEvent
+    ): Promise<{
+      src: string;
+      ownedSrc: boolean;
+    }> => {
+      const mediaUrl = mxcUrlToHttp(mx, imageEvent.url, useAuthentication);
+      if (!mediaUrl) throw new Error('Invalid media URL');
+
+      if (imageEvent.encInfo) {
+        const fileContent = await downloadEncryptedMedia(
+          mediaUrl,
+          (encBuf) => decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo),
+          mx.getAccessToken()
+        );
+        return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+      }
+
+      if (useAuthentication) {
+        const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+        return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+      }
+
+      return { src: mediaUrl, ownedSrc: false };
+    },
+    [mx, useAuthentication]
+  );
+
+  const resolveTimelineImageThumbnail = useCallback(
+    async (imageEvent: TimelineImageEvent): Promise<ImageViewerResolvedImage | null> => {
+      const resolveMatrixImage = async (
+        matrixUrl: string,
+        encInfo?: IEncryptedFile,
+        mimeType?: string
+      ): Promise<ImageViewerResolvedImage | null> => {
+        const mediaUrl = encInfo
+          ? mxcUrlToHttp(mx, matrixUrl, useAuthentication)
+          : mxcUrlToHttp(mx, matrixUrl, useAuthentication, 192, 192, 'scale');
+        if (!mediaUrl) return null;
+
+        if (encInfo) {
+          const fileContent = await downloadEncryptedMedia(
+            mediaUrl,
+            (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, encInfo),
+            mx.getAccessToken()
+          );
+          return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+        }
+
+        if (useAuthentication) {
+          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+          return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+        }
+
+        return { src: mediaUrl, ownedSrc: false };
+      };
+
+      const candidates: Array<{
+        url: string;
+        encInfo?: IEncryptedFile;
+        mimeType?: string;
+      }> = [];
+      const seen = new Set<string>();
+      const addCandidate = (url: string | undefined, encInfo?: IEncryptedFile, mimeType?: string) => {
+        if (!url) return;
+        const key = `${url}|${encInfo ? 'enc' : 'plain'}|${mimeType ?? ''}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push({ url, encInfo, mimeType });
+      };
+
+      addCandidate(
+        imageEvent.thumbnailEncInfo?.url,
+        imageEvent.thumbnailEncInfo,
+        imageEvent.thumbnailMimeType
+      );
+      addCandidate(imageEvent.thumbnailUrl, undefined, imageEvent.thumbnailMimeType);
+      addCandidate(imageEvent.url, imageEvent.encInfo, imageEvent.mimeType);
+
+      return candidates.reduce<Promise<ImageViewerResolvedImage | null>>(
+        async (resultPromise, candidate) => {
+          const resolvedResult = await resultPromise;
+          if (resolvedResult) return resolvedResult;
+
+          try {
+            return await resolveMatrixImage(candidate.url, candidate.encInfo, candidate.mimeType);
+          } catch {
+            return null;
+          }
+        },
+        Promise.resolve(null)
+      );
+    },
+    [mx, useAuthentication]
+  );
+
+  const openTimelineImageViewer = useCallback(
+    async (targetEventId: string, alt: string) => {
+      imageViewerNavSequenceRef.current += 1;
+
+      const eventTimeline = getEventTimeline(room, targetEventId, activeTimelineSet);
+      const index =
+        eventTimeline &&
+        getEventIdAbsoluteIndex(timeline.linkedTimelines, eventTimeline, targetEventId);
+      const prevIndex = typeof index === 'number' ? findImageNeighborIndex(index, -1) : undefined;
+      const nextIndex = typeof index === 'number' ? findImageNeighborIndex(index, 1) : undefined;
+      const currentImage = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
+      const viewerAlt = currentImage?.alt ?? getSafeTimelineImageAlt(alt);
+      const metadata = currentImage ? getTimelineImageViewerMetadata(currentImage) : undefined;
+      const sequence = imageViewerNavSequenceRef.current;
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
+
+      setImageViewer((current) => {
+        if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
+        return {
+          alt: viewerAlt,
+          eventId: targetEventId,
+          index,
+          prevIndex,
+          nextIndex,
+          src: undefined,
+          ownedSrc: false,
+          navigating: true,
+          showLoadingIndicator: false,
+          metadata,
+        };
+      });
+
+      if (!currentImage) return;
+
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
+
+      try {
+        const resolved = await resolveTimelineImageSource(currentImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) {
+          if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        setImageViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          return {
+            ...state,
+            src: resolved.src,
+            ownedSrc: resolved.ownedSrc,
+            navigating: false,
+            showLoadingIndicator: false,
+          };
+        });
+      } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
+      }
+    },
+    [
+      room,
+      activeTimelineSet,
+      timeline.linkedTimelines,
+      findImageNeighborIndex,
+      getTimelineImageEventByIndex,
+      resolveTimelineImageSource,
+    ]
+  );
+
+  const navigateTimelineImage = useCallback(
+    async (direction: -1 | 1) => {
+      const { current } = imageViewerRef;
+      if (!current || current.navigating) return;
+
+      const targetIndex = direction === -1 ? current.prevIndex : current.nextIndex;
+      if (typeof targetIndex !== 'number') return;
+
+      const targetImage = getTimelineImageEventByIndex(targetIndex);
+      if (!targetImage) {
+        setImageViewer((state) => {
+          if (!state) return state;
+          return direction === -1
+            ? { ...state, prevIndex: undefined }
+            : { ...state, nextIndex: undefined };
+        });
+        return;
+      }
+
+      const sequence = imageViewerNavSequenceRef.current + 1;
+      imageViewerNavSequenceRef.current = sequence;
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
+      setImageViewer((state) =>
+        state ? { ...state, navigating: true, showLoadingIndicator: false } : state
+      );
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
+
+      try {
+        const resolved = await resolveTimelineImageSource(targetImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) {
+          if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        const prevIndex = findImageNeighborIndex(targetIndex, -1);
+        const nextIndex = findImageNeighborIndex(targetIndex, 1);
+
+        setImageViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc && state.src) URL.revokeObjectURL(state.src);
+          return {
+            src: resolved.src,
+            alt: targetImage.alt,
+            eventId: targetImage.eventId,
+            index: targetIndex,
+            prevIndex,
+            nextIndex,
+            ownedSrc: resolved.ownedSrc,
+            navigating: false,
+            showLoadingIndicator: false,
+            metadata: getTimelineImageViewerMetadata(targetImage),
+          };
+        });
+      } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
+      }
+    },
+    [findImageNeighborIndex, getTimelineImageEventByIndex, resolveTimelineImageSource]
+  );
+
+  const handleImageViewerPrev = useCallback(() => {
+    navigateTimelineImage(-1);
+  }, [navigateTimelineImage]);
+  const handleImageViewerNext = useCallback(() => {
+    navigateTimelineImage(1);
+  }, [navigateTimelineImage]);
+
+  const handleImageViewerClose = useCallback(() => {
+    imageViewerNavSequenceRef.current += 1;
+    if (imageViewerLoadingTimeoutRef.current !== undefined) {
+      window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+      imageViewerLoadingTimeoutRef.current = undefined;
+    }
+    setImageViewer((current) => {
+      if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
+      return null;
+    });
+  }, []);
+
+  const timelineImageGalleryEntries = useMemo<
+    { index: number; item: ImageViewerGalleryItem; eventId: string }[]
+  >(() => {
+    if (!imageViewer) return [];
+
+    const entries: { index: number; item: ImageViewerGalleryItem; eventId: string }[] = [];
+    for (let index = 0; index < eventsLength; index += 1) {
+      const imageEvent = getTimelineImageEventByIndex(index);
+      if (imageEvent) {
+        entries.push({
+          index,
+          eventId: imageEvent.eventId,
+          item: {
+            id: imageEvent.eventId,
+            alt: imageEvent.alt,
+            resolveThumbnail: () => resolveTimelineImageThumbnail(imageEvent),
+          },
+        });
+      }
+    }
+    return entries;
+  }, [imageViewer, eventsLength, getTimelineImageEventByIndex, resolveTimelineImageThumbnail]);
+
+  const timelineImageGalleryItems = useMemo(
+    () => timelineImageGalleryEntries.map((entry) => entry.item),
+    [timelineImageGalleryEntries]
+  );
+
+  const timelineImageIndexByEventId = useMemo(() => {
+    const map = new Map<string, number>();
+    timelineImageGalleryEntries.forEach((entry) => {
+      map.set(entry.eventId, entry.index);
+    });
+    return map;
+  }, [timelineImageGalleryEntries]);
+
+  const handleTimelineGallerySelect = useCallback(
+    async (targetEventId: string) => {
+      const { current } = imageViewerRef;
+      if (!current || current.eventId === targetEventId) return;
+
+      const targetIndex = timelineImageIndexByEventId.get(targetEventId);
+      if (typeof targetIndex !== 'number') return;
+
+      const targetImage = getTimelineImageEventByIndex(targetIndex);
+      if (!targetImage) return;
+
+      const sequence = imageViewerNavSequenceRef.current + 1;
+      imageViewerNavSequenceRef.current = sequence;
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+        imageViewerLoadingTimeoutRef.current = undefined;
+      }
+      setImageViewer((state) =>
+        state
+          ? {
+              ...state,
+              alt: targetImage.alt,
+              eventId: targetImage.eventId,
+              index: targetIndex,
+              prevIndex: findImageNeighborIndex(targetIndex, -1),
+              nextIndex: findImageNeighborIndex(targetIndex, 1),
+              navigating: true,
+              showLoadingIndicator: false,
+              metadata: getTimelineImageViewerMetadata(targetImage),
+            }
+          : state
+      );
+      imageViewerLoadingTimeoutRef.current = window.setTimeout(() => {
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, showLoadingIndicator: true } : state
+        );
+      }, IMAGE_VIEWER_LOADING_INDICATOR_DELAY_MS);
+
+      try {
+        const resolved = await resolveTimelineImageSource(targetImage);
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) {
+          if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        const prevIndex = findImageNeighborIndex(targetIndex, -1);
+        const nextIndex = findImageNeighborIndex(targetIndex, 1);
+        setImageViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc && state.src) URL.revokeObjectURL(state.src);
+          return {
+            src: resolved.src,
+            alt: targetImage.alt,
+            eventId: targetImage.eventId,
+            index: targetIndex,
+            prevIndex,
+            nextIndex,
+            ownedSrc: resolved.ownedSrc,
+            navigating: false,
+            showLoadingIndicator: false,
+            metadata: getTimelineImageViewerMetadata(targetImage),
+          };
+        });
+      } catch {
+        if (imageViewerLoadingTimeoutRef.current !== undefined) {
+          window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+          imageViewerLoadingTimeoutRef.current = undefined;
+        }
+        if (imageViewerNavSequenceRef.current !== sequence) return;
+        setImageViewer((state) =>
+          state ? { ...state, navigating: false, showLoadingIndicator: false } : state
+        );
+      }
+    },
+    [
+      findImageNeighborIndex,
+      getTimelineImageEventByIndex,
+      resolveTimelineImageSource,
+      timelineImageIndexByEventId,
+    ]
+  );
+
+  useEffect(
+    () => () => {
+      if (imageViewerLoadingTimeoutRef.current !== undefined) {
+        window.clearTimeout(imageViewerLoadingTimeoutRef.current);
+      }
+      const { current } = imageViewerRef;
+      if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
+    },
+    []
+  );
+
   const loadEventTimeline = useEventTimelineLoader(
     mx,
     room,
@@ -763,6 +1351,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         const evLength = getTimelinesEventsCount(lTimelines);
 
         setFocusItem({
+          eventId: evtId,
           index: evtAbsIndex,
           scrollTo: true,
           highlight: evtId !== readUptoEventIdRef.current,
@@ -860,6 +1449,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     useCallback(
       (mEvt: MatrixEvent) => {
         if (threadMode) {
+          const incomingEventId = mEvt.getId();
+          const inActiveThreadTimeline = !!(
+            incomingEventId && activeTimelineSet.findEventById(incomingEventId)
+          );
+          if (!inActiveThreadTimeline) {
+            return;
+          }
+
           if (
             thread?.id &&
             atBottomRef.current &&
@@ -875,6 +1472,20 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           if (!unreadInfo && mEvt.getSender() !== mx.getUserId()) {
             setUnreadInfo(getContextUnreadInfo());
           }
+          if (atBottomRef.current) {
+            scrollToBottomRef.current.count += 1;
+            scrollToBottomRef.current.smooth = true;
+
+            setTimeline((ct) => ({
+              ...ct,
+              range: {
+                start: ct.range.start + 1,
+                end: ct.range.end + 1,
+              },
+            }));
+            return;
+          }
+
           setTimeline((ct) => ({ ...ct }));
           return;
         }
@@ -923,6 +1534,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         threadMode,
         thread,
         getContextUnreadInfo,
+        activeTimelineSet,
         refreshThreadPreviews,
       ]
     )
@@ -946,6 +1558,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         });
         if (onScroll) onScroll(scrolled);
         setFocusItem({
+          eventId: evtId,
           index: absoluteIndex,
           scrollTo: false,
           highlight,
@@ -1318,12 +1931,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       if (!replyEvt) return;
       const editedReply = getEditedEvent(replyId, replyEvt, activeTimelineSet);
       const content: IContent = editedReply?.getContent()['m.new_content'] ?? replyEvt.getContent();
-      const { body, formatted_body: formattedBody } = content;
+      const body = getEventDisplayBody(replyEvt.getType(), content);
+      const formattedBody =
+        typeof content.formatted_body === 'string' ? content.formatted_body : undefined;
       const { 'm.relates_to': relation } = startThread
         ? { 'm.relates_to': { rel_type: 'm.thread', event_id: replyId } }
         : replyEvt.getWireContent();
       const senderId = replyEvt.getSender();
-      if (senderId && typeof body === 'string') {
+      if (senderId && body) {
         setReplyDraft({
           userId: senderId,
           eventId: replyId,
@@ -1548,7 +2163,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
                   </Text>
                   {latestSender && (
-                    <Avatar size="200" radii="Pill">
+                    <Avatar size="200" radii={avatarRadii}>
                       <UserAvatar
                         userId={latestSender}
                         src={
@@ -1608,7 +2223,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
         </Box>
       );
     },
-    [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage]
+    [threadMode, room, mx, useAuthentication, openThread, renderThreadSummaryImage, avatarRadii]
   );
 
   const getReactionRelations = useCallback(
@@ -1833,8 +2448,11 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
     ) => {
       const reactionRelations = getReactionRelations(mEventId);
       const hasReactions = !!reactionRelations?.getSortedAnnotationsByKey()?.length;
-      const highlighted =
-        !!focusItem?.highlight && !!group.entries.find((entry) => entry.item === focusItem.index);
+      const highlightedEventId = focusItem?.highlight
+        ? group.entries.find(
+            (entry) => entry.eventId === focusItem.eventId || entry.item === focusItem.index
+          )?.eventId
+        : undefined;
 
       const senderId = mEvent.getSender() ?? '';
       const threadSummary = renderThreadSummary(mEventId);
@@ -1850,7 +2468,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
           messageSpacing={messageSpacing}
           messageLayout={messageLayout}
           collapse={collapse}
-          highlight={highlighted}
+          highlight={false}
           edit={editId === mEventId}
           canDelete={canDeleteMessage(mEvent)}
           canSendReaction={canSendReaction}
@@ -1875,6 +2493,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             room={room}
             thread={thread}
             events={group.entries.map((entry) => entry.mEvent)}
+            wrap={wrapCompactImageAttachmentMessages}
+            highlightedEventId={highlightedEventId}
             imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
@@ -1886,6 +2506,12 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             onReactionToggle={handleReactionToggle}
             onEditId={handleEdit}
             outlineAttachment={messageLayout === MessageLayout.Bubble}
+            onImageViewerRequest={(imageEvent, alt) => {
+              const imageEventId = imageEvent.getId();
+              if (!imageEventId) return;
+              openTimelineImageViewer(imageEventId, alt);
+            }}
+            thumbnailPreference={timelineThumbnailPreference}
           />
         </Message>
       );
@@ -1903,6 +2529,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       handleEdit,
       handleReactionToggle,
       handleReplyClick,
+      openTimelineImageViewer,
       handleUserClick,
       handleUsernameClick,
       hideActivity,
@@ -1915,6 +2542,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
       renderThreadSummary,
       showDeveloperTools,
       thread,
+      timelineThumbnailPreference,
+      wrapCompactImageAttachmentMessages,
       accessiblePowerTagColors,
     ]
   );
@@ -2126,11 +2755,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent}
+                    decryptionFailureReason={mEvent.decryptionFailureReason}
                     getContent={getContent}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={showUrlPreview}
                     htmlReactParserOptions={htmlReactParserOptions}
                     linkifyOpts={linkifyOpts}
+                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                    imageThumbnailPreference={timelineThumbnailPreference}
                     outlineAttachment={messageLayout === MessageLayout.Bubble}
                   />
                 </>
@@ -2233,6 +2865,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         <ImageContent
                           {...props}
                           autoPlay={mediaAutoLoad}
+                          onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                          thumbnailPreference={timelineThumbnailPreference}
                           renderImage={(p) => <Image {...p} loading="lazy" />}
                           renderViewer={(p) => <ImageViewer {...p} />}
                         />
@@ -2284,11 +2918,14 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                         msgType={mEvent.getContent().msgtype ?? ''}
                         ts={mEvent.getTs()}
                         edited={!!editedEvent}
+                        decryptionFailureReason={mEvent.decryptionFailureReason}
                         getContent={getContent}
                         mediaAutoLoad={mediaAutoLoad}
                         urlPreview={showUrlPreview}
                         htmlReactParserOptions={htmlReactParserOptions}
                         linkifyOpts={linkifyOpts}
+                        onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                        imageThumbnailPreference={timelineThumbnailPreference}
                         outlineAttachment={messageLayout === MessageLayout.Bubble}
                       />
                     </>
@@ -2302,7 +2939,7 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                 if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
                   return (
                     <Text>
-                      <MessageNotDecryptedContent />
+                      <MessageNotDecryptedContent reason={mEvent.decryptionFailureReason} />
                     </Text>
                   );
                 return (
@@ -2382,6 +3019,8 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
                   <ImageContent
                     {...props}
                     autoPlay={mediaAutoLoad}
+                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
+                    thumbnailPreference={timelineThumbnailPreference}
                     renderImage={(p) => <Image {...p} loading="lazy" />}
                     renderViewer={(p) => <ImageViewer {...p} />}
                   />
@@ -2911,6 +3550,42 @@ export function RoomTimeline({ room, eventId, thread, roomInputRef, editor }: Ro
             <Text size="L400">Jump to Latest</Text>
           </Chip>
         </TimelineFloat>
+      )}
+      {imageViewer && (
+        <Overlay open backdrop={<OverlayBackdrop />}>
+          <OverlayCenter>
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: handleImageViewerClose,
+                clickOutsideDeactivates: true,
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Modal
+                className={ModalWide}
+                size="500"
+                onContextMenu={(evt) => evt.stopPropagation()}
+              >
+                <ImageViewer
+                  src={imageViewer.src}
+                  alt={imageViewer.alt}
+                  requestClose={handleImageViewerClose}
+                  metadata={imageViewer.metadata}
+                  canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
+                  canNavigateNext={typeof imageViewer.nextIndex === 'number'}
+                  onNavigatePrev={handleImageViewerPrev}
+                  onNavigateNext={handleImageViewerNext}
+                  navigationBusy={imageViewer.navigating}
+                  imageLoading={imageViewer.showLoadingIndicator}
+                  galleryItems={timelineImageGalleryItems}
+                  galleryCurrentId={imageViewer.eventId}
+                  onGalleryItemSelect={handleTimelineGallerySelect}
+                />
+              </Modal>
+            </FocusTrap>
+          </OverlayCenter>
+        </Overlay>
       )}
     </Box>
   );

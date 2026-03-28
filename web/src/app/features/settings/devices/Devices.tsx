@@ -2,7 +2,7 @@ import React from 'react';
 import { Box, Text, IconButton, Icon, Icons, Scroll } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SequenceCardStyle } from '../styles.css';
+import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useDeviceIds, useDeviceList, useSplitCurrentDevice } from '../../../hooks/useDeviceList';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -49,7 +49,8 @@ export function Devices({ requestClose }: DevicesProps) {
   const verificationStatus = useDeviceVerificationStatus(
     crypto,
     mx.getSafeUserId(),
-    currentDevice?.device_id
+    currentDevice?.device_id,
+    { mode: 'current-session' }
   );
 
   const otherDevicesId = useDeviceIds(otherDevices);
@@ -82,7 +83,7 @@ export function Devices({ requestClose }: DevicesProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
+          <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <Box direction="Column" gap="100">
                 <Text size="L400">Security</Text>
@@ -129,7 +130,7 @@ export function Devices({ requestClose }: DevicesProps) {
                       {crypto && <DeviceKeyDetails crypto={crypto} />}
                     </DeviceTile>
                     {crossSigningActive &&
-                      verificationStatus === VerificationStatus.Unverified &&
+                      verificationStatus !== VerificationStatus.Verified &&
                       defaultSecretStorageKeyId &&
                       defaultSecretStorageKeyContent && (
                         <VerifyCurrentDeviceTile
@@ -137,9 +138,7 @@ export function Devices({ requestClose }: DevicesProps) {
                           secretStorageKeyContent={defaultSecretStorageKeyContent}
                         />
                       )}
-                    {crypto && verificationStatus === VerificationStatus.Verified && (
-                      <BackupRestoreTile crypto={crypto} />
-                    )}
+                    {crypto && <BackupRestoreTile crypto={crypto} />}
                   </SequenceCard>
                 ) : (
                   <DeviceTilePlaceholder />

@@ -29,7 +29,8 @@ function UnverifiedIndicator() {
   const verificationStatus = useDeviceVerificationStatus(
     crypto,
     mx.getSafeUserId(),
-    currentDevice?.device_id
+    currentDevice?.device_id,
+    { mode: 'current-session' }
   );
   const unverified = verificationStatus === VerificationStatus.Unverified;
 
@@ -48,15 +49,19 @@ function UnverifiedIndicator() {
   return (
     <>
       {hasUnverified && (
-        <SidebarItem active={settings} className={css.UnverifiedTab}>
+        <SidebarItem
+          active={settings}
+          className={css.UnverifiedTab}
+          as="button"
+          type="button"
+          onClick={() => setSettings(true)}
+        >
           <SidebarItemTooltip tooltip={unverified ? 'Unverified Device' : 'Unverified Devices'}>
             {(triggerRef) => (
               <SidebarAvatar
                 className={unverified ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
-                as="button"
                 ref={triggerRef}
                 outlined
-                onClick={() => setSettings(true)}
               >
                 <Icon
                   style={{ color: unverified ? color.Critical.Main : color.Warning.Main }}

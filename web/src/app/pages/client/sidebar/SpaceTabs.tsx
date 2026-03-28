@@ -58,7 +58,6 @@ import {
   SidebarFolder,
   SidebarFolderDropTarget,
 } from '../../../components/sidebar';
-import { RoomUnreadProvider, RoomsUnreadProvider } from '../../../components/RoomUnreadProvider';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { UnreadBadge } from '../../../components/unread-badge';
 import { getCanonicalAliasOrRoomId, isRoomAlias } from '../../../utils/matrix';
@@ -93,6 +92,10 @@ import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { useRoomCreators } from '../../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import {
+  aggregateNotificationUnread,
+  useRoomsNotificationPreferencesContext,
+} from '../../../hooks/useRoomsNotificationPreferences';
 
 type SpaceMenuProps = {
   room: Room;
@@ -402,7 +405,16 @@ function SpaceTab({
 }: SpaceTabProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const targetRef = useRef<HTMLDivElement>(null);
+  const targetRef = useRef<HTMLButtonElement>(null);
+  const roomToParents = useAtomValue(roomToParentsAtom);
+  const roomToUnread = useAtomValue(roomToUnreadAtom);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const allChild = useSpaceChildren(
+    allRoomsAtom,
+    space.roomId,
+    useRecursiveChildScopeFactory(mx, roomToParents)
+  );
+  const unread = aggregateNotificationUnread(notificationPreferences, allChild, roomToUnread);
 
   const spaceDraggable: SidebarDraggable = useMemo(
     () =>
@@ -431,72 +443,71 @@ function SpaceTab({
   };
 
   return (
-    <RoomUnreadProvider roomId={space.roomId}>
-      {(unread) => (
-        <SidebarItem
+    <SidebarItem
+          as="button"
+          type="button"
           active={selected}
-          ref={targetRef}
+          data-id={space.roomId}
+          ref={(node) => {
+            targetRef.current = node;
+          }}
           aria-disabled={disabled}
           data-drop-child={dropType === 'make-child'}
           data-drop-above={dropType === 'reorder-above'}
           data-drop-below={dropType === 'reorder-below'}
           data-inside-folder={!!folder}
+          onClick={disabled ? undefined : onClick}
+          onContextMenu={handleContextMenu}
         >
-          <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
-            {(triggerRef) => (
-              <SidebarAvatar
-                as="button"
-                data-id={space.roomId}
-                ref={triggerRef}
-                size={folder ? '300' : '400'}
-                onClick={onClick}
-                onContextMenu={handleContextMenu}
-              >
-                <RoomAvatar
-                  roomId={space.roomId}
-                  src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
-                  alt={space.name}
-                  renderFallback={() => (
-                    <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
-                  )}
-                />
-              </SidebarAvatar>
-            )}
-          </SidebarItemTooltip>
-          {unread && (
-            <SidebarItemBadge hasCount={unread.total > 0}>
-              <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-            </SidebarItemBadge>
-          )}
-          {menuAnchor && (
-            <PopOut
-              anchor={menuAnchor}
-              position="Right"
-              align="Start"
-              content={
-                <FocusTrap
-                  focusTrapOptions={{
-                    initialFocus: false,
-                    returnFocusOnDeactivate: false,
-                    onDeactivate: () => setMenuAnchor(undefined),
-                    clickOutsideDeactivates: true,
-                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                    escapeDeactivates: stopPropagation,
-                  }}
-                >
-                  <SpaceMenu
-                    room={space}
-                    requestClose={() => setMenuAnchor(undefined)}
-                    onUnpin={onUnpin}
-                  />
-                </FocusTrap>
-              }
+      <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
+        {(triggerRef) => (
+          <SidebarAvatar
+            ref={triggerRef}
+            size={folder ? '300' : '400'}
+          >
+            <RoomAvatar
+              roomId={space.roomId}
+              src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
+              alt={space.name}
+              renderFallback={() => (
+                <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
+              )}
             />
-          )}
-        </SidebarItem>
+          </SidebarAvatar>
+        )}
+      </SidebarItemTooltip>
+      {unread && (
+        <SidebarItemBadge hasCount={unread.total > 0}>
+          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+        </SidebarItemBadge>
       )}
-    </RoomUnreadProvider>
+      {menuAnchor && (
+        <PopOut
+          anchor={menuAnchor}
+          position="Right"
+          align="Start"
+          content={
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                returnFocusOnDeactivate: false,
+                onDeactivate: () => setMenuAnchor(undefined),
+                clickOutsideDeactivates: true,
+                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <SpaceMenu
+                room={space}
+                requestClose={() => setMenuAnchor(undefined)}
+                onUnpin={onUnpin}
+              />
+            </FocusTrap>
+          }
+        />
+      )}
+    </SidebarItem>
   );
 }
 
@@ -548,7 +559,10 @@ function ClosedSpaceFolder({
 }: ClosedSpaceFolderProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const handlerRef = useRef<HTMLDivElement>(null);
+  const handlerRef = useRef<HTMLButtonElement>(null);
+  const roomToUnread = useAtomValue(roomToUnreadAtom);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const unread = aggregateNotificationUnread(notificationPreferences, folder.content, roomToUnread);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   useDraggableItem(spaceDraggable, handlerRef, onDragging);
@@ -559,49 +573,51 @@ function ClosedSpaceFolder({
     folder.name ?? folder.content.map((i) => mx.getRoom(i)?.name ?? '').join(', ') ?? 'Unnamed';
 
   return (
-    <RoomsUnreadProvider rooms={folder.content}>
-      {(unread) => (
-        <SidebarItem
+    <SidebarItem
+          as="button"
+          type="button"
           active={selected}
-          ref={handlerRef}
+          data-id={folder.id}
+          ref={(node) => {
+            handlerRef.current = node;
+          }}
           aria-disabled={disabled}
           data-drop-child={dropType === 'make-child'}
           data-drop-above={dropType === 'reorder-above'}
           data-drop-below={dropType === 'reorder-below'}
+          onClick={disabled ? undefined : onOpen}
         >
-          <SidebarItemTooltip tooltip={disabled ? undefined : tooltipName}>
-            {(tooltipRef) => (
-              <SidebarFolder data-id={folder.id} as="button" ref={tooltipRef} onClick={onOpen}>
-                {folder.content.map((sId) => {
-                  const space = mx.getRoom(sId);
-                  if (!space) return null;
+      <SidebarItemTooltip tooltip={disabled ? undefined : tooltipName}>
+        {(tooltipRef) => (
+          <SidebarFolder ref={tooltipRef}>
+            {folder.content.map((sId) => {
+              const space = mx.getRoom(sId);
+              if (!space) return null;
 
-                  return (
-                    <SidebarAvatar key={sId} size="200" radii="300">
-                      <RoomAvatar
-                        roomId={space.roomId}
-                        src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
-                        alt={space.name}
-                        renderFallback={() => (
-                          <Text size="Inherit">
-                            <b>{nameInitials(space.name, 2)}</b>
-                          </Text>
-                        )}
-                      />
-                    </SidebarAvatar>
-                  );
-                })}
-              </SidebarFolder>
-            )}
-          </SidebarItemTooltip>
-          {unread && (
-            <SidebarItemBadge hasCount={unread.total > 0}>
-              <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-            </SidebarItemBadge>
-          )}
-        </SidebarItem>
+              return (
+                <SidebarAvatar key={sId} size="200" radii="300">
+                  <RoomAvatar
+                    roomId={space.roomId}
+                    src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
+                    alt={space.name}
+                    renderFallback={() => (
+                      <Text size="Inherit">
+                        <b>{nameInitials(space.name, 2)}</b>
+                      </Text>
+                    )}
+                  />
+                </SidebarAvatar>
+              );
+            })}
+          </SidebarFolder>
+        )}
+      </SidebarItemTooltip>
+      {unread && (
+        <SidebarItemBadge hasCount={unread.total > 0}>
+          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+        </SidebarItemBadge>
       )}
-    </RoomsUnreadProvider>
+    </SidebarItem>
   );
 }
 

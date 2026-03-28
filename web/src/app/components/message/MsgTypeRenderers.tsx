@@ -1,6 +1,7 @@
 import React, { CSSProperties, ReactNode } from 'react';
 import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
 import { IContent } from 'matrix-js-sdk';
+import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
 import { trimReplyFromBody } from '../../utils/room';
 import { MessageTextBody } from './layout';
@@ -30,10 +31,14 @@ import { parseGeoUri, scaleYDimension } from '../../utils/common';
 import { Attachment, AttachmentBox, AttachmentContent, AttachmentHeader } from './attachment';
 import { FileHeader, FileDownloadButton } from './FileHeader';
 
-export function MBadEncrypted() {
+type MBadEncryptedProps = {
+  reason?: DecryptionFailureCode | null;
+};
+
+export function MBadEncrypted({ reason }: MBadEncryptedProps) {
   return (
     <Text>
-      <MessageBadEncryptedContent />
+      <MessageBadEncryptedContent reason={reason} />
     </Text>
   );
 }

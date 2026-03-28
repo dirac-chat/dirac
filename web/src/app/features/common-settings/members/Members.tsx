@@ -53,9 +53,10 @@ import {
   useUserRoomProfileState,
 } from '../../../state/hooks/userRoomProfile';
 import { useSpaceOptionally } from '../../../hooks/useSpace';
-import { useFlattenPowerTagMembers, useGetMemberPowerTag } from '../../../hooks/useMemberPowerTag';
+import { useGetMemberPowerTag } from '../../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../../hooks/useRoomCreators';
 import { getMouseEventCords } from '../../../utils/dom';
+import { useMemberListItems } from '../../../hooks/useMemberListItems';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -100,12 +101,8 @@ export function Members({ requestClose }: MembersProps) {
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
 
   const sortedMembers = useMemo(
-    () =>
-      Array.from(members)
-        .filter(membershipFilter.filterFn)
-        .sort(memberSort.sortFn)
-        .sort(memberPowerSort),
-    [members, membershipFilter, memberSort, memberPowerSort]
+    () => Array.from(members).filter(membershipFilter.filterFn).sort(memberSort.sortFn),
+    [members, membershipFilter, memberSort]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(
@@ -115,10 +112,17 @@ export function Members({ requestClose }: MembersProps) {
   );
   if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
-  const flattenTagMembers = useFlattenPowerTagMembers(result?.items ?? sortedMembers, getPowerTag);
+  const memberListItems = useMemberListItems(
+    mx,
+    result?.items ?? sortedMembers,
+    membershipFilter,
+    memberSort,
+    memberPowerSort,
+    getPowerTag
+  );
 
   const virtualizer = useVirtualizer({
-    count: flattenTagMembers.length,
+    count: memberListItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 40,
     overscan: 10,
@@ -293,7 +297,7 @@ export function Members({ requestClose }: MembersProps) {
                 </Box>
               )}
 
-              {!fetchingMembers && !result && flattenTagMembers.length === 0 && (
+              {!fetchingMembers && !result && memberListItems.length === 0 && (
                 <Text style={{ padding: config.space.S300 }} align="Center">
                   {`No "${membershipFilter.name}" Members`}
                 </Text>
@@ -308,7 +312,7 @@ export function Members({ requestClose }: MembersProps) {
                 gap="100"
               >
                 {virtualizer.getVirtualItems().map((vItem) => {
-                  const tagOrMember = flattenTagMembers[vItem.index];
+                  const tagOrMember = memberListItems[vItem.index];
 
                   if ('userId' in tagOrMember) {
                     const server = getMxIdServer(tagOrMember.userId);
@@ -351,7 +355,7 @@ export function Members({ requestClose }: MembersProps) {
                           paddingTop: vItem.index === 0 ? 0 : config.space.S500,
                         }}
                       >
-                        <Text size="L400">{tagOrMember.name}</Text>
+                        <Text size="L400">{`${tagOrMember.name} — ${tagOrMember.count}`}</Text>
                       </div>
                     </VirtualTile>
                   );

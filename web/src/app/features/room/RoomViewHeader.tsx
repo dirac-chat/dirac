@@ -57,7 +57,9 @@ import { BackRouteHandler } from '../../components/BackRouteHandler';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../hooks/useRoomPinnedEvents';
 import { RoomPinMenu } from './room-pin-menu';
+import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../state/roomSettings';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import {
   getRoomNotificationMode,
@@ -69,6 +71,7 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
 
 type RoomMenuProps = {
   room: Room;
@@ -77,6 +80,8 @@ type RoomMenuProps = {
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose }, ref) => {
   const mx = useMatrixClient();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const { unavailableReason: encryptedSearchUnavailableReason } = useEncryptedSearchAvailability();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const powerLevels = usePowerLevelsContext();
   const creators = useRoomCreators(room);
@@ -107,6 +112,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
 
   const openSettings = useOpenRoomSettings();
   const parentSpace = useSpaceOptionally();
+  const isEncrypted = room.hasEncryptionStateEvent();
   const handleOpenSettings = () => {
     openSettings(room.roomId, parentSpace?.roomId);
     requestClose();
@@ -135,7 +141,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
             Mark as Read
           </Text>
         </MenuItem>
-        <RoomNotificationModeSwitcher roomId={room.roomId} value={notificationMode}>
+        <RoomNotificationModeSwitcher roomId={room.roomId}>
           {(handleOpen, opened, changing) => (
             <MenuItem
               size="300"
@@ -156,6 +162,26 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
             </MenuItem>
           )}
         </RoomNotificationModeSwitcher>
+        {isEncrypted && encryptedSearchIndex && (
+          <MenuItem
+            onClick={() => {
+              openSettings(room.roomId, parentSpace?.roomId, RoomSettingsPage.SearchIndexPage);
+              requestClose();
+            }}
+            size="300"
+            after={
+              <Icon
+                size="100"
+                src={encryptedSearchUnavailableReason ? Icons.Warning : Icons.Search}
+              />
+            }
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {encryptedSearchUnavailableReason ? 'Search Index Unavailable' : 'Search Index'}
+            </Text>
+          </MenuItem>
+        )}
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -263,13 +289,16 @@ export function RoomViewHeader() {
   const space = useSpaceOptionally();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
+  const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
   const mDirects = useAtomValue(mDirectAtom);
 
   const pinnedEvents = useRoomPinnedEvents(room);
   const encryptionEvent = useStateEvent(room, StateEvent.RoomEncryption);
   const ecryptedRoom = !!encryptionEvent;
-  const avatarMxc = useRoomAvatar(room, mDirects.has(room.roomId));
+  const isDirectRoom = mDirects.has(room.roomId);
+  const avatarMxc = useRoomAvatar(room, isDirectRoom);
   const name = useRoomName(room);
+  const searchRoomLabel = `${isDirectRoom ? '@' : '#'}${name}`;
   const topic = useRoomTopic(room);
   const avatarUrl = avatarMxc
     ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
@@ -279,6 +308,7 @@ export function RoomViewHeader() {
 
   const handleSearchClick = () => {
     const searchParams: _SearchPathSearchParams = {
+      mode: ecryptedRoom ? 'encrypted' : 'unencrypted',
       rooms: room.roomId,
     };
     const path = space
@@ -293,6 +323,10 @@ export function RoomViewHeader() {
 
   const handleOpenPinMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setPinMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleOpenMentionsMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
 
   return (
@@ -370,23 +404,6 @@ export function RoomViewHeader() {
           </Box>
         </Box>
         <Box shrink="No">
-          {!ecryptedRoom && (
-            <TooltipProvider
-              position="Bottom"
-              offset={4}
-              tooltip={
-                <Tooltip>
-                  <Text>Search</Text>
-                </Tooltip>
-              }
-            >
-              {(triggerRef) => (
-                <IconButton ref={triggerRef} onClick={handleSearchClick}>
-                  <Icon size="400" src={Icons.Search} />
-                </IconButton>
-              )}
-            </TooltipProvider>
-          )}
           <TooltipProvider
             position="Bottom"
             offset={4}
@@ -421,6 +438,62 @@ export function RoomViewHeader() {
                   </Badge>
                 )}
                 <Icon size="400" src={Icons.Pin} filled={!!pinMenuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Recent Mentions</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                onClick={handleOpenMentionsMenu}
+                ref={triggerRef}
+                aria-pressed={!!mentionsMenuAnchor}
+              >
+                <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <PopOut
+            anchor={mentionsMenuAnchor}
+            position="Bottom"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  returnFocusOnDeactivate: false,
+                  onDeactivate: () => setMentionsMenuAnchor(undefined),
+                  clickOutsideDeactivates: true,
+                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <RoomMentionsMenu
+                  room={room}
+                  requestClose={() => setMentionsMenuAnchor(undefined)}
+                />
+              </FocusTrap>
+            }
+          />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Search in {searchRoomLabel}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton ref={triggerRef} onClick={handleSearchClick}>
+                <Icon size="400" src={Icons.Search} />
               </IconButton>
             )}
           </TooltipProvider>

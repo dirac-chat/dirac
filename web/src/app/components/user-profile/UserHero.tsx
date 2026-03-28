@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   Avatar,
   Box,
+  color,
+  config,
   Icon,
   Icons,
   Modal,
@@ -21,6 +23,8 @@ import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
 import { ImageViewer } from '../image-viewer';
 import { stopPropagation } from '../../utils/keyboard';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 
 type UserHeroProps = {
   userId: string;
@@ -28,7 +32,9 @@ type UserHeroProps = {
   presence?: UserPresence;
 };
 export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
-  const [viewAvatar, setViewAvatar] = useState<string>();
+  const [viewAvatar, setViewAvatar] = useState(false);
+  const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
+  const avatarRadii = roundAvatars ? 'Pill' : '400';
 
   return (
     <Box direction="Column" className={css.UserHero}>
@@ -46,15 +52,20 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
       <div className={css.UserHeroAvatarContainer}>
         <AvatarPresence
           className={css.UserAvatarContainer}
+          style={{
+            backgroundColor: color.Surface.Container,
+            borderRadius: roundAvatars ? config.radii.Pill : config.radii.R400,
+          }}
           badge={
             presence && <PresenceBadge presence={presence.presence} status={presence.status} />
           }
         >
           <Avatar
             as={avatarUrl ? 'button' : 'div'}
-            onClick={avatarUrl ? () => setViewAvatar(avatarUrl) : undefined}
+            onClick={avatarUrl ? () => setViewAvatar(true) : undefined}
             className={css.UserHeroAvatar}
             size="500"
+            radii={avatarRadii}
           >
             <UserAvatar
               className={css.UserHeroAvatarImg}
@@ -65,22 +76,25 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
             />
           </Avatar>
         </AvatarPresence>
-        {viewAvatar && (
+        {viewAvatar && avatarUrl && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
                 focusTrapOptions={{
                   initialFocus: false,
-                  onDeactivate: () => setViewAvatar(undefined),
+                  onDeactivate: () => setViewAvatar(false),
                   clickOutsideDeactivates: true,
                   escapeDeactivates: stopPropagation,
                 }}
               >
-                <Modal size="500" onContextMenu={(evt: any) => evt.stopPropagation()}>
+                <Modal
+                  size="500"
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+                >
                   <ImageViewer
-                    src={viewAvatar}
+                    src={avatarUrl}
                     alt={userId}
-                    requestClose={() => setViewAvatar(undefined)}
+                    requestClose={() => setViewAvatar(false)}
                   />
                 </Modal>
               </FocusTrap>

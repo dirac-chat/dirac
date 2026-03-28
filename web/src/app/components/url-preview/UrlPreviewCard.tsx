@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { IPreviewUrlResponse } from 'matrix-js-sdk';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
 import {
   Box,
   Icon,
@@ -28,17 +28,47 @@ import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { ImageViewer } from '../image-viewer/ImageViewer';
+import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
+import * as mediaCss from '../media/media.css';
 
 const linkStyles = { color: color.Success.Main };
+const imageButtonResetStyles: React.CSSProperties = {
+  border: 'none',
+  padding: 0,
+  margin: 0,
+  background: 'transparent',
+  display: 'inline-flex',
+  width: 'fit-content',
+  maxWidth: '100%',
+  cursor: 'pointer',
+};
 
 type TwitterProfile = {
   name?: string;
   screenName?: string;
   description?: string;
   avatarUrl?: string;
+};
+
+type TwitterStatus = {
+  text?: string;
+  replies?: number;
+  retweets?: number;
+  likes?: number;
+  views?: number;
+  video?: {
+    url: string;
+    format?: string;
+    type?: 'video' | 'gif';
+  };
+};
+
+type TwitterStatItem = {
+  key: 'replies' | 'retweets' | 'likes' | 'views';
+  emoji: string;
+  value: number;
 };
 
 function isTemplatePlaceholder(value: string): boolean {
@@ -62,6 +92,33 @@ function getPreviewText(prev: IPreviewUrlResponse, keys: string[]): string {
     });
 
   return found?.trim() ?? '';
+}
+
+function normalizeMultilinePreviewText(value: string): string {
+  return value
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\\r\\n|\\n|\\r/g, '\n')
+    .replace(/\r\n?/g, '\n');
+}
+
+function renderMultilinePreviewText(value: string): React.ReactNode {
+  const lines = normalizeMultilinePreviewText(value).split('\n');
+  if (lines.length <= 1) return lines[0] || '';
+
+  const lineOccurrences = new Map<string, number>();
+  let position = 0;
+
+  return lines.reduce<React.ReactNode[]>((nodes, line) => {
+    const occurrence = (lineOccurrences.get(line) ?? 0) + 1;
+    lineOccurrences.set(line, occurrence);
+
+    nodes.push(<React.Fragment key={`line-${line}-${occurrence}`}>{line}</React.Fragment>);
+    position += 1;
+    if (position < lines.length) {
+      nodes.push(<br key={`line-break-${position}`} />);
+    }
+    return nodes;
+  }, []);
 }
 
 function isTwitterStatusPath(pathname: string): boolean {
@@ -161,6 +218,17 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
   };
 }
 
+function getTwitterStatusApiUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!isTwitterHost(u.hostname) || !isTwitterStatusPath(u.pathname)) return null;
+    u.hostname = 'api.fxtwitter.com';
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
@@ -227,11 +295,13 @@ function getPreviewUrl(url: string): string {
  */
 function AuthImg({
   src,
+  alt,
   useAuthentication: useAuth,
   accessToken,
   onResolvedClick,
   ...imgProps
-}: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick'> & {
+}: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick' | 'alt'> & {
+  alt: string;
   useAuthentication: boolean;
   accessToken: string | null;
   onResolvedClick?: (resolvedSrc: string) => void;
@@ -239,13 +309,26 @@ function AuthImg({
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
   if (!blobSrc || errored) return null;
-  return (
+  const imageNode = (
     <img
       {...imgProps}
       src={blobSrc}
-      onClick={onResolvedClick ? () => onResolvedClick(blobSrc) : undefined}
+      alt={alt}
       onError={() => setErrored(true)}
     />
+  );
+
+  if (!onResolvedClick) return imageNode;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onResolvedClick(blobSrc)}
+      style={imageButtonResetStyles}
+      aria-label={alt}
+    >
+      {imageNode}
+    </button>
   );
 }
 
@@ -279,6 +362,83 @@ function toPositiveNumber(value: unknown): number | null {
   return null;
 }
 
+function toNonNegativeNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
+  const root = asObject(payload);
+  const tweet = root ? asObject(root.tweet) : null;
+  if (!tweet) return null;
+
+  const text = getSafeText(tweet.text);
+  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
+  const replies = toNonNegativeNumber(tweet.replies);
+  const retweets = toNonNegativeNumber(tweet.retweets);
+  const likes = toNonNegativeNumber(tweet.likes);
+  const views = toNonNegativeNumber(tweet.views);
+  const media = asObject(tweet.media);
+  const videos = media && Array.isArray(media.videos) ? media.videos : [];
+  const firstVideo = videos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
+  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
+  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
+  const videoType =
+    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
+      ? (videoTypeRaw as 'video' | 'gif')
+      : undefined;
+  const external = media ? asObject(media.external) : null;
+  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
+  const externalVideoUrl = external ? getSafeText(external.url) : '';
+  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
+
+  const status: TwitterStatus = {};
+  if (normalizedText) status.text = normalizedText;
+  if (replies !== null) status.replies = replies;
+  if (retweets !== null) status.retweets = retweets;
+  if (likes !== null) status.likes = likes;
+  if (views !== null) status.views = views;
+  if (videoUrl || fallbackVideoUrl) {
+    status.video = {
+      url: videoUrl || fallbackVideoUrl,
+      format: videoFormat || undefined,
+      type: videoType,
+    };
+  }
+
+  if (Object.keys(status).length === 0) return null;
+  return status;
+}
+
+function getTwitterStatItems(status: TwitterStatus | null): TwitterStatItem[] {
+  if (!status) return [];
+
+  const items: Array<TwitterStatItem | null> = [
+    status.replies !== undefined ? { key: 'replies', emoji: '💬', value: status.replies } : null,
+    status.retweets !== undefined
+      ? { key: 'retweets', emoji: '🔁', value: status.retweets }
+      : null,
+    status.likes !== undefined ? { key: 'likes', emoji: '❤️', value: status.likes } : null,
+    status.views !== undefined ? { key: 'views', emoji: '👁️', value: status.views } : null,
+  ];
+
+  return items.filter((item): item is TwitterStatItem => item !== null);
+}
+
+function formatCompactCount(value: number): string {
+  return new Intl.NumberFormat(undefined, {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }).format(value);
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -287,18 +447,28 @@ function TwitterEmbed({
   onImageClick,
   profile,
   isProfileLink,
+  status,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
-  mx: any;
+  mx: MatrixClient;
   useAuthentication: boolean;
   onImageClick: (src: string) => void;
   profile: TwitterProfile | null;
   isProfileLink: boolean;
+  status: TwitterStatus | null;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
-  const videoUrl = prev['og:video'] || prev['og:video:url'];
-  const videoType = prev['og:video:type'];
+  const ogVideoUrl =
+    (typeof prev['og:video'] === 'string' && prev['og:video'].trim()) ||
+    (typeof prev['og:video:url'] === 'string' && prev['og:video:url'].trim()) ||
+    '';
+  const videoUrl = ogVideoUrl || status?.video?.url || '';
+  const videoType =
+    (typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) ||
+    status?.video?.format ||
+    'video/mp4';
+  const isGifVideo = status?.video?.type === 'gif';
   const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
   const profileName = profile?.name?.trim();
   const profileScreenName = profile?.screenName?.trim();
@@ -311,8 +481,12 @@ function TwitterEmbed({
     profileTitle = `@${profileScreenName}`;
   }
   const previewTitle = profileTitle || defaultTitle;
-  const description =
-    profile?.description || getPreviewText(prev, ['og:description', 'twitter:description', 'description']);
+  const description = normalizeMultilinePreviewText(
+    profile?.description ||
+    status?.text ||
+    getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
+  ).trim();
+  const statusStatItems = !isProfileLink ? getTwitterStatItems(status) : [];
   let fullImgUrl: string | null = null;
   if (profile?.avatarUrl) {
     fullImgUrl = profile.avatarUrl;
@@ -322,6 +496,16 @@ function TwitterEmbed({
   const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const initialDescriptionLineClamp = isProfileLink ? 6 : 8;
+  const descriptionLineCount = description ? description.split('\n').length : 0;
+  const isLongDescription =
+    !isProfileLink &&
+    (description.length > 280 || descriptionLineCount > initialDescriptionLineClamp);
+
+  useEffect(() => {
+    setIsExpanded(false);
+  }, [description, isProfileLink, url]);
 
   const iframeHtml = videoUrl
     ? `
@@ -334,15 +518,78 @@ function TwitterEmbed({
         </style>
       </head>
       <body>
-        <video controls playsinline name="media">
-          <source src="${videoUrl}" type="${videoType || 'video/mp4'}">
+        <video ${isGifVideo ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
+          <source src="${videoUrl}" type="${videoType}">
         </video>
       </body>
     </html>
   `
     : '';
 
+  let mediaNode: React.ReactNode = null;
+  if (videoUrl) {
+    mediaNode = (
+      <iframe
+        srcDoc={iframeHtml}
+        title="Video player"
+        style={{
+          width: '100%',
+          aspectRatio: '16/9',
+          maxHeight: '400px',
+          border: 'none',
+          borderRadius: '4px',
+          marginTop: '4px',
+          backgroundColor: '#000',
+        }}
+        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+        allowFullScreen
+      />
+    );
+  } else if (imgSrc && !imgErrored) {
+    mediaNode = (
+      <button
+        type="button"
+        onClick={() => onImageClick(imgSrc)}
+        style={imageButtonResetStyles}
+        aria-label={previewTitle || 'Open image preview'}
+      >
+        <img
+          src={imgSrc}
+          alt={previewTitle || 'Image preview'}
+          onError={() => setImgErrored(true)}
+          style={{
+            maxWidth: '100%',
+            maxHeight: '400px',
+            borderRadius: '4px',
+            marginTop: '4px',
+            objectFit: 'contain',
+            objectPosition: 'left top',
+            width: 'auto',
+            height: 'auto',
+            cursor: 'pointer',
+          }}
+        />
+      </button>
+    );
+  }
+
   if (isProfileLink && !videoUrl) {
+    const descriptionNode = description ? (
+      <Box direction="Column">
+        <Text size="T200" priority="300">
+          <UrlPreviewDescription
+            style={
+              isExpanded
+                ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+                : { WebkitLineClamp: initialDescriptionLineClamp }
+            }
+          >
+            {renderMultilinePreviewText(description)}
+          </UrlPreviewDescription>
+        </Text>
+      </Box>
+    ) : null;
+
     return (
       <UrlPreviewContent>
         <Text
@@ -383,16 +630,56 @@ function TwitterEmbed({
                 <b>{previewTitle}</b>
               </Text>
             )}
-            {description && (
-              <Text size="T200" priority="300">
-                <UrlPreviewDescription>{description}</UrlPreviewDescription>
-              </Text>
-            )}
+            {descriptionNode}
           </Box>
         </Box>
       </UrlPreviewContent>
     );
   }
+
+  const descriptionNode = description ? (
+    <Box direction="Column">
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription
+          style={
+            isExpanded
+              ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+              : { WebkitLineClamp: initialDescriptionLineClamp }
+          }
+        >
+          {renderMultilinePreviewText(description)}
+        </UrlPreviewDescription>
+      </Text>
+      {isLongDescription && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsExpanded((expanded) => !expanded);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            marginTop: '4px',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          {isExpanded ? 'Read less' : 'Read more'}
+        </Text>
+      )}
+    </Box>
+  ) : null;
+  const statsNode =
+    statusStatItems.length > 0 ? (
+      <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>
+        {statusStatItems.map((item) => (
+          <Text key={item.key} as="span" size="T200" priority="300">
+            {item.emoji} {formatCompactCount(item.value)}
+          </Text>
+        ))}
+      </Box>
+    ) : null;
 
   return (
     <UrlPreviewContent>
@@ -413,46 +700,9 @@ function TwitterEmbed({
           <b>{previewTitle}</b>
         </Text>
       )}
-      {description && (
-        <Text size="T200" priority="300">
-          <UrlPreviewDescription>{description}</UrlPreviewDescription>
-        </Text>
-      )}
-      {videoUrl ? (
-        <iframe
-          srcDoc={iframeHtml}
-          title="Video player"
-          style={{
-            width: '100%',
-            aspectRatio: '16/9',
-            maxHeight: '400px',
-            border: 'none',
-            borderRadius: '4px',
-            marginTop: '4px',
-            backgroundColor: '#000',
-          }}
-          allow="fullscreen; encrypted-media; picture-in-picture"
-          allowFullScreen
-        />
-      ) : imgSrc && !imgErrored ? (
-        <img
-          src={imgSrc}
-          alt={previewTitle}
-          onClick={() => onImageClick(imgSrc)}
-          onError={() => setImgErrored(true)}
-          style={{
-            maxWidth: '100%',
-            maxHeight: '400px',
-            borderRadius: '4px',
-            marginTop: '4px',
-            objectFit: 'contain',
-            objectPosition: 'left top',
-            width: 'auto',
-            height: 'auto',
-            cursor: 'pointer',
-          }}
-        />
-      ) : null}
+      {descriptionNode}
+      {statsNode}
+      {mediaNode}
     </UrlPreviewContent>
   );
 }
@@ -462,13 +712,41 @@ type UrlPreviewRenderContent = {
   node: React.ReactNode;
 };
 
+type UrlPreviewResolvedImage = {
+  src: string;
+  alt: string;
+  ownedSrc: boolean;
+};
+
+type UrlPreviewImageResolver = () => Promise<UrlPreviewResolvedImage | null>;
+
+type UrlPreviewGalleryContextValue = {
+  registerResolver: (previewUrl: string, resolver?: UrlPreviewImageResolver) => void;
+  openImage: (previewUrl: string, src: string, alt: string, ownedSrc: boolean) => void;
+};
+
+const UrlPreviewGalleryContext = React.createContext<UrlPreviewGalleryContextValue | null>(null);
+
+type UrlPreviewGalleryViewerState = {
+  previewUrl: string;
+  src: string;
+  alt: string;
+  ownedSrc: boolean;
+  prevUrl?: string;
+  nextUrl?: string;
+  navigating: boolean;
+};
+
 export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   ({ url, ts, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
+    const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
     const [profile, setProfile] = useState<TwitterProfile | null>(null);
-    const [imgViewer, setImgViewer] = useState<string | null>(null);
+    const [status, setStatus] = useState<TwitterStatus | null>(null);
+    const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
@@ -501,6 +779,120 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       };
     }, [profileHandle]);
 
+    useEffect(() => {
+      if (!twitterStatusApiUrl) {
+        setStatus(null);
+        return undefined;
+      }
+
+      let disposed = false;
+
+      fetch(twitterStatusApiUrl)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (disposed) return;
+          setStatus(parseFxTwitterStatus(data));
+        })
+        .catch(() => {
+          if (!disposed) setStatus(null);
+        });
+
+      return () => {
+        disposed = true;
+      };
+    }, [twitterStatusApiUrl]);
+
+    const getGalleryImageInfo = useCallback(
+      (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
+        const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
+        const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+        const previewTitle = defaultTitle || tryDecodeURIComponent(url);
+
+        if (isTwitterUrl(url) && profile?.avatarUrl) {
+          return {
+            src: profile.avatarUrl,
+            alt: previewTitle,
+          };
+        }
+
+        if (!ogImage) return null;
+
+        const fullImageUrl = mxcUrlToHttp(
+          mx,
+          ogImage,
+          useAuthentication,
+          undefined,
+          undefined,
+          undefined,
+          false
+        );
+
+        if (!fullImageUrl) return null;
+        return {
+          src: fullImageUrl,
+          alt: previewTitle,
+        };
+      },
+      [mx, useAuthentication, url, profile?.avatarUrl]
+    );
+
+    const galleryImageInfo = useMemo(
+      () =>
+        previewStatus.status === AsyncStatus.Success
+          ? getGalleryImageInfo(previewStatus.data)
+          : null,
+      [previewStatus.status, previewStatus.data, getGalleryImageInfo]
+    );
+
+    const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(
+      async () => {
+        if (!galleryImageInfo) return null;
+        if (useAuthentication) {
+          try {
+            const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
+            return {
+              src: URL.createObjectURL(blob),
+              alt: galleryImageInfo.alt,
+              ownedSrc: true,
+            };
+          } catch {
+            return {
+              src: galleryImageInfo.src,
+              alt: galleryImageInfo.alt,
+              ownedSrc: false,
+            };
+          }
+        }
+
+        return {
+          src: galleryImageInfo.src,
+          alt: galleryImageInfo.alt,
+          ownedSrc: false,
+        };
+      },
+      [galleryImageInfo, mx, useAuthentication]
+    );
+
+    useEffect(() => {
+      if (!gallery) return undefined;
+      gallery.registerResolver(url, galleryImageInfo ? resolveGalleryImage : undefined);
+      return () => {
+        gallery.registerResolver(url, undefined);
+      };
+    }, [gallery, url, galleryImageInfo, resolveGalleryImage]);
+
+    const openPreviewImage = useCallback(
+      (src: string, altOverride?: string) => {
+        const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
+        if (gallery) {
+          gallery.openImage(url, src, alt, false);
+          return;
+        }
+        setLocalImgViewer({ src, alt });
+      },
+      [gallery, galleryImageInfo?.alt, url]
+    );
+
     if (previewStatus.status === AsyncStatus.Error) return null;
 
     const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
@@ -532,7 +924,9 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         const hasProfileContent = Boolean(
           profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
         );
-        if (!videoUrl && !hasImage && !description && !usefulTitle && !hasProfileContent) return null;
+        const hasStatusVideo = Boolean(status?.video?.url);
+        if (!videoUrl && !hasStatusVideo && !hasImage && !description && !usefulTitle && !hasProfileContent)
+          return null;
         return {
           withoutContainer: false,
           node: (
@@ -541,9 +935,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
               prev={prev}
               mx={mx}
               useAuthentication={useAuthentication}
-              onImageClick={setImgViewer}
+              onImageClick={openPreviewImage}
               profile={profile}
               isProfileLink={Boolean(profileHandle)}
+              status={status}
             />
           ),
         };
@@ -600,20 +995,24 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
           : null;
         const imgWidth = toPositiveNumber(prev['og:image:width']);
         const imgHeight = toPositiveNumber(prev['og:image:height']);
-        const hasImageDimensions = imgWidth !== null && imgHeight !== null;
+        const previewBaseWidth = 300;
+        const resolvedWidth = imgWidth ?? previewBaseWidth;
+        const resolvedHeight = imgHeight ?? previewBaseWidth;
+        const scaledHeight = (previewBaseWidth / resolvedWidth) * resolvedHeight;
+        const previewHeight = Math.max(48, scaledHeight);
         return {
           withoutContainer: true,
           node: (
             <Box
               shrink="No"
               style={{
-                width: '300px',
+                width: `${previewBaseWidth}px`,
                 maxWidth: '100%',
+                height: `${previewHeight}px`,
                 maxHeight: '400px',
                 borderRadius: '8px',
                 overflow: 'hidden',
                 lineHeight: 0,
-                ...(hasImageDimensions ? { aspectRatio: `${imgWidth} / ${imgHeight}` } : {}),
               }}
             >
               <AuthImg
@@ -622,14 +1021,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 src={fullImgOnlyUrl || imgUrl || undefined}
                 alt={previewTitle || tryDecodeURIComponent(url)}
                 title={previewTitle || tryDecodeURIComponent(url)}
-                onResolvedClick={setImgViewer}
+                onResolvedClick={openPreviewImage}
+                className={mediaCss.Image}
                 style={{
                   display: 'block',
-                  width: '100%',
-                  height: hasImageDimensions ? '100%' : 'auto',
-                  maxHeight: hasImageDimensions ? undefined : '400px',
-                  objectFit: hasImageDimensions ? 'cover' : 'contain',
-                  objectPosition: 'top',
                   cursor: 'pointer',
                 }}
               />
@@ -672,7 +1067,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 src={imgUrl}
                 alt={previewTitle}
                 title={previewTitle}
-                onResolvedClick={setImgViewer}
+                onResolvedClick={openPreviewImage}
                 style={{
                   cursor: 'pointer',
                   maxWidth: '100px',
@@ -764,13 +1159,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     return (
       <>
-        {imgViewer && (
+        {localImgViewer && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
               <FocusTrap
                 focusTrapOptions={{
                   initialFocus: false,
-                  onDeactivate: () => setImgViewer(null),
+                  onDeactivate: () => setLocalImgViewer(null),
                   clickOutsideDeactivates: true,
                   escapeDeactivates: stopPropagation,
                 }}
@@ -778,9 +1173,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 <Modal
                   className={ModalWide}
                   size="500"
-                  onContextMenu={(evt: any) => evt.stopPropagation()}
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
                 >
-                  <ImageViewer src={imgViewer} alt={url} requestClose={() => setImgViewer(null)} />
+                  <ImageViewer
+                    src={localImgViewer.src}
+                    alt={localImgViewer.alt}
+                    requestClose={() => setLocalImgViewer(null)}
+                  />
                 </Modal>
               </FocusTrap>
             </OverlayCenter>
@@ -804,15 +1203,275 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   }
 );
 
-export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
+type UrlPreviewHolderProps = React.ComponentProps<typeof Box> & {
+  wrap?: boolean;
+};
+
+export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wrap, ...props }, ref) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const backAnchorRef = useRef<HTMLDivElement>(null);
   const frontAnchorRef = useRef<HTMLDivElement>(null);
+  const resolversRef = useRef<Map<string, UrlPreviewImageResolver>>(new Map());
+  const [resolverVersion, setResolverVersion] = useState(0);
+  const [galleryViewer, setGalleryViewer] = useState<UrlPreviewGalleryViewerState | null>(null);
+  const galleryViewerRef = useRef<UrlPreviewGalleryViewerState | null>(null);
+  galleryViewerRef.current = galleryViewer;
+  const galleryNavSequenceRef = useRef(0);
   const [backVisible, setBackVisible] = useState(true);
   const [frontVisible, setFrontVisible] = useState(true);
 
+  const orderedPreviewUrls = useMemo(
+    () =>
+      React.Children.toArray(children)
+        .map((child) => {
+          if (!React.isValidElement<{ url?: string }>(child)) return undefined;
+          return typeof child.props.url === 'string' ? child.props.url : undefined;
+        })
+        .filter((item): item is string => typeof item === 'string'),
+    [children]
+  );
+
+  const findNeighborUrl = useCallback(
+    (previewUrl: string, direction: -1 | 1): string | undefined => {
+      const currentIndex = orderedPreviewUrls.indexOf(previewUrl);
+      if (currentIndex === -1) return undefined;
+
+      for (
+        let cursor = currentIndex + direction;
+        cursor >= 0 && cursor < orderedPreviewUrls.length;
+        cursor += direction
+      ) {
+        const candidateUrl = orderedPreviewUrls[cursor];
+        if (resolversRef.current.has(candidateUrl)) return candidateUrl;
+      }
+      return undefined;
+    },
+    [orderedPreviewUrls]
+  );
+
+  const handleCloseGalleryViewer = useCallback(() => {
+    galleryNavSequenceRef.current += 1;
+    setGalleryViewer((current) => {
+      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+      return null;
+    });
+  }, []);
+
+  const registerResolver = useCallback(
+    (previewUrl: string, resolver?: UrlPreviewImageResolver) => {
+      if (resolver) {
+        resolversRef.current.set(previewUrl, resolver);
+      } else {
+        resolversRef.current.delete(previewUrl);
+      }
+      setResolverVersion((current) => current + 1);
+      setGalleryViewer((current) => {
+        if (!current || current.previewUrl !== previewUrl) return current;
+        return {
+          ...current,
+          prevUrl: findNeighborUrl(current.previewUrl, -1),
+          nextUrl: findNeighborUrl(current.previewUrl, 1),
+        };
+      });
+    },
+    [findNeighborUrl]
+  );
+
+  const openImage = useCallback(
+    (previewUrl: string, src: string, alt: string, ownedSrc: boolean) => {
+      galleryNavSequenceRef.current += 1;
+      setGalleryViewer((current) => {
+        if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+        return {
+          previewUrl,
+          src,
+          alt,
+          ownedSrc,
+          prevUrl: findNeighborUrl(previewUrl, -1),
+          nextUrl: findNeighborUrl(previewUrl, 1),
+          navigating: false,
+        };
+      });
+    },
+    [findNeighborUrl]
+  );
+
+  const navigateGalleryImage = useCallback(
+    async (direction: -1 | 1) => {
+      const { current } = galleryViewerRef;
+      if (!current || current.navigating) return;
+
+      const targetUrl = direction === -1 ? current.prevUrl : current.nextUrl;
+      if (!targetUrl) return;
+
+      const resolver = resolversRef.current.get(targetUrl);
+      if (!resolver) {
+        setGalleryViewer((state) => {
+          if (!state) return state;
+          return direction === -1
+            ? { ...state, prevUrl: undefined }
+            : { ...state, nextUrl: undefined };
+        });
+        return;
+      }
+
+      const sequence = galleryNavSequenceRef.current + 1;
+      galleryNavSequenceRef.current = sequence;
+      setGalleryViewer((state) => (state ? { ...state, navigating: true } : state));
+
+      try {
+        const resolved = await resolver();
+        if (galleryNavSequenceRef.current !== sequence) {
+          if (resolved?.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+
+        if (!resolved) {
+          setGalleryViewer((state) => {
+            if (!state) return state;
+            return direction === -1
+              ? { ...state, prevUrl: undefined, navigating: false }
+              : { ...state, nextUrl: undefined, navigating: false };
+          });
+          return;
+        }
+
+        setGalleryViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          return {
+            previewUrl: targetUrl,
+            src: resolved.src,
+            alt: resolved.alt,
+            ownedSrc: resolved.ownedSrc,
+            prevUrl: findNeighborUrl(targetUrl, -1),
+            nextUrl: findNeighborUrl(targetUrl, 1),
+            navigating: false,
+          };
+        });
+      } catch {
+        if (galleryNavSequenceRef.current !== sequence) return;
+        setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+      }
+    },
+    [findNeighborUrl]
+  );
+
+  const handleGalleryPrev = useCallback(() => {
+    navigateGalleryImage(-1);
+  }, [navigateGalleryImage]);
+
+  const handleGalleryNext = useCallback(() => {
+    navigateGalleryImage(1);
+  }, [navigateGalleryImage]);
+
+  const galleryItems = useMemo<ImageViewerGalleryItem[]>(
+    () => {
+      if (resolverVersion < 0) return [];
+      return orderedPreviewUrls
+        .filter((previewUrl) => resolversRef.current.has(previewUrl))
+        .map((previewUrl) => ({
+          id: previewUrl,
+          alt: tryDecodeURIComponent(previewUrl),
+          resolveThumbnail: async () => {
+            const resolver = resolversRef.current.get(previewUrl);
+            if (!resolver) return null;
+            return resolver();
+          },
+        }));
+    },
+    [orderedPreviewUrls, resolverVersion]
+  );
+
+  const handleGallerySelect = useCallback(
+    async (previewUrl: string) => {
+      const { current } = galleryViewerRef;
+      if (!current || current.previewUrl === previewUrl || current.navigating) return;
+
+      const resolver = resolversRef.current.get(previewUrl);
+      if (!resolver) return;
+
+      const sequence = galleryNavSequenceRef.current + 1;
+      galleryNavSequenceRef.current = sequence;
+      setGalleryViewer((state) => (state ? { ...state, navigating: true } : state));
+
+      try {
+        const resolved = await resolver();
+        if (galleryNavSequenceRef.current !== sequence) {
+          if (resolved?.ownedSrc) URL.revokeObjectURL(resolved.src);
+          return;
+        }
+        if (!resolved) {
+          setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+          return;
+        }
+
+        setGalleryViewer((state) => {
+          if (!state) {
+            if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return state;
+          }
+          if (state.ownedSrc) URL.revokeObjectURL(state.src);
+          return {
+            previewUrl,
+            src: resolved.src,
+            alt: resolved.alt,
+            ownedSrc: resolved.ownedSrc,
+            prevUrl: findNeighborUrl(previewUrl, -1),
+            nextUrl: findNeighborUrl(previewUrl, 1),
+            navigating: false,
+          };
+        });
+      } catch {
+        if (galleryNavSequenceRef.current !== sequence) return;
+        setGalleryViewer((state) => (state ? { ...state, navigating: false } : state));
+      }
+    },
+    [findNeighborUrl]
+  );
+
+  useEffect(
+    () => () => {
+      galleryNavSequenceRef.current += 1;
+      const { current } = galleryViewerRef;
+      if (current?.ownedSrc) URL.revokeObjectURL(current.src);
+    },
+    []
+  );
+
+  const galleryContextValue = useMemo<UrlPreviewGalleryContextValue>(
+    () => ({
+      registerResolver,
+      openImage,
+    }),
+    [registerResolver, openImage]
+  );
+
+  const syncScrollButtons = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return;
+    }
+
+    const maxScrollLeft = scroll.scrollWidth - scroll.clientWidth;
+    if (maxScrollLeft <= 1) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return;
+    }
+
+    setBackVisible(scroll.scrollLeft <= 1);
+    setFrontVisible(scroll.scrollLeft >= maxScrollLeft - 1);
+  }, []);
+
   const intersectionObserver = useIntersectionObserver(
     useCallback((entries) => {
+      if (wrap) return;
       const backAnchor = backAnchorRef.current;
       const frontAnchor = frontAnchorRef.current;
       const backEntry = backAnchor && getIntersectionObserverEntry(backAnchor, entries);
@@ -823,17 +1482,18 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
       if (frontEntry) {
         setFrontVisible(frontEntry.isIntersecting);
       }
-    }, []),
+    }, [wrap]),
     useCallback(
       () => ({
-        root: scrollRef.current,
+        root: wrap ? null : scrollRef.current,
         rootMargin: '10px',
       }),
-      []
+      [wrap]
     )
   );
 
   useEffect(() => {
+    if (wrap) return undefined;
     const backAnchor = backAnchorRef.current;
     const frontAnchor = frontAnchorRef.current;
     if (backAnchor) intersectionObserver?.observe(backAnchor);
@@ -842,7 +1502,35 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
       if (backAnchor) intersectionObserver?.unobserve(backAnchor);
       if (frontAnchor) intersectionObserver?.unobserve(frontAnchor);
     };
-  }, [intersectionObserver]);
+  }, [intersectionObserver, wrap]);
+
+  useEffect(() => {
+    if (wrap) {
+      setBackVisible(true);
+      setFrontVisible(true);
+      return undefined;
+    }
+
+    syncScrollButtons();
+
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+
+    scroll.addEventListener('scroll', syncScrollButtons, { passive: true });
+
+    const resizeObserver = new ResizeObserver(() => {
+      syncScrollButtons();
+    });
+    resizeObserver.observe(scroll);
+    if (scroll.firstElementChild instanceof Element) {
+      resizeObserver.observe(scroll.firstElementChild);
+    }
+
+    return () => {
+      scroll.removeEventListener('scroll', syncScrollButtons);
+      resizeObserver.disconnect();
+    };
+  }, [wrap, syncScrollButtons, children]);
 
   const handleScrollBack = () => {
     const scroll = scrollRef.current;
@@ -863,53 +1551,147 @@ export const UrlPreviewHolder = as<'div'>(({ children, ...props }, ref) => {
     });
   };
 
-  return (
-    <Box
-      direction="Column"
-      {...props}
-      ref={ref}
-      style={{ marginTop: config.space.S200, position: 'relative' }}
-    >
-      <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
-        <Box shrink="No" alignItems="Center">
-          <div ref={backAnchorRef} />
-          {!backVisible && (
-            <>
-              <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
-              <IconButton
-                className={css.UrlPreviewHolderBtn({ position: 'Left' })}
-                variant="Secondary"
-                radii="Pill"
-                size="300"
-                outlined
-                onClick={handleScrollBack}
-              >
-                <Icon size="300" src={Icons.ArrowLeft} />
-              </IconButton>
-            </>
-          )}
-          <Box alignItems="Inherit" gap="200">
+  if (wrap) {
+    return (
+      <UrlPreviewGalleryContext.Provider value={galleryContextValue}>
+        <Box
+          direction="Column"
+          {...props}
+          ref={ref}
+          style={{ marginTop: config.space.S200, position: 'relative' }}
+        >
+          <Box
+            alignItems="Inherit"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: config.space.S200,
+            }}
+          >
             {children}
+          </Box>
+        </Box>
+        {galleryViewer && (
+          <Overlay open backdrop={<OverlayBackdrop />}>
+            <OverlayCenter>
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  onDeactivate: handleCloseGalleryViewer,
+                  clickOutsideDeactivates: true,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <Modal
+                  className={ModalWide}
+                  size="500"
+                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+                >
+                  <ImageViewer
+                    src={galleryViewer.src}
+                    alt={galleryViewer.alt}
+                    requestClose={handleCloseGalleryViewer}
+                    canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+                    canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+                    onNavigatePrev={handleGalleryPrev}
+                    onNavigateNext={handleGalleryNext}
+                    navigationBusy={galleryViewer.navigating}
+                    galleryItems={galleryItems}
+                    galleryCurrentId={galleryViewer.previewUrl}
+                    onGalleryItemSelect={handleGallerySelect}
+                  />
+                </Modal>
+              </FocusTrap>
+            </OverlayCenter>
+          </Overlay>
+        )}
+      </UrlPreviewGalleryContext.Provider>
+    );
+  }
 
-            {!frontVisible && (
+  return (
+    <UrlPreviewGalleryContext.Provider value={galleryContextValue}>
+      <Box
+        direction="Column"
+        {...props}
+        ref={ref}
+        style={{ marginTop: config.space.S200, position: 'relative' }}
+      >
+        <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
+          <Box shrink="No" alignItems="Center">
+            <div ref={backAnchorRef} />
+            {!backVisible && (
               <>
-                <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
                 <IconButton
-                  className={css.UrlPreviewHolderBtn({ position: 'Right' })}
-                  variant="Primary"
+                  className={css.UrlPreviewHolderBtn({ position: 'Left' })}
+                  variant="Secondary"
                   radii="Pill"
                   size="300"
                   outlined
-                  onClick={handleScrollFront}
+                  onClick={handleScrollBack}
                 >
-                  <Icon size="300" src={Icons.ArrowRight} />
+                  <Icon size="300" src={Icons.ArrowLeft} />
                 </IconButton>
               </>
             )}
-            <div ref={frontAnchorRef} />
+            <Box alignItems="Inherit" gap="200">
+              {children}
+
+              {!frontVisible && (
+                <>
+                  <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                  <IconButton
+                    className={css.UrlPreviewHolderBtn({ position: 'Right' })}
+                    variant="Primary"
+                    radii="Pill"
+                    size="300"
+                    outlined
+                    onClick={handleScrollFront}
+                  >
+                    <Icon size="300" src={Icons.ArrowRight} />
+                  </IconButton>
+                </>
+              )}
+              <div ref={frontAnchorRef} />
+            </Box>
           </Box>
-        </Box>
-      </Scroll>
-    </Box>
+        </Scroll>
+      </Box>
+      {galleryViewer && (
+        <Overlay open backdrop={<OverlayBackdrop />}>
+          <OverlayCenter>
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: handleCloseGalleryViewer,
+                clickOutsideDeactivates: true,
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Modal
+                className={ModalWide}
+                size="500"
+                onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
+              >
+                <ImageViewer
+                  src={galleryViewer.src}
+                  alt={galleryViewer.alt}
+                  requestClose={handleCloseGalleryViewer}
+                  canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+                  canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+                  onNavigatePrev={handleGalleryPrev}
+                  onNavigateNext={handleGalleryNext}
+                  navigationBusy={galleryViewer.navigating}
+                  galleryItems={galleryItems}
+                  galleryCurrentId={galleryViewer.previewUrl}
+                  onGalleryItemSelect={handleGallerySelect}
+                />
+              </Modal>
+            </FocusTrap>
+          </OverlayCenter>
+        </Overlay>
+      )}
+    </UrlPreviewGalleryContext.Provider>
   );
 });

@@ -2,12 +2,16 @@ import { Box, Text } from 'folds';
 import React, { ReactNode } from 'react';
 import classNames from 'classnames';
 import * as patternsCSS from '../../styles/Patterns.css';
+import { clientDisplayName, useOptionalClientConfig } from '../../hooks/useClientConfig';
 import * as css from './SplashScreen.css';
 
 type SplashScreenProps = {
   children: ReactNode;
 };
 export function SplashScreen({ children }: SplashScreenProps) {
+  const clientConfig = useOptionalClientConfig();
+  const displayName = clientDisplayName(clientConfig ?? {});
+
   return (
     <Box
       className={classNames(css.SplashScreen, patternsCSS.BackgroundDotPattern)}
@@ -21,7 +25,7 @@ export function SplashScreen({ children }: SplashScreenProps) {
         justifyContent="Center"
       >
         <Text size="H2" align="Center">
-          Cinny
+          {displayName}
         </Text>
       </Box>
     </Box>

@@ -27,23 +27,25 @@ export function SettingsTab() {
   const closeSettings = () => setSettings(false);
 
   return (
-    <SidebarItem active={settings}>
-      <SidebarItemTooltip tooltip="User Settings">
-        {(triggerRef) => (
-          <SidebarAvatar as="button" ref={triggerRef} onClick={openSettings}>
-            <UserAvatar
-              userId={userId}
-              src={avatarUrl}
-              renderFallback={() => <Text size="H4">{nameInitials(displayName)}</Text>}
-            />
-          </SidebarAvatar>
-        )}
-      </SidebarItemTooltip>
+    <>
+      <SidebarItem active={settings} as="button" type="button" onClick={openSettings}>
+        <SidebarItemTooltip tooltip="User Settings">
+          {(triggerRef) => (
+            <SidebarAvatar ref={triggerRef}>
+              <UserAvatar
+                userId={userId}
+                src={avatarUrl}
+                renderFallback={() => <Text size="H4">{nameInitials(displayName)}</Text>}
+              />
+            </SidebarAvatar>
+          )}
+        </SidebarItemTooltip>
+      </SidebarItem>
       {settings && (
         <Modal500 requestClose={closeSettings}>
           <Settings requestClose={closeSettings} />
         </Modal500>
       )}
-    </SidebarItem>
+    </>
   );
 }

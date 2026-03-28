@@ -57,8 +57,11 @@ import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
 import { useSpaceOptionally } from '../../hooks/useSpace';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { useFlattenPowerTagMembers, useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
+import { useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { useMemberListItems } from '../../hooks/useMemberListItems';
+import { AvatarPresence, PresenceBadge } from '../../components/presence';
+import { Presence } from '../../hooks/useUserPresence';
 
 type MemberDrawerHeaderProps = {
   room: Room;
@@ -125,24 +128,34 @@ function MemberItem({
   const avatarUrl = avatarMxcUrl
     ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
     : undefined;
+  const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
+  const isOffline = !presence || presence === Presence.Offline;
+  const showPresence = presence && presence !== Presence.Offline;
 
   return (
     <MenuItem
-      style={{ padding: `0 ${config.space.S200}` }}
+      style={{ padding: `0 ${config.space.S200}`, opacity: isOffline ? 0.62 : undefined }}
       aria-pressed={pressed}
       data-user-id={member.userId}
       variant="Background"
       radii="400"
       onClick={onClick}
       before={
-        <Avatar size="200">
-          <UserAvatar
-            userId={member.userId}
-            src={avatarUrl ?? undefined}
-            alt={name}
-            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-          />
-        </Avatar>
+        <AvatarPresence
+          variant="Background"
+          badge={
+            showPresence ? <PresenceBadge presence={presence} size="200" status={undefined} /> : null
+          }
+        >
+          <Avatar size="200">
+            <UserAvatar
+              userId={member.userId}
+              src={avatarUrl ?? undefined}
+              alt={name}
+              renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+            />
+          </Avatar>
+        </AvatarPresence>
       }
       after={
         typing && (
@@ -203,24 +216,30 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
 
   const typingMembers = useRoomTypingMember(room.roomId);
 
-  const filteredMembers = useMemo(
-    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn).sort(memberPowerSort),
-    [members, membershipFilter, memberSort, memberPowerSort]
+  const sortedMembers = useMemo(
+    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn),
+    [members, membershipFilter, memberSort]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(
-    filteredMembers,
+    sortedMembers,
     getRoomMemberStr,
     SEARCH_OPTIONS
   );
   if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
-  const processMembers = result ? result.items : filteredMembers;
-
-  const PLTagOrRoomMember = useFlattenPowerTagMembers(processMembers, getPowerTag);
+  const processMembers = result ? result.items : sortedMembers;
+  const memberListItems = useMemberListItems(
+    mx,
+    processMembers,
+    membershipFilter,
+    memberSort,
+    memberPowerSort,
+    getPowerTag
+  );
 
   const virtualizer = useVirtualizer({
-    count: PLTagOrRoomMember.length,
+    count: memberListItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 40,
     overscan: 10,
@@ -324,6 +343,8 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
               <Box direction="Column" gap="100">
                 <Input
                   ref={searchInputRef}
+                  id="members-drawer-search"
+                  name="members-drawer-search"
                   onChange={handleSearchChange}
                   style={{ paddingRight: config.space.S200 }}
                   placeholder="Type name..."
@@ -370,7 +391,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
               </IconButton>
             </ScrollTopContainer>
 
-            {!fetchingMembers && !result && processMembers.length === 0 && (
+            {!fetchingMembers && !result && memberListItems.length === 0 && (
               <Text style={{ padding: config.space.S300 }} align="Center">
                 {`No "${membershipFilter.name}" Members`}
               </Text>
@@ -384,7 +405,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
                 }}
               >
                 {virtualizer.getVirtualItems().map((vItem) => {
-                  const tagOrMember = PLTagOrRoomMember[vItem.index];
+                  const tagOrMember = memberListItems[vItem.index];
                   if (!('userId' in tagOrMember)) {
                     return (
                       <Text
@@ -397,7 +418,7 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
                         className={classNames(css.MembersGroupLabel, css.DrawerVirtualItem)}
                         size="L400"
                       >
-                        {tagOrMember.name}
+                        {`${tagOrMember.name} — ${tagOrMember.count}`}
                       </Text>
                     );
                   }

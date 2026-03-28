@@ -1,5 +1,6 @@
 import React from 'react';
 import { MsgType } from 'matrix-js-sdk';
+import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { config } from 'folds';
@@ -23,6 +24,7 @@ import {
   ThumbnailContent,
   UnsupportedContent,
   VideoContent,
+  ImageThumbnailPreference,
 } from './message';
 import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
 import { Image, MediaControl, Video } from './media';
@@ -37,6 +39,7 @@ type RenderMessageContentProps = {
   msgType: string;
   ts: number;
   edited?: boolean;
+  decryptionFailureReason?: DecryptionFailureCode | null;
   getContent: <T>() => T;
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
@@ -44,6 +47,9 @@ type RenderMessageContentProps = {
   htmlReactParserOptions: HTMLReactParserOptions;
   linkifyOpts: Opts;
   outlineAttachment?: boolean;
+  onImageViewerOpen?: (src: string, alt: string) => void;
+  onImageViewerRequest?: (alt: string) => void;
+  imageThumbnailPreference?: ImageThumbnailPreference;
 };
 
 const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
@@ -53,6 +59,7 @@ export function RenderMessageContent({
   msgType,
   ts,
   edited,
+  decryptionFailureReason,
   getContent,
   mediaAutoLoad,
   urlPreview,
@@ -60,6 +67,9 @@ export function RenderMessageContent({
   htmlReactParserOptions,
   linkifyOpts,
   outlineAttachment,
+  onImageViewerOpen,
+  onImageViewerRequest,
+  imageThumbnailPreference,
 }: RenderMessageContentProps) {
   const renderUrlsPreview = (urls: string[]) => {
     const filteredUrls = urls.filter((url) => !testMatrixTo(url));
@@ -199,6 +209,9 @@ export function RenderMessageContent({
             <ImageContent
               {...props}
               autoPlay={mediaAutoLoad}
+              onImageViewerOpen={onImageViewerOpen}
+              onImageViewerRequest={onImageViewerRequest}
+              thumbnailPreference={imageThumbnailPreference}
               renderImage={(p) => <Image {...p} loading="lazy" />}
               renderViewer={(p) => <ImageViewer {...p} />}
             />
@@ -269,7 +282,7 @@ export function RenderMessageContent({
   }
 
   if (msgType === 'm.bad.encrypted') {
-    return <MBadEncrypted />;
+    return <MBadEncrypted reason={decryptionFailureReason} />;
   }
 
   return <UnsupportedContent />;

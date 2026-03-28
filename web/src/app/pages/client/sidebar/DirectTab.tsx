@@ -25,6 +25,10 @@ import { markAsRead } from '../../../utils/notifications';
 import { stopPropagation } from '../../../utils/keyboard';
 import { settingsAtom } from '../../../state/settings';
 import { useSetting } from '../../../state/hooks/settings';
+import {
+  aggregateNotificationUnread,
+  useRoomsNotificationPreferencesContext,
+} from '../../../hooks/useRoomsNotificationPreferences';
 
 type DirectMenuProps = {
   requestClose: () => void;
@@ -65,10 +69,12 @@ export function DirectTab() {
   const mx = useMatrixClient();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
 
   const mDirects = useAtomValue(mDirectAtom);
   const directs = useDirects(mx, allRoomsAtom, mDirects);
-  const directUnread = useRoomsUnread(directs, roomToUnreadAtom);
+  const roomToUnread = useAtomValue(roomToUnreadAtom);
+  const directUnread = aggregateNotificationUnread(notificationPreferences, directs, roomToUnread);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const directSelected = useDirectSelected();
@@ -92,16 +98,10 @@ export function DirectTab() {
     });
   };
   return (
-    <SidebarItem active={directSelected}>
+    <SidebarItem active={directSelected} as="button" type="button" onClick={handleDirectClick}>
       <SidebarItemTooltip tooltip="Direct Messages">
         {(triggerRef) => (
-          <SidebarAvatar
-            as="button"
-            ref={triggerRef}
-            outlined
-            onClick={handleDirectClick}
-            onContextMenu={handleContextMenu}
-          >
+          <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>
             <Icon src={Icons.User} filled={directSelected} />
           </SidebarAvatar>
         )}

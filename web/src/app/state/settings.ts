@@ -1,8 +1,11 @@
 import { atom } from 'jotai';
+import { DEFAULT_NOTIFICATION_SETTINGS } from '../notifications/settings';
+import { NotificationSettings } from '../notifications/types';
 
 const STORAGE_KEY = 'settings';
 export type DateFormat = 'D MMM YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD' | '';
 export type MessageSpacing = '0' | '100' | '200' | '300' | '400' | '500';
+export type ImageViewerMetadataPanelTab = 'metadata' | 'character-card' | 'generation-metadata';
 export enum MessageLayout {
   Modern = 0,
   Compact = 1,
@@ -18,8 +21,10 @@ export interface Settings {
   isMarkdown: boolean;
   editorToolbar: boolean;
   twitterEmoji: boolean;
+  roundAvatars: boolean;
   pageZoom: number;
   hideActivity: boolean;
+  followingConversationAvatarStack: boolean;
 
   isPeopleDrawer: boolean;
   memberSortFilterIndex: number;
@@ -35,9 +40,20 @@ export interface Settings {
   showRedactedContent: boolean;
   legacyUsernameColor: boolean;
   compactImageAttachmentMessages: boolean;
+  wrapCompactImageAttachmentMessages: boolean;
+  timelineImageThumbnails: boolean;
+  shrinkTimelineImages: boolean;
+  hoverSwapTimelineImageFit: boolean;
+  imageViewerThumbnailGallery: boolean;
+  imageViewerInfoPanel: boolean;
+  imageViewerMetadataPanelTab: ImageViewerMetadataPanelTab;
+  imageViewerAutoLoadExtraMetadata: boolean;
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
+  notificationSettings: NotificationSettings;
+
+  encryptedSearchIndex: boolean;
 
   hour24Clock: boolean;
   dateFormatString: string;
@@ -53,9 +69,11 @@ const defaultSettings: Settings = {
   monochromeMode: false,
   isMarkdown: true,
   editorToolbar: false,
-  twitterEmoji: false,
+  twitterEmoji: true,
+  roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
+  followingConversationAvatarStack: false,
 
   isPeopleDrawer: true,
   memberSortFilterIndex: 0,
@@ -71,9 +89,20 @@ const defaultSettings: Settings = {
   showRedactedContent: false,
   legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
+  wrapCompactImageAttachmentMessages: false,
+  timelineImageThumbnails: true,
+  shrinkTimelineImages: true,
+  hoverSwapTimelineImageFit: true,
+  imageViewerThumbnailGallery: true,
+  imageViewerInfoPanel: false,
+  imageViewerMetadataPanelTab: 'metadata',
+  imageViewerAutoLoadExtraMetadata: false,
 
   showNotifications: true,
   isNotificationSounds: true,
+  notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
+
+  encryptedSearchIndex: true,
 
   hour24Clock: false,
   dateFormatString: 'D MMM YYYY',
@@ -84,9 +113,26 @@ const defaultSettings: Settings = {
 export const getSettings = () => {
   const settings = localStorage.getItem(STORAGE_KEY);
   if (settings === null) return defaultSettings;
+  const parsed = JSON.parse(settings) as Settings;
   return {
     ...defaultSettings,
-    ...(JSON.parse(settings) as Settings),
+    ...parsed,
+    notificationSettings: {
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      ...parsed.notificationSettings,
+      defaults: {
+        ...DEFAULT_NOTIFICATION_SETTINGS.defaults,
+        ...parsed.notificationSettings?.defaults,
+      },
+      specials: {
+        ...DEFAULT_NOTIFICATION_SETTINGS.specials,
+        ...parsed.notificationSettings?.specials,
+      },
+      keywords: [...(parsed.notificationSettings?.keywords ?? DEFAULT_NOTIFICATION_SETTINGS.keywords)],
+      roomOverrides: {
+        ...parsed.notificationSettings?.roomOverrides,
+      },
+    },
   };
 };
 

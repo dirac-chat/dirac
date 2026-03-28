@@ -25,6 +25,10 @@ const ClientConfigContext = createContext<ClientConfig | null>(null);
 
 export const ClientConfigProvider = ClientConfigContext.Provider;
 
+export function useOptionalClientConfig(): ClientConfig | null {
+  return useContext(ClientConfigContext);
+}
+
 export function useClientConfig(): ClientConfig {
   const config = useContext(ClientConfigContext);
   if (!config) throw new Error('Client config are not provided!');

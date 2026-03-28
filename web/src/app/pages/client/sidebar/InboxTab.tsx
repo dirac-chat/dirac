@@ -44,10 +44,10 @@ export function InboxTab() {
   };
 
   return (
-    <SidebarItem active={inboxSelected}>
+    <SidebarItem active={inboxSelected} as="button" type="button" onClick={handleInboxClick}>
       <SidebarItemTooltip tooltip="Inbox">
         {(triggerRef) => (
-          <SidebarAvatar as="button" ref={triggerRef} outlined onClick={handleInboxClick}>
+          <SidebarAvatar ref={triggerRef} outlined>
             <Icon src={Icons.Inbox} filled={inboxSelected} />
           </SidebarAvatar>
         )}

@@ -26,6 +26,10 @@ import { markAsRead } from '../../../utils/notifications';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import {
+  aggregateNotificationUnread,
+  useRoomsNotificationPreferencesContext,
+} from '../../../hooks/useRoomsNotificationPreferences';
 
 type HomeMenuProps = {
   requestClose: () => void;
@@ -66,11 +70,13 @@ export function HomeTab() {
   const mx = useMatrixClient();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
 
   const mDirects = useAtomValue(mDirectAtom);
   const roomToParents = useAtomValue(roomToParentsAtom);
+  const roomToUnread = useAtomValue(roomToUnreadAtom);
   const orphanRooms = useOrphanRooms(mx, allRoomsAtom, mDirects, roomToParents);
-  const homeUnread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
+  const homeUnread = aggregateNotificationUnread(notificationPreferences, orphanRooms, roomToUnread);
   const homeSelected = useHomeSelected();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -94,16 +100,10 @@ export function HomeTab() {
   };
 
   return (
-    <SidebarItem active={homeSelected}>
+    <SidebarItem active={homeSelected} as="button" type="button" onClick={handleHomeClick}>
       <SidebarItemTooltip tooltip="Home">
         {(triggerRef) => (
-          <SidebarAvatar
-            as="button"
-            ref={triggerRef}
-            outlined
-            onClick={handleHomeClick}
-            onContextMenu={handleContextMenu}
-          >
+          <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>
             <Icon src={Icons.Home} filled={homeSelected} />
           </SidebarAvatar>
         )}

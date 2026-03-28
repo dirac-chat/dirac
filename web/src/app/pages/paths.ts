@@ -29,10 +29,19 @@ export const _LOBBY_PATH = 'lobby/';
  */
 export type _SearchPathSearchParams = {
   global?: string;
+  mode?: string;
   term?: string;
   order?: string;
   rooms?: string;
   senders?: string;
+  mentions?: string;
+  reactions?: string;
+  domains?: string;
+  mentionedUser?: string;
+  mentionedRoom?: string;
+  has?: string;
+  afterTs?: string;
+  beforeTs?: string;
 };
 export const _SEARCH_PATH = 'search/';
 

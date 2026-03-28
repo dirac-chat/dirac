@@ -1,8 +1,8 @@
 import { useAtomValue } from 'jotai';
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MatrixEventEvent, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
-import { roomToUnreadAtom, unreadEqual, unreadInfoToUnread } from '../../state/room/roomToUnread';
+import { MatrixEventEvent, Room, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
+import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
 import LogoUnreadSVG from '../../../../public/res/svg/cinny-unread.svg';
 import LogoHighlightSVG from '../../../../public/res/svg/cinny-highlight.svg';
@@ -15,17 +15,17 @@ import { allInvitesAtom } from '../../state/room-list/inviteList';
 import { usePreviousValue } from '../../hooks/usePreviousValue';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { getInboxInvitesPath, getInboxNotificationsPath } from '../pathUtils';
-import {
-  getMemberDisplayName,
-  getNotificationType,
-  getUnreadInfo,
-  isNotificationEvent,
-} from '../../utils/room';
-import { NotificationType, UnreadInfo } from '../../../types/matrix/room';
+import { getMemberDisplayName } from '../../utils/room';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { EncryptedRoomIndexer } from '../../features/message-index/EncryptedRoomIndexer';
+import { mDirectAtom } from '../../state/mDirectList';
+import { resolveNotificationTarget, useNotificationSettings } from '../../hooks/useNotificationSettings';
+import { classifyNotificationEvent } from '../../notifications/classifier';
+import { NotificationDeliveryLedger } from '../../notifications/delivery';
+import { getNotificationTraits, shouldTrackNotificationEvent } from '../../notifications/matrix';
 
 function SystemEmojiFeature() {
   const [twitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
@@ -47,6 +47,23 @@ function PageZoomFeature() {
   } else {
     document.documentElement.style.setProperty('font-size', `calc(1em * ${pageZoom / 100})`);
   }
+
+  return null;
+}
+
+function ImageHoverFitFeature() {
+  const [shrinkTimelineImages] = useSetting(settingsAtom, 'shrinkTimelineImages');
+  const [hoverSwapTimelineImageFit] = useSetting(settingsAtom, 'hoverSwapTimelineImageFit');
+
+  useEffect(() => {
+    document.body.dataset.timelineImageFit = shrinkTimelineImages ? 'contain' : 'cover';
+    document.body.dataset.timelineImageHover = hoverSwapTimelineImageFit ? 'true' : 'false';
+
+    return () => {
+      delete document.body.dataset.timelineImageFit;
+      delete document.body.dataset.timelineImageHover;
+    };
+  }, [shrinkTimelineImages, hoverSwapTimelineImageFit]);
 
   return null;
 }
@@ -107,7 +124,7 @@ function InviteNotifications() {
     const audioElement = audioRef.current;
     if (!audioElement) return;
     audioElement.currentTime = 0;
-    audioElement.play().catch(() => {});
+    audioElement.play().catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -133,15 +150,30 @@ function InviteNotifications() {
 function MessageNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const notifRef = useRef<Notification>();
-  const unreadCacheRef = useRef<Map<string, UnreadInfo>>(new Map());
+  const deliveryLedgerRef = useRef(new NotificationDeliveryLedger());
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const notificationSettings = useNotificationSettings();
+  const directRooms = useAtomValue(mDirectAtom);
+  const notificationSettingsRef = useRef(notificationSettings);
+  const directRoomsRef = useRef(directRooms);
+  const showNotificationsRef = useRef(showNotifications);
+  const notificationSoundRef = useRef(notificationSound);
 
   const navigate = useNavigate();
   const notificationSelected = useInboxNotificationsSelected();
   const selectedRoomId = useSelectedRoom();
+  const notificationSelectedRef = useRef(notificationSelected);
+  const selectedRoomIdRef = useRef(selectedRoomId);
+
+  notificationSettingsRef.current = notificationSettings;
+  directRoomsRef.current = directRooms;
+  showNotificationsRef.current = showNotifications;
+  notificationSoundRef.current = notificationSound;
+  notificationSelectedRef.current = notificationSelected;
+  selectedRoomIdRef.current = selectedRoomId;
 
   const notify = useCallback(
     ({
@@ -178,10 +210,73 @@ function MessageNotifications() {
     const audioElement = audioRef.current;
     if (!audioElement) return;
     audioElement.currentTime = 0;
-    audioElement.play().catch(() => {});
+    audioElement.play().catch(() => undefined);
   }, []);
 
   useEffect(() => {
+    const myUserId = mx.getUserId();
+    const username = getMxIdLocalPart(myUserId ?? '') ?? undefined;
+    const displayName = myUserId ? mx.getUser(myUserId)?.displayName ?? undefined : undefined;
+
+    const deliverForEvent = (event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0], room: Room) => {
+      const eventId = event.getId();
+      const sender = event.getSender();
+      if (!eventId || !sender) return;
+
+      const isWindowFocused = document.hasFocus();
+      const isFocusedInRoom =
+        isWindowFocused &&
+        (selectedRoomIdRef.current === room.roomId || notificationSelectedRef.current);
+      if (isFocusedInRoom) return;
+
+      const content = event.getContent<Record<string, unknown>>();
+      const outcome = classifyNotificationEvent(
+        notificationSettingsRef.current,
+        room.roomId,
+        resolveNotificationTarget(room, directRoomsRef.current),
+        getNotificationTraits({
+          content,
+          myUserId,
+          displayName,
+          username,
+          keywords: notificationSettingsRef.current.keywords,
+          isRegularMessage: true,
+        })
+      );
+
+      const avatarMxc =
+        room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();
+      const roomAvatar = avatarMxc
+        ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
+        : undefined;
+
+      if (
+        outcome.desktopNotification &&
+        showNotificationsRef.current &&
+        notificationPermission('granted') &&
+        deliveryLedgerRef.current.markDesktopDelivered(eventId)
+      ) {
+        notify({
+          roomName: room.name ?? 'Unknown',
+          roomAvatar,
+          username:
+            getMemberDisplayName(room, sender) ??
+            getMxIdLocalPart(sender) ??
+            sender,
+          roomId: room.roomId,
+          eventId,
+        });
+      }
+
+      if (
+        outcome.sound &&
+        notificationSoundRef.current &&
+        deliveryLedgerRef.current.markSoundDelivered(eventId)
+      ) {
+        playSound();
+      }
+    };
+
     const handleTimelineEvent: RoomEventHandlerMap[RoomEvent.Timeline] = (
       mEvent,
       room,
@@ -194,101 +289,35 @@ function MessageNotifications() {
         !room ||
         !data.liveEvent ||
         room.isSpaceRoom() ||
-        !isNotificationEvent(mEvent) ||
-        getNotificationType(mx, room.roomId) === NotificationType.Mute
+        !shouldTrackNotificationEvent(mEvent, myUserId)
       ) {
         return;
       }
 
-      const sender = mEvent.getSender();
-      const eventId = mEvent.getId();
-      if (!sender || !eventId || mEvent.getSender() === mx.getUserId()) return;
-
-      const myUserId = mx.getUserId();
-
-      // Check mentions in content (works for unencrypted messages)
-      const checkMention = (content: Record<string, any>): boolean => {
-        if (!myUserId) return false;
-        return !!(
-          content?.['m.mentions']?.user_ids?.includes(myUserId) ||
-          content?.body?.includes(myUserId) ||
-          content?.formatted_body?.includes(myUserId)
-        );
-      };
-
-      const isWindowFocused = document.hasFocus();
-      const isFocusedInRoom = isWindowFocused && (selectedRoomId === room?.roomId || notificationSelected);
-
-      // For mentions: play sound if window is not focused
-      // For encrypted messages, content may not be available yet
       if (mEvent.isEncrypted() && !mEvent.isDecryptionFailure()) {
         const handleDecrypted = () => {
           mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
-          const decryptedContent = mEvent.getContent();
-          if (checkMention(decryptedContent) && !document.hasFocus()) {
-            playSound();
-          }
+          deliverForEvent(mEvent, room);
         };
-        const currentContent = mEvent.getContent();
-        if (currentContent?.body) {
-          if (checkMention(currentContent) && !isWindowFocused) {
-            playSound();
-          }
+        const currentContent = mEvent.getContent<Record<string, unknown>>();
+        if (currentContent?.body || currentContent?.['m.mentions']) {
+          deliverForEvent(mEvent, room);
         } else {
           mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
         }
       } else {
-        const content = mEvent.getContent();
-        if (checkMention(content) && !isWindowFocused) {
-          playSound();
-        }
-      }
-
-      // Skip desktop notification + regular sound if focused in the room
-      if (isFocusedInRoom) return;
-
-      const unreadInfo = getUnreadInfo(room);
-      const cachedUnreadInfo = unreadCacheRef.current.get(room.roomId);
-      unreadCacheRef.current.set(room.roomId, unreadInfo);
-
-      if (unreadInfo.total === 0) return;
-      if (
-        cachedUnreadInfo &&
-        unreadEqual(unreadInfoToUnread(cachedUnreadInfo), unreadInfoToUnread(unreadInfo))
-      ) {
-        return;
-      }
-
-      if (showNotifications && notificationPermission('granted')) {
-        const avatarMxc =
-          room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();
-        notify({
-          roomName: room.name ?? 'Unknown',
-          roomAvatar: avatarMxc
-            ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
-            : undefined,
-          username: getMemberDisplayName(room, sender) ?? getMxIdLocalPart(sender) ?? sender,
-          roomId: room.roomId,
-          eventId,
-        });
-      }
-
-      if (notificationSound) {
-        playSound();
+        deliverForEvent(mEvent, room);
       }
     };
+
     mx.on(RoomEvent.Timeline, handleTimelineEvent);
     return () => {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
     };
   }, [
     mx,
-    notificationSound,
-    notificationSelected,
-    showNotifications,
-    playSound,
     notify,
-    selectedRoomId,
+    playSound,
     useAuthentication,
   ]);
 
@@ -309,9 +338,11 @@ export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
     <>
       <SystemEmojiFeature />
       <PageZoomFeature />
+      <ImageHoverFitFeature />
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
+      <EncryptedRoomIndexer />
       {children}
     </>
   );

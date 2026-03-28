@@ -19,6 +19,14 @@ const copyFiles = {
       rename: 'pdf.worker.min.js',
     },
     {
+      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
+      dest: '',
+    },
+    {
+      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js',
+      dest: '',
+    },
+    {
       src: 'netlify.toml',
       dest: '',
     },
@@ -44,15 +52,48 @@ const copyFiles = {
 const webPackageJsonPath = new URL('./package.json', import.meta.url);
 const webPackageVersion = JSON.parse(fs.readFileSync(webPackageJsonPath, 'utf8')).version;
 
+function resolveMatrixSdkCryptoWasmPath() {
+  const projectRoot = path.resolve();
+  const directPath = path.resolve(
+    projectRoot,
+    'node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm'
+  );
+
+  if (fs.existsSync(directPath)) {
+    return directPath;
+  }
+
+  const pnpmStorePath = path.resolve(projectRoot, 'node_modules/.pnpm');
+  if (fs.existsSync(pnpmStorePath)) {
+    const matrixSdkCryptoDir = fs
+      .readdirSync(pnpmStorePath)
+      .find((dir) => dir.startsWith('@matrix-org+matrix-sdk-crypto-wasm@'));
+
+    if (matrixSdkCryptoDir) {
+      const pnpmPath = path.resolve(
+        pnpmStorePath,
+        matrixSdkCryptoDir,
+        'node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm'
+      );
+
+      if (fs.existsSync(pnpmPath)) {
+        return pnpmPath;
+      }
+    }
+  }
+
+  return null;
+}
+
 function serverMatrixSdkCryptoWasm(wasmFilePath) {
   return {
     name: 'vite-plugin-serve-matrix-sdk-crypto-wasm',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url === wasmFilePath) {
-          const resolvedPath = path.join(path.resolve(), "/node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm");
+        if (req.url?.startsWith(wasmFilePath)) {
+          const resolvedPath = resolveMatrixSdkCryptoWasmPath();
 
-          if (fs.existsSync(resolvedPath)) {
+          if (resolvedPath && fs.existsSync(resolvedPath)) {
             res.setHeader('Content-Type', 'application/wasm');
             res.setHeader('Cache-Control', 'no-cache');
 
@@ -85,6 +126,9 @@ export default defineConfig({
       allow: ['..'],
     },
   },
+  preview: {
+    allowedHosts: ['localhost', '127.0.0.1'],
+  },
   plugins: [
     serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
     topLevelAwait({
@@ -113,6 +157,7 @@ export default defineConfig({
     }),
   ],
   optimizeDeps: {
+    exclude: ['@sqlite.org/sqlite-wasm'],
     esbuildOptions: {
       define: {
         global: 'globalThis',
@@ -133,5 +178,8 @@ export default defineConfig({
     rollupOptions: {
       plugins: [inject({ Buffer: ['buffer', 'Buffer'] })],
     },
+  },
+  worker: {
+    format: 'es',
   },
 });

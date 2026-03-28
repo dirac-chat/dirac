@@ -1,7 +1,8 @@
-import React, { MouseEventHandler, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
+import classNames from 'classnames';
 import {
   Box,
   Icon,
@@ -19,7 +20,7 @@ import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { canEditEvent } from '../../../utils/room';
 import { stopPropagation } from '../../../utils/keyboard';
 import { UrlPreviewHolder } from '../../../components/url-preview';
-import { MImage } from '../../../components/message';
+import { MImage, ImageThumbnailPreference } from '../../../components/message';
 import { ImageContent } from '../../../components/message/content';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
@@ -43,6 +44,8 @@ export type CompactedImageGroupProps = {
   room: Room;
   thread?: Thread | null;
   events: MatrixEvent[];
+  wrap?: boolean;
+  highlightedEventId?: string;
   imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -57,12 +60,16 @@ export type CompactedImageGroupProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
+  onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
 };
 
 type CompactedImageTileProps = {
   room: Room;
   thread?: Thread | null;
   mEvent: MatrixEvent;
+  highlight?: boolean;
+  tileRef?: (node: HTMLDivElement | null) => void;
   imagePackRooms?: Room[];
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -77,12 +84,16 @@ type CompactedImageTileProps = {
   onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
+  onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
 };
 
 function CompactedImageTile({
   room,
   thread,
   mEvent,
+  highlight,
+  tileRef,
   imagePackRooms,
   canSendReaction,
   canPinEvent,
@@ -94,6 +105,8 @@ function CompactedImageTile({
   onReactionToggle,
   onEditId,
   outlineAttachment,
+  onImageViewerRequest,
+  thumbnailPreference,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -131,7 +144,11 @@ function CompactedImageTile({
   };
 
   return (
-    <div className={css.Tile} onContextMenu={handleTileContextMenu}>
+    <div
+      ref={tileRef}
+      className={classNames(css.Tile, highlight && css.TileHighlight)}
+      onContextMenu={handleTileContextMenu}
+    >
       <MImage
         content={content}
         outlined={outlineAttachment}
@@ -139,6 +156,14 @@ function CompactedImageTile({
           <ImageContent
             {...props}
             autoPlay
+            onImageViewerRequest={
+              onImageViewerRequest
+                ? (alt) => {
+                    onImageViewerRequest(mEvent, alt);
+                  }
+                : undefined
+            }
+            thumbnailPreference={thumbnailPreference}
             renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />
@@ -316,6 +341,8 @@ export function CompactedImageGroup({
   room,
   thread,
   events,
+  wrap,
+  highlightedEventId,
   imagePackRooms,
   canSendReaction,
   canPinEvent,
@@ -327,9 +354,37 @@ export function CompactedImageGroup({
   onReactionToggle,
   onEditId,
   outlineAttachment,
+  onImageViewerRequest,
+  thumbnailPreference,
 }: CompactedImageGroupProps) {
+  const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const setTileRef = useCallback(
+    (eventId: string) => (node: HTMLDivElement | null) => {
+      if (node) {
+        tileRefs.current.set(eventId, node);
+        return;
+      }
+      tileRefs.current.delete(eventId);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!highlightedEventId || wrap) return;
+    const tile = tileRefs.current.get(highlightedEventId);
+    if (!tile) return;
+    requestAnimationFrame(() => {
+      tile.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+        inline: 'center',
+      });
+    });
+  }, [highlightedEventId, wrap]);
+
   return (
-    <UrlPreviewHolder className={css.GroupRoot}>
+    <UrlPreviewHolder className={css.GroupRoot} wrap={wrap}>
       {events.map((mEvent) => {
         const eventId = mEvent.getId();
         if (!eventId) return null;
@@ -339,6 +394,8 @@ export function CompactedImageGroup({
             room={room}
             thread={thread}
             mEvent={mEvent}
+            highlight={eventId === highlightedEventId}
+            tileRef={setTileRef(eventId)}
             imagePackRooms={imagePackRooms}
             canSendReaction={canSendReaction}
             canPinEvent={canPinEvent}
@@ -350,6 +407,8 @@ export function CompactedImageGroup({
             onReactionToggle={onReactionToggle}
             onEditId={onEditId}
             outlineAttachment={outlineAttachment}
+            onImageViewerRequest={onImageViewerRequest}
+            thumbnailPreference={thumbnailPreference}
           />
         );
       })}

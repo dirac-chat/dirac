@@ -18,6 +18,8 @@ import {
   RoomMember,
 } from 'matrix-js-sdk';
 import { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
+import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
+import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import {
   IRoomCreateContent,
@@ -26,6 +28,7 @@ import {
   NotificationType,
   RoomToParents,
   RoomType,
+  StablePollStart,
   StateEvent,
   UnreadInfo,
 } from '../../types/matrix/room';
@@ -216,20 +219,20 @@ export const roomHaveNotification = (room: Room): boolean => {
 export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
   const userId = mx.getUserId();
   if (!userId) return false;
-  const readUpToId = room.getEventReadUpTo(userId);
   const liveEvents = room.getLiveTimeline().getEvents();
-
-  if (liveEvents[liveEvents.length - 1]?.getSender() === userId) {
-    return false;
-  }
 
   for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
     const event = liveEvents[i];
     if (!event) return false;
-    if (event.getId() === readUpToId) return false;
-    if (isNotificationEvent(event)) return true;
+    if (isNotificationEvent(event)) {
+      const eventId = event.getId();
+      if (eventId) {
+        return !room.hasUserReadEvent(userId, eventId);
+      }
+    }
   }
-  return true;
+
+  return false;
 };
 
 export const getUnreadInfo = (room: Room): UnreadInfo => {
@@ -319,6 +322,42 @@ export const trimReplyFromFormattedBody = (formattedBody: string): string => {
     return formattedBody;
   }
   return formattedBody.slice(i + suffix.length);
+};
+
+const getExtensibleText = (content: Record<string, unknown>): string | undefined => {
+  const text =
+    (content[M_TEXT.name] as string | undefined) ||
+    (content[M_TEXT.altName] as string | undefined) ||
+    (content.body as string | undefined);
+
+  return typeof text === 'string' && text.trim().length > 0 ? text : undefined;
+};
+
+export const getEventDisplayBody = (
+  eventType: string,
+  content: Record<string, unknown>
+): string | undefined => {
+  const body = typeof content.body === 'string' ? content.body : undefined;
+  if (body) return body;
+
+  if (eventType === MessageEvent.PollStart || eventType === StablePollStart) {
+    const pollData =
+      (content[M_POLL_START.name] as Record<string, unknown> | undefined) ||
+      (content[M_POLL_START.altName] as Record<string, unknown> | undefined);
+    if (!pollData) return 'Poll';
+
+    const { question } = pollData;
+    const questionText =
+      question && typeof question === 'object'
+        ? getExtensibleText(question as Record<string, unknown>)
+        : undefined;
+
+    return questionText ? `Poll: ${questionText}` : 'Poll';
+  }
+
+  if (eventType === MessageEvent.Sticker) return 'Sticker';
+
+  return undefined;
 };
 
 export const parseReplyBody = (userId: string, body: string) =>

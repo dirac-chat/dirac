@@ -1,25 +1,1006 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import type { ParseResult } from '@character-foundry/character-foundry/loader';
 import FileSaver from 'file-saver';
 import classNames from 'classnames';
-import { Box, Chip, Header, Icon, IconButton, Icons, Text, as } from 'folds';
+import {
+  Box,
+  Checkbox,
+  Chip,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Spinner,
+  Text,
+  as,
+  type IconSrc,
+} from 'folds';
 import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
+import { bytesToSize } from '../../utils/common';
+import { copyToClipboard } from '../../utils/dom';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useSetting } from '../../state/hooks/settings';
+import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
+import type { GenerationMetadataSummary } from './generationMetadata';
+
+const GALLERY_ITEM_WIDTH = 96;
+const GALLERY_ITEM_HEIGHT = 64;
+const GALLERY_ITEM_GAP = 8;
+const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
+const METADATA_ROW_PREVIEW_LIMIT = 700;
+const RAW_METADATA_ROW_PREVIEW_LIMIT = 64;
+const COMPACT_GENERATION_ROW_KEYS = new Set(['raw', 'promptGraph', 'workflow']);
+const copyFieldIcon: IconSrc = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none">
+    <rect x="9" y="8" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+    <rect x="4" y="3" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+  </svg>
+);
+
+const formatDimensions = (width?: number, height?: number): string | undefined => {
+  if (typeof width !== 'number' || typeof height !== 'number') return undefined;
+  return `${width} x ${height}`;
+};
+
+const formatTimestamp = (timestamp?: number): string | undefined => {
+  if (typeof timestamp !== 'number') return undefined;
+  return new Date(timestamp).toLocaleString();
+};
+
+const getCardText = (value: string | null | undefined): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const getMetadataRowValue = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  return value;
+};
+
+export type ImageViewerResolvedImage = {
+  src: string;
+  ownedSrc: boolean;
+};
+
+export type ImageViewerGalleryItem = {
+  id: string;
+  alt: string;
+  thumbnailSrc?: string;
+  resolveThumbnail?: () => Promise<ImageViewerResolvedImage | null>;
+};
+
+export type ImageViewerMetadata = {
+  sourceUrl?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  eventId?: string;
+  sentAt?: number;
+  encrypted?: boolean;
+  hasThumbnail?: boolean;
+  thumbnailUrl?: string;
+  thumbnailMimeType?: string;
+  thumbnailWidth?: number;
+  thumbnailHeight?: number;
+  thumbnailEncrypted?: boolean;
+};
+
+type GalleryThumbnailState = {
+  status: 'loading' | 'ready' | 'error';
+  src?: string;
+  ownedSrc?: boolean;
+};
+
+type CharacterCardSummary = {
+  spec: string;
+  specVersion: string;
+  sourceFormat: string;
+  containerFormat: string;
+  name: string;
+  creator?: string;
+  characterVersion?: string;
+  description?: string;
+  personality?: string;
+  scenario?: string;
+  firstMessage?: string;
+  messageExample?: string;
+  creatorNotes?: string;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  tags: string[];
+  alternateGreetingCount: number;
+  groupGreetingCount: number;
+  lorebookEntryCount: number;
+  warnings: string[];
+};
+
+type CharacterCardState =
+  | {
+      status: 'idle' | 'loading' | 'not-card';
+    }
+  | {
+      status: 'error';
+      message: string;
+    }
+  | {
+      status: 'ready';
+      summary: CharacterCardSummary;
+    };
+
+type GenerationMetadataState =
+  | {
+      status: 'idle' | 'loading' | 'not-found';
+    }
+  | {
+      status: 'error';
+      message: string;
+    }
+  | {
+      status: 'ready';
+      summary: GenerationMetadataSummary;
+    };
+
+type ImageViewerMetadataRow = {
+  key: string;
+  label: string;
+  value: string;
+};
+
+type RenderInlineTextArgs = {
+  text: string;
+  keyPrefix: string;
+};
+
+type MetadataValueContentProps = {
+  rowId: string;
+  value: string;
+  expanded: boolean;
+  previewLimit?: number;
+  onToggleExpand: (rowId: string) => void;
+};
+
+type MetadataFieldItemProps = {
+  rowId: string;
+  label: string;
+  value: string;
+  expanded: boolean;
+  onToggleExpand: (rowId: string) => void;
+  onCopy: (rowId: string, value: string) => void;
+  copied: boolean;
+  previewLimit?: number;
+};
+
+const renderInlineCodeText = ({ text, keyPrefix }: RenderInlineTextArgs): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let part = 0;
+
+  while (cursor < text.length) {
+    const codeStart = text.indexOf('`', cursor);
+    if (codeStart === -1) {
+      const plain = text.slice(cursor);
+      if (plain) nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{plain}</span>);
+      break;
+    }
+
+    if (codeStart > cursor) {
+      nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{text.slice(cursor, codeStart)}</span>);
+      part += 1;
+    }
+
+    const codeEnd = text.indexOf('`', codeStart + 1);
+    if (codeEnd === -1) {
+      nodes.push(<span key={`${keyPrefix}-plain-${part}`}>{text.slice(codeStart)}</span>);
+      break;
+    }
+
+    const inlineCode = text.slice(codeStart + 1, codeEnd);
+    nodes.push(
+      <code key={`${keyPrefix}-code-${part}`} className={css.ImageViewerMetaInlineCode}>
+        {inlineCode}
+      </code>
+    );
+    part += 1;
+    cursor = codeEnd + 1;
+  }
+
+  return nodes;
+};
+
+const renderMetadataValueText = (text: string, keyPrefix: string): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  const blockRegex = /```([^\n`]*)\n?([\s\S]*?)```/g;
+
+  let cursor = 0;
+  let block = 0;
+
+  let match: RegExpExecArray | null = blockRegex.exec(text);
+  while (match) {
+    const [matchedText, languageRaw, codeBody] = match;
+    if (match.index > cursor) {
+      nodes.push(
+        <span key={`${keyPrefix}-text-${block}`} className={css.ImageViewerMetaInlineContainer}>
+          {renderInlineCodeText({
+            text: text.slice(cursor, match.index),
+            keyPrefix: `${keyPrefix}-inline-${block}`,
+          })}
+        </span>
+      );
+    }
+
+    const language = languageRaw?.trim();
+    nodes.push(
+      <span key={`${keyPrefix}-block-${block}`} className={css.ImageViewerMetaCodeBlock}>
+        {language && <span className={css.ImageViewerMetaCodeBlockLang}>{language}</span>}
+        <code className={css.ImageViewerMetaCodeBlockCode}>{codeBody}</code>
+      </span>
+    );
+
+    cursor = match.index + matchedText.length;
+    block += 1;
+    match = blockRegex.exec(text);
+  }
+
+  if (cursor < text.length) {
+    nodes.push(
+      <span key={`${keyPrefix}-text-tail`} className={css.ImageViewerMetaInlineContainer}>
+        {renderInlineCodeText({
+          text: text.slice(cursor),
+          keyPrefix: `${keyPrefix}-inline-tail`,
+        })}
+      </span>
+    );
+  }
+
+  return nodes;
+};
+
+function MetadataValueContent({
+  rowId,
+  value,
+  expanded,
+  previewLimit = METADATA_ROW_PREVIEW_LIMIT,
+  onToggleExpand,
+}: MetadataValueContentProps) {
+  const isTruncated = value.length > previewLimit;
+  const renderedText =
+    isTruncated && !expanded
+      ? `${value.slice(0, previewLimit).trimEnd()}...`
+      : value;
+
+  return (
+    <Box direction="Column" gap="100">
+      <div className={css.ImageViewerMetaValue}>
+        {renderMetadataValueText(renderedText, rowId)}
+      </div>
+      {isTruncated && (
+        <button
+          className={css.ImageViewerMetaExpandButton}
+          type="button"
+          onClick={() => onToggleExpand(rowId)}
+        >
+          {expanded ? 'Show less' : 'Read more'}
+        </button>
+      )}
+    </Box>
+  );
+}
+
+function MetadataFieldItem({
+  rowId,
+  label,
+  value,
+  expanded,
+  onToggleExpand,
+  onCopy,
+  copied,
+  previewLimit,
+}: MetadataFieldItemProps) {
+  return (
+    <div className={css.ImageViewerMetaListItem}>
+      <Box className={css.ImageViewerMetaLabelRow} alignItems="Center" justifyContent="SpaceBetween">
+        <Text className={css.ImageViewerMetaLabel} size="T200">
+          {label}
+        </Text>
+        <IconButton
+          className={classNames(css.ImageViewerMetaCopyButton, copied && css.ImageViewerMetaCopyButtonSuccess)}
+          size="300"
+          variant="SurfaceVariant"
+          fill="None"
+          radii="300"
+          onClick={() => onCopy(rowId, value)}
+          aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
+          title={copied ? `Copied ${label}` : `Copy ${label}`}
+        >
+          <Icon size="50" src={copied ? Icons.Check : copyFieldIcon} />
+        </IconButton>
+      </Box>
+      <MetadataValueContent
+        rowId={rowId}
+        value={value}
+        expanded={expanded}
+        previewLimit={previewLimit}
+        onToggleExpand={onToggleExpand}
+      />
+    </div>
+  );
+}
 
 export type ImageViewerProps = {
   alt: string;
-  src: string;
+  src?: string;
   requestClose: () => void;
+  metadata?: ImageViewerMetadata;
+  canNavigatePrev?: boolean;
+  canNavigateNext?: boolean;
+  onNavigatePrev?: () => void;
+  onNavigateNext?: () => void;
+  navigationBusy?: boolean;
+  imageLoading?: boolean;
+  galleryItems?: ImageViewerGalleryItem[];
+  galleryCurrentId?: string;
+  onGalleryItemSelect?: (itemId: string) => void;
+};
+
+const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
+  const { card, spec, sourceFormat, containerFormat, warnings } = result;
+  const characterBook = card.data.character_book;
+  const tags = Array.isArray(card.data.tags)
+    ? card.data.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    : [];
+
+  return {
+    spec,
+    specVersion: card.spec_version,
+    sourceFormat,
+    containerFormat,
+    name: getCardText(card.data.name) ?? 'Unnamed Character',
+    creator: getCardText(card.data.creator),
+    characterVersion: getCardText(card.data.character_version),
+    description: getCardText(card.data.description),
+    personality: getCardText(card.data.personality ?? undefined),
+    scenario: getCardText(card.data.scenario),
+    firstMessage: getCardText(card.data.first_mes),
+    messageExample: getCardText(card.data.mes_example ?? undefined),
+    creatorNotes: getCardText(card.data.creator_notes),
+    systemPrompt: getCardText(card.data.system_prompt),
+    postHistoryInstructions: getCardText(card.data.post_history_instructions),
+    tags,
+    alternateGreetingCount: Array.isArray(card.data.alternate_greetings)
+      ? card.data.alternate_greetings.length
+      : 0,
+    groupGreetingCount: Array.isArray(card.data.group_only_greetings)
+      ? card.data.group_only_greetings.length
+      : 0,
+    lorebookEntryCount: characterBook && Array.isArray(characterBook.entries)
+      ? characterBook.entries.length
+      : 0,
+    warnings: warnings ?? [],
+  };
 };
 
 export const ImageViewer = as<'div', ImageViewerProps>(
-  ({ className, alt, src, requestClose, ...props }, ref) => {
+  (
+    {
+      className,
+      alt,
+      src,
+      requestClose,
+      metadata,
+      canNavigatePrev,
+      canNavigateNext,
+      onNavigatePrev,
+      onNavigateNext,
+      navigationBusy,
+      imageLoading,
+      galleryItems,
+      galleryCurrentId,
+      onGalleryItemSelect,
+      ...props
+    },
+    ref
+  ) => {
     const mx = useMatrixClient();
+    const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
+      settingsAtom,
+      'imageViewerThumbnailGallery'
+    );
+    const [showMetadataPanel, setShowMetadataPanel] = useSetting(
+      settingsAtom,
+      'imageViewerInfoPanel'
+    );
+    const [preferredMetadataTab, setPreferredMetadataTab] = useSetting(
+      settingsAtom,
+      'imageViewerMetadataPanelTab'
+    );
+    const [autoLoadExtraMetadata, setAutoLoadExtraMetadata] = useSetting(
+      settingsAtom,
+      'imageViewerAutoLoadExtraMetadata'
+    );
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
+    const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
+    const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
+    const [thumbnailStateMap, setThumbnailStateMap] = useState<
+      Record<string, GalleryThumbnailState>
+    >({});
+    const thumbnailStateRef = useRef(thumbnailStateMap);
+    thumbnailStateRef.current = thumbnailStateMap;
+    const thumbnailLoadRef = useRef<Map<string, Promise<void>>>(new Map());
+    const thumbnailObjectUrlsRef = useRef<Map<string, string>>(new Map());
+    const characterCardCacheRef = useRef<Map<string, CharacterCardSummary | null>>(new Map());
+    const generationMetadataCacheRef = useRef<Map<string, GenerationMetadataSummary | null>>(new Map());
+    const extraMetadataDataLoadRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
+    const characterCardLoadSeqRef = useRef(0);
+    const generationMetadataLoadSeqRef = useRef(0);
+    const galleryScrollRef = useRef<HTMLDivElement>(null);
+    const galleryList = useMemo(() => galleryItems ?? [], [galleryItems]);
+    const galleryVisible =
+      showThumbnailGallery && galleryList.length > 0 && !!onGalleryItemSelect;
+    const galleryCurrentIndex = useMemo(
+      () =>
+        galleryCurrentId
+          ? galleryList.findIndex((item) => item.id === galleryCurrentId)
+          : -1,
+      [galleryCurrentId, galleryList]
+    );
+    const metadataPanelVisible = showMetadataPanel;
+    const characterCardCacheKey = metadata?.eventId ?? src;
+    const generationMetadataCacheKey = metadata?.eventId ?? src;
+    const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
+      status: 'idle',
+    });
+    const [generationMetadataState, setGenerationMetadataState] = useState<GenerationMetadataState>({
+      status: 'idle',
+    });
+    const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
+    const [copiedMetadataRows, setCopiedMetadataRows] = useState<Record<string, boolean>>({});
+    const copyFeedbackTimeoutRef = useRef<Map<string, number>>(new Map());
+    const showGenerationMetadataTab = generationMetadataState.status === 'ready';
+    const showCharacterCardTab = characterCardState.status === 'ready';
+    const extraMetadataLoading =
+      characterCardState.status === 'loading' || generationMetadataState.status === 'loading';
+    let activeMetadataTab: ImageViewerMetadataPanelTab = 'metadata';
+    if (preferredMetadataTab === 'character-card' && showCharacterCardTab) {
+      activeMetadataTab = 'character-card';
+    } else if (preferredMetadataTab === 'generation-metadata' && showGenerationMetadataTab) {
+      activeMetadataTab = 'generation-metadata';
+    }
+    const handleToggleExpandedMetadataRow = useCallback((rowId: string) => {
+      setExpandedMetadataRows((current) => ({
+        ...current,
+        [rowId]: !current[rowId],
+      }));
+    }, []);
+
+    useEffect(
+      () => () => {
+        copyFeedbackTimeoutRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+        copyFeedbackTimeoutRef.current.clear();
+      },
+      []
+    );
+
+    useEffect(() => {
+      copyFeedbackTimeoutRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+      copyFeedbackTimeoutRef.current.clear();
+      setCopiedMetadataRows({});
+    }, [characterCardCacheKey]);
+
+    const handleCopyMetadataFieldValue = useCallback((rowId: string, value: string) => {
+      copyToClipboard(value);
+      setCopiedMetadataRows((current) => ({
+        ...current,
+        [rowId]: true,
+      }));
+
+      const existingTimeout = copyFeedbackTimeoutRef.current.get(rowId);
+      if (existingTimeout !== undefined) window.clearTimeout(existingTimeout);
+
+      const timeoutId = window.setTimeout(() => {
+        setCopiedMetadataRows((current) => {
+          if (!current[rowId]) return current;
+          const next = { ...current };
+          delete next[rowId];
+          return next;
+        });
+        copyFeedbackTimeoutRef.current.delete(rowId);
+      }, 1200);
+
+      copyFeedbackTimeoutRef.current.set(rowId, timeoutId);
+    }, []);
+    const metadataRows = useMemo(() => {
+      if (!metadataPanelVisible) return [];
+
+      const rows: ImageViewerMetadataRow[] = [];
+      const nameValue = getMetadataRowValue(alt);
+      if (nameValue) {
+        rows.push({ key: 'name', label: 'Name', value: nameValue });
+      }
+      const sourceValue = getMetadataRowValue(metadata?.sourceUrl ?? src);
+      if (sourceValue) {
+        rows.push({ key: 'source', label: 'Source', value: sourceValue });
+      }
+      if (metadata?.mimeType) {
+        rows.push({ key: 'mimeType', label: 'MIME Type', value: metadata.mimeType });
+      }
+
+      const dimensions = formatDimensions(metadata?.width, metadata?.height);
+      if (dimensions) rows.push({ key: 'dimensions', label: 'Dimensions', value: dimensions });
+
+      if (typeof metadata?.sizeBytes === 'number') {
+        rows.push({ key: 'size', label: 'File Size', value: bytesToSize(metadata.sizeBytes) });
+      }
+
+      if (typeof metadata?.encrypted === 'boolean') {
+        rows.push({ key: 'encrypted', label: 'Encrypted', value: metadata.encrypted ? 'Yes' : 'No' });
+      }
+
+      if (metadata?.eventId) {
+        rows.push({ key: 'eventId', label: 'Event ID', value: metadata.eventId });
+      }
+
+      const sentAt = formatTimestamp(metadata?.sentAt);
+      if (sentAt) rows.push({ key: 'sentAt', label: 'Sent At', value: sentAt });
+
+      const inferredThumbnail =
+        metadata &&
+        (metadata.thumbnailUrl ||
+          metadata.thumbnailMimeType ||
+          typeof metadata.thumbnailEncrypted === 'boolean' ||
+          typeof metadata.thumbnailWidth === 'number' ||
+          typeof metadata.thumbnailHeight === 'number');
+      let hasThumbnailValue: 'Yes' | 'No' | 'Unknown' = 'Unknown';
+      if (typeof metadata?.hasThumbnail === 'boolean') {
+        hasThumbnailValue = metadata.hasThumbnail ? 'Yes' : 'No';
+      } else if (inferredThumbnail) {
+        hasThumbnailValue = 'Yes';
+      } else if (metadata) {
+        hasThumbnailValue = 'No';
+      }
+      rows.push({ key: 'hasThumbnail', label: 'Has Thumbnail', value: hasThumbnailValue });
+
+      if (hasThumbnailValue === 'Yes') {
+        if (metadata?.thumbnailMimeType) {
+          rows.push({
+            key: 'thumbnailMimeType',
+            label: 'Thumbnail MIME Type',
+            value: metadata.thumbnailMimeType,
+          });
+        }
+        const thumbnailDimensions = formatDimensions(metadata?.thumbnailWidth, metadata?.thumbnailHeight);
+        if (thumbnailDimensions) {
+          rows.push({
+            key: 'thumbnailDimensions',
+            label: 'Thumbnail Dimensions',
+            value: thumbnailDimensions,
+          });
+        }
+        if (typeof metadata?.thumbnailEncrypted === 'boolean') {
+          rows.push({
+            key: 'thumbnailEncrypted',
+            label: 'Thumbnail Encrypted',
+            value: metadata.thumbnailEncrypted ? 'Yes' : 'No',
+          });
+        }
+        if (metadata?.thumbnailUrl) {
+          rows.push({
+            key: 'thumbnailSource',
+            label: 'Thumbnail Source',
+            value: metadata.thumbnailUrl,
+          });
+        }
+      }
+
+      return rows;
+    }, [metadataPanelVisible, alt, src, metadata]);
+    const characterCardRows = useMemo(() => {
+      if (characterCardState.status !== 'ready') return [];
+
+      const { summary } = characterCardState;
+      const rows: ImageViewerMetadataRow[] = [
+        { key: 'cardName', label: 'Character Name', value: summary.name },
+        { key: 'spec', label: 'Spec', value: `${summary.spec} (${summary.specVersion})` },
+        { key: 'sourceFormat', label: 'Source Format', value: summary.sourceFormat },
+        { key: 'containerFormat', label: 'Container Format', value: summary.containerFormat },
+      ];
+
+      if (summary.creator) rows.push({ key: 'creator', label: 'Creator', value: summary.creator });
+      if (summary.characterVersion) {
+        rows.push({
+          key: 'characterVersion',
+          label: 'Character Version',
+          value: summary.characterVersion,
+        });
+      }
+      if (summary.tags.length > 0) {
+        rows.push({
+          key: 'tags',
+          label: 'Tags',
+          value: summary.tags.join(', '),
+        });
+      }
+      if (summary.description) {
+        rows.push({ key: 'description', label: 'Description', value: summary.description });
+      }
+      if (summary.personality) {
+        rows.push({ key: 'personality', label: 'Personality', value: summary.personality });
+      }
+      if (summary.scenario) rows.push({ key: 'scenario', label: 'Scenario', value: summary.scenario });
+      if (summary.firstMessage) {
+        rows.push({ key: 'firstMessage', label: 'First Message', value: summary.firstMessage });
+      }
+      if (summary.messageExample) {
+        rows.push({ key: 'messageExample', label: 'Message Example', value: summary.messageExample });
+      }
+      if (summary.creatorNotes) {
+        rows.push({ key: 'creatorNotes', label: 'Creator Notes', value: summary.creatorNotes });
+      }
+      if (summary.systemPrompt) {
+        rows.push({ key: 'systemPrompt', label: 'System Prompt', value: summary.systemPrompt });
+      }
+      if (summary.postHistoryInstructions) {
+        rows.push({
+          key: 'postHistoryInstructions',
+          label: 'Post History Instructions',
+          value: summary.postHistoryInstructions,
+        });
+      }
+
+      rows.push({
+        key: 'alternateGreetingCount',
+        label: 'Alternate Greetings',
+        value: `${summary.alternateGreetingCount}`,
+      });
+      rows.push({
+        key: 'groupGreetingCount',
+        label: 'Group Greetings',
+        value: `${summary.groupGreetingCount}`,
+      });
+      rows.push({
+        key: 'lorebookEntryCount',
+        label: 'Lorebook Entries',
+        value: `${summary.lorebookEntryCount}`,
+      });
+
+      if (summary.warnings.length > 0) {
+        rows.push({
+          key: 'warnings',
+          label: 'Warnings',
+          value: summary.warnings.join('\n'),
+        });
+      }
+
+      return rows;
+    }, [characterCardState]);
+    const generationMetadataRows = useMemo(
+      () => (generationMetadataState.status === 'ready' ? generationMetadataState.summary.rows : []),
+      [generationMetadataState]
+    );
+
+    const loadCurrentImageMetadataBytes = useCallback(async (): Promise<Uint8Array> => {
+      if (!src) {
+        throw new Error('Image is still loading.');
+      }
+
+      const cachedPromise = extraMetadataDataLoadRef.current.get(characterCardCacheKey);
+      if (cachedPromise) return cachedPromise;
+
+      const loadPromise = (async () => {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error(`Failed to load image data (${response.status})`);
+        return new Uint8Array(await response.arrayBuffer());
+      })();
+
+      extraMetadataDataLoadRef.current.set(characterCardCacheKey, loadPromise);
+      try {
+        return await loadPromise;
+      } finally {
+        if (extraMetadataDataLoadRef.current.get(characterCardCacheKey) === loadPromise) {
+          extraMetadataDataLoadRef.current.delete(characterCardCacheKey);
+        }
+      }
+    }, [characterCardCacheKey, src]);
+
+    const ensureCharacterCardData = useCallback(async (): Promise<'ready' | 'not-found' | 'error'> => {
+      const cached = characterCardCacheRef.current.get(characterCardCacheKey);
+      if (cached !== undefined) {
+        if (cached === null) {
+          setCharacterCardState({ status: 'not-card' });
+          return 'not-found';
+        }
+        setCharacterCardState({
+          status: 'ready',
+          summary: cached,
+        });
+        return 'ready';
+      }
+
+      const currentSeq = characterCardLoadSeqRef.current + 1;
+      characterCardLoadSeqRef.current = currentSeq;
+      setCharacterCardState({ status: 'loading' });
+
+      let fileData: Uint8Array;
+      try {
+        fileData = await loadCurrentImageMetadataBytes();
+      } catch (error) {
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
+        setCharacterCardState({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'Failed to read image data.',
+        });
+        return 'error';
+      }
+
+      try {
+        const { parseCardAsync } = await import('@character-foundry/character-foundry/loader');
+        const result = await parseCardAsync(fileData, {
+          extractAssets: false,
+        });
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
+        const summary = summarizeCharacterCard(result);
+        characterCardCacheRef.current.set(characterCardCacheKey, summary);
+        setCharacterCardState({
+          status: 'ready',
+          summary,
+        });
+        return 'ready';
+      } catch {
+        if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
+        characterCardCacheRef.current.set(characterCardCacheKey, null);
+        setCharacterCardState({ status: 'not-card' });
+        return 'not-found';
+      }
+    }, [characterCardCacheKey, loadCurrentImageMetadataBytes]);
+
+    const ensureGenerationMetadataData = useCallback(
+      async (): Promise<'ready' | 'not-found' | 'error'> => {
+        const cached = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
+        if (cached !== undefined) {
+          if (cached === null) {
+            setGenerationMetadataState({ status: 'not-found' });
+            return 'not-found';
+          }
+          setGenerationMetadataState({
+            status: 'ready',
+            summary: cached,
+          });
+          return 'ready';
+        }
+
+        const currentSeq = generationMetadataLoadSeqRef.current + 1;
+        generationMetadataLoadSeqRef.current = currentSeq;
+        setGenerationMetadataState({ status: 'loading' });
+
+        let fileData: Uint8Array;
+        try {
+          fileData = await loadCurrentImageMetadataBytes();
+        } catch (error) {
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          setGenerationMetadataState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Failed to read image data.',
+          });
+          return 'error';
+        }
+
+        try {
+          const { extractGenerationMetadata } = await import('./generationMetadata');
+          const summary = await extractGenerationMetadata(fileData);
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          if (!summary) {
+            generationMetadataCacheRef.current.set(generationMetadataCacheKey, null);
+            setGenerationMetadataState({ status: 'not-found' });
+            return 'not-found';
+          }
+          generationMetadataCacheRef.current.set(generationMetadataCacheKey, summary);
+          setGenerationMetadataState({
+            status: 'ready',
+            summary,
+          });
+          return 'ready';
+        } catch (error) {
+          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+          setGenerationMetadataState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Failed to parse generation metadata.',
+          });
+          return 'error';
+        }
+      },
+      [generationMetadataCacheKey, loadCurrentImageMetadataBytes]
+    );
+
+    const handleLoadExtraMetadata = useCallback(async () => {
+      if (!src) return;
+      await Promise.all([ensureCharacterCardData(), ensureGenerationMetadataData()]);
+    }, [ensureCharacterCardData, ensureGenerationMetadataData, src]);
+    const handleEnableAutoLoadExtraMetadata = useCallback(() => {
+      setAutoLoadExtraMetadata(true);
+      if (src) {
+        handleLoadExtraMetadata();
+      }
+    }, [setAutoLoadExtraMetadata, handleLoadExtraMetadata, src]);
+
+    useEffect(() => {
+      const cachedCharacter = characterCardCacheRef.current.get(characterCardCacheKey);
+      if (cachedCharacter === undefined) {
+        setCharacterCardState({ status: 'idle' });
+      } else if (cachedCharacter === null) {
+        setCharacterCardState({ status: 'not-card' });
+      } else {
+        setCharacterCardState({
+          status: 'ready',
+          summary: cachedCharacter,
+        });
+      }
+
+      const cachedGeneration = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
+      if (cachedGeneration === undefined) {
+        setGenerationMetadataState({ status: 'idle' });
+      } else if (cachedGeneration === null) {
+        setGenerationMetadataState({ status: 'not-found' });
+      } else {
+        setGenerationMetadataState({
+          status: 'ready',
+          summary: cachedGeneration,
+        });
+      }
+    }, [characterCardCacheKey, generationMetadataCacheKey]);
+
+    useEffect(() => {
+      setExpandedMetadataRows({});
+    }, [characterCardCacheKey, generationMetadataCacheKey]);
+
+    useEffect(() => {
+      if (!src) return;
+      if (!metadataPanelVisible || !autoLoadExtraMetadata) return;
+      if (
+        characterCardState.status === 'loading' ||
+        generationMetadataState.status === 'loading'
+      ) {
+        return;
+      }
+      if (
+        characterCardState.status !== 'idle' &&
+        generationMetadataState.status !== 'idle'
+      ) {
+        return;
+      }
+
+      handleLoadExtraMetadata();
+    }, [
+      src,
+      metadataPanelVisible,
+      autoLoadExtraMetadata,
+      characterCardState.status,
+      generationMetadataState.status,
+      handleLoadExtraMetadata,
+    ]);
+
+    const galleryVirtualizer = useVirtualizer({
+      count: galleryVisible ? galleryList.length : 0,
+      horizontal: true,
+      getScrollElement: () => galleryScrollRef.current,
+      estimateSize: () => GALLERY_ITEM_SIZE,
+      overscan: 6,
+    });
+    const virtualItems = galleryVirtualizer.getVirtualItems();
+
+    useEffect(
+      () => () => {
+        characterCardLoadSeqRef.current += 1;
+        generationMetadataLoadSeqRef.current += 1;
+        extraMetadataDataLoadRef.current.clear();
+        thumbnailObjectUrlsRef.current.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
+        thumbnailObjectUrlsRef.current.clear();
+      },
+      []
+    );
+
+    useEffect(() => {
+      const validIds = new Set(galleryList.map((item) => item.id));
+      thumbnailLoadRef.current.forEach((_, key) => {
+        if (!validIds.has(key)) thumbnailLoadRef.current.delete(key);
+      });
+      thumbnailObjectUrlsRef.current.forEach((objectUrl, key) => {
+        if (validIds.has(key)) return;
+        URL.revokeObjectURL(objectUrl);
+        thumbnailObjectUrlsRef.current.delete(key);
+      });
+      setThumbnailStateMap((current) => {
+        let changed = false;
+        const next: Record<string, GalleryThumbnailState> = {};
+        Object.entries(current).forEach(([key, value]) => {
+          if (!validIds.has(key)) {
+            changed = true;
+            return;
+          }
+          next[key] = value;
+        });
+        return changed ? next : current;
+      });
+    }, [galleryList]);
+
+    const ensureGalleryThumbnail = useCallback((item: ImageViewerGalleryItem) => {
+      if (item.thumbnailSrc || !item.resolveThumbnail) return;
+      if (thumbnailLoadRef.current.has(item.id)) return;
+      const current = thumbnailStateRef.current[item.id];
+      if (current?.status === 'ready' || current?.status === 'error') return;
+
+      setThumbnailStateMap((state) => ({
+        ...state,
+        [item.id]: {
+          status: 'loading',
+        },
+      }));
+
+      const loadPromise = item
+        .resolveThumbnail()
+        .then((resolved) => {
+          if (!resolved) {
+            setThumbnailStateMap((state) => ({
+              ...state,
+              [item.id]: {
+                status: 'error',
+              },
+            }));
+            return;
+          }
+
+          if (resolved.ownedSrc) {
+            const currentObjectUrl = thumbnailObjectUrlsRef.current.get(item.id);
+            if (currentObjectUrl && currentObjectUrl !== resolved.src) {
+              URL.revokeObjectURL(currentObjectUrl);
+            }
+            thumbnailObjectUrlsRef.current.set(item.id, resolved.src);
+          }
+
+          setThumbnailStateMap((state) => ({
+            ...state,
+            [item.id]: {
+              status: 'ready',
+              src: resolved.src,
+              ownedSrc: resolved.ownedSrc,
+            },
+          }));
+        })
+        .catch(() => {
+          setThumbnailStateMap((state) => ({
+            ...state,
+            [item.id]: {
+              status: 'error',
+            },
+          }));
+        })
+        .finally(() => {
+          thumbnailLoadRef.current.delete(item.id);
+        });
+
+      thumbnailLoadRef.current.set(item.id, loadPromise);
+    }, []);
+
+    useEffect(() => {
+      if (!galleryVisible) return;
+      virtualItems.forEach((virtualItem) => {
+        const item = galleryList[virtualItem.index];
+        if (item) ensureGalleryThumbnail(item);
+      });
+    }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail]);
+
+    useEffect(() => {
+      if (!galleryVisible || galleryCurrentIndex < 0) return;
+      galleryVirtualizer.scrollToIndex(galleryCurrentIndex, {
+        align: 'auto',
+      });
+    }, [galleryVisible, galleryCurrentIndex, galleryVirtualizer, galleryCurrentId]);
 
     const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
       onMouseDown(e);
@@ -37,8 +1018,41 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     };
 
     const handleDownload = async () => {
+      if (!src) return;
       const fileContent = await downloadMedia(src, mx.getAccessToken());
       FileSaver.saveAs(fileContent, alt);
+    };
+
+    const handleContentMouseMove: React.MouseEventHandler<HTMLDivElement> = (evt) => {
+      const rect = evt.currentTarget.getBoundingClientRect();
+      const zoneWidth = Math.max(rect.width * 0.16, 56);
+      const offsetX = evt.clientX - rect.left;
+      let nextEdge: 'left' | 'right' | null = null;
+      if (offsetX <= zoneWidth) nextEdge = 'left';
+      else if (offsetX >= rect.width - zoneWidth) nextEdge = 'right';
+      setHoveredNavEdge((prev) => (prev === nextEdge ? prev : nextEdge));
+    };
+
+    const handleContentMouseLeave: React.MouseEventHandler<HTMLDivElement> = () => {
+      setHoveredNavEdge(null);
+    };
+
+    const handlePrevClick = () => {
+      setBusyNavEdge('left');
+      onNavigatePrev?.();
+    };
+
+    const handleNextClick = () => {
+      setBusyNavEdge('right');
+      onNavigateNext?.();
+    };
+
+    const handleGalleryWheel: React.WheelEventHandler<HTMLDivElement> = (evt) => {
+      const scroll = galleryScrollRef.current;
+      if (!scroll) return;
+      if (Math.abs(evt.deltaY) <= Math.abs(evt.deltaX)) return;
+      evt.preventDefault();
+      scroll.scrollLeft += evt.deltaY;
     };
 
     return (
@@ -82,10 +1096,29 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <Icon size="50" src={Icons.Plus} />
             </IconButton>
             <Chip
+              variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
+              outlined={!showThumbnailGallery}
+              radii="300"
+              onClick={() => setShowThumbnailGallery((value) => !value)}
+              before={<Icon size="50" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Eye} />}
+            >
+              <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
+            </Chip>
+            <Chip
+              variant={showMetadataPanel ? 'SurfaceVariant' : 'Secondary'}
+              outlined={!showMetadataPanel}
+              radii="300"
+              onClick={() => setShowMetadataPanel((value) => !value)}
+              before={<Icon size="50" src={Icons.Info} />}
+            >
+              <Text size="B300">{showMetadataPanel ? 'Hide Metadata' : 'Show Metadata'}</Text>
+            </Chip>
+            <Chip
               variant="Primary"
               onClick={handleDownload}
               radii="300"
               before={<Icon size="50" src={Icons.Download} />}
+              aria-disabled={!src}
             >
               <Text size="B300">Download</Text>
             </Chip>
@@ -94,22 +1127,359 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         <Box
           grow="Yes"
           className={css.ImageViewerContent}
-          justifyContent="Center"
-          alignItems="Center"
-          onWheel={handleWheel}
         >
-          <img
-            className={css.ImageViewerImg}
-            style={{
-              cursor,
-              transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
-            }}
-            src={src}
-            alt={alt}
-            onMouseDown={handleImageMouseDown}
-            onDoubleClick={handleImageDoubleClick}
-          />
+          <Box
+            className={css.ImageViewerMain}
+            justifyContent="Center"
+            alignItems="Center"
+            onWheel={handleWheel}
+            onMouseMove={handleContentMouseMove}
+            onMouseLeave={handleContentMouseLeave}
+          >
+            {onNavigatePrev && (
+              <button
+                className={classNames(
+                  css.ImageViewerNavArea,
+                  css.ImageViewerNavAreaLeft,
+                  !canNavigatePrev &&
+                    !navigationBusy &&
+                    hoveredNavEdge === 'left' &&
+                    css.ImageViewerNavAreaDisabledHover,
+                  canNavigatePrev &&
+                    busyNavEdge === 'left' &&
+                    (navigationBusy || hoveredNavEdge === 'left') &&
+                    css.ImageViewerNavAreaBusyHold
+                )}
+                type="button"
+                aria-label="Previous image"
+                onClick={handlePrevClick}
+                disabled={!canNavigatePrev || navigationBusy}
+              >
+                <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
+              </button>
+            )}
+            {src && (
+              <img
+                className={css.ImageViewerImg}
+                style={{
+                  cursor,
+                  transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
+                }}
+                src={src}
+                alt={alt}
+                draggable={false}
+                onMouseDown={handleImageMouseDown}
+                onDoubleClick={handleImageDoubleClick}
+              />
+            )}
+            {imageLoading && (
+              <Box
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 1,
+                  background: 'rgba(0, 0, 0, 0.12)',
+                }}
+                alignItems="Center"
+                justifyContent="Center"
+                direction="Column"
+                gap="300"
+              >
+                <Spinner variant="Secondary" size="400" />
+                <Text size="B300">Loading image...</Text>
+              </Box>
+            )}
+            {onNavigateNext && (
+              <button
+                className={classNames(
+                  css.ImageViewerNavArea,
+                  css.ImageViewerNavAreaRight,
+                  !canNavigateNext &&
+                    !navigationBusy &&
+                    hoveredNavEdge === 'right' &&
+                    css.ImageViewerNavAreaDisabledHover,
+                  canNavigateNext &&
+                    busyNavEdge === 'right' &&
+                    (navigationBusy || hoveredNavEdge === 'right') &&
+                    css.ImageViewerNavAreaBusyHold
+                )}
+                type="button"
+                aria-label="Next image"
+                onClick={handleNextClick}
+                disabled={!canNavigateNext || navigationBusy}
+              >
+                <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronRight} />
+              </button>
+            )}
+          </Box>
+          {metadataPanelVisible && (
+            <aside className={css.ImageViewerMetaPanel} aria-label="Image metadata">
+              <div className={css.ImageViewerMetaPanelScroll}>
+                <Box className={css.ImageViewerMetaPanelInner} direction="Column" gap="300">
+                  <Text size="L400">Image Metadata</Text>
+                  <Box wrap="Wrap" gap="100">
+                    <Chip
+                      variant={activeMetadataTab === 'metadata' ? 'SurfaceVariant' : 'Secondary'}
+                      outlined={activeMetadataTab !== 'metadata'}
+                      radii="300"
+                      onClick={() => setPreferredMetadataTab('metadata')}
+                      aria-selected={activeMetadataTab === 'metadata'}
+                    >
+                      <Text size="B300">Metadata</Text>
+                    </Chip>
+                    {showCharacterCardTab && (
+                      <Chip
+                        variant={
+                          activeMetadataTab === 'character-card' ? 'SurfaceVariant' : 'Secondary'
+                        }
+                        outlined={activeMetadataTab !== 'character-card'}
+                        radii="300"
+                        onClick={() => setPreferredMetadataTab('character-card')}
+                        aria-selected={activeMetadataTab === 'character-card'}
+                      >
+                        <Text size="B300">Character Card</Text>
+                      </Chip>
+                    )}
+                    {showGenerationMetadataTab && (
+                      <Chip
+                        variant={
+                          activeMetadataTab === 'generation-metadata'
+                            ? 'SurfaceVariant'
+                            : 'Secondary'
+                        }
+                        outlined={activeMetadataTab !== 'generation-metadata'}
+                        radii="300"
+                        onClick={() => setPreferredMetadataTab('generation-metadata')}
+                        aria-selected={activeMetadataTab === 'generation-metadata'}
+                      >
+                        <Text size="B300">Generative Metadata</Text>
+                      </Chip>
+                    )}
+                  </Box>
+                  {activeMetadataTab === 'metadata' && (
+                    <>
+                      <div className={css.ImageViewerMetaList}>
+                        {metadataRows.map((row) => (
+                          <MetadataFieldItem
+                            key={row.key}
+                            rowId={`metadata:${row.key}`}
+                            label={row.label}
+                            value={row.value}
+                            expanded={!!expandedMetadataRows[`metadata:${row.key}`]}
+                            copied={!!copiedMetadataRows[`metadata:${row.key}`]}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                            onCopy={handleCopyMetadataFieldValue}
+                          />
+                        ))}
+                      </div>
+                      <Box alignItems="Center" gap="200">
+                        {autoLoadExtraMetadata ? (
+                          <Box as="label" alignItems="Center" gap="100">
+                            <Checkbox
+                              size="50"
+                              variant="Primary"
+                              checked={autoLoadExtraMetadata}
+                              onClick={() => setAutoLoadExtraMetadata(false)}
+                            />
+                            <Text size="T200">Auto load extra metadata</Text>
+                          </Box>
+                        ) : (
+                          <Chip
+                            variant="Secondary"
+                            outlined
+                            radii="300"
+                            onClick={
+                              extraMetadataLoading || !src
+                                ? undefined
+                                : handleEnableAutoLoadExtraMetadata
+                            }
+                            before={<Icon size="50" src={Icons.Info} />}
+                            aria-disabled={extraMetadataLoading || !src}
+                          >
+                            <Text size="B300">Load Extra Metadata</Text>
+                          </Chip>
+                        )}
+                        {extraMetadataLoading && <Spinner variant="Secondary" size="200" />}
+                      </Box>
+                      {characterCardState.status === 'not-card' && (
+                        <MetadataFieldItem
+                          rowId="metadata:character-card-not-found"
+                          label="Character Card"
+                          value="No SillyTavern-compatible character card metadata found in this image."
+                          expanded={!!expandedMetadataRows['metadata:character-card-not-found']}
+                          copied={!!copiedMetadataRows['metadata:character-card-not-found']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
+                      )}
+                      {generationMetadataState.status === 'not-found' && (
+                        <MetadataFieldItem
+                          rowId="metadata:generation-not-found"
+                          label="Generative Metadata"
+                          value="No supported A1111/Forge, NovelAI, InvokeAI, Midjourney, or ComfyUI metadata was found in this image."
+                          expanded={!!expandedMetadataRows['metadata:generation-not-found']}
+                          copied={!!copiedMetadataRows['metadata:generation-not-found']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
+                      )}
+                      {characterCardState.status === 'error' && (
+                        <MetadataFieldItem
+                          rowId="metadata:character-card-error"
+                          label="Character Card"
+                          value={characterCardState.message}
+                          expanded={!!expandedMetadataRows['metadata:character-card-error']}
+                          copied={!!copiedMetadataRows['metadata:character-card-error']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
+                      )}
+                      {generationMetadataState.status === 'error' && (
+                        <MetadataFieldItem
+                          rowId="metadata:generation-error"
+                          label="Generative Metadata"
+                          value={generationMetadataState.message}
+                          expanded={!!expandedMetadataRows['metadata:generation-error']}
+                          copied={!!copiedMetadataRows['metadata:generation-error']}
+                          onToggleExpand={handleToggleExpandedMetadataRow}
+                          onCopy={handleCopyMetadataFieldValue}
+                        />
+                      )}
+                    </>
+                  )}
+                  {activeMetadataTab === 'character-card' && (
+                    <>
+                      {characterCardState.status === 'loading' && (
+                        <Box alignItems="Center" gap="200">
+                          <Spinner variant="Secondary" size="200" />
+                          <Text size="B300">Loading character card metadata...</Text>
+                        </Box>
+                      )}
+                      {characterCardState.status === 'ready' && (
+                        <div className={css.ImageViewerMetaList}>
+                          {characterCardRows.map((row) => (
+                            <MetadataFieldItem
+                              key={row.key}
+                              rowId={`character-card:${row.key}`}
+                              label={row.label}
+                              value={row.value}
+                              expanded={!!expandedMetadataRows[`character-card:${row.key}`]}
+                              copied={!!copiedMetadataRows[`character-card:${row.key}`]}
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                              onCopy={handleCopyMetadataFieldValue}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {activeMetadataTab === 'generation-metadata' && (
+                    <>
+                      {generationMetadataState.status === 'loading' && (
+                        <Box alignItems="Center" gap="200">
+                          <Spinner variant="Secondary" size="200" />
+                          <Text size="B300">Loading generative image metadata...</Text>
+                        </Box>
+                      )}
+                      {generationMetadataState.status === 'ready' && (
+                        <div className={css.ImageViewerMetaList}>
+                          <MetadataFieldItem
+                            rowId="generation:source"
+                            label="Source"
+                            value={generationMetadataState.summary.source}
+                            expanded={!!expandedMetadataRows['generation:source']}
+                            copied={!!copiedMetadataRows['generation:source']}
+                            onToggleExpand={handleToggleExpandedMetadataRow}
+                            onCopy={handleCopyMetadataFieldValue}
+                          />
+                          {generationMetadataRows.map((row) => (
+                            <MetadataFieldItem
+                              key={row.key}
+                              rowId={`generation:${row.key}`}
+                              label={row.label}
+                              value={row.value}
+                              expanded={!!expandedMetadataRows[`generation:${row.key}`]}
+                              copied={!!copiedMetadataRows[`generation:${row.key}`]}
+                              previewLimit={
+                                COMPACT_GENERATION_ROW_KEYS.has(row.key)
+                                  ? RAW_METADATA_ROW_PREVIEW_LIMIT
+                                  : METADATA_ROW_PREVIEW_LIMIT
+                              }
+                              onToggleExpand={handleToggleExpandedMetadataRow}
+                              onCopy={handleCopyMetadataFieldValue}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </Box>
+              </div>
+            </aside>
+          )}
         </Box>
+        {galleryVisible && (
+          <Box className={css.ImageViewerGallery}>
+            <div
+              ref={galleryScrollRef}
+              className={css.ImageViewerGalleryScroll}
+              onWheel={handleGalleryWheel}
+            >
+              <div
+                className={css.ImageViewerGalleryTrack}
+                style={{
+                  height: `${GALLERY_ITEM_HEIGHT}px`,
+                  width: `${Math.max(galleryVirtualizer.getTotalSize(), GALLERY_ITEM_WIDTH)}px`,
+                }}
+              >
+                {virtualItems.map((virtualItem) => {
+                  const item = galleryList[virtualItem.index];
+                  if (!item) return null;
+                  const thumbnailState = thumbnailStateMap[item.id];
+                  const thumbnailSrc = thumbnailState?.src ?? item.thumbnailSrc;
+                  const active = item.id === galleryCurrentId;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={classNames(
+                        css.ImageViewerGalleryItem,
+                        active && css.ImageViewerGalleryItemActive
+                      )}
+                      style={{
+                        transform: `translateX(${virtualItem.start}px)`,
+                        width: `${GALLERY_ITEM_WIDTH}px`,
+                        height: `${GALLERY_ITEM_HEIGHT}px`,
+                      }}
+                      onClick={() => onGalleryItemSelect?.(item.id)}
+                      aria-label={item.alt}
+                      aria-current={active ? 'true' : undefined}
+                    >
+                      {thumbnailSrc ? (
+                        <img
+                          className={css.ImageViewerGalleryThumbImage}
+                          src={thumbnailSrc}
+                          alt={item.alt}
+                          draggable={false}
+                        />
+                      ) : (
+                        <div className={css.ImageViewerGalleryThumbFallback}>
+                          {thumbnailState?.status === 'loading' ? (
+                            <Spinner variant="Secondary" size="200" />
+                          ) : (
+                            <Text size="T200" truncate>
+                              {item.alt}
+                            </Text>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </Box>
+        )}
       </Box>
     );
   }

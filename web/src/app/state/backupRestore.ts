@@ -32,6 +32,13 @@ const baseBackupRestoreProgressAtom = atom<IBackupProgress>({
   status: BackupProgressStatus.Idle,
 });
 
+export const setBackupRestoreStateAtom = atom<null, [IBackupProgress], undefined>(
+  null,
+  (_get, set, progress) => {
+    set(baseBackupRestoreProgressAtom, progress);
+  }
+);
+
 export const backupRestoreProgressAtom = atom<
   IBackupProgress,
   [ImportRoomKeyProgressData],

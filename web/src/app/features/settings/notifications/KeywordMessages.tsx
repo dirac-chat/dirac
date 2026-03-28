@@ -1,40 +1,26 @@
-import React, { ChangeEventHandler, FormEventHandler, useCallback, useMemo, useState } from 'react';
-import { IPushRule, IPushRules, PushRuleKind } from 'matrix-js-sdk';
+import React, { ChangeEventHandler, FormEventHandler, useState } from 'react';
 import { Box, Text, Badge, Button, Input, config, IconButton, Icons, Icon, Spinner } from 'folds';
-import { useAccountData } from '../../../hooks/useAccountData';
-import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import {
-  getNotificationModeActions,
-  NotificationMode,
-  NotificationModeOptions,
-  useNotificationModeActions,
-} from '../../../hooks/useNotificationMode';
-import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-
-const NOTIFY_MODE_OPS: NotificationModeOptions = {
-  highlight: true,
-};
+import {
+  useNotificationSettings,
+  useSetNotificationSettings,
+} from '../../../hooks/useNotificationSettings';
 
 function KeywordInput() {
-  const mx = useMatrixClient();
+  const setNotificationSettings = useSetNotificationSettings();
   const [keyword, setKeyword] = useState<string>('');
 
   const [keywordState, addKeyword] = useAsyncCallback(
-    useCallback(
-      async (k: string) => {
-        mx.addPushRule('global', PushRuleKind.ContentSpecific, k, {
-          actions: getNotificationModeActions(NotificationMode.Notify, NOTIFY_MODE_OPS),
-          pattern: k,
-        });
-        setKeyword('');
-      },
-      [mx]
-    )
+    async (k: string) => {
+      setNotificationSettings((current) => ({
+        ...current,
+        keywords: [...current.keywords, k],
+      }));
+      setKeyword('');
+    }
   );
   const addingKeyword = keywordState.status === AsyncStatus.Loading;
 
@@ -104,16 +90,17 @@ function KeywordInput() {
 }
 
 type PushRulesProps = {
-  pushRule: IPushRule;
+  keyword: string;
 };
 
-function KeywordCross({ pushRule }: PushRulesProps) {
-  const mx = useMatrixClient();
+function KeywordCross({ keyword }: PushRulesProps) {
+  const setNotificationSettings = useSetNotificationSettings();
   const [removeState, remove] = useAsyncCallback(
-    useCallback(
-      () => mx.deletePushRule('global', PushRuleKind.ContentSpecific, pushRule.rule_id),
-      [mx, pushRule]
-    )
+    async () =>
+      setNotificationSettings((current) => ({
+        ...current,
+        keywords: current.keywords.filter((value) => value !== keyword),
+      }))
   );
 
   const removing = removeState.status === AsyncStatus.Loading;
@@ -124,40 +111,8 @@ function KeywordCross({ pushRule }: PushRulesProps) {
   );
 }
 
-function KeywordModeSwitcher({ pushRule }: PushRulesProps) {
-  const mx = useMatrixClient();
-
-  const getModeActions = useNotificationModeActions(NOTIFY_MODE_OPS);
-
-  const handleChange = useCallback(
-    async (mode: NotificationMode) => {
-      const actions = getModeActions(mode);
-      await mx.setPushRuleActions(
-        'global',
-        PushRuleKind.ContentSpecific,
-        pushRule.rule_id,
-        actions
-      );
-    },
-    [mx, getModeActions, pushRule]
-  );
-
-  return <NotificationModeSwitcher pushRule={pushRule} onChange={handleChange} />;
-}
-
 export function KeywordMessagesNotifications() {
-  const pushRulesEvt = useAccountData(AccountDataEvent.PushRules);
-  const pushRules = useMemo(
-    () => pushRulesEvt?.getContent<IPushRules>() ?? { global: {} },
-    [pushRulesEvt]
-  );
-
-  const keywordPushRules = useMemo(() => {
-    const content = pushRules.global.content ?? [];
-    return content.filter(
-      (pushRule) => pushRule.default === false && typeof pushRule.pattern === 'string'
-    );
-  }, [pushRules]);
+  const notificationSettings = useNotificationSettings();
 
   return (
     <Box direction="Column" gap="100">
@@ -183,18 +138,17 @@ export function KeywordMessagesNotifications() {
           <KeywordInput />
         </SettingTile>
       </SequenceCard>
-      {keywordPushRules.map((pushRule) => (
+      {notificationSettings.keywords.map((keyword) => (
         <SequenceCard
-          key={pushRule.rule_id}
+          key={keyword}
           className={SequenceCardStyle}
           variant="SurfaceVariant"
           direction="Column"
           gap="400"
         >
           <SettingTile
-            title={`"${pushRule.pattern}"`}
-            before={<KeywordCross pushRule={pushRule} />}
-            after={<KeywordModeSwitcher pushRule={pushRule} />}
+            title={`"${keyword}"`}
+            before={<KeywordCross keyword={keyword} />}
           />
         </SequenceCard>
       ))}

@@ -1,4 +1,11 @@
-import React, { MouseEventHandler, forwardRef, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  ReactNode,
+  RefObject,
+  forwardRef,
+  useCallback,
+  useState,
+} from 'react';
 import { Room } from 'matrix-js-sdk';
 import {
   Avatar,
@@ -42,15 +49,22 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../state/roomSettings';
 import { useSpaceOptionally } from '../../hooks/useSpace';
 import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,
+  shouldShowRoomNotificationBadge,
+  shouldHideRoomActivityOutsideRoom,
+  useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
+import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
 
 type RoomNavItemMenuProps = {
   room: Room;
@@ -61,6 +75,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   ({ room, requestClose, notificationMode }, ref) => {
     const mx = useMatrixClient();
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+    const { unavailableReason: encryptedSearchUnavailableReason } = useEncryptedSearchAvailability();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const powerLevels = usePowerLevels(room);
     const creators = useRoomCreators(room);
@@ -71,6 +87,21 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const space = useSpaceOptionally();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
+    const pinnedRooms = usePinnedRooms();
+    const { pinRoom, unpinRoom } = usePinnedRoomsActions();
+    const pinned = pinnedRooms.has(room.roomId);
+    const [pinState, togglePin] = useAsyncCallback<void, Error, []>(
+      useCallback(async () => {
+        if (pinned) {
+          await unpinRoom(room.roomId);
+          return;
+        }
+
+        await pinRoom(room.roomId);
+      }, [pinned, pinRoom, room.roomId, unpinRoom])
+    );
+
+    const isEncrypted = room.hasEncryptionStateEvent();
 
     const handleMarkAsRead = () => {
       markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
@@ -116,7 +147,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
-          <RoomNotificationModeSwitcher roomId={room.roomId} value={notificationMode}>
+          <RoomNotificationModeSwitcher roomId={room.roomId}>
             {(handleOpen, opened, changing) => (
               <MenuItem
                 size="300"
@@ -137,9 +168,46 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               </MenuItem>
             )}
           </RoomNotificationModeSwitcher>
+          {isEncrypted && encryptedSearchIndex && (
+            <MenuItem
+              onClick={() => {
+                openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
+                requestClose();
+              }}
+              size="300"
+              after={
+                <Icon
+                  size="100"
+                  src={encryptedSearchUnavailableReason ? Icons.Warning : Icons.Search}
+                />
+              }
+              radii="300"
+            >
+              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                {encryptedSearchUnavailableReason ? 'Search Index Unavailable' : 'Search Index'}
+              </Text>
+            </MenuItem>
+          )}
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+          <MenuItem
+            onClick={pinState.status === AsyncStatus.Loading ? undefined : () => togglePin()}
+            size="300"
+            after={
+              pinState.status === AsyncStatus.Loading ? (
+                <Spinner size="100" variant="Secondary" />
+              ) : (
+                <Icon size="100" src={Icons.Pin} filled={pinned} />
+              )
+            }
+            radii="300"
+            aria-disabled={pinState.status === AsyncStatus.Loading}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {pinned ? 'Unpin Room' : 'Pin Room'}
+            </Text>
+          </MenuItem>
           <MenuItem
             onClick={handleInvite}
             variant="Primary"
@@ -216,6 +284,8 @@ type RoomNavItemProps = {
   notificationMode?: RoomNotificationMode;
   showAvatar?: boolean;
   direct?: boolean;
+  itemOptions?: ReactNode;
+  dragHandleRef?: RefObject<HTMLElement>;
 };
 export function RoomNavItem({
   room,
@@ -224,6 +294,8 @@ export function RoomNavItem({
   direct,
   notificationMode,
   linkPath,
+  itemOptions,
+  dragHandleRef,
 }: RoomNavItemProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -232,8 +304,15 @@ export function RoomNavItem({
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const typingMember = useRoomTypingMember(room.roomId).filter(
     (receipt) => receipt.userId !== mx.getUserId()
+  );
+  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode);
+  const showNotificationBadge = shouldShowRoomNotificationBadge(
+    notificationPreferences,
+    room.roomId,
+    unread
   );
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
@@ -249,8 +328,68 @@ export function RoomNavItem({
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
+  const handleDragHandleClick: MouseEventHandler<HTMLElement> = (evt) => {
+    evt.preventDefault();
+    evt.stopPropagation();
+  };
 
   const optionsVisible = hover || !!menuAnchor;
+  const avatarNode = (
+    <Avatar size="200" radii="400">
+      {showAvatar ? (
+        <RoomAvatar
+          roomId={room.roomId}
+          src={
+            direct
+              ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
+              : getRoomAvatarUrl(mx, room, 96, useAuthentication)
+          }
+          alt={room.name}
+          renderFallback={() => (
+            <Text as="span" size="H6">
+              {nameInitials(room.name)}
+            </Text>
+          )}
+        />
+      ) : (
+        <RoomIcon
+          style={{
+            cursor: dragHandleRef ? 'grab' : undefined,
+            opacity: unread ? config.opacity.P500 : config.opacity.P300,
+          }}
+          filled={selected}
+          size="100"
+          joinRule={room.getJoinRule()}
+        />
+      )}
+    </Avatar>
+  );
+  const contentNode = (
+    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+      {!dragHandleRef && <Box shrink="No">{avatarNode}</Box>}
+      <Box as="span" grow="Yes">
+        <Text priority={unread ? '500' : '300'} as="span" size="Inherit" truncate>
+          {room.name}
+        </Text>
+      </Box>
+      {!optionsVisible && !hideRoomActivity && !unread && !selected && typingMember.length > 0 && (
+        <Badge size="300" variant="Secondary" fill="Soft" radii="Pill" outlined>
+          <TypingIndicator size="300" disableAnimation />
+        </Badge>
+      )}
+      {!optionsVisible && unread && (
+        <UnreadBadgeCenter>
+          <UnreadBadge
+            highlight={unread.highlight > 0 && showNotificationBadge}
+            count={showNotificationBadge ? unread.total : 0}
+          />
+        </UnreadBadgeCenter>
+      )}
+      {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
+        <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
+      )}
+    </Box>
+  );
 
   return (
     <NavItem
@@ -263,94 +402,74 @@ export function RoomNavItem({
       {...hoverProps}
       {...focusWithinProps}
     >
-      <NavLink to={linkPath}>
-        <NavItemContent>
-          <Box as="span" grow="Yes" alignItems="Center" gap="200">
-            <Avatar size="200" radii="400">
-              {showAvatar ? (
-                <RoomAvatar
-                  roomId={room.roomId}
-                  src={
-                    direct
-                      ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-                      : getRoomAvatarUrl(mx, room, 96, useAuthentication)
-                  }
-                  alt={room.name}
-                  renderFallback={() => (
-                    <Text as="span" size="H6">
-                      {nameInitials(room.name)}
-                    </Text>
-                  )}
-                />
-              ) : (
-                <RoomIcon
-                  style={{ opacity: unread ? config.opacity.P500 : config.opacity.P300 }}
-                  filled={selected}
-                  size="100"
-                  joinRule={room.getJoinRule()}
-                />
-              )}
-            </Avatar>
-            <Box as="span" grow="Yes">
-              <Text priority={unread ? '500' : '300'} as="span" size="Inherit" truncate>
-                {room.name}
-              </Text>
-            </Box>
-            {!optionsVisible && !unread && !selected && typingMember.length > 0 && (
-              <Badge size="300" variant="Secondary" fill="Soft" radii="Pill" outlined>
-                <TypingIndicator size="300" disableAnimation />
-              </Badge>
-            )}
-            {!optionsVisible && unread && (
-              <UnreadBadgeCenter>
-                <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-              </UnreadBadgeCenter>
-            )}
-            {!optionsVisible && notificationMode !== RoomNotificationMode.Unset && (
-              <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
-            )}
-          </Box>
-        </NavItemContent>
-      </NavLink>
-      {optionsVisible && (
-        <NavItemOptions>
-          <PopOut
-            anchor={menuAnchor}
-            offset={menuAnchor?.width === 0 ? 0 : undefined}
-            alignOffset={menuAnchor?.width === 0 ? 0 : -5}
-            position="Bottom"
-            align={menuAnchor?.width === 0 ? 'Start' : 'End'}
-            content={
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  returnFocusOnDeactivate: false,
-                  onDeactivate: () => setMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
-                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <RoomNavItemMenu
-                  room={room}
-                  requestClose={() => setMenuAnchor(undefined)}
-                  notificationMode={notificationMode}
-                />
-              </FocusTrap>
-            }
+      {dragHandleRef ? (
+        <Box
+          as="span"
+          grow="Yes"
+          alignItems="Center"
+          gap="200"
+          style={{ minWidth: 0, paddingLeft: config.space.S200 }}
+        >
+          <Box
+            as="span"
+            ref={dragHandleRef}
+            shrink="No"
+            style={{ cursor: 'grab' }}
+            onClick={handleDragHandleClick}
           >
-            <IconButton
-              onClick={handleOpenMenu}
-              aria-pressed={!!menuAnchor}
-              variant="Background"
-              fill="None"
-              size="300"
-              radii="300"
+            {avatarNode}
+          </Box>
+          <NavLink to={linkPath}>
+            <NavItemContent style={{ paddingLeft: 0 }}>{contentNode}</NavItemContent>
+          </NavLink>
+        </Box>
+      ) : (
+        <NavLink to={linkPath}>
+          <NavItemContent>{contentNode}</NavItemContent>
+        </NavLink>
+      )}
+      {(itemOptions || optionsVisible) && (
+        <NavItemOptions>
+          {itemOptions}
+          {optionsVisible && (
+            <PopOut
+              anchor={menuAnchor}
+              offset={menuAnchor?.width === 0 ? 0 : undefined}
+              alignOffset={menuAnchor?.width === 0 ? 0 : -5}
+              position="Bottom"
+              align={menuAnchor?.width === 0 ? 'Start' : 'End'}
+              content={
+                <FocusTrap
+                  focusTrapOptions={{
+                    initialFocus: false,
+                    returnFocusOnDeactivate: false,
+                    onDeactivate: () => setMenuAnchor(undefined),
+                    clickOutsideDeactivates: true,
+                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                    escapeDeactivates: stopPropagation,
+                  }}
+                >
+                  <RoomNavItemMenu
+                    room={room}
+                    requestClose={() => setMenuAnchor(undefined)}
+                    notificationMode={notificationMode}
+                  />
+                </FocusTrap>
+              }
             >
-              <Icon size="50" src={Icons.VerticalDots} />
-            </IconButton>
-          </PopOut>
+              <IconButton
+                onClick={handleOpenMenu}
+                aria-pressed={!!menuAnchor}
+                variant="Background"
+                fill="None"
+                size="300"
+                radii="300"
+              >
+                <Icon size="50" src={Icons.VerticalDots} />
+              </IconButton>
+            </PopOut>
+          )}
         </NavItemOptions>
       )}
     </NavItem>

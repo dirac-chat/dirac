@@ -66,6 +66,24 @@ export const getFallbackSession = (): Session | undefined => {
 
   return undefined;
 };
+
+export const getFallbackMediaSession = ():
+  | {
+      baseUrl: string;
+      accessToken: string;
+    }
+  | undefined => {
+  const session = getFallbackSession();
+
+  if (!session) {
+    return undefined;
+  }
+
+  return {
+    baseUrl: session.baseUrl,
+    accessToken: session.accessToken,
+  };
+};
 /**
  * End of migration code for old session
  */

@@ -8,11 +8,17 @@ import {
 } from 'matrix-js-sdk';
 import { useCallback } from 'react';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
+import { getMessageIndexClient } from '../message-index/MessageIndexClient';
+import { storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
+import type { ReactionSearchFilter, StoredMessage } from '../message-index/types';
 
 export type ResultItem = {
   rank: number;
   event: IEventWithRoomId;
   context: IResultContext;
+  storedMessage?: StoredMessage;
 };
 
 export type ResultGroup = {
@@ -24,6 +30,12 @@ export type SearchResult = {
   nextToken?: string;
   highlights: string[];
   groups: ResultGroup[];
+  totalCount?: number;
+};
+
+const parseSearchCount = (result: ISearchResponse): number | undefined => {
+  const roomEvents = result.search_categories.room_events as { count?: number } | undefined;
+  return typeof roomEvents?.count === 'number' ? roomEvents.count : undefined;
 };
 
 const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
@@ -58,58 +70,350 @@ const parseSearchResult = (result: ISearchResponse): SearchResult => {
     nextToken: roomEvents?.next_batch,
     highlights: roomEvents?.highlights ?? [],
     groups: groupSearchResult(roomEvents?.results ?? []),
+    totalCount: parseSearchCount(result),
   };
 
   return searchResult;
 };
 
+function storedMessageToResultItem(msg: StoredMessage): ResultItem {
+  return {
+    rank: 0,
+    event: storedMessageToEventWithRoomId(msg),
+    storedMessage: msg,
+    context: {
+      events_before: [],
+      events_after: [],
+      profile_info: {},
+    },
+  };
+}
+
+function groupLocalResults(results: StoredMessage[]): ResultGroup[] {
+  const groups: ResultGroup[] = [];
+
+  results.forEach((msg) => {
+    const item = storedMessageToResultItem(msg);
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && lastGroup.roomId === msg.room_id) {
+      lastGroup.items.push(item);
+    } else {
+      groups.push({ roomId: msg.room_id, items: [item] });
+    }
+  });
+
+  return groups;
+}
+
 export type MessageSearchParams = {
+  kind: 'unencrypted' | 'encrypted';
   term?: string;
   order?: string;
-  rooms?: string[];
+  rooms: string[];
   senders?: string[];
+  mentionedUserIds?: string[];
+  domains?: string[];
+  reactions?: ReactionSearchFilter;
+  mentionedUser?: boolean;
+  mentionedRoom?: boolean;
+  hasTypes?: string[];
+  afterTs?: number;
+  beforeTs?: number;
 };
+
+export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { term, order, rooms, senders } = params;
+  const {
+    kind,
+    term,
+    order,
+    rooms,
+    senders,
+    mentionedUserIds,
+    domains,
+    reactions,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  } = params;
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const hasEncryptedFilters =
+    !!mentionedUser ||
+    !!mentionedRoom ||
+    !!(senders && senders.length > 0) ||
+    !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(domains && domains.length > 0) ||
+    !!(reactions && reactions.predicates.length > 0) ||
+    !!(hasTypes && hasTypes.length > 0) ||
+    typeof afterTs === 'number' ||
+    typeof beforeTs === 'number';
 
   const searchMessages = useCallback(
     async (nextBatch?: string) => {
-      if (!term)
+      if (
+        rooms.length === 0 ||
+        (kind === 'unencrypted' && !term) ||
+        (kind === 'encrypted' && !term && !hasEncryptedFilters)
+      )
         return {
           highlights: [],
           groups: [],
         };
       const limit = 20;
 
-      const requestBody: ISearchRequestBody = {
-        search_categories: {
-          room_events: {
-            event_context: {
-              before_limit: 0,
-              after_limit: 0,
-              include_profile: false,
+      if (kind === 'unencrypted') {
+        const requestBody: ISearchRequestBody = {
+          search_categories: {
+            room_events: {
+              event_context: {
+                before_limit: 0,
+                after_limit: 0,
+                include_profile: false,
+              },
+              filter: {
+                limit,
+                rooms,
+                senders,
+              },
+              include_state: false,
+              order_by: order as SearchOrderBy.Recent,
+              search_term: term,
             },
-            filter: {
-              limit,
-              rooms,
-              senders,
-            },
-            include_state: false,
-            order_by: order as SearchOrderBy.Recent,
-            search_term: term,
           },
-        },
-      };
+        };
 
-      const r = await mx.search({
-        body: requestBody,
-        next_batch: nextBatch === '' ? undefined : nextBatch,
-      });
-      return parseSearchResult(r);
+        const r = await mx.search({
+          body: requestBody,
+          next_batch: nextBatch === '' ? undefined : nextBatch,
+        });
+        return parseSearchResult(r);
+      }
+
+      if (!encryptedSearchIndex) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
+
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          return {
+            highlights: [],
+            groups: [],
+          };
+        }
+      }
+      if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
+
+      const sanitizedQuery = term
+        ? term
+            .split(/\s+/)
+            .filter((w) => w.length > 0)
+            .map((w) => `"${w.replace(/"/g, '""')}"`)
+            .join(' ')
+        : undefined;
+
+      if (term && !sanitizedQuery) {
+        return {
+          highlights: [],
+          groups: [],
+        };
+      }
+
+      let searchResult:
+        | {
+            results: StoredMessage[];
+            total: number;
+          }
+        | undefined;
+      try {
+        searchResult = await client.search(
+          rooms,
+          sanitizedQuery ?? '',
+          order ?? SearchOrderBy.Recent,
+          limit,
+          nextBatch,
+          senders,
+          mentionedUser,
+          mentionedRoom,
+          mentionedUserIds,
+          domains,
+          hasTypes,
+          reactions,
+          afterTs,
+          beforeTs
+        );
+      } catch {
+        searchResult = undefined;
+      }
+
+      const allLocalResults = searchResult?.results ?? [];
+      const localHasMore = !!searchResult && searchResult.results.length === limit;
+      const lastResult = searchResult?.results[searchResult.results.length - 1];
+
+      let nextToken: string | undefined;
+      if (localHasMore && lastResult) {
+        if (order === SearchOrderBy.Rank) {
+          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + searchResult.results.length);
+        } else {
+          nextToken = JSON.stringify({
+            ts: lastResult.origin_server_ts,
+            eventId: lastResult.event_id,
+          });
+        }
+      }
+
+      const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
+      return {
+        nextToken,
+        highlights,
+        groups: groupLocalResults(allLocalResults),
+        totalCount: undefined,
+      };
     },
-    [mx, term, order, rooms, senders]
+    [
+      kind,
+      mx,
+      term,
+      order,
+      rooms,
+      senders,
+      mentionedUserIds,
+      domains,
+      reactions,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
+      afterTs,
+      beforeTs,
+      hasEncryptedFilters,
+      encryptedSearchIndex,
+    ]
   );
 
   return searchMessages;
+};
+
+export const useMessageSearchCount = (params: MessageSearchParams) => {
+  const mx = useMatrixClient();
+  const {
+    kind,
+    term,
+    rooms,
+    senders,
+    mentionedUserIds,
+    domains,
+    reactions,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  } = params;
+  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const hasEncryptedFilters =
+    !!mentionedUser ||
+    !!mentionedRoom ||
+    !!(senders && senders.length > 0) ||
+    !!(mentionedUserIds && mentionedUserIds.length > 0) ||
+    !!(domains && domains.length > 0) ||
+    !!(reactions && reactions.predicates.length > 0) ||
+    !!(hasTypes && hasTypes.length > 0) ||
+    typeof afterTs === 'number' ||
+    typeof beforeTs === 'number';
+
+  const searchCount = useCallback(async (): Promise<number | null> => {
+    if (
+      rooms.length === 0 ||
+      (kind === 'unencrypted' && !term) ||
+      (kind === 'encrypted' && !term && !hasEncryptedFilters)
+    ) {
+      return null;
+    }
+
+    if (kind === 'unencrypted') return null;
+
+    if (!encryptedSearchIndex) {
+      return null;
+    }
+
+    const client = getMessageIndexClient();
+    const userId = mx.getUserId();
+    if (!userId) {
+      return null;
+    }
+    if (!client.isInitialized()) {
+      try {
+        await client.init(userId);
+      } catch {
+        return null;
+      }
+    }
+    if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
+      return null;
+    }
+
+    const sanitizedQuery = term
+      ? term
+          .split(/\s+/)
+          .filter((w) => w.length > 0)
+          .map((w) => `"${w.replace(/"/g, '""')}"`)
+          .join(' ')
+      : undefined;
+
+    if (term && !sanitizedQuery) {
+      return null;
+    }
+
+    return client.searchCount(
+      rooms,
+      sanitizedQuery ?? '',
+      senders,
+      mentionedUser,
+      mentionedRoom,
+      mentionedUserIds,
+      domains,
+      hasTypes,
+      reactions,
+      afterTs,
+      beforeTs
+    );
+  }, [
+    rooms,
+    mx,
+    kind,
+    term,
+    hasEncryptedFilters,
+    senders,
+    mentionedUserIds,
+    domains,
+    reactions,
+    encryptedSearchIndex,
+    mentionedUser,
+    mentionedRoom,
+    hasTypes,
+    afterTs,
+    beforeTs,
+  ]);
+
+  return searchCount;
 };

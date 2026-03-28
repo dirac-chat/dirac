@@ -1,125 +1,56 @@
-import React, { useCallback, useMemo } from 'react';
-import { ConditionKind, IPushRules, PushRuleKind, RuleId } from 'matrix-js-sdk';
+import React from 'react';
 import { Box, Text, Badge } from 'folds';
-import { useAccountData } from '../../../hooks/useAccountData';
-import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useUserProfile } from '../../../hooks/useUserProfile';
 import { getMxIdLocalPart } from '../../../utils/matrix';
-import { makePushRuleData, PushRuleData, usePushRule } from '../../../hooks/usePushRule';
-import {
-  getNotificationModeActions,
-  NotificationMode,
-  NotificationModeOptions,
-  useNotificationModeActions,
-} from '../../../hooks/useNotificationMode';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
+import {
+  updateSpecialNotificationDefault,
+  useNotificationSettings,
+  useSetNotificationSettings,
+} from '../../../hooks/useNotificationSettings';
+import { SpecialNotificationKind, SpecialNotificationLevel } from '../../../notifications/types';
+import { useMatrixClient } from '../../../hooks/useMatrixClient';
 
-const NOTIFY_MODE_OPS: NotificationModeOptions = {
-  highlight: true,
+const SPECIAL_OPTIONS = [
+  { label: 'Notify Loud', value: 'notify_loud' },
+  { label: 'Notify Silent', value: 'notify_silent' },
+  { label: 'Show Ping', value: 'show_ping' },
+  { label: 'Disable', value: 'disable' },
+] satisfies Array<{ label: string; value: SpecialNotificationLevel }>;
+
+type SpecialTileProps = {
+  title: string;
+  kind: SpecialNotificationKind;
 };
-const getDefaultIsUserMention = (userId: string): PushRuleData =>
-  makePushRuleData(
-    PushRuleKind.Override,
-    RuleId.IsUserMention,
-    getNotificationModeActions(NotificationMode.NotifyLoud, { highlight: true }),
-    [
-      {
-        kind: ConditionKind.EventPropertyContains,
-        key: 'content.m\\.mentions.user_ids',
-        value: userId,
-      },
-    ]
+function SpecialTile({ title, kind }: SpecialTileProps) {
+  const notificationSettings = useNotificationSettings();
+  const setNotificationSettings = useSetNotificationSettings();
+
+  return (
+    <SettingTile
+      title={title}
+      after={
+        <NotificationModeSwitcher
+          value={notificationSettings.specials[kind]}
+          options={SPECIAL_OPTIONS}
+          onChange={(value) =>
+            setNotificationSettings((current) =>
+              updateSpecialNotificationDefault(current, kind, value)
+            )
+          }
+        />
+      }
+    />
   );
-
-const DefaultContainsDisplayName = makePushRuleData(
-  PushRuleKind.Override,
-  RuleId.ContainsDisplayName,
-  getNotificationModeActions(NotificationMode.NotifyLoud, { highlight: true }),
-  [
-    {
-      kind: ConditionKind.ContainsDisplayName,
-    },
-  ]
-);
-
-const getDefaultContainsUsername = (username: string) =>
-  makePushRuleData(
-    PushRuleKind.ContentSpecific,
-    RuleId.ContainsUserName,
-    getNotificationModeActions(NotificationMode.NotifyLoud, { highlight: true }),
-    undefined,
-    username
-  );
-
-const DefaultIsRoomMention = makePushRuleData(
-  PushRuleKind.Override,
-  RuleId.IsRoomMention,
-  getNotificationModeActions(NotificationMode.Notify, { highlight: true }),
-  [
-    {
-      kind: ConditionKind.EventPropertyIs,
-      key: 'content.m\\.mentions.room',
-      value: true,
-    },
-    {
-      kind: ConditionKind.SenderNotificationPermission,
-      key: 'room',
-    },
-  ]
-);
-
-const DefaultAtRoomNotification = makePushRuleData(
-  PushRuleKind.Override,
-  RuleId.AtRoomNotification,
-  getNotificationModeActions(NotificationMode.Notify, { highlight: true }),
-  [
-    {
-      kind: ConditionKind.EventMatch,
-      key: 'content.body',
-      pattern: '@room',
-    },
-    {
-      kind: ConditionKind.SenderNotificationPermission,
-      key: 'room',
-    },
-  ]
-);
-
-type PushRulesProps = {
-  ruleId: RuleId;
-  pushRules: IPushRules;
-  defaultPushRuleData: PushRuleData;
-};
-function MentionModeSwitcher({ ruleId, pushRules, defaultPushRuleData }: PushRulesProps) {
-  const mx = useMatrixClient();
-
-  const { kind, pushRule } = usePushRule(pushRules, ruleId) ?? defaultPushRuleData;
-  const getModeActions = useNotificationModeActions(NOTIFY_MODE_OPS);
-
-  const handleChange = useCallback(
-    async (mode: NotificationMode) => {
-      const actions = getModeActions(mode);
-      await mx.setPushRuleActions('global', kind, ruleId, actions);
-    },
-    [mx, getModeActions, kind, ruleId]
-  );
-
-  return <NotificationModeSwitcher pushRule={pushRule} onChange={handleChange} />;
 }
 
 export function SpecialMessagesNotifications() {
   const mx = useMatrixClient();
-  const userId = mx.getUserId()!;
+  const userId = mx.getSafeUserId();
   const { displayName } = useUserProfile(userId);
-  const pushRulesEvt = useAccountData(AccountDataEvent.PushRules);
-  const pushRules = useMemo(
-    () => pushRulesEvt?.getContent<IPushRules>() ?? { global: {} },
-    [pushRulesEvt]
-  );
 
   return (
     <Box direction="Column" gap="100">
@@ -138,16 +69,7 @@ export function SpecialMessagesNotifications() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
-          title={`Mention User ID ("${userId}")`}
-          after={
-            <MentionModeSwitcher
-              pushRules={pushRules}
-              ruleId={RuleId.IsUserMention}
-              defaultPushRuleData={getDefaultIsUserMention(userId)}
-            />
-          }
-        />
+        <SpecialTile title={`Mention User ID ("${userId}")`} kind="user_mention" />
       </SequenceCard>
       <SequenceCard
         className={SequenceCardStyle}
@@ -155,15 +77,9 @@ export function SpecialMessagesNotifications() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
+        <SpecialTile
           title={`Contains Displayname ${displayName ? `("${displayName}")` : ''}`}
-          after={
-            <MentionModeSwitcher
-              pushRules={pushRules}
-              ruleId={RuleId.ContainsDisplayName}
-              defaultPushRuleData={DefaultContainsDisplayName}
-            />
-          }
+          kind="display_name"
         />
       </SequenceCard>
       <SequenceCard
@@ -172,15 +88,9 @@ export function SpecialMessagesNotifications() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
+        <SpecialTile
           title={`Contains Username ("${getMxIdLocalPart(userId)}")`}
-          after={
-            <MentionModeSwitcher
-              pushRules={pushRules}
-              ruleId={RuleId.ContainsUserName}
-              defaultPushRuleData={getDefaultContainsUsername(getMxIdLocalPart(userId) ?? userId)}
-            />
-          }
+          kind="username"
         />
       </SequenceCard>
       <SequenceCard
@@ -189,16 +99,7 @@ export function SpecialMessagesNotifications() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
-          title="Mention @room"
-          after={
-            <MentionModeSwitcher
-              pushRules={pushRules}
-              ruleId={RuleId.IsRoomMention}
-              defaultPushRuleData={DefaultIsRoomMention}
-            />
-          }
-        />
+        <SpecialTile title="Mention @room" kind="room_mention" />
       </SequenceCard>
       <SequenceCard
         className={SequenceCardStyle}
@@ -206,16 +107,15 @@ export function SpecialMessagesNotifications() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
-          title="Contains @room"
-          after={
-            <MentionModeSwitcher
-              pushRules={pushRules}
-              ruleId={RuleId.AtRoomNotification}
-              defaultPushRuleData={DefaultAtRoomNotification}
-            />
-          }
-        />
+        <SpecialTile title="Contains @room" kind="at_room" />
+      </SequenceCard>
+      <SequenceCard
+        className={SequenceCardStyle}
+        variant="SurfaceVariant"
+        direction="Column"
+        gap="400"
+      >
+        <SpecialTile title="Keyword Matches" kind="keyword" />
       </SequenceCard>
     </Box>
   );

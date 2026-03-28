@@ -66,7 +66,7 @@ import {
   mxcUrlToHttp,
 } from '../../../utils/matrix';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
-import { MessageLayout, MessageSpacing } from '../../../state/settings';
+import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import * as css from './styles.css';
@@ -83,6 +83,7 @@ import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
 import { getViaServers } from '../../../plugins/via-servers';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
+import { useSetting } from '../../../state/hooks/settings';
 import { IImageContent } from '../../../../types/matrix/common';
 import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
@@ -885,6 +886,8 @@ export const Message = as<'div', MessageProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const recentEmojis = useRecentEmoji(mx, 3);
+    const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
+    const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = mEvent.getSender() ?? '';
     const myUserId = mx.getUserId();
     const isMentioned = (() => {
@@ -987,7 +990,7 @@ export const Message = as<'div', MessageProps>(
           className={css.MessageAvatar}
           as="button"
           size="300"
-          radii="Pill"
+          radii={avatarRadii}
           data-user-id={senderId}
           onClick={onUserClick}
         >
