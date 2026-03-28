@@ -1,11 +1,11 @@
 {
   "name": "dirac",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A Matrix chat client",
   "main": "index.js",
   "type": "module",
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "start": "vite",
