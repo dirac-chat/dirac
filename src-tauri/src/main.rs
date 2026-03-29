@@ -6,7 +6,7 @@
 #[cfg(target_os = "macos")]
 mod menu;
 
-use tauri::{utils::config::AppUrl, WindowUrl};
+use tauri::{scope::ipc::RemoteDomainAccessScope, utils::config::AppUrl, Manager, WindowUrl};
 
 fn main() {
     let port = 44548;
@@ -30,6 +30,15 @@ fn main() {
     };
 
     builder
+        .setup(|app| {
+            app.ipc_scope().configure_remote_access(
+                RemoteDomainAccessScope::new("localhost")
+                    .allow_on_scheme("http")
+                    .add_window("main")
+                    .enable_tauri_api(),
+            );
+            Ok(())
+        })
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .run(context)
         .expect("error while building tauri application")
