@@ -34,6 +34,10 @@ export const Image = style([
   },
 ]);
 
+export const ClickableImage = style({
+  cursor: 'pointer',
+});
+
 export const Video = style([
   DefaultReset,
   {

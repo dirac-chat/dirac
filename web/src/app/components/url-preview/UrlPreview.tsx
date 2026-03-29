@@ -8,7 +8,16 @@ export const UrlPreview = as<'div'>(({ className, ...props }, ref) => (
 ));
 
 export const UrlPreviewImg = as<'img'>(({ className, alt, ...props }, ref) => (
-  <img className={classNames(css.UrlPreviewImg, className)} alt={alt} {...props} ref={ref} />
+  <img
+    className={classNames(
+      css.UrlPreviewImg,
+      props.onClick && css.ClickableUrlPreviewImg,
+      className
+    )}
+    alt={alt}
+    {...props}
+    ref={ref}
+  />
 ));
 
 export const UrlPreviewContent = as<'div'>(({ className, ...props }, ref) => (
