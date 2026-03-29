@@ -197,6 +197,14 @@ function validMediaRequest(url: string, baseUrl: string): boolean {
   return url.startsWith(downloadUrl.href) || url.startsWith(thumbnailUrl.href);
 }
 
+function isMediaRequest(url: string): boolean {
+  const { pathname } = new URL(url);
+  return (
+    pathname.startsWith('/_matrix/client/v1/media/download') ||
+    pathname.startsWith('/_matrix/client/v1/media/thumbnail')
+  );
+}
+
 function fetchConfig(token: string): RequestInit {
   return {
     headers: {
@@ -207,13 +215,14 @@ function fetchConfig(token: string): RequestInit {
 }
 
 self.addEventListener('fetch', (event: FetchEvent) => {
+  const { url, method } = event.request;
+
+  if (method !== 'GET') return;
+  if (!event.clientId) return;
+  if (!isMediaRequest(url)) return;
+
   event.respondWith(
     (async () => {
-      const { url, method } = event.request;
-
-      if (method !== 'GET') return fetch(event.request);
-      if (!event.clientId) return fetch(event.request);
-
       let session = sessions.get(event.clientId);
 
       if (!session) {

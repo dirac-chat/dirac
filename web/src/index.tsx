@@ -31,8 +31,8 @@ if ('serviceWorker' in navigator) {
     syncSessionToSW(getFallbackMediaSession());
   };
 
-  navigator.serviceWorker.register(swUrl).then(sendSessionToSW);
-  navigator.serviceWorker.ready.then(sendSessionToSW);
+  navigator.serviceWorker.register(swUrl).then(sendSessionToSW).catch(() => undefined);
+  navigator.serviceWorker.ready.then(sendSessionToSW).catch(() => undefined);
   window.addEventListener('load', sendSessionToSW);
   window.addEventListener('online', sendSessionToSW);
 

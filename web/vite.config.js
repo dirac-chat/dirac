@@ -149,6 +149,7 @@ export default defineConfig({
       manifest: false,
       injectManifest: {
         injectionPoint: undefined,
+        rollupFormat: 'iife',
       },
       devOptions: {
         enabled: true,
