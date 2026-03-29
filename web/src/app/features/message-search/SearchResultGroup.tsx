@@ -347,7 +347,7 @@ export function SearchResultGroup({
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
-                renderImage={(p) => <Image {...p} loading="lazy" />}
+                renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />
             )}

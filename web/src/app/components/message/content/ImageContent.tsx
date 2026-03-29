@@ -29,7 +29,11 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
-import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
+import {
+  FALLBACK_MIMETYPE,
+  isAnimatedImageSource,
+  isDefinitelyStaticImageMimeType,
+} from '../../../utils/mimeTypes';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   decryptFile,
@@ -50,6 +54,7 @@ type RenderImageProps = {
   alt: string;
   title: string;
   src: string;
+  loading?: 'eager' | 'lazy';
   onLoad: () => void;
   onError: () => void;
   onClick: () => void;
@@ -91,6 +96,10 @@ export type ImageContentProps = {
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
 };
+
+const ANIMATED_IMAGE_INLINE_SIZE_LIMIT = 8 * 1024 * 1024;
+const ANIMATED_IMAGE_INLINE_PIXEL_LIMIT = 20_000_000;
+
 export const ImageContent = as<'div', ImageContentProps>(
   (
     {
@@ -115,25 +124,49 @@ export const ImageContent = as<'div', ImageContentProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
+    const originalImageIsAnimated = useMemo(() => isAnimatedImageSource(body, mimeType), [body, mimeType]);
+    const originalImageIsSmallEnoughToAnimate = useMemo(() => {
+      if (!originalImageIsAnimated) return false;
+      if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT) return false;
+      if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
+      return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
+    }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
     const preferredSource = useMemo<ImageContentSource>(() => {
       const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
-      if (thumbnailPreference && typeof thumbnailUrl === 'string') {
-        return {
-          kind: 'thumbnail',
-          url: thumbnailUrl,
-          mimeType: info?.thumbnail_info?.mimetype ?? mimeType,
-          encInfo: info?.thumbnail_file,
-        };
-      }
-      if (thumbnailPreference && !encInfo) {
-        return {
-          kind: 'thumbnail',
-          url,
-          mimeType,
-          width: thumbnailPreference.width,
-          height: thumbnailPreference.height,
-          resizeMethod: thumbnailPreference.resizeMethod,
-        };
+      const hasExplicitThumbnail = typeof thumbnailUrl === 'string';
+      const explicitThumbnailIsDefinitelyStatic = isDefinitelyStaticImageMimeType(
+        info?.thumbnail_info?.mimetype
+      );
+      const shouldUseOriginalInsteadOfExplicitThumbnail =
+        hasExplicitThumbnail &&
+        explicitThumbnailIsDefinitelyStatic &&
+        originalImageIsAnimated &&
+        originalImageIsSmallEnoughToAnimate;
+      const shouldUseOriginalInsteadOfGeneratedThumbnail =
+        !hasExplicitThumbnail &&
+        originalImageIsAnimated &&
+        originalImageIsSmallEnoughToAnimate;
+
+      if (thumbnailPreference) {
+        if (hasExplicitThumbnail) {
+          if (!shouldUseOriginalInsteadOfExplicitThumbnail) {
+            return {
+              kind: 'thumbnail',
+              url: thumbnailUrl,
+              mimeType: info?.thumbnail_info?.mimetype ?? mimeType,
+              encInfo: info?.thumbnail_file,
+            };
+          }
+        } else if (!encInfo && !shouldUseOriginalInsteadOfGeneratedThumbnail) {
+          return {
+            kind: 'thumbnail',
+            url,
+            mimeType,
+            width: thumbnailPreference.width,
+            height: thumbnailPreference.height,
+            resizeMethod: thumbnailPreference.resizeMethod,
+          };
+        }
       }
       return {
         kind: 'full',
@@ -141,7 +174,15 @@ export const ImageContent = as<'div', ImageContentProps>(
         mimeType,
         encInfo,
       };
-    }, [encInfo, info, mimeType, thumbnailPreference, url]);
+    }, [
+      encInfo,
+      info,
+      mimeType,
+      originalImageIsAnimated,
+      originalImageIsSmallEnoughToAnimate,
+      thumbnailPreference,
+      url,
+    ]);
     const encInfoKey = useMemo(
       () => (preferredSource.encInfo ? JSON.stringify(preferredSource.encInfo) : ''),
       [preferredSource.encInfo]
@@ -316,6 +357,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               alt: body,
               title: body,
               src: srcForCurrent,
+              loading: 'lazy',
               onLoad: handleLoad,
               onError: handleError,
               onClick: () => {

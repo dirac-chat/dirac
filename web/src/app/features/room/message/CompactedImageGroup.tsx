@@ -164,7 +164,7 @@ function CompactedImageTile({
                 : undefined
             }
             thumbnailPreference={thumbnailPreference}
-            renderImage={(imgProps) => <Image {...imgProps} loading="lazy" />}
+            renderImage={(imgProps) => <Image {...imgProps} />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />
         )}

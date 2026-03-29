@@ -212,7 +212,7 @@ export function RenderMessageContent({
               onImageViewerOpen={onImageViewerOpen}
               onImageViewerRequest={onImageViewerRequest}
               thumbnailPreference={imageThumbnailPreference}
-              renderImage={(p) => <Image {...p} loading="lazy" />}
+              renderImage={(p) => <Image {...p} />}
               renderViewer={(p) => <ImageViewer {...p} />}
             />
           )}
