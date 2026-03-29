@@ -20,27 +20,8 @@ import { getFallbackMediaSession } from './app/state/sessions';
 
 document.body.classList.add(configClass, varsClass);
 
-function isTauriDesktop(): boolean {
-  return typeof window !== 'undefined' && typeof (window as { __TAURI__?: unknown }).__TAURI__ !== 'undefined';
-}
-
-async function setupServiceWorker(): Promise<void> {
-  if (!('serviceWorker' in navigator)) return;
-
-  if (isTauriDesktop()) {
-    const registrations = await navigator.serviceWorker.getRegistrations();
-    const hadRegistrations = registrations.length > 0;
-    const cleanupMarker = 'dirac.serviceWorker.cleaned';
-
-    await Promise.all(registrations.map((registration) => registration.unregister().catch(() => false)));
-
-    if (hadRegistrations && sessionStorage.getItem(cleanupMarker) !== 'done') {
-      sessionStorage.setItem(cleanupMarker, 'done');
-      window.location.reload();
-    }
-    return;
-  }
-
+// Register Service Worker
+if ('serviceWorker' in navigator) {
   const swUrl =
     import.meta.env.MODE === 'production'
       ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`
@@ -50,9 +31,8 @@ async function setupServiceWorker(): Promise<void> {
     syncSessionToSW(getFallbackMediaSession());
   };
 
-  await navigator.serviceWorker.register(swUrl);
-  sendSessionToSW();
-  navigator.serviceWorker.ready.then(sendSessionToSW).catch(() => undefined);
+  navigator.serviceWorker.register(swUrl).then(sendSessionToSW);
+  navigator.serviceWorker.ready.then(sendSessionToSW);
   window.addEventListener('load', sendSessionToSW);
   window.addEventListener('online', sendSessionToSW);
 
@@ -79,10 +59,4 @@ const mountApp = () => {
   root.render(<App />);
 };
 
-setupServiceWorker()
-  .catch((error) => {
-    console.warn('[ServiceWorker] Failed to configure service worker:', error);
-  })
-  .finally(() => {
-    mountApp();
-  });
+mountApp();
