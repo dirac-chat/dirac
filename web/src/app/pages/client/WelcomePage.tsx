@@ -1,12 +1,9 @@
 import React from 'react';
 import { Box, Button, Icon, Icons, Text, config, toRem } from 'folds';
 import { Page, PageHero, PageHeroSection } from '../../components/page';
-import { useClientConfig, clientDisplayName } from '../../hooks/useClientConfig';
 import CinnySVG from '../../../../public/res/svg/cinny.svg';
 
 export function WelcomePage() {
-  const displayName = clientDisplayName(useClientConfig());
-
   return (
     <Page>
       <Box
@@ -17,8 +14,8 @@ export function WelcomePage() {
       >
         <PageHeroSection>
           <PageHero
-            icon={<img width="70" height="70" src={CinnySVG} alt={`${displayName} Logo`} />}
-            title={`Welcome to ${displayName}`}
+            icon={<img width="70" height="70" src={CinnySVG} alt="Dirac Logo" />}
+            title="Welcome to Dirac"
             subTitle={
               <span>
                 A Matrix chat client.{' '}
