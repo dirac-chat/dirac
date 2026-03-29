@@ -21,29 +21,38 @@ const isCustomEntry = (entry: RecentEmojiEntry): entry is CustomEmojiEntry => en
 
 const MAX_RECENT = 100;
 
+const getStoredRecentEmoji = (mx: MatrixClient): RecentEmojiEntry[] => {
+  const recentEmojiEvent = getAccountData(mx, AccountDataEvent.ElementRecentEmoji);
+  const recentEmojiContent = recentEmojiEvent?.getContent<IRecentEmojiContent>();
+
+  return recentEmojiContent && Array.isArray(recentEmojiContent.recent_emoji)
+    ? structuredClone(recentEmojiContent.recent_emoji)
+    : [];
+};
+
 function saveRecentEmojis(mx: MatrixClient, recentEmoji: RecentEmojiEntry[]) {
   const content = { recent_emoji: recentEmoji };
   mx.setAccountData(AccountDataEvent.ElementRecentEmoji, content);
   const userId = mx.getUserId();
   const baseUrl = mx.getHomeserverUrl();
   const accessToken = mx.getAccessToken();
+  if (!userId || !accessToken) return;
   fetch(
-    `${baseUrl}/_matrix/client/v3/user/${encodeURIComponent(userId!)}/account_data/${AccountDataEvent.ElementRecentEmoji}`,
+    `${baseUrl}/_matrix/client/v3/user/${encodeURIComponent(userId)}/account_data/${AccountDataEvent.ElementRecentEmoji}`,
     {
       method: 'PUT',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(content),
     }
-  ).catch(() => {});
+  ).catch(() => undefined);
 }
 
 export const getRecentEmojis = (
   mx: MatrixClient,
   limit?: number
 ): Array<IEmoji | PackImageReader> => {
-  const recentEmojiEvent = getAccountData(mx, AccountDataEvent.ElementRecentEmoji);
-  const recentEmoji = recentEmojiEvent?.getContent<IRecentEmojiContent>().recent_emoji;
-  if (!Array.isArray(recentEmoji)) return [];
+  const recentEmoji = getStoredRecentEmoji(mx);
+  if (recentEmoji.length === 0) return [];
 
   return recentEmoji
     .sort((e1, e2) => e2[1] - e1[1])
@@ -62,9 +71,7 @@ export const getRecentEmojis = (
 };
 
 export function addRecentEmoji(mx: MatrixClient, unicode: string) {
-  const recentEmojiEvent = getAccountData(mx, AccountDataEvent.ElementRecentEmoji);
-  const recentEmoji: RecentEmojiEntry[] =
-    recentEmojiEvent?.getContent<IRecentEmojiContent>().recent_emoji ?? [];
+  const recentEmoji = getStoredRecentEmoji(mx);
 
   const emojiIndex = recentEmoji.findIndex(([u]) => u === unicode);
   let entry: NativeEmojiEntry;
@@ -79,9 +86,7 @@ export function addRecentEmoji(mx: MatrixClient, unicode: string) {
 }
 
 export function addRecentCustomEmoji(mx: MatrixClient, mxc: string, shortcode: string) {
-  const recentEmojiEvent = getAccountData(mx, AccountDataEvent.ElementRecentEmoji);
-  const recentEmoji: RecentEmojiEntry[] =
-    recentEmojiEvent?.getContent<IRecentEmojiContent>().recent_emoji ?? [];
+  const recentEmoji = getStoredRecentEmoji(mx);
 
   const emojiIndex = recentEmoji.findIndex(([u]) => u === mxc);
   let entry: CustomEmojiEntry;
