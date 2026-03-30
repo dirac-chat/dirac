@@ -8,6 +8,37 @@ import { useEffect, useState } from 'react';
 import { MatrixRTCSessionManagerEvents } from 'matrix-js-sdk/lib/matrixrtc/MatrixRTCSessionManager';
 import { useMatrixClient } from './useMatrixClient';
 
+type MatrixRTCSessionWithStatic = typeof MatrixRTCSession & {
+  sessionMembershipsForRoom?: (
+    room: Room,
+    sessionDescription: MatrixRTCSession['sessionDescription']
+  ) => CallMembership[];
+};
+
+type SessionDescriptionWithMemberships = MatrixRTCSession['sessionDescription'] & {
+  memberships?: (CallMembership & { room_id?: string })[];
+};
+
+export const getCallMembershipsForRoom = (
+  room: Room,
+  sessionDescription: MatrixRTCSession['sessionDescription']
+): CallMembership[] => {
+  const { sessionMembershipsForRoom } = MatrixRTCSession as MatrixRTCSessionWithStatic;
+  if (typeof sessionMembershipsForRoom === 'function') {
+    return sessionMembershipsForRoom(room, sessionDescription);
+  }
+
+  if (!sessionDescription) return [];
+
+  const { memberships } = sessionDescription as SessionDescriptionWithMemberships;
+  if (!Array.isArray(memberships)) return [];
+
+  return memberships.filter((membership) => {
+    const membershipRoomId = membership.room_id;
+    return membershipRoomId ? membershipRoomId === room.roomId : true;
+  });
+};
+
 export const useCallSession = (room: Room): MatrixRTCSession => {
   const mx = useMatrixClient();
 
@@ -34,27 +65,13 @@ export const useCallSession = (room: Room): MatrixRTCSession => {
 };
 
 export const useCallMembers = (room: Room, session: MatrixRTCSession): CallMembership[] => {
-  const computeMemberships = (): CallMembership[] => {
-    if (typeof MatrixRTCSession.sessionMembershipsForRoom === 'function') {
-      return MatrixRTCSession.sessionMembershipsForRoom(room, session.sessionDescription);
-    }
-
-    const allMemberships = (session.sessionDescription as any)?.memberships ?? [];
-    if (Array.isArray(allMemberships)) {
-      return allMemberships.filter((membership) => {
-        const membershipRoomId = (membership as any)?.room_id;
-        return membershipRoomId ? membershipRoomId === room.roomId : true;
-      });
-    }
-
-    return [];
-  };
-
-  const [memberships, setMemberships] = useState<CallMembership[]>(computeMemberships);
+  const [memberships, setMemberships] = useState<CallMembership[]>(() =>
+    getCallMembershipsForRoom(room, session.sessionDescription)
+  );
 
   useEffect(() => {
     const updateMemberships = () => {
-      setMemberships(computeMemberships());
+      setMemberships(getCallMembershipsForRoom(room, session.sessionDescription));
     };
 
     updateMemberships();
@@ -63,7 +80,7 @@ export const useCallMembers = (room: Room, session: MatrixRTCSession): CallMembe
     return () => {
       session.removeListener(MatrixRTCSessionEvent.MembershipsChanged, updateMemberships);
     };
-  }, [session, room]);
+  }, [room, session]);
 
   return memberships;
 };

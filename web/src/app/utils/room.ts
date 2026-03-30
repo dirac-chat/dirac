@@ -350,6 +350,38 @@ export const joinRuleToIconSrc = (
   return undefined;
 };
 
+export const getRoomIconSrc = (
+  icons: Record<IconName, IconSrc>,
+  roomType?: string,
+  joinRule?: JoinRule
+): IconSrc => {
+  if (roomType === RoomType.Space) {
+    if (joinRule === JoinRule.Public) return icons.SpaceGlobe;
+    if (
+      joinRule === JoinRule.Invite ||
+      joinRule === JoinRule.Knock ||
+      joinRule === JoinRule.Private
+    ) {
+      return icons.SpaceLock;
+    }
+    return icons.Space;
+  }
+
+  if (roomType === RoomType.Call) {
+    return icons.VolumeHigh;
+  }
+
+  if (joinRule === JoinRule.Public) return icons.HashGlobe;
+  if (
+    joinRule === JoinRule.Invite ||
+    joinRule === JoinRule.Knock ||
+    joinRule === JoinRule.Private
+  ) {
+    return icons.HashLock;
+  }
+  return icons.Hash;
+};
+
 export const getRoomAvatarUrl = (
   mx: MatrixClient,
   room: Room,

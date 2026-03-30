@@ -59,6 +59,7 @@ export const StablePollEnd = 'm.poll.end';
 
 export enum RoomType {
   Space = 'm.space',
+  Call = 'org.matrix.msc3417.call',
 }
 
 export type MSpaceChildContent = {

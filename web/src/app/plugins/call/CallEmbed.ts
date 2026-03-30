@@ -14,6 +14,10 @@ import {
   Widget,
   WidgetApiToWidgetAction,
   WidgetDriver,
+  IWidgetApiRequest,
+  IWidgetApiRequestEmptyData,
+  IWidgetApiErrorResponseData,
+  IWidgetApiResponseData,
 } from 'matrix-widget-api';
 import { CallWidgetDriver } from './CallWidgetDriver';
 import { trimTrailingSlash } from '../../utils/common';
@@ -198,6 +202,9 @@ export class CallEmbed {
     this.call.setViewedRoomId(this.roomId);
     this.disposables.push(
       this.listenAction(ElementWidgetActions.JoinCall, this.onCallJoined.bind(this))
+    );
+    this.disposables.push(
+      this.listenAction(ElementWidgetActions.TileLayout, () => undefined)
     );
 
     // Populate the map of "read up to" events for this widget with the current event in every room.
@@ -385,8 +392,35 @@ export class CallEmbed {
     }
   }
 
-  public listenAction<T>(type: string, callback: (event: CustomEvent<T>) => void) {
-    return this.listenEvent(`action:${type}`, callback);
+  public listenAction<T>(
+    type: string,
+    callback: (event: CustomEvent<T>) => void | Promise<void | IWidgetApiResponseData>
+  ) {
+    const handler = (event: CustomEvent<T>) => {
+      event.preventDefault();
+      Promise.resolve(callback(event))
+        .then((response) => {
+          const payload =
+            (response ?? ({} as IWidgetApiRequestEmptyData)) as IWidgetApiResponseData;
+          this.call.transport.reply(event.detail as IWidgetApiRequest, payload);
+        })
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.call.transport.reply(
+            event.detail as IWidgetApiRequest,
+            {
+              error: {
+                message,
+              },
+            } as IWidgetApiErrorResponseData
+          );
+        });
+    };
+
+    this.call.on(`action:${type}`, handler as (...args: any[]) => void);
+    return () => {
+      this.call.off(`action:${type}`, handler as (...args: any[]) => void);
+    };
   }
 
   public listenEvent<T>(type: string, callback: (event: T) => void) {

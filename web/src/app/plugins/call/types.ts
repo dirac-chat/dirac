@@ -22,4 +22,5 @@ export enum ElementWidgetActions {
   HangupCall = 'im.vector.hangup',
   Close = 'io.element.close',
   DeviceMute = 'io.element.device_mute',
+  TileLayout = 'io.element.tile_layout',
 }
