@@ -29,6 +29,7 @@ import {
   Thread,
   ThreadEvent,
 } from 'matrix-js-sdk';
+import { ReceiptContent, ReceiptType } from 'matrix-js-sdk/lib/@types/read_receipts';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import classNames from 'classnames';
 import { ReactEditor } from 'slate-react';
@@ -1836,15 +1837,42 @@ export function RoomTimeline({
   }, [mx, room.roomId, hideActivity, threadMode, thread?.id]);
 
   useEffect(() => {
-    const handleReceipt: RoomEventHandlerMap[RoomEvent.Receipt] = (_mEvent, eventRoom) => {
+    const handleReceipt: RoomEventHandlerMap[RoomEvent.Receipt] = (mEvent, eventRoom) => {
       if (!eventRoom || eventRoom.roomId !== room.roomId) return;
-      setUnreadInfo(getContextUnreadInfo());
+      const myUserId = mx.getUserId();
+      if (!myUserId) return;
+
+      const content = mEvent.getContent<ReceiptContent>();
+      const isMyReceipt = Object.keys(content).find((receiptEventId) =>
+        (Object.keys(content[receiptEventId]) as ReceiptType[]).find(
+          (receiptType) => content[receiptEventId][receiptType][myUserId]
+        )
+      );
+      if (!isMyReceipt) return;
+
+      if (threadMode) {
+        if (!thread?.id) return;
+        const threadUnreadTotal = room.getThreadUnreadNotificationCount(
+          thread.id,
+          NotificationCountType.Total
+        );
+        const threadUnreadHighlight = room.getThreadUnreadNotificationCount(
+          thread.id,
+          NotificationCountType.Highlight
+        );
+        setUnreadInfo(
+          threadUnreadTotal > 0 || threadUnreadHighlight > 0 ? getContextUnreadInfo() : undefined
+        );
+        return;
+      }
+
+      setUnreadInfo(unread ? getContextUnreadInfo() : undefined);
     };
     room.on(RoomEvent.Receipt, handleReceipt);
     return () => {
       room.removeListener(RoomEvent.Receipt, handleReceipt);
     };
-  }, [room, getContextUnreadInfo]);
+  }, [mx, room, unread, threadMode, thread?.id, getContextUnreadInfo]);
 
   useIntersectionObserver(
     useCallback(

@@ -196,6 +196,24 @@ const NOTIFICATION_EVENT_TYPES = [
   'm.room.member',
   'm.sticker',
 ];
+
+type EventWireRelation = {
+  rel_type?: string;
+  is_falling_back?: boolean;
+};
+
+const getWireRelation = (mEvent: MatrixEvent): EventWireRelation | undefined =>
+  mEvent.getWireContent()['m.relates_to'] as EventWireRelation | undefined;
+
+const getEventRelationType = (mEvent: MatrixEvent): RelationType | string | undefined => {
+  const relationType = mEvent.getRelation()?.rel_type;
+  if (relationType) return relationType;
+
+  const wireRelation = getWireRelation(mEvent);
+
+  return typeof wireRelation?.rel_type === 'string' ? wireRelation.rel_type : undefined;
+};
+
 export const isNotificationEvent = (mEvent: MatrixEvent) => {
   const eType = mEvent.getType();
   if (!NOTIFICATION_EVENT_TYPES.includes(eType)) {
@@ -204,7 +222,17 @@ export const isNotificationEvent = (mEvent: MatrixEvent) => {
   if (eType === 'm.room.member') return false;
 
   if (mEvent.isRedacted()) return false;
-  if (mEvent.getRelation()?.rel_type === 'm.replace') return false;
+
+  const relationType = getEventRelationType(mEvent);
+  const wireRelation = getWireRelation(mEvent);
+  if (
+    relationType === RelationType.Annotation ||
+    relationType === RelationType.Replace ||
+    relationType === RelationType.Reference
+  ) {
+    return false;
+  }
+  if (relationType === RelationType.Thread && wireRelation?.is_falling_back === true) return false;
 
   return true;
 };
@@ -465,12 +493,7 @@ export const getReactionContent = (eventId: string, key: string, shortcode?: str
 });
 
 export const isThreadFallbackRelation = (mEvent: MatrixEvent): boolean => {
-  const relation = mEvent.getWireContent()['m.relates_to'] as
-    | {
-        rel_type?: string;
-        is_falling_back?: boolean;
-      }
-    | undefined;
+  const relation = getWireRelation(mEvent);
 
   return relation?.rel_type === RelationType.Thread && relation?.is_falling_back === true;
 };

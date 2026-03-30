@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EventType, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk';
-import { getEffectiveUnreadInfo, roomHaveUnread } from './room';
+import { EventType, MatrixClient, MatrixEvent, RelationType, Room } from 'matrix-js-sdk';
+import { getEffectiveUnreadInfo, isNotificationEvent, roomHaveUnread } from './room';
 
 const createMessageEvent = (eventId: string) =>
   ({
@@ -9,6 +9,27 @@ const createMessageEvent = (eventId: string) =>
     getId: () => eventId,
     isRedacted: () => false,
     getRelation: () => undefined,
+    getWireContent: () => ({}),
+  }) as unknown as MatrixEvent;
+
+const createEncryptedEvent = (
+  eventId: string,
+  relation?: {
+    rel_type?: string;
+    is_falling_back?: boolean;
+  }
+) =>
+  ({
+    getType: () => EventType.RoomMessageEncrypted,
+    getId: () => eventId,
+    isRedacted: () => false,
+    getRelation: () => undefined,
+    getWireContent: () =>
+      relation
+        ? {
+            'm.relates_to': relation,
+          }
+        : {},
   }) as unknown as MatrixEvent;
 
 test('roomHaveUnread treats fully_read marker at the latest message as read', () => {
@@ -148,4 +169,27 @@ test('getEffectiveUnreadInfo keeps unread counts when fully_read ordering is unk
     highlight: 1,
     total: 1,
   });
+});
+
+test('isNotificationEvent ignores encrypted reaction relations before decryption', () => {
+  const mEvent = createEncryptedEvent('$reaction', {
+    rel_type: RelationType.Annotation,
+  });
+
+  assert.equal(isNotificationEvent(mEvent), false);
+});
+
+test('isNotificationEvent ignores encrypted thread fallback events', () => {
+  const mEvent = createEncryptedEvent('$thread-fallback', {
+    rel_type: RelationType.Thread,
+    is_falling_back: true,
+  });
+
+  assert.equal(isNotificationEvent(mEvent), false);
+});
+
+test('isNotificationEvent keeps encrypted room messages without relations', () => {
+  const mEvent = createEncryptedEvent('$message');
+
+  assert.equal(isNotificationEvent(mEvent), true);
 });
