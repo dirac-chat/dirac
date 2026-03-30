@@ -339,6 +339,7 @@ type TimelineImageEvent = {
   thumbnailWidth?: number;
   thumbnailHeight?: number;
   thumbnailMimeType?: string;
+  thumbnailSize?: number;
   thumbnailEncInfo?: IEncryptedFile;
 };
 
@@ -390,6 +391,7 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
     thumbnailWidth: content.info?.thumbnail_info?.w,
     thumbnailHeight: content.info?.thumbnail_info?.h,
     thumbnailMimeType: content.info?.thumbnail_info?.mimetype,
+    thumbnailSize: content.info?.thumbnail_info?.size,
     thumbnailEncInfo: content.info?.thumbnail_file,
   };
 };
@@ -408,6 +410,7 @@ const getTimelineImageViewerMetadata = (imageEvent: TimelineImageEvent): ImageVi
   thumbnailMimeType: imageEvent.thumbnailMimeType,
   thumbnailWidth: imageEvent.thumbnailWidth,
   thumbnailHeight: imageEvent.thumbnailHeight,
+  thumbnailSizeBytes: imageEvent.thumbnailSize,
   thumbnailEncrypted: !!imageEvent.thumbnailEncInfo,
 });
 
