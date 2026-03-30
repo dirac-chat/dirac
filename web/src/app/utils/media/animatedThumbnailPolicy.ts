@@ -67,16 +67,20 @@ const isBelowAnimatedThumbnailAbsoluteThreshold = (
   inspection: AnimatedImageInspection
 ): boolean => inspection.animated && inspection.size < ANIMATED_THUMBNAIL_MAX_ACCEPTABLE_BYTES;
 
+const shouldSkipThumbnailWhenGenerationUnavailable = (
+  inspection: AnimatedImageInspection
+): boolean =>
+  isBelowAnimatedThumbnailAbsoluteThreshold(inspection) && !inspection.pathologicallyLarge;
+
 export const decideAnimatedThumbnailOutcome = (
   original: AnimatedImageInspection,
   prep: AnimatedThumbnailPrepResult
 ): AnimatedThumbnailDecision => {
-  const originalBelowAbsoluteThreshold =
-    isBelowAnimatedThumbnailAbsoluteThreshold(original);
+  const skipThumbnail = shouldSkipThumbnailWhenGenerationUnavailable(original);
 
   if (prep.status === 'success' && typeof prep.size === 'number') {
     if (prep.size > ANIMATED_THUMBNAIL_MAX_ACCEPTABLE_BYTES) {
-      if (originalBelowAbsoluteThreshold) {
+      if (skipThumbnail) {
         return {
           kind: 'none',
           reason: 'animated result exceeded the maximum acceptable size and the original is still below the absolute threshold',
@@ -88,11 +92,7 @@ export const decideAnimatedThumbnailOutcome = (
       };
     }
 
-    if (
-      prep.size >= original.size &&
-      original.size < ANIMATED_THUMBNAIL_MAX_ACCEPTABLE_BYTES &&
-      !original.pathologicallyLarge
-    ) {
+    if (prep.size >= original.size && skipThumbnail) {
       return {
         kind: 'none',
         reason: 'animated result did not beat the reasonable original size',
@@ -108,7 +108,7 @@ export const decideAnimatedThumbnailOutcome = (
     };
   }
 
-  if (originalBelowAbsoluteThreshold) {
+  if (skipThumbnail) {
     return {
       kind: 'none',
       reason: 'animated generation was unavailable but the original is still below the absolute threshold',

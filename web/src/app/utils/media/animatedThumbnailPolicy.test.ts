@@ -127,7 +127,7 @@ test('prefers no explicit thumbnail when animated generation fails for an origin
   const decision = decideAnimatedThumbnailOutcome(
     makeInspection({
       size: 3 * 1024 * 1024,
-      pathologicallyLarge: true,
+      pathologicallyLarge: false,
     }),
     makePrep({
       status: 'failed',
@@ -141,11 +141,29 @@ test('prefers no explicit thumbnail when animated generation fails for an origin
   });
 });
 
-test('prefers no explicit thumbnail when the animated result exceeds the max size but the original is below the absolute threshold', () => {
+test('falls back to static thumbnails when generation fails for pathological but sub-4 MiB originals', () => {
   const decision = decideAnimatedThumbnailOutcome(
     makeInspection({
       size: 3 * 1024 * 1024,
       pathologicallyLarge: true,
+    }),
+    makePrep({
+      status: 'failed',
+      reason: 'Timed out waiting for animated thumbnail generation',
+    })
+  );
+
+  assert.deepEqual(decision, {
+    kind: 'static',
+    reason: 'animated generation failed for an original that still needs a thumbnail',
+  });
+});
+
+test('prefers no explicit thumbnail when the animated result exceeds the max size but the original is below the absolute threshold', () => {
+  const decision = decideAnimatedThumbnailOutcome(
+    makeInspection({
+      size: 3 * 1024 * 1024,
+      pathologicallyLarge: false,
     }),
     makePrep({
       status: 'success',
