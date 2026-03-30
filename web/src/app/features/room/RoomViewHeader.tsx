@@ -431,6 +431,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
           >
             {(triggerRef) => (
               <IconButton
+                fill="None"
                 style={{ position: 'relative' }}
                 onClick={handleOpenPinMenu}
                 ref={triggerRef}
@@ -468,6 +469,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
           >
             {(triggerRef) => (
               <IconButton
+                fill="None"
                 onClick={handleOpenMentionsMenu}
                 ref={triggerRef}
                 aria-pressed={!!mentionsMenuAnchor}
@@ -508,7 +510,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             }
           >
             {(triggerRef) => (
-              <IconButton ref={triggerRef} onClick={handleSearchClick}>
+              <IconButton fill="None" ref={triggerRef} onClick={handleSearchClick}>
                 <Icon size="400" src={Icons.Search} />
               </IconButton>
             )}
@@ -543,7 +545,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             }
           >
             {(triggerRef) => (
-              <IconButton ref={triggerRef} onClick={handleMemberToggle}>
+              <IconButton fill="None" ref={triggerRef} onClick={handleMemberToggle}>
                 <Icon size="400" src={Icons.User} />
               </IconButton>
             )}
@@ -560,7 +562,12 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             }
           >
             {(triggerRef) => (
-              <IconButton onClick={handleOpenMenu} ref={triggerRef} aria-pressed={!!menuAnchor}>
+              <IconButton
+                fill="None"
+                onClick={handleOpenMenu}
+                ref={triggerRef}
+                aria-pressed={!!menuAnchor}
+              >
                 <Icon size="400" src={Icons.VerticalDots} filled={!!menuAnchor} />
               </IconButton>
             )}
