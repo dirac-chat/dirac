@@ -9,7 +9,14 @@ import React, {
 } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
-import { EventType, IContent, MsgType, RelationType, Room } from 'matrix-js-sdk';
+import {
+  EventType,
+  IContent,
+  MsgType,
+  RelationType,
+  Room,
+  RoomMessageEventContent,
+} from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor } from 'slate';
 import {
@@ -110,6 +117,11 @@ import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useImagePackRooms } from '../../hooks/useImagePackRooms';
 import { usePowerLevelsContext } from '../../hooks/usePowerLevels';
+import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
+import {
+  inspectAnimatedImageFile,
+  shouldAttemptAnimatedThumbnailPreparation,
+} from '../../utils/media/animatedImage';
 import colorMXID from '../../../util/colorMXID';
 import { useIsDirectRoom } from '../../hooks/useRoom';
 import { useAccessiblePowerTagColors, useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
@@ -118,6 +130,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
+import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
 
 interface RoomInputProps {
   editor: Editor;
@@ -166,6 +179,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const [uploadBoard, setUploadBoard] = useState(true);
     const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(roomId));
+    const selectedFilesRef = useRef(selectedFiles);
+    const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>();
+    const initializedAnimatedUploadsRef = useRef(new Set<string>());
     const uploadFamilyObserverAtom = createUploadFamilyObserverAtom(
       roomUploadAtomFamily,
       selectedFiles.map((f) => f.file)
@@ -192,20 +208,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           );
           encryptFiles.forEach((ef) =>
             fileItems.push({
+              id: window.crypto.randomUUID(),
               ...ef,
               metadata: {
                 markedAsSpoiler: false,
+              },
+              animatedThumbnail: {
+                status: 'idle',
               },
             })
           );
         } else {
           safeFiles.forEach((f) =>
             fileItems.push({
+              id: window.crypto.randomUUID(),
               file: f,
               originalFile: f,
               encInfo: undefined,
               metadata: {
                 markedAsSpoiler: false,
+              },
+              animatedThumbnail: {
+                status: 'idle',
               },
             })
           );
@@ -224,10 +248,42 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const isComposing = useComposingCheck();
 
+    const replaceUploadItem = useCallback(
+      (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
+        const current = selectedFilesRef.current.find((item) => item.id === itemId);
+        if (!current) return;
+        setSelectedFiles({
+          type: 'REPLACE',
+          item: current,
+          replacement: replace(current),
+        });
+      },
+      [setSelectedFiles]
+    );
+
+    if (!animatedThumbnailClientRef.current) {
+      animatedThumbnailClientRef.current = new AnimatedThumbnailWorkerClient(
+        ({ jobId, result, inspection }) => {
+          replaceUploadItem(jobId, (item) => ({
+            ...item,
+            animatedImage: inspection ?? item.animatedImage,
+            animatedThumbnail: {
+              ...item.animatedThumbnail,
+              ...result,
+            },
+          }));
+        }
+      );
+    }
+
     useElementSizeObserver(
       useCallback(() => document.body, []),
       useCallback((width) => setHideStickerBtn(width < 500), [])
     );
+
+    useEffect(() => {
+      selectedFilesRef.current = selectedFiles;
+    }, [selectedFiles]);
 
     useEffect(() => {
       Transforms.insertFragment(editor, msgDraft);
@@ -247,27 +303,113 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [roomId, editor, setMsgDraft]
     );
 
+    useEffect(
+      () => () => {
+        animatedThumbnailClientRef.current?.terminate();
+        initializedAnimatedUploadsRef.current.clear();
+      },
+      []
+    );
+
+    useEffect(() => {
+      selectedFiles.forEach((fileItem) => {
+        if (!fileItem.originalFile.type.startsWith('image')) return;
+        if (initializedAnimatedUploadsRef.current.has(fileItem.id)) return;
+
+        initializedAnimatedUploadsRef.current.add(fileItem.id);
+        replaceUploadItem(fileItem.id, (item) => ({
+          ...item,
+          animatedThumbnail: {
+            ...item.animatedThumbnail,
+            status: 'queued',
+            startedAt: item.animatedThumbnail.startedAt ?? Date.now(),
+            updatedAt: Date.now(),
+            progress: 0,
+            reason: 'Inspecting image upload for animated thumbnail generation',
+          },
+        }));
+
+        (async () => {
+          const inspection = await inspectAnimatedImageFile(fileItem.originalFile);
+          const shouldAttempt = shouldAttemptAnimatedThumbnailPreparation(inspection);
+
+          replaceUploadItem(fileItem.id, (item) => {
+            const nextAnimatedThumbnail: AnimatedThumbnailPrepResult = shouldAttempt
+              ? {
+                  ...item.animatedThumbnail,
+                  status: 'queued',
+                  attempted: true,
+                  updatedAt: Date.now(),
+                  reason: 'Queued animated thumbnail generation',
+                }
+              : {
+                  status: 'idle',
+                  attempted: false,
+                  startedAt: item.animatedThumbnail.startedAt,
+                  updatedAt: Date.now(),
+                  progress: 1,
+                  reason: inspection.animated
+                    ? 'Animated thumbnail generation is not needed for this upload'
+                    : 'Image is not animated',
+                };
+
+            return {
+              ...item,
+              animatedImage: inspection,
+              animatedThumbnail: nextAnimatedThumbnail,
+            };
+          });
+
+          if (
+            shouldAttempt &&
+            selectedFilesRef.current.some((item) => item.id === fileItem.id)
+          ) {
+            animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
+          }
+        })().catch((error) => {
+          replaceUploadItem(fileItem.id, (item) => ({
+            ...item,
+            animatedThumbnail: {
+              status: 'failed',
+              attempted: true,
+              startedAt: item.animatedThumbnail.startedAt,
+              updatedAt: Date.now(),
+              progress: 1,
+              reason:
+                error instanceof Error
+                  ? error.message
+                  : 'Animated thumbnail inspection failed',
+            },
+          }));
+        });
+      });
+    }, [selectedFiles, replaceUploadItem]);
+
     const handleFileMetadata = useCallback(
       (fileItem: TUploadItem, metadata: TUploadMetadata) => {
-        setSelectedFiles({
-          type: 'REPLACE',
-          item: fileItem,
-          replacement: { ...fileItem, metadata },
-        });
+        replaceUploadItem(fileItem.id, (item) => ({ ...item, metadata }));
       },
-      [setSelectedFiles]
+      [replaceUploadItem]
     );
 
     const handleRemoveUpload = useCallback(
       (upload: TUploadContent | TUploadContent[]) => {
         const uploads = Array.isArray(upload) ? upload : [upload];
+        const removedItems = selectedFilesRef.current.filter((f) =>
+          uploads.find((candidate) => candidate === f.file)
+        );
         setSelectedFiles({
           type: 'DELETE',
-          item: selectedFiles.filter((f) => uploads.find((u) => u === f.file)),
+          item: removedItems,
         });
-        uploads.forEach((u) => roomUploadAtomFamily.remove(u));
+        removedItems.forEach((item) => {
+          initializedAnimatedUploadsRef.current.delete(item.id);
+          animatedThumbnailClientRef.current?.cancel(item.id);
+          animatedThumbnailClientRef.current?.forget(item.id);
+          roomUploadAtomFamily.remove(item.file);
+        });
       },
-      [setSelectedFiles, selectedFiles]
+      [setSelectedFiles]
     );
 
     const handleCancelUpload = (uploads: Upload[]) => {
@@ -291,11 +433,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const handleSendUpload = async (uploads: UploadSuccess[]) => {
       const contentsPromises = uploads.map(async (upload) => {
-        const fileItem = selectedFiles.find((f) => f.file === upload.file);
+        const fileItem = selectedFilesRef.current.find((f) => f.file === upload.file);
         if (!fileItem) throw new Error('Broken upload');
 
         if (fileItem.file.type.startsWith('image')) {
-          return getImageMsgContent(mx, fileItem, upload.mxc);
+          return getImageMsgContent(mx, fileItem, upload.mxc, animatedThumbnailClientRef.current);
         }
         if (fileItem.file.type.startsWith('video')) {
           return getVideoMsgContent(mx, fileItem, upload.mxc);
@@ -305,8 +447,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         return getFileMsgContent(fileItem, upload.mxc);
       });
-      handleCancelUpload(uploads);
       const contents = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
+      handleRemoveUpload(uploads.map((upload) => upload.file));
       const threadId =
         replyDraft?.relation?.rel_type === RelationType.Thread
           ? replyDraft.relation.event_id
@@ -325,9 +467,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
         }
         if (threadId) {
-          mx.sendMessage(roomId, threadId, content as any);
+          mx.sendMessage(roomId, threadId, content as RoomMessageEventContent);
         } else {
-          mx.sendMessage(roomId, content as any);
+          mx.sendMessage(roomId, content as RoomMessageEventContent);
         }
       });
       const targetThreadId = threadId;
@@ -420,9 +562,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         };
       }
       if (threadId) {
-        mx.sendMessage(roomId, threadId, content as any);
+        mx.sendMessage(roomId, threadId, content as RoomMessageEventContent);
       } else {
-        mx.sendMessage(roomId, content as any);
+        mx.sendMessage(roomId, content as RoomMessageEventContent);
       }
       const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {

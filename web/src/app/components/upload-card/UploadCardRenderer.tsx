@@ -193,6 +193,11 @@ export function UploadCardRenderer({
               <Text size="T200">{upload.error.message}</Text>
             </UploadCardError>
           )}
+          {(fileItem.animatedThumbnail.status === 'queued' ||
+            fileItem.animatedThumbnail.status === 'detecting' ||
+            fileItem.animatedThumbnail.status === 'generating') && (
+            <Text size="T200">Preparing animated thumbnail...</Text>
+          )}
           {upload.status === UploadStatus.Idle && fileSizeExceeded && (
             <UploadCardError>
               <Text size="T200">

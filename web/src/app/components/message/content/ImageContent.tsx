@@ -24,6 +24,7 @@ import {
   IImageInfo,
   IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
+  MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -124,7 +125,10 @@ export const ImageContent = as<'div', ImageContentProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
-    const originalImageIsAnimated = useMemo(() => isAnimatedImageSource(body, mimeType), [body, mimeType]);
+    const originalImageIsAnimated = useMemo(
+      () => !!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType),
+      [body, info, mimeType]
+    );
     const originalImageIsSmallEnoughToAnimate = useMemo(() => {
       if (!originalImageIsAnimated) return false;
       if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT) return false;

@@ -6,16 +6,23 @@ import { IEventRelation } from 'matrix-js-sdk';
 import { createUploadAtomFamily } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
+import {
+  AnimatedImageInspection,
+  AnimatedThumbnailPrepResult,
+} from '../../utils/media/animatedThumbnailTypes';
 
 export type TUploadMetadata = {
   markedAsSpoiler: boolean;
 };
 
 export type TUploadItem = {
+  id: string;
   file: TUploadContent;
   originalFile: TUploadContent;
   metadata: TUploadMetadata;
   encInfo: EncryptedAttachmentInfo | undefined;
+  animatedImage?: AnimatedImageInspection;
+  animatedThumbnail: AnimatedThumbnailPrepResult;
 };
 
 export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;

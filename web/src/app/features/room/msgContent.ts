@@ -1,8 +1,11 @@
+/* eslint-disable no-console */
+
 import { IContent, MatrixClient, MsgType } from 'matrix-js-sdk';
 import to from 'await-to-js';
 import {
   IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
+  MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
 import {
@@ -17,6 +20,16 @@ import { encryptFile, getImageInfo, getThumbnailContent, getVideoInfo } from '..
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { encodeBlurHash } from '../../utils/blurHash';
 import { scaleYDimension } from '../../utils/common';
+import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
+import { inspectAnimatedImageFile } from '../../utils/media/animatedImage';
+import {
+  ANIMATED_THUMBNAIL_WAIT_EXTENSION_MS,
+  ANIMATED_THUMBNAIL_WAIT_GRACE_MS,
+  decideAnimatedThumbnailOutcome,
+  isAnimatedThumbnailPrepFinal,
+  isRunningAnimatedThumbnailPrep,
+} from '../../utils/media/animatedThumbnailPolicy';
+import { AnimatedImageInspection, AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
 
 const IMAGE_SIZE_THRESHOLD_THUMBNAIL = 32768; // 32KB
 const IMAGE_THUMBNAIL_MIN_REDUCTION_SIZE = 65536; // 64KB
@@ -81,13 +94,78 @@ const generateThumbnailContent = async (
   return uploadThumbnailContent(mx, thumbnail, dimensions, encrypt);
 };
 
+const shouldIncludeStaticThumbnail = (originalFile: File | Blob, thumbnail: Blob): boolean =>
+  ALWAYS_INCLUDE_THUMBNAIL_MIME_TYPES.has(originalFile.type)
+    ? true
+    : (() => {
+        if (originalFile.size <= IMAGE_SIZE_THRESHOLD_THUMBNAIL) return false;
+        const sizeDifference = originalFile.size - thumbnail.size;
+        return !(
+          sizeDifference <= IMAGE_THUMBNAIL_MIN_REDUCTION_SIZE &&
+          sizeDifference <= originalFile.size * IMAGE_THUMBNAIL_MIN_REDUCTION_PERCENT
+        );
+      })();
+
+const waitForAnimatedThumbnailResult = async (
+  item: TUploadItem,
+  animatedThumbnailClient?: AnimatedThumbnailWorkerClient
+): Promise<AnimatedThumbnailPrepResult> => {
+  let current =
+    animatedThumbnailClient?.getLatest(item.id) ?? item.animatedThumbnail;
+  if (!isRunningAnimatedThumbnailPrep(current)) {
+    return current;
+  }
+
+  const initial = current;
+  const firstWait = await animatedThumbnailClient?.waitForResult(
+    item.id,
+    ANIMATED_THUMBNAIL_WAIT_GRACE_MS
+  );
+  current = firstWait ?? animatedThumbnailClient?.getLatest(item.id) ?? current;
+
+  if (isAnimatedThumbnailPrepFinal(current)) {
+    return current;
+  }
+
+  const progressed =
+    (current.progress ?? -1) > (initial.progress ?? -1) ||
+    (current.updatedAt ?? 0) > (initial.updatedAt ?? 0);
+  if (!progressed) {
+    return {
+      ...current,
+      status: 'failed',
+      updatedAt: Date.now(),
+      reason: 'Timed out waiting for animated thumbnail generation',
+    };
+  }
+
+  const secondWait = await animatedThumbnailClient?.waitForResult(
+    item.id,
+    ANIMATED_THUMBNAIL_WAIT_EXTENSION_MS
+  );
+  current = secondWait ?? animatedThumbnailClient?.getLatest(item.id) ?? current;
+
+  if (isAnimatedThumbnailPrepFinal(current)) {
+    return current;
+  }
+
+  return {
+    ...current,
+    status: 'failed',
+    updatedAt: Date.now(),
+    reason: 'Timed out waiting for animated thumbnail generation',
+  };
+};
+
 export const getImageMsgContent = async (
   mx: MatrixClient,
   item: TUploadItem,
-  mxc: string
+  mxc: string,
+  animatedThumbnailClient?: AnimatedThumbnailWorkerClient
 ): Promise<IContent> => {
   const { file, originalFile, encInfo, metadata } = item;
-  const [imgError, imgEl] = await to(loadImageElement(getImageFileUrl(originalFile)));
+  const imageUrl = getImageFileUrl(originalFile);
+  const [imgError, imgEl] = await to(loadImageElement(imageUrl));
   if (imgError) console.warn(imgError);
 
   const content: IContent = {
@@ -96,47 +174,96 @@ export const getImageMsgContent = async (
     body: file.name,
     [MATRIX_SPOILER_PROPERTY_NAME]: metadata.markedAsSpoiler,
   };
-  if (imgEl) {
-    const blurHash = encodeBlurHash(imgEl, 512, scaleYDimension(imgEl.width, 512, imgEl.height));
-    const thumbnailType = getImageThumbnailMimeType(originalFile.type);
-    const thumbnailDimensions = getElementThumbnailDimensions(imgEl.width, imgEl.height);
+  try {
+    if (imgEl) {
+      const blurHash = encodeBlurHash(
+        imgEl,
+        512,
+        scaleYDimension(imgEl.width, 512, imgEl.height)
+      );
+      const thumbnailType = getImageThumbnailMimeType(originalFile.type);
+      const thumbnailDimensions = getElementThumbnailDimensions(imgEl.width, imgEl.height);
+      const inspection: AnimatedImageInspection =
+        item.animatedImage ?? (await inspectAnimatedImageFile(originalFile));
 
-    const [thumbError, thumbBlob] = await to(
-      getThumbnail(imgEl, ...thumbnailDimensions, thumbnailType)
-    );
+      let thumbContent: IThumbnailContent | undefined;
 
-    let thumbContent: IThumbnailContent | undefined;
-    if (thumbError) {
-      console.warn(thumbError);
-    } else if (thumbBlob) {
-      const shouldIncludeThumbnail = ALWAYS_INCLUDE_THUMBNAIL_MIME_TYPES.has(originalFile.type)
-        ? true
-        : (() => {
-            if (originalFile.size <= IMAGE_SIZE_THRESHOLD_THUMBNAIL) return false;
-            const sizeDifference = originalFile.size - thumbBlob.size;
-            return !(
-              sizeDifference <= IMAGE_THUMBNAIL_MIN_REDUCTION_SIZE &&
-              sizeDifference <= originalFile.size * IMAGE_THUMBNAIL_MIN_REDUCTION_PERCENT
+      if (inspection.animated) {
+        const animatedPrep = await waitForAnimatedThumbnailResult(item, animatedThumbnailClient);
+        const decision = decideAnimatedThumbnailOutcome(inspection, animatedPrep);
+
+        console.info('[animated-thumbnail]', {
+          attempted: animatedPrep.attempted,
+          decoder: animatedPrep.decoder,
+          outcome: decision.kind,
+          outputSize: animatedPrep.size,
+          reason: decision.reason,
+        });
+
+        if (
+          decision.kind === 'animated' &&
+          animatedPrep.blob &&
+          typeof animatedPrep.width === 'number' &&
+          typeof animatedPrep.height === 'number'
+        ) {
+          const [uploadThumbError, uploadedThumbContent] = await to(
+            uploadThumbnailContent(
+              mx,
+              animatedPrep.blob,
+              [animatedPrep.width, animatedPrep.height],
+              !!encInfo
+            )
+          );
+          if (uploadThumbError) {
+            console.warn(uploadThumbError);
+          } else {
+            thumbContent = uploadedThumbContent;
+          }
+        } else if (decision.kind === 'static') {
+          const [thumbError, thumbBlob] = await to(
+            getThumbnail(imgEl, ...thumbnailDimensions, thumbnailType)
+          );
+          if (thumbError) {
+            console.warn(thumbError);
+          } else if (thumbBlob) {
+            const [uploadThumbError, uploadedThumbContent] = await to(
+              uploadThumbnailContent(mx, thumbBlob, thumbnailDimensions, !!encInfo)
             );
-          })();
-
-      if (shouldIncludeThumbnail) {
-        const [uploadThumbError, uploadedThumbContent] = await to(
-          uploadThumbnailContent(mx, thumbBlob, thumbnailDimensions, !!encInfo)
+            if (uploadThumbError) {
+              console.warn(uploadThumbError);
+            } else {
+              thumbContent = uploadedThumbContent;
+            }
+          }
+        }
+      } else {
+        const [thumbError, thumbBlob] = await to(
+          getThumbnail(imgEl, ...thumbnailDimensions, thumbnailType)
         );
-        if (uploadThumbError) {
-          console.warn(uploadThumbError);
-        } else {
-          thumbContent = uploadedThumbContent;
+
+        if (thumbError) {
+          console.warn(thumbError);
+        } else if (thumbBlob && shouldIncludeStaticThumbnail(originalFile, thumbBlob)) {
+          const [uploadThumbError, uploadedThumbContent] = await to(
+            uploadThumbnailContent(mx, thumbBlob, thumbnailDimensions, !!encInfo)
+          );
+          if (uploadThumbError) {
+            console.warn(uploadThumbError);
+          } else {
+            thumbContent = uploadedThumbContent;
+          }
         }
       }
-    }
 
-    content.info = {
-      ...getImageInfo(imgEl, file),
-      [MATRIX_BLUR_HASH_PROPERTY_NAME]: blurHash,
-      ...thumbContent,
-    };
+      content.info = {
+        ...getImageInfo(imgEl, originalFile),
+        [MATRIX_BLUR_HASH_PROPERTY_NAME]: blurHash,
+        [MATRIX_IMAGE_ANIMATED_PROPERTY_NAME]: inspection.animated,
+        ...thumbContent,
+      };
+    }
+  } finally {
+    URL.revokeObjectURL(imageUrl);
   }
   if (encInfo) {
     content.file = {
