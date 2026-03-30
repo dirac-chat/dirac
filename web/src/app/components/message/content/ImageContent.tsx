@@ -207,6 +207,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [resolved, setResolved] = useState<
       { key: string; src: string; owned: boolean; bytes?: number }
     >();
+    const [hovered, setHovered] = useState(false);
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
@@ -339,7 +340,13 @@ export const ImageContent = as<'div', ImageContentProps>(
         : undefined;
 
     return (
-      <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
+      <Box
+        className={classNames(css.RelativeBase, className)}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        {...props}
+        ref={ref}
+      >
         {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
           <Overlay open={viewer} backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
@@ -486,7 +493,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             </Badge>
           </Box>
         )}
-        {developerBadgeLabel && (
+        {developerBadgeLabel && !hovered && (
           <Box className={css.DeveloperSize}>
             <Badge variant="Secondary" fill="Soft">
               <Text size="T200">{developerBadgeLabel}</Text>

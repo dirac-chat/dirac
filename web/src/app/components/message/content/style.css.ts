@@ -38,7 +38,7 @@ export const DeveloperSize = style([
     position: 'absolute',
     pointerEvents: 'none',
     top: config.space.S100,
-    right: config.space.S100,
+    left: config.space.S100,
   },
 ]);
 
