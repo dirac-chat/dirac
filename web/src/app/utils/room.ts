@@ -216,6 +216,23 @@ export const roomHaveNotification = (room: Room): boolean => {
   return total > 0 || highlight > 0;
 };
 
+const getRoomFullyReadEventId = (room: Room): string | undefined => {
+  const eventId = room.accountData
+    .get(EventType.FullyRead)
+    ?.getContent<{ event_id?: string }>()?.event_id;
+
+  return typeof eventId === 'string' ? eventId : undefined;
+};
+
+const roomHaveFullyRead = (room: Room, eventId: string): boolean => {
+  const fullyReadEventId = getRoomFullyReadEventId(room);
+  if (!fullyReadEventId) return false;
+  if (fullyReadEventId === eventId) return true;
+
+  const order = room.compareEventOrdering(fullyReadEventId, eventId);
+  return order !== null && order >= 0;
+};
+
 export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
   const userId = mx.getUserId();
   if (!userId) return false;
@@ -227,7 +244,7 @@ export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
     if (isNotificationEvent(event)) {
       const eventId = event.getId();
       if (eventId) {
-        return !room.hasUserReadEvent(userId, eventId);
+        return !room.hasUserReadEvent(userId, eventId) && !roomHaveFullyRead(room, eventId);
       }
     }
   }
@@ -245,14 +262,23 @@ export const getUnreadInfo = (room: Room): UnreadInfo => {
   };
 };
 
+export const getEffectiveUnreadInfo = (
+  mx: MatrixClient,
+  room: Room
+): UnreadInfo | undefined => {
+  if (!roomHaveUnread(mx, room)) return undefined;
+  return getUnreadInfo(room);
+};
+
 export const getUnreadInfos = (mx: MatrixClient): UnreadInfo[] => {
   const unreadInfos = mx.getRooms().reduce<UnreadInfo[]>((unread, room) => {
     if (room.isSpaceRoom()) return unread;
     if (room.getMyMembership() !== 'join') return unread;
     if (getNotificationType(mx, room.roomId) === NotificationType.Mute) return unread;
 
-    if (roomHaveNotification(room) || roomHaveUnread(mx, room)) {
-      unread.push(getUnreadInfo(room));
+    const unreadInfo = getEffectiveUnreadInfo(mx, room);
+    if (unreadInfo) {
+      unread.push(unreadInfo);
     }
 
     return unread;

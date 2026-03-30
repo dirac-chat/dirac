@@ -2,6 +2,7 @@ import produce from 'immer';
 import { atom, useSetAtom } from 'jotai';
 import {
   ClientEvent,
+  EventType,
   IRoomTimelineData,
   MatrixClient,
   MatrixEvent,
@@ -21,11 +22,10 @@ import {
 } from '../../../types/matrix/room';
 import {
   getAllParents,
+  getEffectiveUnreadInfo,
   getNotificationType,
-  getUnreadInfo,
   getUnreadInfos,
   isNotificationEvent,
-  roomHaveUnread,
 } from '../../utils/room';
 import { roomToParentsAtom } from './roomToParents';
 import { useStateEventCallback } from '../../hooks/useStateEventCallback';
@@ -172,6 +172,29 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
   const setUnreadAtom = useSetAtom(unreadAtom);
   const roomsNotificationPreferences = useRoomsNotificationPreferencesContext();
 
+  const syncRoomUnread = useCallback(
+    (room: Room) => {
+      if (room.isSpaceRoom()) return;
+
+      if (getNotificationType(mx, room.roomId) === NotificationType.Mute) {
+        setUnreadAtom({
+          type: 'DELETE',
+          roomId: room.roomId,
+        });
+        return;
+      }
+
+      const unreadInfo = getEffectiveUnreadInfo(mx, room);
+      if (!unreadInfo) {
+        setUnreadAtom({ type: 'DELETE', roomId: room.roomId });
+        return;
+      }
+
+      setUnreadAtom({ type: 'PUT', unreadInfo });
+    },
+    [mx, setUnreadAtom]
+  );
+
   useEffect(() => {
     setUnreadAtom({
       type: 'RESET',
@@ -215,13 +238,13 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       }
 
       if (mEvent.getSender() === mx.getUserId()) return;
-      setUnreadAtom({ type: 'PUT', unreadInfo: getUnreadInfo(room) });
+      syncRoomUnread(room);
     };
     mx.on(RoomEvent.Timeline, handleTimelineEvent);
     return () => {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
     };
-  }, [mx, setUnreadAtom]);
+  }, [mx, setUnreadAtom, syncRoomUnread]);
 
   useEffect(() => {
     const handleReceipt = (mEvent: MatrixEvent, room: Room) => {
@@ -236,19 +259,14 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
         )
       );
       if (isMyReceipt) {
-        const unreadInfo = getUnreadInfo(room);
-        if (unreadInfo.total <= 0 && unreadInfo.highlight <= 0) {
-          setUnreadAtom({ type: 'DELETE', roomId: room.roomId });
-        } else {
-          setUnreadAtom({ type: 'PUT', unreadInfo });
-        }
+        syncRoomUnread(room);
       }
     };
     mx.on(RoomEvent.Receipt, handleReceipt);
     return () => {
       mx.removeListener(RoomEvent.Receipt, handleReceipt);
     };
-  }, [mx, setUnreadAtom]);
+  }, [mx, syncRoomUnread]);
 
   useEffect(() => {
     const roomListeners = new Map<string, () => void>();
@@ -258,32 +276,19 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
 
       const handleUnreadNotifications = (_unread?: unknown, threadId?: string) => {
         if (threadId) return;
-        if (room.isSpaceRoom()) return;
+        syncRoomUnread(room);
+      };
 
-        if (getNotificationType(mx, room.roomId) === NotificationType.Mute) {
-          setUnreadAtom({
-            type: 'DELETE',
-            roomId: room.roomId,
-          });
-          return;
-        }
-
-        const unreadInfo = getUnreadInfo(room);
-        if (unreadInfo.total <= 0 && unreadInfo.highlight <= 0) {
-          if (roomHaveUnread(mx, room)) {
-            setUnreadAtom({ type: 'PUT', unreadInfo });
-          } else {
-            setUnreadAtom({ type: 'DELETE', roomId: room.roomId });
-          }
-          return;
-        }
-
-        setUnreadAtom({ type: 'PUT', unreadInfo });
+      const handleAccountData = (mEvent: MatrixEvent) => {
+        if (mEvent.getType() !== EventType.FullyRead) return;
+        syncRoomUnread(room);
       };
 
       room.on(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+      room.on(RoomEvent.AccountData, handleAccountData);
       roomListeners.set(room.roomId, () => {
         room.removeListener(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+        room.removeListener(RoomEvent.AccountData, handleAccountData);
       });
     };
 
@@ -300,7 +305,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       roomListeners.forEach((unbind) => unbind());
       roomListeners.clear();
     };
-  }, [mx, setUnreadAtom]);
+  }, [mx, syncRoomUnread]);
 
   useEffect(() => {
     setUnreadAtom({
