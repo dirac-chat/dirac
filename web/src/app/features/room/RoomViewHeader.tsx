@@ -287,6 +287,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
   const screenSize = useScreenSizeContext();
   const room = useRoom();
   const space = useSpaceOptionally();
+  const openSettings = useOpenRoomSettings();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
@@ -337,7 +338,12 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
     setPeopleDrawer((drawer) => !drawer);
   };
 
-  const memberTooltip = callView ? 'Members' : peopleDrawer ? 'Hide Members' : 'Show Members';
+  let memberTooltip = 'Show Members';
+  if (callView) {
+    memberTooltip = 'Members';
+  } else if (peopleDrawer) {
+    memberTooltip = 'Hide Members';
+  }
 
   return (
     <PageHeader balance={screenSize === ScreenSize.Mobile}>
