@@ -802,10 +802,27 @@ export function RoomTimeline({
   atBottomRef.current = atBottom;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const timelineContentRef = useRef<HTMLDivElement>(null);
   const scrollToBottomRef = useRef({
     count: 0,
     smooth: true,
   });
+  const timelineScrollMetricsRef = useRef({
+    scrollTop: 0,
+    scrollHeight: 0,
+    viewHeight: 0,
+  });
+  const timelineResizeSyncRafRef = useRef<number>();
+  const timelineDecryptFollowRafRef = useRef<number>();
+  const trackedLiveDecryptionListenersRef = useRef(
+    new Map<
+      string,
+      {
+        mEvent: MatrixEvent;
+        listener: () => void;
+      }
+    >()
+  );
 
   const [focusItem, setFocusItem] = useState<
     | {
@@ -876,6 +893,31 @@ export function RoomTimeline({
   );
 
   const getScrollElement = useCallback(() => scrollRef.current, []);
+  const syncTimelineScrollMetrics = useCallback(() => {
+    const scrollElement = getScrollElement();
+    if (!scrollElement) return;
+
+    timelineScrollMetricsRef.current = {
+      scrollTop: Math.round(scrollElement.scrollTop),
+      scrollHeight: Math.round(scrollElement.scrollHeight),
+      viewHeight: Math.round(scrollElement.offsetHeight),
+    };
+  }, [getScrollElement]);
+  const scheduleTimelineDecryptFollow = useCallback(() => {
+    if (timelineDecryptFollowRafRef.current !== undefined) {
+      cancelAnimationFrame(timelineDecryptFollowRafRef.current);
+    }
+
+    timelineDecryptFollowRafRef.current = requestAnimationFrame(() => {
+      timelineDecryptFollowRafRef.current = requestAnimationFrame(() => {
+        timelineDecryptFollowRafRef.current = undefined;
+        const scrollElement = getScrollElement();
+        if (!scrollElement) return;
+        scrollToBottom(scrollElement);
+        syncTimelineScrollMetrics();
+      });
+    });
+  }, [getScrollElement, syncTimelineScrollMetrics]);
 
   const { getItems, scrollToItem, scrollToElement, observeBackAnchor, observeFrontAnchor } =
     useVirtualPaginator({
@@ -1451,6 +1493,31 @@ export function RoomTimeline({
     room,
     useCallback(
       (mEvt: MatrixEvent) => {
+        const trackLiveEncryptedEventDecryption = () => {
+          const incomingEventId = mEvt.getId();
+          if (!incomingEventId) return;
+          if (mEvt.getType() !== MessageEvent.RoomMessageEncrypted) return;
+          if (trackedLiveDecryptionListenersRef.current.has(incomingEventId)) return;
+
+          const handleDecrypted = () => {
+            if (mEvt.getType() === MessageEvent.RoomMessageEncrypted) return;
+
+            mEvt.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
+            trackedLiveDecryptionListenersRef.current.delete(incomingEventId);
+
+            if (!atLiveEndRef.current) return;
+            if (!activeTimelineSet.findEventById(incomingEventId)) return;
+
+            scheduleTimelineDecryptFollow();
+          };
+
+          trackedLiveDecryptionListenersRef.current.set(incomingEventId, {
+            mEvent: mEvt,
+            listener: handleDecrypted,
+          });
+          mEvt.on(MatrixEventEvent.Decrypted, handleDecrypted);
+        };
+
         if (threadMode) {
           const incomingEventId = mEvt.getId();
           const inActiveThreadTimeline = !!(
@@ -1476,6 +1543,7 @@ export function RoomTimeline({
             setUnreadInfo(getContextUnreadInfo());
           }
           if (atBottomRef.current) {
+            trackLiveEncryptedEventDecryption();
             scrollToBottomRef.current.count += 1;
             scrollToBottomRef.current.smooth = true;
 
@@ -1501,6 +1569,7 @@ export function RoomTimeline({
         // otherwise we update timeline without paginating
         // so timeline can be updated with evt like: edits, reactions etc
         if (atBottomRef.current) {
+          trackLiveEncryptedEventDecryption();
           if (document.hasFocus() && (!unreadInfo || mEvt.getSender() === mx.getUserId())) {
             // Check if the document is in focus (user is actively viewing the app),
             // and either there are no unread messages or the latest message is from the current user.
@@ -1539,6 +1608,7 @@ export function RoomTimeline({
         getContextUnreadInfo,
         activeTimelineSet,
         refreshThreadPreviews,
+        scheduleTimelineDecryptFollow,
       ]
     )
   );
@@ -1604,6 +1674,22 @@ export function RoomTimeline({
     };
   }, [room, activeTimelineSet, threadMode]);
 
+  useEffect(() => {
+    const scrollElement = getScrollElement();
+    if (!scrollElement) return undefined;
+
+    const handleScroll = () => {
+      syncTimelineScrollMetrics();
+    };
+
+    syncTimelineScrollMetrics();
+    scrollElement.addEventListener('scroll', handleScroll, { passive: true });
+
+    return () => {
+      scrollElement.removeEventListener('scroll', handleScroll);
+    };
+  }, [getScrollElement, syncTimelineScrollMetrics]);
+
   // Stay at bottom when room editor resize
   useResizeObserver(
     useMemo(() => {
@@ -1622,9 +1708,55 @@ export function RoomTimeline({
         if (atBottomRef.current) {
           scrollToBottom(scrollElement);
         }
+        syncTimelineScrollMetrics();
       };
-    }, [getScrollElement, roomInputRef]),
+    }, [getScrollElement, roomInputRef, syncTimelineScrollMetrics]),
     useCallback(() => roomInputRef.current, [roomInputRef])
+  );
+
+  // Keep the live timeline pinned when async content expands after initial render
+  useResizeObserver(
+    useMemo(() => {
+      let mounted = false;
+
+      return (entries) => {
+        if (!timelineContentRef.current) return;
+        const timelineContentEntry = getResizeObserverEntry(timelineContentRef.current, entries);
+        const scrollElement = getScrollElement();
+        if (!timelineContentEntry || !scrollElement) return;
+
+        const previousMetrics = timelineScrollMetricsRef.current;
+        const nextMetrics = {
+          scrollTop: Math.round(scrollElement.scrollTop),
+          scrollHeight: Math.round(scrollElement.scrollHeight),
+          viewHeight: Math.round(scrollElement.offsetHeight),
+        };
+        timelineScrollMetricsRef.current = nextMetrics;
+
+        if (!mounted) {
+          mounted = true;
+          return;
+        }
+
+        const heightIncreased = nextMetrics.scrollHeight > previousMetrics.scrollHeight;
+        const wasPinnedToBottom =
+          previousMetrics.scrollHeight - previousMetrics.viewHeight - previousMetrics.scrollTop <= 2;
+
+        if (!heightIncreased || !wasPinnedToBottom) {
+          return;
+        }
+
+        if (timelineResizeSyncRafRef.current !== undefined) {
+          cancelAnimationFrame(timelineResizeSyncRafRef.current);
+        }
+        timelineResizeSyncRafRef.current = requestAnimationFrame(() => {
+          timelineResizeSyncRafRef.current = undefined;
+          scrollToBottom(scrollElement);
+          syncTimelineScrollMetrics();
+        });
+      };
+    }, [getScrollElement, syncTimelineScrollMetrics]),
+    useCallback(() => timelineContentRef.current, [])
   );
 
   const tryAutoMarkAsRead = useCallback(() => {
@@ -1761,8 +1893,9 @@ export function RoomTimeline({
     const scrollEl = scrollRef.current;
     if (scrollEl) {
       scrollToBottom(scrollEl);
+      syncTimelineScrollMetrics();
     }
-  }, []);
+  }, [syncTimelineScrollMetrics]);
 
   // if live timeline is linked and unreadInfo change
   // Scroll to last read message
@@ -1807,10 +1940,28 @@ export function RoomTimeline({
   useLayoutEffect(() => {
     if (scrollToBottomCount > 0) {
       const scrollEl = scrollRef.current;
-      if (scrollEl)
+      if (scrollEl) {
         scrollToBottom(scrollEl, scrollToBottomRef.current.smooth ? 'smooth' : 'instant');
+        syncTimelineScrollMetrics();
+      }
     }
-  }, [scrollToBottomCount]);
+  }, [scrollToBottomCount, syncTimelineScrollMetrics]);
+
+  useEffect(
+    () => () => {
+      trackedLiveDecryptionListenersRef.current.forEach(({ mEvent, listener }) => {
+        mEvent.removeListener(MatrixEventEvent.Decrypted, listener);
+      });
+      trackedLiveDecryptionListenersRef.current.clear();
+      if (timelineResizeSyncRafRef.current !== undefined) {
+        cancelAnimationFrame(timelineResizeSyncRafRef.current);
+      }
+      if (timelineDecryptFollowRafRef.current !== undefined) {
+        cancelAnimationFrame(timelineDecryptFollowRafRef.current);
+      }
+    },
+    []
+  );
 
   // Remove unreadInfo on mark as read
   useEffect(() => {
@@ -3460,6 +3611,7 @@ export function RoomTimeline({
       )}
       <Scroll ref={scrollRef} visibility="Hover">
         <Box
+          ref={timelineContentRef}
           direction="Column"
           justifyContent="End"
           style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
