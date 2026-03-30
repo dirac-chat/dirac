@@ -25,10 +25,12 @@ import {
   AnimatedThumbnailWorkerResponse,
 } from './animatedThumbnail.types';
 
-type DecodedAnimation = {
+type PreparedAnimation = {
   frames: AnimatedWebpFrame[];
   width: number;
   height: number;
+  sourceWidth: number;
+  sourceHeight: number;
   loopCount?: number;
   decoder: AnimatedThumbnailDecoder;
 };
@@ -112,6 +114,48 @@ const getOffscreenContext = (canvas: OffscreenCanvas): OffscreenCanvasRenderingC
   return context;
 };
 
+const createFrameScaler = (targetWidth: number, targetHeight: number) => {
+  const sourceCanvas = new OffscreenCanvas(1, 1);
+  const sourceContext = getOffscreenContext(sourceCanvas);
+  const targetCanvas = new OffscreenCanvas(targetWidth, targetHeight);
+  const targetContext = getOffscreenContext(targetCanvas);
+  targetContext.imageSmoothingEnabled = true;
+  targetContext.imageSmoothingQuality = 'high';
+
+  const scaleRgba = (rgba: Uint8Array, width: number, height: number): Uint8Array => {
+    if (width === targetWidth && height === targetHeight) {
+      return new Uint8Array(rgba);
+    }
+
+    sourceCanvas.width = width;
+    sourceCanvas.height = height;
+    sourceContext.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+
+    targetCanvas.width = targetWidth;
+    targetCanvas.height = targetHeight;
+    targetContext.imageSmoothingEnabled = true;
+    targetContext.imageSmoothingQuality = 'high';
+    targetContext.clearRect(0, 0, targetWidth, targetHeight);
+    targetContext.drawImage(sourceCanvas, 0, 0, targetWidth, targetHeight);
+    return new Uint8Array(targetContext.getImageData(0, 0, targetWidth, targetHeight).data);
+  };
+
+  const scaleDrawable = (drawable: CanvasImageSource): Uint8Array => {
+    targetCanvas.width = targetWidth;
+    targetCanvas.height = targetHeight;
+    targetContext.imageSmoothingEnabled = true;
+    targetContext.imageSmoothingQuality = 'high';
+    targetContext.clearRect(0, 0, targetWidth, targetHeight);
+    targetContext.drawImage(drawable, 0, 0, targetWidth, targetHeight);
+    return new Uint8Array(targetContext.getImageData(0, 0, targetWidth, targetHeight).data);
+  };
+
+  return {
+    scaleRgba,
+    scaleDrawable,
+  };
+};
+
 const applyGifDisposal = (
   frame: ParsedFrame,
   pixels: Uint8ClampedArray,
@@ -165,11 +209,16 @@ const blendGifPatch = (
   return output;
 };
 
-const decodeWithGifuct = (data: Uint8Array): DecodedAnimation => {
+const decodeWithGifuct = (
+  data: Uint8Array,
+  targetWidth: number,
+  targetHeight: number
+): PreparedAnimation => {
   const parsed = parseGIF(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
+  const scaler = createFrameScaler(targetWidth, targetHeight);
 
   let pixels = new Uint8ClampedArray(width * height * 4);
   let previousFrame: ParsedFrame | undefined;
@@ -185,9 +234,9 @@ const decodeWithGifuct = (data: Uint8Array): DecodedAnimation => {
     pixels = blendGifPatch(pixels, width, frame);
 
     frames.push({
-      rgba: new Uint8Array(pixels),
-      width,
-      height,
+      rgba: scaler.scaleRgba(new Uint8Array(pixels), width, height),
+      width: targetWidth,
+      height: targetHeight,
       durationMs: normalizeDuration(frame.delay),
     });
 
@@ -196,51 +245,77 @@ const decodeWithGifuct = (data: Uint8Array): DecodedAnimation => {
 
   return {
     frames,
-    width,
-    height,
+    width: targetWidth,
+    height: targetHeight,
+    sourceWidth: width,
+    sourceHeight: height,
     decoder: 'gifuct-js',
   };
 };
 
-const decodeWithUpng = (data: Uint8Array): DecodedAnimation => {
+const decodeWithUpng = (
+  data: Uint8Array,
+  targetWidth: number,
+  targetHeight: number
+): PreparedAnimation => {
   const decoded = UPNG.decode(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-  const frames = UPNG.toRGBA8(decoded).map((frame, index) => ({
-    rgba: new Uint8Array(frame),
-    width: decoded.width,
-    height: decoded.height,
-    durationMs: normalizeDuration(decoded.frames[index]?.delay),
-  }));
+  const scaler = createFrameScaler(targetWidth, targetHeight);
+  const decodedFrames = UPNG.toRGBA8(decoded);
+  const frames = decodedFrames.map((frame, index) => {
+    const scaled = scaler.scaleRgba(new Uint8Array(frame), decoded.width, decoded.height);
+    decodedFrames[index] = new ArrayBuffer(0);
+    return {
+      rgba: scaled,
+      width: targetWidth,
+      height: targetHeight,
+      durationMs: normalizeDuration(decoded.frames[index]?.delay),
+    };
+  });
 
   return {
     frames,
-    width: decoded.width,
-    height: decoded.height,
+    width: targetWidth,
+    height: targetHeight,
+    sourceWidth: decoded.width,
+    sourceHeight: decoded.height,
     loopCount: decoded.tabs.acTL?.num_plays,
     decoder: 'upng-js',
   };
 };
 
-const decodeWithAnimatedWebp = async (data: Uint8Array): Promise<DecodedAnimation> => {
-  const frames = await animatedWebpCodec.decodeAnimation?.(data);
-  if (!frames || frames.length === 0) {
+const decodeWithAnimatedWebp = async (
+  data: Uint8Array,
+  targetWidth: number,
+  targetHeight: number
+): Promise<PreparedAnimation> => {
+  const decodedFrames = await animatedWebpCodec.decodeAnimation?.(data);
+  if (!decodedFrames || decodedFrames.length === 0) {
     throw new Error('Animated WebP decoder returned no frames');
   }
+  const scaler = createFrameScaler(targetWidth, targetHeight);
+  const frames = decodedFrames.map((frame) => ({
+    rgba: scaler.scaleRgba(frame.rgba, frame.width, frame.height),
+    width: targetWidth,
+    height: targetHeight,
+    durationMs: normalizeDuration(frame.durationMs),
+  }));
 
   return {
-    frames: frames.map((frame) => ({
-      ...frame,
-      durationMs: normalizeDuration(frame.durationMs),
-    })),
-    width: frames[0].width,
-    height: frames[0].height,
+    frames,
+    width: targetWidth,
+    height: targetHeight,
+    sourceWidth: decodedFrames[0].width,
+    sourceHeight: decodedFrames[0].height,
     decoder: 'wasm-webp',
   };
 };
 
 const decodeWithImageDecoder = async (
   data: Uint8Array,
-  mimeType: string
-): Promise<DecodedAnimation | undefined> => {
+  mimeType: string,
+  targetWidth: number,
+  targetHeight: number
+): Promise<PreparedAnimation | undefined> => {
   const WorkerImageDecoder = (self as typeof globalThis & { ImageDecoder?: any }).ImageDecoder;
   if (!WorkerImageDecoder) return undefined;
 
@@ -269,22 +344,26 @@ const decodeWithImageDecoder = async (
 
     const canvas = new OffscreenCanvas(1, 1);
     const context = getOffscreenContext(canvas);
+    const scaler = createFrameScaler(targetWidth, targetHeight);
     const frames: AnimatedWebpFrame[] = [];
+    let sourceWidth = track?.displayWidth;
+    let sourceHeight = track?.displayHeight;
 
     for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
       const decoded = await decoder.decode({ frameIndex, completeFramesOnly: true });
       const image = decoded.image;
       const width = image.displayWidth ?? image.codedWidth ?? track?.displayWidth ?? 1;
       const height = image.displayHeight ?? image.codedHeight ?? track?.displayHeight ?? 1;
+      sourceWidth ??= width;
+      sourceHeight ??= height;
       canvas.width = width;
       canvas.height = height;
       context.clearRect(0, 0, width, height);
       context.drawImage(image, 0, 0);
-      const rgba = context.getImageData(0, 0, width, height).data;
       frames.push({
-        rgba: new Uint8Array(rgba),
-        width,
-        height,
+        rgba: scaler.scaleDrawable(canvas),
+        width: targetWidth,
+        height: targetHeight,
         durationMs: normalizeDuration(
           typeof image.duration === 'number' ? Math.round(image.duration / 1000) : undefined
         ),
@@ -296,8 +375,10 @@ const decodeWithImageDecoder = async (
 
     return {
       frames,
-      width: frames[0].width,
-      height: frames[0].height,
+      width: targetWidth,
+      height: targetHeight,
+      sourceWidth: sourceWidth ?? targetWidth,
+      sourceHeight: sourceHeight ?? targetHeight,
       loopCount:
         typeof track?.repetitionCount === 'number' ? track.repetitionCount : undefined,
       decoder: 'image-decoder',
@@ -312,21 +393,23 @@ const decodeAnimation = async (
   jobId: string,
   data: Uint8Array,
   mimeType: string,
-  format: ReturnType<typeof inspectAnimatedImageBytes>['format']
-): Promise<DecodedAnimation> => {
+  format: ReturnType<typeof inspectAnimatedImageBytes>['format'],
+  targetWidth: number,
+  targetHeight: number
+): Promise<PreparedAnimation> => {
   throwIfCancelled(jobId);
 
-  const nativeDecoded = await decodeWithImageDecoder(data, mimeType);
+  const nativeDecoded = await decodeWithImageDecoder(data, mimeType, targetWidth, targetHeight);
   if (nativeDecoded) return nativeDecoded;
 
   if (format === 'gif') {
-    return decodeWithGifuct(data);
+    return decodeWithGifuct(data, targetWidth, targetHeight);
   }
   if (format === 'apng') {
-    return decodeWithUpng(data);
+    return decodeWithUpng(data, targetWidth, targetHeight);
   }
   if (format === 'webp') {
-    return decodeWithAnimatedWebp(data);
+    return decodeWithAnimatedWebp(data, targetWidth, targetHeight);
   }
 
   throw new Error(`Unsupported animated image format: ${format}`);
@@ -409,21 +492,30 @@ const scaleFrames = (
 
 const encodeBestEffortAnimatedThumbnail = async (
   jobId: string,
-  decoded: DecodedAnimation,
+  prepared: PreparedAnimation,
   startedAt: number
 ): Promise<EncodedAttempt> => {
   const totalAttempts = DIMENSION_SCALES.length * FPS_STEPS.length * QUALITY_STEPS.length;
   let attemptIndex = 0;
   let bestWithinMax: EncodedAttempt | undefined;
-  const [baseWidth, baseHeight] = getAnimatedThumbnailDimensions(decoded.width, decoded.height);
+  const baseWidth = prepared.width;
+  const baseHeight = prepared.height;
+  const framesByFps = new Map<number, AnimatedWebpFrame[]>();
 
   for (const scale of DIMENSION_SCALES) {
     const width = Math.max(1, Math.round(baseWidth * scale));
     const height = Math.max(1, Math.round(baseHeight * scale));
 
     for (const fps of FPS_STEPS) {
-      const resampledFrames = resampleFramesForFps(decoded.frames, fps);
-      const scaledFrames = scaleFrames(resampledFrames, width, height);
+      let resampledFrames = framesByFps.get(fps);
+      if (!resampledFrames) {
+        resampledFrames = resampleFramesForFps(prepared.frames, fps);
+        framesByFps.set(fps, resampledFrames);
+      }
+      const scaledFrames =
+        width === baseWidth && height === baseHeight
+          ? resampledFrames
+          : scaleFrames(resampledFrames, width, height);
       let bestWithinHard: EncodedAttempt | undefined;
 
       for (const quality of QUALITY_STEPS) {
@@ -434,7 +526,7 @@ const encodeBestEffortAnimatedThumbnail = async (
           createPrepResult('generating', {
             startedAt,
             attempted: true,
-            decoder: decoded.decoder,
+            decoder: prepared.decoder,
             progress: 0.25 + (attemptIndex / totalAttempts) * 0.7,
             reason: `Encoding animated WebP at q${quality}, ${fps}fps, ${width}x${height}`,
           })
@@ -442,7 +534,7 @@ const encodeBestEffortAnimatedThumbnail = async (
 
         const bytes = await animatedWebpCodec.encodeAnimation(scaledFrames, width, height, {
           quality,
-          loopCount: decoded.loopCount,
+          loopCount: prepared.loopCount,
         });
         const attempt: EncodedAttempt = {
           width,
@@ -528,7 +620,17 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
       return;
     }
 
-    const decoded = await decodeAnimation(jobId, bytes, inspection.mimeType, inspection.format);
+    const targetWidth = inspection.width ?? 1;
+    const targetHeight = inspection.height ?? 1;
+    const [baseWidth, baseHeight] = getAnimatedThumbnailDimensions(targetWidth, targetHeight);
+    const decoded = await decodeAnimation(
+      jobId,
+      bytes,
+      inspection.mimeType,
+      inspection.format,
+      baseWidth,
+      baseHeight
+    );
     throwIfCancelled(jobId);
 
     postUpdate(
@@ -538,7 +640,7 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
         attempted: true,
         decoder: decoded.decoder,
         progress: 0.2,
-        reason: `Decoded ${decoded.frames.length} frames with ${decoded.decoder}`,
+        reason: `Prepared ${decoded.frames.length} thumbnail-sized frames with ${decoded.decoder}`,
       }),
       inspection
     );
