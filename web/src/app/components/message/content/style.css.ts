@@ -32,6 +32,16 @@ export const AbsoluteFooter = style([
   },
 ]);
 
+export const DeveloperSize = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    pointerEvents: 'none',
+    top: config.space.S100,
+    right: config.space.S100,
+  },
+]);
+
 export const Blur = style([
   DefaultReset,
   {

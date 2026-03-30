@@ -70,6 +70,7 @@ export type ImageThumbnailPreference = {
 type ImageContentResolvedSrc = {
   src: string;
   owned: boolean;
+  bytes?: number;
 };
 
 type ImageContentSource = {
@@ -96,6 +97,7 @@ export type ImageContentProps = {
   thumbnailPreference?: ImageThumbnailPreference;
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
+  showDeveloperTools?: boolean;
 };
 
 const ANIMATED_IMAGE_INLINE_SIZE_LIMIT = 8 * 1024 * 1024;
@@ -118,6 +120,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       thumbnailPreference,
       renderViewer,
       renderImage,
+      showDeveloperTools,
       ...props
     },
     ref
@@ -201,7 +204,9 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
-    const [resolved, setResolved] = useState<{ key: string; src: string; owned: boolean }>();
+    const [resolved, setResolved] = useState<
+      { key: string; src: string; owned: boolean; bytes?: number }
+    >();
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
@@ -224,11 +229,11 @@ export const ImageContent = as<'div', ImageContentProps>(
               decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
             mx.getAccessToken()
           );
-          return { src: URL.createObjectURL(fileContent), owned: true };
+          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
         }
         if (useAuthentication) {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return { src: URL.createObjectURL(fileContent), owned: true };
+          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
         }
         return { src: mediaUrl, owned: false };
       }, [mx, preferredSource, useAuthentication, encInfoKey])
@@ -282,6 +287,7 @@ export const ImageContent = as<'div', ImageContentProps>(
           key: pendingKey,
           src: srcState.data.src,
           owned: srcState.data.owned,
+          bytes: srcState.data.bytes,
         };
       });
     }, [srcState.status, srcState.data, pendingKey]);
@@ -303,6 +309,28 @@ export const ImageContent = as<'div', ImageContentProps>(
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
+    const resolvedBytesForCurrent =
+      resolved?.key === requestKey && typeof resolved.bytes === 'number'
+        ? resolved.bytes
+        : undefined;
+    const metadataSizeForCurrent = useMemo(() => {
+      if (!info) return undefined;
+      if (preferredSource.kind === 'thumbnail') {
+        if (typeof info.thumbnail_info?.size === 'number') {
+          return info.thumbnail_info.size;
+        }
+        if (typeof info.size === 'number') {
+          return info.size;
+        }
+        return undefined;
+      }
+      return info.size;
+    }, [info, preferredSource.kind]);
+    const developerSizeBytes = showDeveloperTools
+      ? resolvedBytesForCurrent ?? metadataSizeForCurrent
+      : undefined;
+    const developerSizeLabel =
+      typeof developerSizeBytes === 'number' ? bytesToSize(developerSizeBytes) : undefined;
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
@@ -449,6 +477,13 @@ export const ImageContent = as<'div', ImageContentProps>(
           <Box className={css.AbsoluteFooter} justifyContent="End" alignContent="Center" gap="200">
             <Badge variant="Secondary" fill="Soft">
               <Text size="L400">{bytesToSize(info.size)}</Text>
+            </Badge>
+          </Box>
+        )}
+        {developerSizeLabel && (
+          <Box className={css.DeveloperSize}>
+            <Badge variant="Secondary" fill="Soft">
+              <Text size="T200">{developerSizeLabel}</Text>
             </Badge>
           </Box>
         )}

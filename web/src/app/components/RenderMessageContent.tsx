@@ -50,6 +50,7 @@ type RenderMessageContentProps = {
   onImageViewerOpen?: (src: string, alt: string) => void;
   onImageViewerRequest?: (alt: string) => void;
   imageThumbnailPreference?: ImageThumbnailPreference;
+  showDeveloperTools?: boolean;
 };
 
 const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
@@ -70,6 +71,7 @@ export function RenderMessageContent({
   onImageViewerOpen,
   onImageViewerRequest,
   imageThumbnailPreference,
+  showDeveloperTools,
 }: RenderMessageContentProps) {
   const renderUrlsPreview = (urls: string[]) => {
     const filteredUrls = urls.filter((url) => !testMatrixTo(url));
@@ -212,6 +214,7 @@ export function RenderMessageContent({
               onImageViewerOpen={onImageViewerOpen}
               onImageViewerRequest={onImageViewerRequest}
               thumbnailPreference={imageThumbnailPreference}
+              showDeveloperTools={showDeveloperTools}
               renderImage={(p) => <Image {...p} />}
               renderViewer={(p) => <ImageViewer {...p} />}
             />

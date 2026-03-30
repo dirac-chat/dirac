@@ -2763,6 +2763,7 @@ export function RoomTimeline({
                     linkifyOpts={linkifyOpts}
                     onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                     imageThumbnailPreference={timelineThumbnailPreference}
+                    showDeveloperTools={showDeveloperTools}
                     outlineAttachment={messageLayout === MessageLayout.Bubble}
                   />
                 </>
@@ -2867,6 +2868,7 @@ export function RoomTimeline({
                           autoPlay={mediaAutoLoad}
                           onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                           thumbnailPreference={timelineThumbnailPreference}
+                          showDeveloperTools={showDeveloperTools}
                           renderImage={(p) => <Image {...p} />}
                           renderViewer={(p) => <ImageViewer {...p} />}
                         />
@@ -2926,6 +2928,7 @@ export function RoomTimeline({
                         linkifyOpts={linkifyOpts}
                         onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                         imageThumbnailPreference={timelineThumbnailPreference}
+                        showDeveloperTools={showDeveloperTools}
                         outlineAttachment={messageLayout === MessageLayout.Bubble}
                       />
                     </>
@@ -3021,6 +3024,7 @@ export function RoomTimeline({
                     autoPlay={mediaAutoLoad}
                     onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                     thumbnailPreference={timelineThumbnailPreference}
+                    showDeveloperTools={showDeveloperTools}
                     renderImage={(p) => <Image {...p} />}
                     renderViewer={(p) => <ImageViewer {...p} />}
                   />

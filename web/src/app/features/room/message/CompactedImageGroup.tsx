@@ -164,6 +164,7 @@ function CompactedImageTile({
                 : undefined
             }
             thumbnailPreference={thumbnailPreference}
+            showDeveloperTools={showDeveloperTools}
             renderImage={(imgProps) => <Image {...imgProps} />}
             renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
           />
