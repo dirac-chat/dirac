@@ -280,7 +280,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
   );
 });
 
-export function RoomViewHeader() {
+export function RoomViewHeader({ callView }: { callView?: boolean }) {
   const navigate = useNavigate();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -328,6 +328,16 @@ export function RoomViewHeader() {
   const handleOpenMentionsMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
+
+  const handleMemberToggle = () => {
+    if (callView) {
+      openSettings(room.roomId, space?.roomId, RoomSettingsPage.MembersPage);
+      return;
+    }
+    setPeopleDrawer((drawer) => !drawer);
+  };
+
+  const memberTooltip = callView ? 'Members' : peopleDrawer ? 'Hide Members' : 'Show Members';
 
   return (
     <PageHeader balance={screenSize === ScreenSize.Mobile}>
@@ -517,22 +527,22 @@ export function RoomViewHeader() {
             }
           />
           {screenSize === ScreenSize.Desktop && (
-            <TooltipProvider
-              position="Bottom"
-              offset={4}
-              tooltip={
-                <Tooltip>
-                  <Text>{peopleDrawer ? 'Hide Members' : 'Show Members'}</Text>
-                </Tooltip>
-              }
-            >
-              {(triggerRef) => (
-                <IconButton ref={triggerRef} onClick={() => setPeopleDrawer((drawer) => !drawer)}>
-                  <Icon size="400" src={Icons.User} />
-                </IconButton>
-              )}
-            </TooltipProvider>
-          )}
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>{memberTooltip}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton ref={triggerRef} onClick={handleMemberToggle}>
+                <Icon size="400" src={Icons.User} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+        )}
           <TooltipProvider
             position="Bottom"
             align="End"
