@@ -123,11 +123,11 @@ test('uses static thumbnails only as a rescue path for unreasonable originals', 
   });
 });
 
-test('prefers no explicit thumbnail when animated generation fails for a reasonable original', () => {
+test('prefers no explicit thumbnail when animated generation fails for an original below the absolute threshold', () => {
   const decision = decideAnimatedThumbnailOutcome(
     makeInspection({
       size: 3 * 1024 * 1024,
-      pathologicallyLarge: false,
+      pathologicallyLarge: true,
     }),
     makePrep({
       status: 'failed',
@@ -137,6 +137,25 @@ test('prefers no explicit thumbnail when animated generation fails for a reasona
 
   assert.deepEqual(decision, {
     kind: 'none',
-    reason: 'animated generation was unavailable but the original is already reasonable',
+    reason: 'animated generation was unavailable but the original is still below the absolute threshold',
+  });
+});
+
+test('prefers no explicit thumbnail when the animated result exceeds the max size but the original is below the absolute threshold', () => {
+  const decision = decideAnimatedThumbnailOutcome(
+    makeInspection({
+      size: 3 * 1024 * 1024,
+      pathologicallyLarge: true,
+    }),
+    makePrep({
+      status: 'success',
+      size: 5 * 1024 * 1024,
+    })
+  );
+
+  assert.deepEqual(decision, {
+    kind: 'none',
+    reason:
+      'animated result exceeded the maximum acceptable size and the original is still below the absolute threshold',
   });
 });

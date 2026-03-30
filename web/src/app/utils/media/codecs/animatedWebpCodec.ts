@@ -5,6 +5,7 @@ import type {
   WebPAnimationFrame,
   WebPConfig,
 } from 'wasm-webp/dist/types';
+import { setAnimatedWebpLoopCount } from './webpContainer';
 
 export type AnimatedWebpFrame = {
   rgba: Uint8Array;
@@ -104,6 +105,9 @@ export const animatedWebpCodec: AnimatedWebpCodec = {
     const encoded = module.encodeAnimation(width, height, true, frameVector);
     if (!encoded) {
       throw new Error('Animated WebP encoding returned no data');
+    }
+    if (typeof options.loopCount === 'number') {
+      return setAnimatedWebpLoopCount(encoded, options.loopCount);
     }
     return encoded;
   },
