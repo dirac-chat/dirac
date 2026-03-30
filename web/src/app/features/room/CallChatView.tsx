@@ -52,7 +52,7 @@ export function CallChatView() {
         </Box>
       </PageHeader>
       <Box grow="Yes" direction="Column">
-        <RoomView room={room} eventId={eventId} />
+        <RoomView room={room} eventId={eventId} callView />
       </Box>
     </Page>
   );
