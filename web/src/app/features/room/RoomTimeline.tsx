@@ -119,7 +119,6 @@ import {
   useIntersectionObserver,
 } from '../../hooks/useIntersectionObserver';
 import { markAsRead } from '../../utils/notifications';
-import { useDebounce } from '../../hooks/useDebounce';
 import { getResizeObserverEntry, useResizeObserver } from '../../hooks/useResizeObserver';
 import * as css from './RoomTimeline.css';
 import { inSameDay, minuteDifference, timeDayMonthYear, today, yesterday } from '../../utils/time';
@@ -812,6 +811,8 @@ export function RoomTimeline({
     scrollHeight: 0,
     viewHeight: 0,
   });
+  const atBottomFalseTimeoutRef = useRef<number>();
+  const atBottomReconcileRafRef = useRef<number>();
   const timelineResizeSyncRafRef = useRef<number>();
   const timelineDecryptFollowRafRef = useRef<number>();
   const trackedLiveDecryptionListenersRef = useRef(
@@ -903,6 +904,46 @@ export function RoomTimeline({
       viewHeight: Math.round(scrollElement.offsetHeight),
     };
   }, [getScrollElement]);
+  const isScrollElementPinnedToBottom = useCallback((scrollElement: HTMLElement): boolean => {
+    const scrollBottomGap =
+      Math.round(scrollElement.scrollHeight) -
+      Math.round(scrollElement.offsetHeight) -
+      Math.round(scrollElement.scrollTop);
+
+    return scrollBottomGap <= 2;
+  }, []);
+  const clearAtBottomFalseTimeout = useCallback(() => {
+    if (atBottomFalseTimeoutRef.current !== undefined) {
+      clearTimeout(atBottomFalseTimeoutRef.current);
+      atBottomFalseTimeoutRef.current = undefined;
+    }
+  }, []);
+  const reconcileAtBottom = useCallback(() => {
+    clearAtBottomFalseTimeout();
+
+    const scrollElement = getScrollElement();
+    if (!scrollElement) return;
+
+    const pinnedToBottom = isScrollElementPinnedToBottom(scrollElement);
+    if (pinnedToBottom && atLiveEndRef.current) {
+      setAtBottom(true);
+      return;
+    }
+
+    if (!pinnedToBottom) {
+      setAtBottom(false);
+    }
+  }, [clearAtBottomFalseTimeout, getScrollElement, isScrollElementPinnedToBottom]);
+  const scheduleAtBottomReconcile = useCallback(() => {
+    if (atBottomReconcileRafRef.current !== undefined) {
+      cancelAnimationFrame(atBottomReconcileRafRef.current);
+    }
+
+    atBottomReconcileRafRef.current = requestAnimationFrame(() => {
+      atBottomReconcileRafRef.current = undefined;
+      reconcileAtBottom();
+    });
+  }, [reconcileAtBottom]);
   const scheduleTimelineDecryptFollow = useCallback(() => {
     if (timelineDecryptFollowRafRef.current !== undefined) {
       cancelAnimationFrame(timelineDecryptFollowRafRef.current);
@@ -915,9 +956,10 @@ export function RoomTimeline({
         if (!scrollElement) return;
         scrollToBottom(scrollElement);
         syncTimelineScrollMetrics();
+        scheduleAtBottomReconcile();
       });
     });
-  }, [getScrollElement, syncTimelineScrollMetrics]);
+  }, [getScrollElement, scheduleAtBottomReconcile, syncTimelineScrollMetrics]);
 
   const { getItems, scrollToItem, scrollToElement, observeBackAnchor, observeFrontAnchor } =
     useVirtualPaginator({
@@ -1709,8 +1751,9 @@ export function RoomTimeline({
           scrollToBottom(scrollElement);
         }
         syncTimelineScrollMetrics();
+        scheduleAtBottomReconcile();
       };
-    }, [getScrollElement, roomInputRef, syncTimelineScrollMetrics]),
+    }, [getScrollElement, roomInputRef, scheduleAtBottomReconcile, syncTimelineScrollMetrics]),
     useCallback(() => roomInputRef.current, [roomInputRef])
   );
 
@@ -1753,9 +1796,10 @@ export function RoomTimeline({
           timelineResizeSyncRafRef.current = undefined;
           scrollToBottom(scrollElement);
           syncTimelineScrollMetrics();
+          scheduleAtBottomReconcile();
         });
       };
-    }, [getScrollElement, syncTimelineScrollMetrics]),
+    }, [getScrollElement, scheduleAtBottomReconcile, syncTimelineScrollMetrics]),
     useCallback(() => timelineContentRef.current, [])
   );
 
@@ -1802,19 +1846,21 @@ export function RoomTimeline({
     };
   }, [room, getContextUnreadInfo]);
 
-  const debounceSetAtBottom = useDebounce(
-    useCallback((entry: IntersectionObserverEntry) => {
-      if (!entry.isIntersecting) setAtBottom(false);
-    }, []),
-    { wait: 1000 }
-  );
   useIntersectionObserver(
     useCallback(
       (entries) => {
         const target = atBottomAnchorRef.current;
         if (!target) return;
         const targetEntry = getIntersectionObserverEntry(target, entries);
-        if (targetEntry) debounceSetAtBottom(targetEntry);
+        if (targetEntry?.isIntersecting) {
+          clearAtBottomFalseTimeout();
+        } else if (targetEntry) {
+          clearAtBottomFalseTimeout();
+          atBottomFalseTimeoutRef.current = window.setTimeout(() => {
+            atBottomFalseTimeoutRef.current = undefined;
+            reconcileAtBottom();
+          }, 1000);
+        }
         if (targetEntry?.isIntersecting && atLiveEndRef.current) {
           setAtBottom(true);
           if (document.hasFocus()) {
@@ -1822,7 +1868,7 @@ export function RoomTimeline({
           }
         }
       },
-      [debounceSetAtBottom, tryAutoMarkAsRead]
+      [clearAtBottomFalseTimeout, reconcileAtBottom, tryAutoMarkAsRead]
     ),
     useCallback(
       () => ({
@@ -1884,8 +1930,9 @@ export function RoomTimeline({
     if (scrollEl) {
       scrollToBottom(scrollEl);
       syncTimelineScrollMetrics();
+      scheduleAtBottomReconcile();
     }
-  }, [syncTimelineScrollMetrics]);
+  }, [scheduleAtBottomReconcile, syncTimelineScrollMetrics]);
 
   // if live timeline is linked and unreadInfo change
   // Scroll to last read message
@@ -1933,9 +1980,10 @@ export function RoomTimeline({
       if (scrollEl) {
         scrollToBottom(scrollEl, scrollToBottomRef.current.smooth ? 'smooth' : 'instant');
         syncTimelineScrollMetrics();
+        scheduleAtBottomReconcile();
       }
     }
-  }, [scrollToBottomCount, syncTimelineScrollMetrics]);
+  }, [scheduleAtBottomReconcile, scrollToBottomCount, syncTimelineScrollMetrics]);
 
   useEffect(
     () => () => {
@@ -1943,6 +1991,10 @@ export function RoomTimeline({
         mEvent.removeListener(MatrixEventEvent.Decrypted, listener);
       });
       trackedLiveDecryptionListenersRef.current.clear();
+      clearAtBottomFalseTimeout();
+      if (atBottomReconcileRafRef.current !== undefined) {
+        cancelAnimationFrame(atBottomReconcileRafRef.current);
+      }
       if (timelineResizeSyncRafRef.current !== undefined) {
         cancelAnimationFrame(timelineResizeSyncRafRef.current);
       }
@@ -1950,7 +2002,7 @@ export function RoomTimeline({
         cancelAnimationFrame(timelineDecryptFollowRafRef.current);
       }
     },
-    []
+    [clearAtBottomFalseTimeout]
   );
 
   // Remove unreadInfo on mark as read
