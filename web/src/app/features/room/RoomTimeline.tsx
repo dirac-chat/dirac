@@ -1839,20 +1839,10 @@ export function RoomTimeline({
       (inFocus) => {
         if (threadMode) return;
         if (inFocus && atBottomRef.current) {
-          if (unreadInfo?.inLiveTimeline) {
-            handleOpenEvent(unreadInfo.readUptoEventId, false, (scrolled) => {
-              // the unread event is already in view
-              // so, try mark as read;
-              if (!scrolled) {
-                tryAutoMarkAsRead();
-              }
-            });
-            return;
-          }
           tryAutoMarkAsRead();
         }
       },
-      [tryAutoMarkAsRead, unreadInfo, handleOpenEvent, threadMode]
+      [tryAutoMarkAsRead, threadMode]
     )
   );
 
@@ -1906,7 +1896,7 @@ export function RoomTimeline({
       const evtTimeline = getEventTimeline(room, readUptoEventId, activeTimelineSet);
       const absoluteIndex =
         evtTimeline && getEventIdAbsoluteIndex(linkedTimelines, evtTimeline, readUptoEventId);
-      if (absoluteIndex) {
+      if (typeof absoluteIndex === 'number') {
         scrollToItem(absoluteIndex, {
           behavior: 'instant',
           align: 'start',
