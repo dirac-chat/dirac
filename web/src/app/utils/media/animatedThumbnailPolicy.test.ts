@@ -44,7 +44,7 @@ test('does not trigger animated thumbnail generation for reasonable small animat
   );
 });
 
-test('triggers animated thumbnail generation above the 2 MiB threshold', () => {
+test('triggers animated thumbnail generation above the 1 MiB threshold', () => {
   assert.equal(
     shouldAttemptAnimatedThumbnailPreparation(
       makeInspection({
@@ -55,7 +55,7 @@ test('triggers animated thumbnail generation above the 2 MiB threshold', () => {
   );
 });
 
-test('triggers animated thumbnail generation for pathological resolution even when smaller than 2 MiB', () => {
+test('triggers animated thumbnail generation for pathological resolution even when smaller than 1 MiB', () => {
   assert.equal(
     shouldAttemptAnimatedThumbnailPreparation(
       makeInspection({
