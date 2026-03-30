@@ -23,4 +23,5 @@ export enum ElementWidgetActions {
   Close = 'io.element.close',
   DeviceMute = 'io.element.device_mute',
   TileLayout = 'io.element.tile_layout',
+  SpotlightLayout = 'io.element.spotlight_layout',
 }

@@ -82,11 +82,16 @@ export const RoomIcon = forwardRef<
   Omit<ComponentProps<typeof Icon>, 'src'> & {
     joinRule: JoinRule;
     space?: boolean;
+    roomType?: string;
   }
->(({ joinRule, space, ...props }, ref) => (
-  <Icon
-    src={joinRuleToIconSrc(Icons, joinRule, space || false) ?? Icons.Hash}
-    {...props}
-    ref={ref}
-  />
-));
+>(({ joinRule, space, ...props }, ref) => {
+  const iconProps = { ...props };
+  delete (iconProps as { roomType?: string }).roomType;
+  return (
+    <Icon
+      src={joinRuleToIconSrc(Icons, joinRule, space || false) ?? Icons.Hash}
+      {...iconProps}
+      ref={ref}
+    />
+  );
+});

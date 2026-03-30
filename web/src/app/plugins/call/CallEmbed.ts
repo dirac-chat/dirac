@@ -13,11 +13,13 @@ import {
   IWidget,
   Widget,
   WidgetApiToWidgetAction,
+  WidgetApiFromWidgetAction,
   WidgetDriver,
   IWidgetApiRequest,
   IWidgetApiRequestEmptyData,
   IWidgetApiErrorResponseData,
   IWidgetApiResponseData,
+  IStickyActionRequest,
 } from 'matrix-widget-api';
 import { CallWidgetDriver } from './CallWidgetDriver';
 import { trimTrailingSlash } from '../../utils/common';
@@ -50,6 +52,8 @@ export class CallEmbed {
   private eventsToFeed = new WeakSet<MatrixEvent>();
 
   private readonly disposables: Array<() => void> = [];
+
+  private disposed = false;
 
   static getIntent(dm: boolean, ongoing: boolean): ElementCallIntent {
     if (ongoing) {
@@ -206,6 +210,15 @@ export class CallEmbed {
     this.disposables.push(
       this.listenAction(ElementWidgetActions.TileLayout, () => undefined)
     );
+    this.disposables.push(
+      this.listenAction(ElementWidgetActions.SpotlightLayout, () => undefined)
+    );
+    this.disposables.push(
+      this.listenAction<IStickyActionRequest>(
+        WidgetApiFromWidgetAction.UpdateAlwaysOnScreen,
+        () => ({ success: true })
+      )
+    );
 
     // Populate the map of "read up to" events for this widget with the current event in every room.
     // This is a bit inefficient, but should be okay. We do this for all rooms in case the widget
@@ -231,6 +244,8 @@ export class CallEmbed {
    * @param opts
    */
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.disposables.forEach((disposable) => {
       disposable();
     });
@@ -268,16 +283,18 @@ export class CallEmbed {
   }
 
   private onEvent(ev: MatrixEvent): void {
+    if (this.disposed) return;
     this.mx.decryptEventIfNeeded(ev);
     this.feedEvent(ev);
   }
 
   private onEventDecrypted(ev: MatrixEvent): void {
+    if (this.disposed) return;
     this.feedEvent(ev);
   }
 
   private onStateUpdate(ev: MatrixEvent): void {
-    if (this.call === null) return;
+    if (this.disposed || this.call === null) return;
     const raw = ev.getEffectiveEvent();
     this.call.feedStateUpdate(raw as IRoomEvent).catch((e) => {
       console.error('Error sending state update to widget: ', e);
@@ -285,6 +302,7 @@ export class CallEmbed {
   }
 
   private async onToDeviceEvent(ev: MatrixEvent): Promise<void> {
+    if (this.disposed) return;
     await this.mx.decryptEventIfNeeded(ev);
     if (ev.isDecryptionFailure()) return;
     await this.call?.feedToDevice(ev.getEffectiveEvent() as IRoomEvent, ev.isEncrypted());
@@ -356,7 +374,7 @@ export class CallEmbed {
   }
 
   private feedEvent(ev: MatrixEvent): void {
-    if (this.call === null) return;
+    if (this.disposed || this.call === null) return;
     if (
       // If we had decided earlier to feed this event to the widget, but
       // it just wasn't ready, give it another try
