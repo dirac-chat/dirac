@@ -331,6 +331,12 @@ export const ImageContent = as<'div', ImageContentProps>(
       : undefined;
     const developerSizeLabel =
       typeof developerSizeBytes === 'number' ? bytesToSize(developerSizeBytes) : undefined;
+    const developerSourceLabel =
+      developerSizeLabel && preferredSource.kind === 'thumbnail' ? 'Thumb' : 'Orig';
+    const developerBadgeLabel =
+      developerSizeLabel && developerSourceLabel
+        ? `${developerSourceLabel} · ${developerSizeLabel}`
+        : undefined;
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
@@ -480,10 +486,10 @@ export const ImageContent = as<'div', ImageContentProps>(
             </Badge>
           </Box>
         )}
-        {developerSizeLabel && (
+        {developerBadgeLabel && (
           <Box className={css.DeveloperSize}>
             <Badge variant="Secondary" fill="Soft">
-              <Text size="T200">{developerSizeLabel}</Text>
+              <Text size="T200">{developerBadgeLabel}</Text>
             </Badge>
           </Box>
         )}
