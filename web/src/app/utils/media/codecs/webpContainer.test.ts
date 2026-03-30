@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { setAnimatedWebpLoopCount } from './webpContainer';
+import { getAnimatedWebpLoopCount, setAnimatedWebpLoopCount } from './webpContainer';
 
 const uint32ToBytesLE = (value: number): number[] => {
   const bytes = new Uint8Array(4);
@@ -50,6 +50,13 @@ test('sets the loop count in the ANIM chunk', () => {
   assert.equal(view.getUint16(42, true), 3);
 });
 
+test('reads the loop count from the ANIM chunk', () => {
+  const bytes = createAnimatedWebpBytes();
+  const updated = setAnimatedWebpLoopCount(bytes, 7);
+
+  assert.equal(getAnimatedWebpLoopCount(updated), 7);
+});
+
 test('leaves bytes unchanged when the ANIM chunk is missing', () => {
   const bytes = new Uint8Array([
     0x52,
@@ -68,4 +75,5 @@ test('leaves bytes unchanged when the ANIM chunk is missing', () => {
   ]);
 
   assert.equal(setAnimatedWebpLoopCount(bytes, 2), bytes);
+  assert.equal(getAnimatedWebpLoopCount(bytes), undefined);
 });

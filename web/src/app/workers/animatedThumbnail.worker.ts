@@ -8,6 +8,7 @@ import {
   shouldAttemptAnimatedThumbnailPreparation,
 } from '../utils/media/animatedImage';
 import { animatedWebpCodec, AnimatedWebpFrame } from '../utils/media/codecs/animatedWebpCodec';
+import { getAnimatedWebpLoopCount } from '../utils/media/codecs/webpContainer';
 import {
   ANIMATED_THUMBNAIL_HARD_TARGET_BYTES,
   ANIMATED_THUMBNAIL_MAX_ACCEPTABLE_BYTES,
@@ -20,6 +21,7 @@ import {
   AnimatedThumbnailDecoder,
   AnimatedThumbnailPrepResult,
 } from '../utils/media/animatedThumbnailTypes';
+import { extractGifLoopCount } from '../utils/media/gifLoopCount';
 import {
   AnimatedThumbnailWorkerRequest,
   AnimatedThumbnailWorkerResponse,
@@ -218,6 +220,7 @@ const decodeWithGifuct = (
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
+  const loopCount = extractGifLoopCount(parsed.frames as any);
   const scaler = createFrameScaler(targetWidth, targetHeight);
 
   let pixels = new Uint8ClampedArray(width * height * 4);
@@ -249,6 +252,7 @@ const decodeWithGifuct = (
     height: targetHeight,
     sourceWidth: width,
     sourceHeight: height,
+    loopCount,
     decoder: 'gifuct-js',
   };
 };
@@ -293,6 +297,7 @@ const decodeWithAnimatedWebp = async (
     throw new Error('Animated WebP decoder returned no frames');
   }
   const scaler = createFrameScaler(targetWidth, targetHeight);
+  const loopCount = getAnimatedWebpLoopCount(data);
   const frames = decodedFrames.map((frame) => ({
     rgba: scaler.scaleRgba(frame.rgba, frame.width, frame.height),
     width: targetWidth,
@@ -306,6 +311,7 @@ const decodeWithAnimatedWebp = async (
     height: targetHeight,
     sourceWidth: decodedFrames[0].width,
     sourceHeight: decodedFrames[0].height,
+    loopCount,
     decoder: 'wasm-webp',
   };
 };
@@ -659,6 +665,7 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
       width: encoded.width,
       height: encoded.height,
       size: encoded.size,
+      loopCount: decoded.loopCount,
       reason: `Encoded animated thumbnail at q${encoded.quality}, ${encoded.fps}fps, ${encoded.width}x${encoded.height}`,
     });
 

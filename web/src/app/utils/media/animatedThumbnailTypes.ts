@@ -40,4 +40,5 @@ export type AnimatedThumbnailPrepResult = {
   reason?: string;
   attempted?: boolean;
   decoder?: AnimatedThumbnailDecoder;
+  loopCount?: number;
 };
