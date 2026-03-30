@@ -145,6 +145,30 @@ export class CallWidgetDriver extends WidgetDriver {
     await client._unstable_updateDelayedEvent(delayId, action);
   }
 
+  public async cancelScheduledDelayedEvent(delayId: string): Promise<void> {
+    const client = this.mx;
+
+    if (!client) throw new Error('Not in a room or not attached to a client');
+
+    await client._unstable_cancelScheduledDelayedEvent(delayId);
+  }
+
+  public async restartScheduledDelayedEvent(delayId: string): Promise<void> {
+    const client = this.mx;
+
+    if (!client) throw new Error('Not in a room or not attached to a client');
+
+    await client._unstable_restartScheduledDelayedEvent(delayId);
+  }
+
+  public async sendScheduledDelayedEvent(delayId: string): Promise<void> {
+    const client = this.mx;
+
+    if (!client) throw new Error('Not in a room or not attached to a client');
+
+    await client._unstable_sendScheduledDelayedEvent(delayId);
+  }
+
   public async sendToDevice(
     eventType: string,
     encrypted: boolean,
