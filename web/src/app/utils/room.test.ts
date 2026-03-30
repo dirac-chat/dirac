@@ -98,3 +98,54 @@ test('getEffectiveUnreadInfo ignores stale unread counts once fully_read covers 
 
   assert.equal(getEffectiveUnreadInfo(mx, room), undefined);
 });
+
+test('getEffectiveUnreadInfo keeps unread counts when there is no fully_read marker', () => {
+  const room = {
+    accountData: new Map(),
+    compareEventOrdering: () => null,
+    getLiveTimeline: () => ({
+      getEvents: () => [createMessageEvent('$latest')],
+    }),
+    getUnreadNotificationCount: () => 2,
+    hasUserReadEvent: () => false,
+    roomId: '!room:test',
+  } as unknown as Room;
+  const mx = {
+    getUserId: () => '@me:test',
+  } as MatrixClient;
+
+  assert.deepEqual(getEffectiveUnreadInfo(mx, room), {
+    roomId: '!room:test',
+    highlight: 2,
+    total: 2,
+  });
+});
+
+test('getEffectiveUnreadInfo keeps unread counts when fully_read ordering is unknown', () => {
+  const room = {
+    accountData: new Map([
+      [
+        EventType.FullyRead,
+        {
+          getContent: () => ({ event_id: '$somewhere' }),
+        },
+      ],
+    ]),
+    compareEventOrdering: () => null,
+    getLiveTimeline: () => ({
+      getEvents: () => [createMessageEvent('$latest')],
+    }),
+    getUnreadNotificationCount: () => 1,
+    hasUserReadEvent: () => false,
+    roomId: '!room:test',
+  } as unknown as Room;
+  const mx = {
+    getUserId: () => '@me:test',
+  } as MatrixClient;
+
+  assert.deepEqual(getEffectiveUnreadInfo(mx, room), {
+    roomId: '!room:test',
+    highlight: 1,
+    total: 1,
+  });
+});

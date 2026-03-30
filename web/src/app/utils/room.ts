@@ -216,6 +216,21 @@ export const roomHaveNotification = (room: Room): boolean => {
   return total > 0 || highlight > 0;
 };
 
+const getLatestNotificationEventId = (room: Room): string | undefined => {
+  const liveEvents = room.getLiveTimeline().getEvents();
+
+  for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
+    const event = liveEvents[i];
+    if (!event) return undefined;
+    if (isNotificationEvent(event)) {
+      const eventId = event.getId();
+      if (eventId) return eventId;
+    }
+  }
+
+  return undefined;
+};
+
 const getRoomFullyReadEventId = (room: Room): string | undefined => {
   const eventId = room.accountData
     .get(EventType.FullyRead)
@@ -236,20 +251,10 @@ const roomHaveFullyRead = (room: Room, eventId: string): boolean => {
 export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
   const userId = mx.getUserId();
   if (!userId) return false;
-  const liveEvents = room.getLiveTimeline().getEvents();
+  const eventId = getLatestNotificationEventId(room);
+  if (!eventId) return false;
 
-  for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
-    const event = liveEvents[i];
-    if (!event) return false;
-    if (isNotificationEvent(event)) {
-      const eventId = event.getId();
-      if (eventId) {
-        return !room.hasUserReadEvent(userId, eventId) && !roomHaveFullyRead(room, eventId);
-      }
-    }
-  }
-
-  return false;
+  return !room.hasUserReadEvent(userId, eventId) && !roomHaveFullyRead(room, eventId);
 };
 
 export const getUnreadInfo = (room: Room): UnreadInfo => {
@@ -266,8 +271,19 @@ export const getEffectiveUnreadInfo = (
   mx: MatrixClient,
   room: Room
 ): UnreadInfo | undefined => {
-  if (!roomHaveUnread(mx, room)) return undefined;
-  return getUnreadInfo(room);
+  const unreadInfo = getUnreadInfo(room);
+  const hasCounts = unreadInfo.total > 0 || unreadInfo.highlight > 0;
+  const latestEventId = getLatestNotificationEventId(room);
+
+  if (latestEventId && roomHaveFullyRead(room, latestEventId)) {
+    return undefined;
+  }
+
+  if (hasCounts) {
+    return unreadInfo;
+  }
+
+  return roomHaveUnread(mx, room) ? unreadInfo : undefined;
 };
 
 export const getUnreadInfos = (mx: MatrixClient): UnreadInfo[] => {
