@@ -36,7 +36,7 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 
 export class CallEmbed {
-  private static readonly MaxAvatarSize = 128;
+  private static readonly MaxAvatarSize = 400;
 
   private mx: MatrixClient;
 
@@ -303,7 +303,17 @@ export class CallEmbed {
           : 96
       )
     );
-    const httpUrl = mxcUrlToHttp(this.mx, avatarMxc, true, safeSize, safeSize, 'crop');
+    const pixelRatio = Math.max(1, Math.ceil(window.devicePixelRatio || 1));
+    const fetchSize = Math.min(CallEmbed.MaxAvatarSize, safeSize * pixelRatio);
+    const resizeMethod = safeSize <= 96 ? 'crop' : 'scale';
+    const httpUrl = mxcUrlToHttp(
+      this.mx,
+      avatarMxc,
+      true,
+      fetchSize,
+      fetchSize,
+      resizeMethod
+    );
     if (!httpUrl) {
       return {};
     }
