@@ -23,8 +23,11 @@ import {
 } from 'matrix-widget-api';
 import { CallWidgetDriver } from './CallWidgetDriver';
 import { trimTrailingSlash } from '../../utils/common';
+import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import {
   ElementCallIntent,
+  ElementGetAvatarDetail,
+  ElementGetAvatarResponse,
   ElementCallThemeKind,
   ElementMediaStateDetail,
   ElementWidgetActions,
@@ -33,6 +36,8 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 
 export class CallEmbed {
+  private static readonly MaxAvatarSize = 128;
+
   private mx: MatrixClient;
 
   public readonly call: ClientWidgetApi;
@@ -163,6 +168,11 @@ export class CallEmbed {
         this.control.onMediaState(evt);
       })
     );
+    this.disposables.push(
+      this.listenAction<ElementGetAvatarDetail>(ElementWidgetActions.GetAvatar, (evt) =>
+        this.onGetAvatar(evt)
+      )
+    );
 
     this.start();
   }
@@ -267,6 +277,59 @@ export class CallEmbed {
     this.joined = true;
     this.applyStyles();
     this.control.startObserving();
+  }
+
+  private async onGetAvatar(
+    event: CustomEvent<ElementGetAvatarDetail>
+  ): Promise<ElementGetAvatarResponse> {
+    const userId = event.detail.data?.userId;
+    if (typeof userId !== 'string' || userId.length === 0) {
+      return {};
+    }
+
+    const member = this.room.getMember(userId);
+    const avatarMxc = member?.getMxcAvatarUrl();
+    if (!avatarMxc) {
+      return {};
+    }
+
+    const requestedSize = event.detail.data?.size;
+    const safeSize = Math.max(
+      16,
+      Math.min(
+        CallEmbed.MaxAvatarSize,
+        typeof requestedSize === 'number' && Number.isFinite(requestedSize)
+          ? Math.floor(requestedSize)
+          : 96
+      )
+    );
+    const httpUrl = mxcUrlToHttp(this.mx, avatarMxc, true, safeSize, safeSize, 'crop');
+    if (!httpUrl) {
+      return {};
+    }
+
+    const blob = await downloadMedia(httpUrl, this.mx.getAccessToken());
+    if (!blob.type.startsWith('image/')) {
+      return {};
+    }
+
+    const src = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+          return;
+        }
+
+        reject(new Error('Avatar response was not a data URL'));
+      };
+      reader.onerror = () => {
+        reject(reader.error ?? new Error('Failed to read avatar media'));
+      };
+      reader.readAsDataURL(blob);
+    });
+
+    return { src };
   }
 
   private applyStyles(): void {

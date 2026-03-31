@@ -10,6 +10,7 @@
   "scripts": {
     "start": "vite",
     "build": "vite build",
+    "postinstall": "patch-package",
     "test:message-index": "tsx --test src/app/features/message-index/*.test.ts",
     "lint": "yarn check:eslint && yarn check:prettier",
     "check:eslint": "eslint src/*",
@@ -109,6 +110,7 @@
     "eslint-plugin-jsx-a11y": "6.6.1",
     "eslint-plugin-react": "7.31.11",
     "eslint-plugin-react-hooks": "4.6.0",
+    "patch-package": "8.0.1",
     "prettier": "2.8.1",
     "tsx": "4.20.3",
     "typescript": "4.9.4",
