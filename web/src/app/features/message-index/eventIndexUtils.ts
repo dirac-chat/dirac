@@ -42,6 +42,62 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function sanitizeCloneableValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet()
+): unknown {
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    typeof value === 'undefined'
+  ) {
+    return value;
+  }
+
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+
+  if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') {
+    return undefined;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((entry) => {
+      const sanitized = sanitizeCloneableValue(entry, seen);
+      return sanitized === undefined ? null : sanitized;
+    });
+  }
+
+  if (typeof value !== 'object') {
+    return undefined;
+  }
+
+  if (seen.has(value)) {
+    return undefined;
+  }
+  seen.add(value);
+
+  const sanitizedRecord: Record<string, unknown> = {};
+  Object.entries(value).forEach(([key, entryValue]) => {
+    const sanitized = sanitizeCloneableValue(entryValue, seen);
+    if (sanitized !== undefined) {
+      sanitizedRecord[key] = sanitized;
+    }
+  });
+
+  return sanitizedRecord;
+}
+
+function sanitizeContentRecord(content: Record<string, unknown>): Record<string, unknown> {
+  const sanitized = sanitizeCloneableValue(content);
+  if (sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)) {
+    return sanitized as Record<string, unknown>;
+  }
+  return {};
+}
+
 function getTextFromContent(content: Record<string, unknown>): string {
   return (
     asString(content[M_TEXT.name]) ||
@@ -243,7 +299,8 @@ function toMediaRecord(
 }
 
 export function buildIndexableEvent(input: IndexableInput): IndexableEvent | null {
-  const { content, myUserId, type } = input;
+  const { myUserId, type } = input;
+  const content = sanitizeContentRecord(input.content);
   if (input.isRedacted) return null;
 
   const newContent = asRecord(content['m.new_content']);
@@ -445,5 +502,5 @@ export function getEditedEventId(event: MatrixEvent): string | undefined {
 
 export function getEditContent(event: MatrixEvent): Record<string, unknown> | null {
   const content = asRecord(event.getContent()['m.new_content']);
-  return content ?? null;
+  return content ? sanitizeContentRecord(content) : null;
 }
