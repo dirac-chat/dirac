@@ -103,9 +103,9 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
                     alt={roomName}
                     renderFallback={() => (
                       <RoomIcon
-                        space
                         size="50"
                         joinRule={joinRuleContent?.join_rule ?? JoinRule.Invite}
+                        roomType={room.getType()}
                         filled
                       />
                     )}

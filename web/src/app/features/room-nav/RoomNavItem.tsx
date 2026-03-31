@@ -404,6 +404,7 @@ export function RoomNavItem({
           filled={selected}
           size="100"
           joinRule={room.getJoinRule()}
+          roomType={room.getType()}
         />
       )}
     </Avatar>

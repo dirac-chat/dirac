@@ -9,7 +9,8 @@ import React, {
   useState,
 } from 'react';
 import * as css from './RoomAvatar.css';
-import { joinRuleToIconSrc } from '../../utils/room';
+import { getRoomIconSrc } from '../../utils/room';
+import { RoomType } from '../../../types/matrix/room';
 import colorMXID from '../../../util/colorMXID';
 
 type RoomAvatarProps = {
@@ -86,10 +87,11 @@ export const RoomIcon = forwardRef<
   }
 >(({ joinRule, space, ...props }, ref) => {
   const iconProps = { ...props };
+  const { roomType } = iconProps as { roomType?: string };
   delete (iconProps as { roomType?: string }).roomType;
   return (
     <Icon
-      src={joinRuleToIconSrc(Icons, joinRule, space || false) ?? Icons.Hash}
+      src={getRoomIconSrc(Icons, roomType ?? (space ? RoomType.Space : undefined), joinRule)}
       {...iconProps}
       ref={ref}
     />

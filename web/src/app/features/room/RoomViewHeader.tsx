@@ -370,6 +370,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
                   <RoomIcon
                     size="200"
                     joinRule={room.getJoinRule() ?? JoinRule.Restricted}
+                    roomType={room.getType()}
                     filled
                   />
                 )}

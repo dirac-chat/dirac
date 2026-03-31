@@ -32,7 +32,7 @@ import FocusTrap from 'focus-trap-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
-import { joinRuleToIconSrc } from '../../utils/room';
+import { getRoomIconSrc } from '../../utils/room';
 import { factoryRoomIdByAtoZ } from '../../utils/sort';
 import {
   orderSearchItems,
@@ -397,9 +397,7 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                             before={
                               <Icon
                                 size="50"
-                                src={
-                                  joinRuleToIconSrc(Icons, room.getJoinRule(), false) ?? Icons.Hash
-                                }
+                                src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())}
                               />
                             }
                           >
@@ -1689,7 +1687,7 @@ export function SearchFilters({
                 before={
                   <Icon
                     size="50"
-                    src={joinRuleToIconSrc(Icons, room.getJoinRule(), false) ?? Icons.Hash}
+                    src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())}
                   />
                 }
                 after={<Icon size="50" src={Icons.Cross} />}

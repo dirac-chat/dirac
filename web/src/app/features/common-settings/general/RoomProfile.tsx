@@ -199,9 +199,9 @@ export function RoomProfileEdit({
               alt={name}
               renderFallback={() => (
                 <RoomIcon
-                  space={room.isSpaceRoom()}
                   size="400"
                   joinRule={joinRule?.join_rule ?? JoinRule.Invite}
+                  roomType={room.getType()}
                   filled
                 />
               )}
@@ -342,9 +342,9 @@ export function RoomProfile({ permissions }: RoomProfileProps) {
                   alt={name}
                   renderFallback={() => (
                     <RoomIcon
-                      space={room.isSpaceRoom()}
                       size="400"
                       joinRule={joinRule?.join_rule ?? JoinRule.Invite}
+                      roomType={room.getType()}
                       filled
                     />
                   )}

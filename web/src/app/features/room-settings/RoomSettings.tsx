@@ -118,6 +118,7 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
                       <RoomIcon
                         size="50"
                         joinRule={joinRuleContent?.join_rule ?? JoinRule.Invite}
+                        roomType={room.getType()}
                         filled
                       />
                     )}

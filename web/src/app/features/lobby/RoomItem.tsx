@@ -181,6 +181,7 @@ type RoomProfileProps = {
   suggested?: boolean;
   memberCount?: number;
   joinRule?: JoinRule;
+  roomType?: string;
   options?: ReactNode;
 };
 function RoomProfile({
@@ -191,6 +192,7 @@ function RoomProfile({
   suggested,
   memberCount,
   joinRule,
+  roomType,
   options,
 }: RoomProfileProps) {
   return (
@@ -201,7 +203,12 @@ function RoomProfile({
           src={avatarUrl}
           alt={name}
           renderFallback={() => (
-            <RoomIcon size="300" joinRule={joinRule ?? JoinRule.Restricted} filled />
+            <RoomIcon
+              size="300"
+              joinRule={joinRule ?? JoinRule.Restricted}
+              roomType={roomType}
+              filled
+            />
           )}
         />
       </Avatar>
@@ -348,6 +355,7 @@ export const RoomItemCard = as<'div', RoomItemCardProps>(
                   memberCount={localSummary.memberCount}
                   suggested={content.suggested}
                   joinRule={localSummary.joinRule}
+                  roomType={localSummary.roomType}
                   options={
                     joined ? (
                       <Box shrink="No" gap="100" alignItems="Center">
@@ -407,6 +415,7 @@ export const RoomItemCard = as<'div', RoomItemCardProps>(
                   memberCount={summary.num_joined_members}
                   suggested={content.suggested}
                   joinRule={summary.join_rule}
+                  roomType={summary.room_type}
                   options={<RoomJoinButton roomId={roomId} via={content.via} />}
                 />
               )}
