@@ -50,7 +50,7 @@ export function Room() {
       <Box grow="Yes">
         {isCallRoom && (screenSize === ScreenSize.Desktop || !chat) && (
           <Box grow="Yes" direction="Column">
-            <RoomViewHeader callView />
+            <RoomViewHeader callView showCallChatToggle />
             <Box grow="Yes">
               <CallView />
             </Box>

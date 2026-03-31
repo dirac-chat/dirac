@@ -24,7 +24,7 @@ import {
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { JoinRule, Room } from 'matrix-js-sdk';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 
 import { useStateEvent } from '../../hooks/useStateEvent';
 import { PageHeader } from '../../components/page';
@@ -72,6 +72,7 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
+import { callChatAtom } from '../../state/callEmbed';
 
 type RoomMenuProps = {
   room: Room;
@@ -280,7 +281,13 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
   );
 });
 
-export function RoomViewHeader({ callView }: { callView?: boolean }) {
+export function RoomViewHeader({
+  callView,
+  showCallChatToggle,
+}: {
+  callView?: boolean;
+  showCallChatToggle?: boolean;
+}) {
   const navigate = useNavigate();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -292,6 +299,7 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
   const mDirects = useAtomValue(mDirectAtom);
+  const [chatOpen, setChatOpen] = useAtom(callChatAtom);
 
   const pinnedEvents = useRoomPinnedEvents(room);
   const encryptionEvent = useStateEvent(room, StateEvent.RoomEncryption);
@@ -516,6 +524,28 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
               </IconButton>
             )}
           </TooltipProvider>
+          {showCallChatToggle && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>{chatOpen ? 'Close Chat' : 'Open Chat'}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  ref={triggerRef}
+                  onClick={() => setChatOpen((open) => !open)}
+                  aria-pressed={chatOpen}
+                >
+                  <Icon size="400" src={Icons.Message} filled={chatOpen} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <PopOut
             anchor={pinMenuAnchor}
             position="Bottom"
@@ -536,22 +566,22 @@ export function RoomViewHeader({ callView }: { callView?: boolean }) {
             }
           />
           {screenSize === ScreenSize.Desktop && (
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>{memberTooltip}</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton fill="None" ref={triggerRef} onClick={handleMemberToggle}>
-                <Icon size="400" src={Icons.User} />
-              </IconButton>
-            )}
-          </TooltipProvider>
-        )}
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>{memberTooltip}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton fill="None" ref={triggerRef} onClick={handleMemberToggle}>
+                  <Icon size="400" src={Icons.User} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <TooltipProvider
             position="Bottom"
             align="End"
