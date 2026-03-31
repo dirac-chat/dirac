@@ -627,6 +627,16 @@ const getEmptyTimeline = () => ({
   linkedTimelines: [],
 });
 
+const getLiveEndPinnedRange = (range: ItemRange, linkedTimelines: EventTimeline[]): ItemRange => {
+  const windowSize = range.end - range.start;
+  const nextEnd = getTimelinesEventsCount(linkedTimelines);
+
+  return {
+    start: Math.max(nextEnd - windowSize, 0),
+    end: nextEnd,
+  };
+};
+
 const getRoomUnreadInfo = (room: Room, timelineSet: EventTimelineSet, scrollTo = false) => {
   const readUptoEventId = room.getEventReadUpTo(room.client.getUserId() ?? '');
   if (!readUptoEventId) return undefined;
@@ -800,6 +810,9 @@ export function RoomTimeline({
   const [atBottom, setAtBottom] = useState<boolean>(true);
   const atBottomRef = useRef(atBottom);
   atBottomRef.current = atBottom;
+  const [followingLive, setFollowingLive] = useState<boolean>(true);
+  const followingLiveRef = useRef(followingLive);
+  followingLiveRef.current = followingLive;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelineContentRef = useRef<HTMLDivElement>(null);
@@ -813,7 +826,10 @@ export function RoomTimeline({
     viewHeight: 0,
   });
   const atBottomFalseTimeoutRef = useRef<number>();
-  const atBottomReconcileRafRef = useRef<number>();
+  const autoFollowConfirmRafRef = useRef<number>();
+  const autoFollowTimeoutRef = useRef<number>();
+  const followRequestIdRef = useRef(0);
+  const pendingAutoFollowRef = useRef(false);
   const timelineResizeSyncRafRef = useRef<number>();
   const timelineDecryptFollowRafRef = useRef<number>();
   const trackedLiveDecryptionListenersRef = useRef(
@@ -920,32 +936,85 @@ export function RoomTimeline({
       atBottomFalseTimeoutRef.current = undefined;
     }
   }, []);
-  const reconcileAtBottom = useCallback(() => {
-    clearAtBottomFalseTimeout();
+  const clearAutoFollowTimeout = useCallback(() => {
+    if (autoFollowTimeoutRef.current !== undefined) {
+      clearTimeout(autoFollowTimeoutRef.current);
+      autoFollowTimeoutRef.current = undefined;
+    }
+  }, []);
+  const completeAutoFollow = useCallback(
+    (requestId?: number): boolean => {
+      if (requestId !== undefined && requestId !== followRequestIdRef.current) {
+        return false;
+      }
 
-    const scrollElement = getScrollElement();
-    if (!scrollElement) return;
+      clearAtBottomFalseTimeout();
+      const scrollElement = getScrollElement();
+      if (!scrollElement) return false;
 
-    const pinnedToBottom = isScrollElementPinnedToBottom(scrollElement);
-    if (pinnedToBottom && atLiveEndRef.current) {
+      const pinnedToBottom = isScrollElementPinnedToBottom(scrollElement);
+      if (!pinnedToBottom || !atLiveEndRef.current) {
+        return false;
+      }
+
+      pendingAutoFollowRef.current = false;
+      clearAutoFollowTimeout();
       setAtBottom(true);
-      return;
-    }
+      setFollowingLive(true);
+      return true;
+    },
+    [
+      clearAtBottomFalseTimeout,
+      clearAutoFollowTimeout,
+      getScrollElement,
+      isScrollElementPinnedToBottom,
+    ]
+  );
+  const failAutoFollow = useCallback(
+    (requestId: number) => {
+      if (requestId !== followRequestIdRef.current) {
+        return;
+      }
 
-    if (!pinnedToBottom) {
-      setAtBottom(false);
-    }
-  }, [clearAtBottomFalseTimeout, getScrollElement, isScrollElementPinnedToBottom]);
-  const scheduleAtBottomReconcile = useCallback(() => {
-    if (atBottomReconcileRafRef.current !== undefined) {
-      cancelAnimationFrame(atBottomReconcileRafRef.current);
-    }
+      pendingAutoFollowRef.current = false;
+      clearAutoFollowTimeout();
 
-    atBottomReconcileRafRef.current = requestAnimationFrame(() => {
-      atBottomReconcileRafRef.current = undefined;
-      reconcileAtBottom();
-    });
-  }, [reconcileAtBottom]);
+      if (!completeAutoFollow(requestId)) {
+        setAtBottom(false);
+        setFollowingLive(false);
+      }
+    },
+    [clearAutoFollowTimeout, completeAutoFollow]
+  );
+  const startAutoFollow = useCallback(() => {
+    clearAtBottomFalseTimeout();
+    clearAutoFollowTimeout();
+
+    const requestId = followRequestIdRef.current + 1;
+    followRequestIdRef.current = requestId;
+    pendingAutoFollowRef.current = true;
+    setFollowingLive(true);
+
+    autoFollowTimeoutRef.current = window.setTimeout(() => {
+      autoFollowTimeoutRef.current = undefined;
+      failAutoFollow(requestId);
+    }, 2000);
+
+    return requestId;
+  }, [clearAtBottomFalseTimeout, clearAutoFollowTimeout, failAutoFollow]);
+  const scheduleAutoFollowConfirmation = useCallback(
+    (requestId: number) => {
+      if (autoFollowConfirmRafRef.current !== undefined) {
+        cancelAnimationFrame(autoFollowConfirmRafRef.current);
+      }
+
+      autoFollowConfirmRafRef.current = requestAnimationFrame(() => {
+        autoFollowConfirmRafRef.current = undefined;
+        completeAutoFollow(requestId);
+      });
+    },
+    [completeAutoFollow]
+  );
   const scheduleTimelineDecryptFollow = useCallback(() => {
     if (timelineDecryptFollowRafRef.current !== undefined) {
       cancelAnimationFrame(timelineDecryptFollowRafRef.current);
@@ -956,12 +1025,13 @@ export function RoomTimeline({
         timelineDecryptFollowRafRef.current = undefined;
         const scrollElement = getScrollElement();
         if (!scrollElement) return;
+        const requestId = startAutoFollow();
         scrollToBottom(scrollElement);
         syncTimelineScrollMetrics();
-        scheduleAtBottomReconcile();
+        scheduleAutoFollowConfirmation(requestId);
       });
     });
-  }, [getScrollElement, scheduleAtBottomReconcile, syncTimelineScrollMetrics]);
+  }, [getScrollElement, scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]);
 
   const { getItems, scrollToItem, scrollToElement, observeBackAnchor, observeFrontAnchor } =
     useVirtualPaginator({
@@ -1550,6 +1620,7 @@ export function RoomTimeline({
             trackedLiveDecryptionListenersRef.current.delete(incomingEventId);
 
             if (!atLiveEndRef.current) return;
+            if (!followingLiveRef.current) return;
             if (!activeTimelineSet.findEventById(incomingEventId)) return;
 
             scheduleTimelineDecryptFollow();
@@ -1573,7 +1644,7 @@ export function RoomTimeline({
 
           if (
             thread?.id &&
-            atBottomRef.current &&
+            followingLiveRef.current &&
             document.hasFocus() &&
             mEvt.getSender() !== mx.getUserId()
           ) {
@@ -1586,17 +1657,14 @@ export function RoomTimeline({
           if (!unreadInfo && mEvt.getSender() !== mx.getUserId()) {
             setUnreadInfo(getContextUnreadInfo());
           }
-          if (atBottomRef.current) {
+          if (followingLiveRef.current) {
             trackLiveEncryptedEventDecryption();
             scrollToBottomRef.current.count += 1;
             scrollToBottomRef.current.smooth = true;
 
             setTimeline((ct) => ({
               ...ct,
-              range: {
-                start: ct.range.start + 1,
-                end: ct.range.end + 1,
-              },
+              range: getLiveEndPinnedRange(ct.range, ct.linkedTimelines),
             }));
             return;
           }
@@ -1612,7 +1680,7 @@ export function RoomTimeline({
         // keep paginating timeline and conditionally mark as read
         // otherwise we update timeline without paginating
         // so timeline can be updated with evt like: edits, reactions etc
-        if (atBottomRef.current) {
+        if (followingLiveRef.current) {
           trackLiveEncryptedEventDecryption();
           if (document.hasFocus() && (!unreadInfo || mEvt.getSender() === mx.getUserId())) {
             // Check if the document is in focus (user is actively viewing the app),
@@ -1630,10 +1698,7 @@ export function RoomTimeline({
 
           setTimeline((ct) => ({
             ...ct,
-            range: {
-              start: ct.range.start + 1,
-              end: ct.range.end + 1,
-            },
+            range: getLiveEndPinnedRange(ct.range, ct.linkedTimelines),
           }));
           return;
         }
@@ -1724,6 +1789,21 @@ export function RoomTimeline({
 
     const handleScroll = () => {
       syncTimelineScrollMetrics();
+      const pinnedToBottom = isScrollElementPinnedToBottom(scrollElement);
+
+      if (pendingAutoFollowRef.current) {
+        completeAutoFollow(followRequestIdRef.current);
+        return;
+      }
+
+      if (!pinnedToBottom) {
+        clearAtBottomFalseTimeout();
+        setAtBottom(false);
+        setFollowingLive(false);
+        return;
+      }
+
+      completeAutoFollow();
     };
 
     syncTimelineScrollMetrics();
@@ -1732,7 +1812,17 @@ export function RoomTimeline({
     return () => {
       scrollElement.removeEventListener('scroll', handleScroll);
     };
-  }, [getScrollElement, syncTimelineScrollMetrics]);
+  }, [
+    clearAtBottomFalseTimeout,
+    completeAutoFollow,
+    getScrollElement,
+    isScrollElementPinnedToBottom,
+    syncTimelineScrollMetrics,
+  ]);
+
+  useEffect(() => {
+    completeAutoFollow();
+  }, [completeAutoFollow, liveTimelineLinked, rangeAtEnd]);
 
   // Stay at bottom when room editor resize
   useResizeObserver(
@@ -1749,13 +1839,20 @@ export function RoomTimeline({
         const scrollElement = getScrollElement();
         if (!editorBaseEntry || !scrollElement) return;
 
-        if (atBottomRef.current) {
+        if (followingLiveRef.current) {
+          const requestId = startAutoFollow();
           scrollToBottom(scrollElement);
+          scheduleAutoFollowConfirmation(requestId);
         }
         syncTimelineScrollMetrics();
-        scheduleAtBottomReconcile();
       };
-    }, [getScrollElement, roomInputRef, scheduleAtBottomReconcile, syncTimelineScrollMetrics]),
+    }, [
+      getScrollElement,
+      roomInputRef,
+      scheduleAutoFollowConfirmation,
+      startAutoFollow,
+      syncTimelineScrollMetrics,
+    ]),
     useCallback(() => roomInputRef.current, [roomInputRef])
   );
 
@@ -1796,12 +1893,13 @@ export function RoomTimeline({
         }
         timelineResizeSyncRafRef.current = requestAnimationFrame(() => {
           timelineResizeSyncRafRef.current = undefined;
+          const requestId = startAutoFollow();
           scrollToBottom(scrollElement);
           syncTimelineScrollMetrics();
-          scheduleAtBottomReconcile();
+          scheduleAutoFollowConfirmation(requestId);
         });
       };
-    }, [getScrollElement, scheduleAtBottomReconcile, syncTimelineScrollMetrics]),
+    }, [getScrollElement, scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]),
     useCallback(() => timelineContentRef.current, [])
   );
 
@@ -1883,21 +1981,21 @@ export function RoomTimeline({
         const targetEntry = getIntersectionObserverEntry(target, entries);
         if (targetEntry?.isIntersecting) {
           clearAtBottomFalseTimeout();
-        } else if (targetEntry) {
+          if (completeAutoFollow() && document.hasFocus()) {
+            tryAutoMarkAsRead();
+          }
+        } else if (targetEntry && !pendingAutoFollowRef.current) {
           clearAtBottomFalseTimeout();
           atBottomFalseTimeoutRef.current = window.setTimeout(() => {
             atBottomFalseTimeoutRef.current = undefined;
-            reconcileAtBottom();
+            if (pendingAutoFollowRef.current) return;
+            if (completeAutoFollow()) return;
+            setAtBottom(false);
+            setFollowingLive(false);
           }, 1000);
         }
-        if (targetEntry?.isIntersecting && atLiveEndRef.current) {
-          setAtBottom(true);
-          if (document.hasFocus()) {
-            tryAutoMarkAsRead();
-          }
-        }
       },
-      [clearAtBottomFalseTimeout, reconcileAtBottom, tryAutoMarkAsRead]
+      [clearAtBottomFalseTimeout, completeAutoFollow, tryAutoMarkAsRead]
     ),
     useCallback(
       () => ({
@@ -1957,11 +2055,29 @@ export function RoomTimeline({
   useLayoutEffect(() => {
     const scrollEl = scrollRef.current;
     if (scrollEl) {
+      const requestId = startAutoFollow();
       scrollToBottom(scrollEl);
       syncTimelineScrollMetrics();
-      scheduleAtBottomReconcile();
+      scheduleAutoFollowConfirmation(requestId);
     }
-  }, [scheduleAtBottomReconcile, syncTimelineScrollMetrics]);
+  }, [scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]);
+
+  useEffect(() => {
+    if (timeline.range.end <= eventsLength) {
+      return;
+    }
+
+    setTimeline((ct) => {
+      if (ct.range.end <= getTimelinesEventsCount(ct.linkedTimelines)) {
+        return ct;
+      }
+
+      return {
+        ...ct,
+        range: getLiveEndPinnedRange(ct.range, ct.linkedTimelines),
+      };
+    });
+  }, [eventsLength, timeline.range.end]);
 
   // if live timeline is linked and unreadInfo change
   // Scroll to last read message
@@ -2007,12 +2123,13 @@ export function RoomTimeline({
     if (scrollToBottomCount > 0) {
       const scrollEl = scrollRef.current;
       if (scrollEl) {
+        const requestId = startAutoFollow();
         scrollToBottom(scrollEl, scrollToBottomRef.current.smooth ? 'smooth' : 'instant');
         syncTimelineScrollMetrics();
-        scheduleAtBottomReconcile();
+        scheduleAutoFollowConfirmation(requestId);
       }
     }
-  }, [scheduleAtBottomReconcile, scrollToBottomCount, syncTimelineScrollMetrics]);
+  }, [scheduleAutoFollowConfirmation, scrollToBottomCount, startAutoFollow, syncTimelineScrollMetrics]);
 
   useEffect(
     () => () => {
@@ -2021,8 +2138,9 @@ export function RoomTimeline({
       });
       trackedLiveDecryptionListenersRef.current.clear();
       clearAtBottomFalseTimeout();
-      if (atBottomReconcileRafRef.current !== undefined) {
-        cancelAnimationFrame(atBottomReconcileRafRef.current);
+      clearAutoFollowTimeout();
+      if (autoFollowConfirmRafRef.current !== undefined) {
+        cancelAnimationFrame(autoFollowConfirmRafRef.current);
       }
       if (timelineResizeSyncRafRef.current !== undefined) {
         cancelAnimationFrame(timelineResizeSyncRafRef.current);
@@ -2031,7 +2149,7 @@ export function RoomTimeline({
         cancelAnimationFrame(timelineDecryptFollowRafRef.current);
       }
     },
-    [clearAtBottomFalseTimeout]
+    [clearAtBottomFalseTimeout, clearAutoFollowTimeout]
   );
 
   // Remove unreadInfo on mark as read
@@ -2076,6 +2194,7 @@ export function RoomTimeline({
     if (eventId && !threadMode) {
       navigateRoom(room.roomId, undefined, { replace: true });
     }
+    setFollowingLive(true);
     setTimeline(getInitialTimeline(room, activeTimelineSet));
     scrollToBottomRef.current.count += 1;
     scrollToBottomRef.current.smooth = false;
@@ -3703,7 +3822,7 @@ export function RoomTimeline({
           <span ref={atBottomAnchorRef} />
         </Box>
       </Scroll>
-      {!atBottom && (
+      {!followingLive && (
         <TimelineFloat position="Bottom">
           <Chip
             variant="SurfaceVariant"
