@@ -2,6 +2,7 @@ import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { MsgType } from 'matrix-js-sdk';
 
 export const MATRIX_BLUR_HASH_PROPERTY_NAME = 'xyz.amorgan.blurhash';
+export const MATRIX_IMAGE_ANIMATED_PROPERTY_NAME = 'page.codeberg.everypizza.animated';
 export const MATRIX_SPOILER_PROPERTY_NAME = 'page.codeberg.everypizza.msc4193.spoiler';
 export const MATRIX_SPOILER_REASON_PROPERTY_NAME = 'page.codeberg.everypizza.msc4193.spoiler.reason';
 
@@ -11,6 +12,7 @@ export type IImageInfo = {
   mimetype?: string;
   size?: number;
   [MATRIX_BLUR_HASH_PROPERTY_NAME]?: string;
+  [MATRIX_IMAGE_ANIMATED_PROPERTY_NAME]?: boolean;
 };
 
 export type IVideoInfo = {

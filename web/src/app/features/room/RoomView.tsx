@@ -63,9 +63,11 @@ const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
 export function RoomView({
   room,
   eventId,
+  callView,
 }: {
   room: Room;
   eventId?: string;
+  callView?: boolean;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
@@ -192,7 +194,7 @@ export function RoomView({
 
   return (
     <Page ref={roomViewRef}>
-      <RoomViewHeader />
+      <RoomViewHeader callView={callView} />
       {threadMode && selectedThread && (
         <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
       )}

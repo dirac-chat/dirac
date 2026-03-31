@@ -105,9 +105,25 @@ export const ALLOWED_BLOB_MIME_TYPES = [
 
 export const FALLBACK_MIMETYPE = 'application/octet-stream';
 
+export const normalizeMimeType = (mimeType?: string) => mimeType?.split(';')[0]?.trim().toLowerCase();
+
+export const isAnimatedImageSource = (name?: string, mimeType?: string) => {
+  const normalizedMimeType = normalizeMimeType(mimeType);
+  if (normalizedMimeType === 'image/gif' || normalizedMimeType === 'image/apng') return true;
+  if (typeof name !== 'string') return false;
+  const normalizedName = name.toLowerCase();
+  return normalizedName.endsWith('.gif') || normalizedName.endsWith('.apng');
+};
+
+export const isDefinitelyStaticImageMimeType = (mimeType?: string) => {
+  const normalizedMimeType = normalizeMimeType(mimeType);
+  return normalizedMimeType === 'image/jpeg' || normalizedMimeType === 'image/png';
+};
+
 export const getBlobSafeMimeType = (mimeType: string) => {
   if (typeof mimeType !== 'string') return FALLBACK_MIMETYPE;
-  const [type] = mimeType.split(';');
+  const type = normalizeMimeType(mimeType);
+  if (!type) return FALLBACK_MIMETYPE;
   if (!ALLOWED_BLOB_MIME_TYPES.includes(type)) {
     return FALLBACK_MIMETYPE;
   }

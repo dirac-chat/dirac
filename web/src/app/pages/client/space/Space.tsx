@@ -94,6 +94,7 @@ import { BreakWord } from '../../../styles/Text.css';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
+import { useCallEmbed } from '../../../hooks/useCallEmbed';
 
 type SpaceMenuProps = {
   room: Room;
@@ -404,6 +405,7 @@ export function Space() {
   const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
+  const callEmbed = useCallEmbed();
 
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
@@ -443,11 +445,18 @@ export function Space() {
             notificationPreferences,
             roomId,
             roomToUnread.get(roomId)
-          ) || roomId === selectedRoomId;
+          ) || roomId === selectedRoomId || callEmbed?.roomId === roomId;
         if (showRoom) return false;
         return true;
       },
-      [space.roomId, closedCategories, roomToUnread, selectedRoomId, notificationPreferences]
+      [
+        space.roomId,
+        closedCategories,
+        roomToUnread,
+        selectedRoomId,
+        notificationPreferences,
+        callEmbed,
+      ]
     ),
     useCallback(
       (sId) => closedCategories.has(makeNavCategoryId(space.roomId, sId)),

@@ -3,7 +3,13 @@ import { DEFAULT_NOTIFICATION_SETTINGS } from '../notifications/settings';
 import { NotificationSettings } from '../notifications/types';
 
 const STORAGE_KEY = 'settings';
-export type DateFormat = 'D MMM YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD' | '';
+export type DateFormat =
+  | 'D MMM YYYY'
+  | 'DD/MM/YYYY'
+  | 'MM/DD/YYYY'
+  | 'YYYY/MM/DD'
+  | 'YYYY-MM-DD'
+  | '';
 export type MessageSpacing = '0' | '100' | '200' | '300' | '400' | '500';
 export type ImageViewerMetadataPanelTab = 'metadata' | 'character-card' | 'generation-metadata';
 export enum MessageLayout {

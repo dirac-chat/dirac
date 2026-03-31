@@ -347,7 +347,7 @@ export function SearchResultGroup({
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
-                renderImage={(p) => <Image {...p} loading="lazy" />}
+                renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />
             )}
@@ -529,7 +529,12 @@ export function SearchResultGroup({
               src={getRoomAvatarUrl(mx, room, 96, useAuthentication)}
               alt={room.name}
               renderFallback={() => (
-                <RoomIcon size="50" joinRule={room.getJoinRule() ?? JoinRule.Restricted} filled />
+                <RoomIcon
+                  size="50"
+                  joinRule={room.getJoinRule() ?? JoinRule.Restricted}
+                  roomType={room.getType()}
+                  filled
+                />
               )}
             />
           </Avatar>

@@ -28,6 +28,7 @@
       "#disroot:aria-net.org"
     ],
     "servers": [
+      "matrixrooms.info",
       "matrix.org",
       "mozilla.org",
       "unredacted.org"

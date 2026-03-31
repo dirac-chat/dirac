@@ -179,7 +179,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
                       <ImageContent
                         {...props}
                         autoPlay={mediaAutoLoad}
-                        renderImage={(p) => <Image {...p} loading="lazy" />}
+                        renderImage={(p) => <Image {...p} />}
                         renderViewer={(p) => <ImageViewer {...p} />}
                       />
                     )}
@@ -232,7 +232,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
-                renderImage={(p) => <Image {...p} loading="lazy" />}
+                renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />
             )}

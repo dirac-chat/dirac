@@ -1,0 +1,119 @@
+import {
+  AnimatedImageInspection,
+  AnimatedThumbnailPrepResult,
+} from '../utils/media/animatedThumbnailTypes';
+import {
+  AnimatedThumbnailWorkerRequest,
+  AnimatedThumbnailWorkerResponse,
+} from './animatedThumbnail.types';
+
+type WorkerUpdateHandler = (payload: {
+  jobId: string;
+  result: AnimatedThumbnailPrepResult;
+  inspection?: AnimatedImageInspection;
+}) => void;
+
+type JobEntry = {
+  latest?: AnimatedThumbnailPrepResult;
+  promise: Promise<AnimatedThumbnailPrepResult>;
+  resolve: (result: AnimatedThumbnailPrepResult) => void;
+};
+
+export class AnimatedThumbnailWorkerClient {
+  private worker: Worker;
+
+  private jobs = new Map<string, JobEntry>();
+
+  private completed = new Map<string, AnimatedThumbnailPrepResult>();
+
+  private onUpdate: WorkerUpdateHandler;
+
+  constructor(onUpdate: WorkerUpdateHandler) {
+    this.onUpdate = onUpdate;
+    this.worker = new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    this.worker.onmessage = (
+      event: MessageEvent<AnimatedThumbnailWorkerResponse>
+    ): void => {
+      const payload = event.data;
+      const job = this.jobs.get(payload.jobId);
+      if (job) {
+        job.latest = payload.result;
+      }
+      this.onUpdate({
+        jobId: payload.jobId,
+        result: payload.result,
+        inspection: payload.inspection,
+      });
+      if (payload.type === 'complete' && job) {
+        this.completed.set(payload.jobId, payload.result);
+        job.resolve(payload.result);
+        this.jobs.delete(payload.jobId);
+      }
+    };
+  }
+
+  has(jobId: string): boolean {
+    return this.jobs.has(jobId);
+  }
+
+  start(jobId: string, file: Blob): Promise<AnimatedThumbnailPrepResult> {
+    const existingJob = this.jobs.get(jobId);
+    if (existingJob) {
+      return existingJob.promise;
+    }
+
+    let resolve!: (result: AnimatedThumbnailPrepResult) => void;
+    const promise = new Promise<AnimatedThumbnailPrepResult>((res) => {
+      resolve = res;
+    });
+    this.jobs.set(jobId, { promise, resolve });
+
+    const message: AnimatedThumbnailWorkerRequest = {
+      type: 'start',
+      jobId,
+      file,
+    };
+    this.worker.postMessage(message);
+    return promise;
+  }
+
+  cancel(jobId: string): void {
+    if (!this.jobs.has(jobId)) return;
+    const message: AnimatedThumbnailWorkerRequest = {
+      type: 'cancel',
+      jobId,
+    };
+    this.worker.postMessage(message);
+  }
+
+  forget(jobId: string): void {
+    this.completed.delete(jobId);
+  }
+
+  getLatest(jobId: string): AnimatedThumbnailPrepResult | undefined {
+    return this.jobs.get(jobId)?.latest ?? this.completed.get(jobId);
+  }
+
+  async waitForResult(
+    jobId: string,
+    timeoutMs: number
+  ): Promise<AnimatedThumbnailPrepResult | undefined> {
+    const job = this.jobs.get(jobId);
+    if (!job) return this.completed.get(jobId);
+
+    return Promise.race([
+      job.promise,
+      new Promise<undefined>((resolve) => {
+        window.setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]);
+  }
+
+  terminate(): void {
+    this.worker.terminate();
+    this.jobs.clear();
+    this.completed.clear();
+  }
+}

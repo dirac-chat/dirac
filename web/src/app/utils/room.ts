@@ -196,6 +196,24 @@ const NOTIFICATION_EVENT_TYPES = [
   'm.room.member',
   'm.sticker',
 ];
+
+type EventWireRelation = {
+  rel_type?: string;
+  is_falling_back?: boolean;
+};
+
+const getWireRelation = (mEvent: MatrixEvent): EventWireRelation | undefined =>
+  mEvent.getWireContent()['m.relates_to'] as EventWireRelation | undefined;
+
+const getEventRelationType = (mEvent: MatrixEvent): RelationType | string | undefined => {
+  const relationType = mEvent.getRelation()?.rel_type;
+  if (relationType) return relationType;
+
+  const wireRelation = getWireRelation(mEvent);
+
+  return typeof wireRelation?.rel_type === 'string' ? wireRelation.rel_type : undefined;
+};
+
 export const isNotificationEvent = (mEvent: MatrixEvent) => {
   const eType = mEvent.getType();
   if (!NOTIFICATION_EVENT_TYPES.includes(eType)) {
@@ -204,7 +222,17 @@ export const isNotificationEvent = (mEvent: MatrixEvent) => {
   if (eType === 'm.room.member') return false;
 
   if (mEvent.isRedacted()) return false;
-  if (mEvent.getRelation()?.rel_type === 'm.replace') return false;
+
+  const relationType = getEventRelationType(mEvent);
+  const wireRelation = getWireRelation(mEvent);
+  if (
+    relationType === RelationType.Annotation ||
+    relationType === RelationType.Replace ||
+    relationType === RelationType.Reference
+  ) {
+    return false;
+  }
+  if (relationType === RelationType.Thread && wireRelation?.is_falling_back === true) return false;
 
   return true;
 };
@@ -216,23 +244,45 @@ export const roomHaveNotification = (room: Room): boolean => {
   return total > 0 || highlight > 0;
 };
 
-export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
-  const userId = mx.getUserId();
-  if (!userId) return false;
+const getLatestNotificationEventId = (room: Room): string | undefined => {
   const liveEvents = room.getLiveTimeline().getEvents();
 
   for (let i = liveEvents.length - 1; i >= 0; i -= 1) {
     const event = liveEvents[i];
-    if (!event) return false;
+    if (!event) return undefined;
     if (isNotificationEvent(event)) {
       const eventId = event.getId();
-      if (eventId) {
-        return !room.hasUserReadEvent(userId, eventId);
-      }
+      if (eventId) return eventId;
     }
   }
 
-  return false;
+  return undefined;
+};
+
+const getRoomFullyReadEventId = (room: Room): string | undefined => {
+  const eventId = room.accountData
+    .get(EventType.FullyRead)
+    ?.getContent<{ event_id?: string }>()?.event_id;
+
+  return typeof eventId === 'string' ? eventId : undefined;
+};
+
+const roomHaveFullyRead = (room: Room, eventId: string): boolean => {
+  const fullyReadEventId = getRoomFullyReadEventId(room);
+  if (!fullyReadEventId) return false;
+  if (fullyReadEventId === eventId) return true;
+
+  const order = room.compareEventOrdering(fullyReadEventId, eventId);
+  return order !== null && order >= 0;
+};
+
+export const roomHaveUnread = (mx: MatrixClient, room: Room) => {
+  const userId = mx.getUserId();
+  if (!userId) return false;
+  const eventId = getLatestNotificationEventId(room);
+  if (!eventId) return false;
+
+  return !room.hasUserReadEvent(userId, eventId) && !roomHaveFullyRead(room, eventId);
 };
 
 export const getUnreadInfo = (room: Room): UnreadInfo => {
@@ -245,14 +295,34 @@ export const getUnreadInfo = (room: Room): UnreadInfo => {
   };
 };
 
+export const getEffectiveUnreadInfo = (
+  mx: MatrixClient,
+  room: Room
+): UnreadInfo | undefined => {
+  const unreadInfo = getUnreadInfo(room);
+  const hasCounts = unreadInfo.total > 0 || unreadInfo.highlight > 0;
+  const latestEventId = getLatestNotificationEventId(room);
+
+  if (latestEventId && roomHaveFullyRead(room, latestEventId)) {
+    return undefined;
+  }
+
+  if (hasCounts) {
+    return unreadInfo;
+  }
+
+  return roomHaveUnread(mx, room) ? unreadInfo : undefined;
+};
+
 export const getUnreadInfos = (mx: MatrixClient): UnreadInfo[] => {
   const unreadInfos = mx.getRooms().reduce<UnreadInfo[]>((unread, room) => {
     if (room.isSpaceRoom()) return unread;
     if (room.getMyMembership() !== 'join') return unread;
     if (getNotificationType(mx, room.roomId) === NotificationType.Mute) return unread;
 
-    if (roomHaveNotification(room) || roomHaveUnread(mx, room)) {
-      unread.push(getUnreadInfo(room));
+    const unreadInfo = getEffectiveUnreadInfo(mx, room);
+    if (unreadInfo) {
+      unread.push(unreadInfo);
     }
 
     return unread;
@@ -278,6 +348,38 @@ export const joinRuleToIconSrc = (
     return space ? icons.SpaceGlobe : icons.HashGlobe;
   }
   return undefined;
+};
+
+export const getRoomIconSrc = (
+  icons: Record<IconName, IconSrc>,
+  roomType?: string,
+  joinRule?: JoinRule
+): IconSrc => {
+  if (roomType === RoomType.Space) {
+    if (joinRule === JoinRule.Public) return icons.SpaceGlobe;
+    if (
+      joinRule === JoinRule.Invite ||
+      joinRule === JoinRule.Knock ||
+      joinRule === JoinRule.Private
+    ) {
+      return icons.SpaceLock;
+    }
+    return icons.Space;
+  }
+
+  if (roomType === RoomType.Call) {
+    return icons.VolumeHigh;
+  }
+
+  if (joinRule === JoinRule.Public) return icons.HashGlobe;
+  if (
+    joinRule === JoinRule.Invite ||
+    joinRule === JoinRule.Knock ||
+    joinRule === JoinRule.Private
+  ) {
+    return icons.HashLock;
+  }
+  return icons.Hash;
 };
 
 export const getRoomAvatarUrl = (
@@ -423,12 +525,7 @@ export const getReactionContent = (eventId: string, key: string, shortcode?: str
 });
 
 export const isThreadFallbackRelation = (mEvent: MatrixEvent): boolean => {
-  const relation = mEvent.getWireContent()['m.relates_to'] as
-    | {
-        rel_type?: string;
-        is_falling_back?: boolean;
-      }
-    | undefined;
+  const relation = getWireRelation(mEvent);
 
   return relation?.rel_type === RelationType.Thread && relation?.is_falling_back === true;
 };

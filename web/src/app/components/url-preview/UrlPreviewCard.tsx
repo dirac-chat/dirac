@@ -1211,6 +1211,12 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
   const scrollRef = useRef<HTMLDivElement>(null);
   const backAnchorRef = useRef<HTMLDivElement>(null);
   const frontAnchorRef = useRef<HTMLDivElement>(null);
+  const scrollMetricsRef = useRef({
+    scrollLeft: 0,
+    scrollWidth: 0,
+    viewWidth: 0,
+  });
+  const followEndRafRef = useRef<number>();
   const resolversRef = useRef<Map<string, UrlPreviewImageResolver>>(new Map());
   const [resolverVersion, setResolverVersion] = useState(0);
   const [galleryViewer, setGalleryViewer] = useState<UrlPreviewGalleryViewerState | null>(null);
@@ -1453,10 +1459,21 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
   const syncScrollButtons = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll) {
+      scrollMetricsRef.current = {
+        scrollLeft: 0,
+        scrollWidth: 0,
+        viewWidth: 0,
+      };
       setBackVisible(true);
       setFrontVisible(true);
       return;
     }
+
+    scrollMetricsRef.current = {
+      scrollLeft: Math.round(scroll.scrollLeft),
+      scrollWidth: Math.round(scroll.scrollWidth),
+      viewWidth: Math.round(scroll.clientWidth),
+    };
 
     const maxScrollLeft = scroll.scrollWidth - scroll.clientWidth;
     if (maxScrollLeft <= 1) {
@@ -1518,8 +1535,36 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
 
     scroll.addEventListener('scroll', syncScrollButtons, { passive: true });
 
+    let mounted = false;
     const resizeObserver = new ResizeObserver(() => {
+      const previousMetrics = scrollMetricsRef.current;
       syncScrollButtons();
+
+      if (!mounted) {
+        mounted = true;
+        return;
+      }
+
+      const nextMetrics = scrollMetricsRef.current;
+      const widthIncreased = nextMetrics.scrollWidth > previousMetrics.scrollWidth;
+      const wasPinnedToEnd =
+        previousMetrics.scrollWidth - previousMetrics.viewWidth - previousMetrics.scrollLeft <= 2;
+
+      if (!widthIncreased || !wasPinnedToEnd) {
+        return;
+      }
+
+      if (followEndRafRef.current !== undefined) {
+        cancelAnimationFrame(followEndRafRef.current);
+      }
+      followEndRafRef.current = requestAnimationFrame(() => {
+        followEndRafRef.current = undefined;
+        scroll.scrollTo({
+          left: Math.max(scroll.scrollWidth - scroll.clientWidth, 0),
+          behavior: 'auto',
+        });
+        syncScrollButtons();
+      });
     });
     resizeObserver.observe(scroll);
     if (scroll.firstElementChild instanceof Element) {
@@ -1529,6 +1574,10 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
     return () => {
       scroll.removeEventListener('scroll', syncScrollButtons);
       resizeObserver.disconnect();
+      if (followEndRafRef.current !== undefined) {
+        cancelAnimationFrame(followEndRafRef.current);
+        followEndRafRef.current = undefined;
+      }
     };
   }, [wrap, syncScrollButtons, children]);
 

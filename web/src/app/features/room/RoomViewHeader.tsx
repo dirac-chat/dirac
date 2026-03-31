@@ -24,7 +24,7 @@ import {
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { JoinRule, Room } from 'matrix-js-sdk';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 
 import { useStateEvent } from '../../hooks/useStateEvent';
 import { PageHeader } from '../../components/page';
@@ -72,6 +72,7 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
+import { callChatAtom } from '../../state/callEmbed';
 
 type RoomMenuProps = {
   room: Room;
@@ -280,17 +281,25 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
   );
 });
 
-export function RoomViewHeader() {
+export function RoomViewHeader({
+  callView,
+  showCallChatToggle,
+}: {
+  callView?: boolean;
+  showCallChatToggle?: boolean;
+}) {
   const navigate = useNavigate();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const screenSize = useScreenSizeContext();
   const room = useRoom();
   const space = useSpaceOptionally();
+  const openSettings = useOpenRoomSettings();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
   const mDirects = useAtomValue(mDirectAtom);
+  const [chatOpen, setChatOpen] = useAtom(callChatAtom);
 
   const pinnedEvents = useRoomPinnedEvents(room);
   const encryptionEvent = useStateEvent(room, StateEvent.RoomEncryption);
@@ -329,6 +338,21 @@ export function RoomViewHeader() {
     setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
 
+  const handleMemberToggle = () => {
+    if (callView) {
+      openSettings(room.roomId, space?.roomId, RoomSettingsPage.MembersPage);
+      return;
+    }
+    setPeopleDrawer((drawer) => !drawer);
+  };
+
+  let memberTooltip = 'Show Members';
+  if (callView) {
+    memberTooltip = 'Members';
+  } else if (peopleDrawer) {
+    memberTooltip = 'Hide Members';
+  }
+
   return (
     <PageHeader balance={screenSize === ScreenSize.Mobile}>
       <Box grow="Yes" gap="300">
@@ -354,6 +378,7 @@ export function RoomViewHeader() {
                   <RoomIcon
                     size="200"
                     joinRule={room.getJoinRule() ?? JoinRule.Restricted}
+                    roomType={room.getType()}
                     filled
                   />
                 )}
@@ -415,6 +440,7 @@ export function RoomViewHeader() {
           >
             {(triggerRef) => (
               <IconButton
+                fill="None"
                 style={{ position: 'relative' }}
                 onClick={handleOpenPinMenu}
                 ref={triggerRef}
@@ -452,6 +478,7 @@ export function RoomViewHeader() {
           >
             {(triggerRef) => (
               <IconButton
+                fill="None"
                 onClick={handleOpenMentionsMenu}
                 ref={triggerRef}
                 aria-pressed={!!mentionsMenuAnchor}
@@ -492,11 +519,33 @@ export function RoomViewHeader() {
             }
           >
             {(triggerRef) => (
-              <IconButton ref={triggerRef} onClick={handleSearchClick}>
+              <IconButton fill="None" ref={triggerRef} onClick={handleSearchClick}>
                 <Icon size="400" src={Icons.Search} />
               </IconButton>
             )}
           </TooltipProvider>
+          {showCallChatToggle && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>{chatOpen ? 'Close Chat' : 'Open Chat'}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  ref={triggerRef}
+                  onClick={() => setChatOpen((open) => !open)}
+                  aria-pressed={chatOpen}
+                >
+                  <Icon size="400" src={Icons.Message} filled={chatOpen} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <PopOut
             anchor={pinMenuAnchor}
             position="Bottom"
@@ -522,12 +571,12 @@ export function RoomViewHeader() {
               offset={4}
               tooltip={
                 <Tooltip>
-                  <Text>{peopleDrawer ? 'Hide Members' : 'Show Members'}</Text>
+                  <Text>{memberTooltip}</Text>
                 </Tooltip>
               }
             >
               {(triggerRef) => (
-                <IconButton ref={triggerRef} onClick={() => setPeopleDrawer((drawer) => !drawer)}>
+                <IconButton fill="None" ref={triggerRef} onClick={handleMemberToggle}>
                   <Icon size="400" src={Icons.User} />
                 </IconButton>
               )}
@@ -544,7 +593,12 @@ export function RoomViewHeader() {
             }
           >
             {(triggerRef) => (
-              <IconButton onClick={handleOpenMenu} ref={triggerRef} aria-pressed={!!menuAnchor}>
+              <IconButton
+                fill="None"
+                onClick={handleOpenMenu}
+                ref={triggerRef}
+                aria-pressed={!!menuAnchor}
+              >
                 <Icon size="400" src={Icons.VerticalDots} filled={!!menuAnchor} />
               </IconButton>
             )}

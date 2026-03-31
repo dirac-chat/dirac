@@ -6,6 +6,7 @@ import React, {
   useCallback,
   useState,
 } from 'react';
+import { useAtom, useAtomValue } from 'jotai';
 import { Room } from 'matrix-js-sdk';
 import {
   Avatar,
@@ -65,6 +66,12 @@ import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
+import { useCallSession, useCallMembers } from '../../hooks/useCall';
+import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
+import { callChatAtom } from '../../state/callEmbed';
+import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
+import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
+import { livekitSupport } from '../../hooks/useLivekitSupport';
 
 type RoomNavItemMenuProps = {
   room: Room;
@@ -277,6 +284,24 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   }
 );
 
+function CallChatToggle() {
+  const [chat, setChat] = useAtom(callChatAtom);
+
+  return (
+    <IconButton
+      onClick={() => setChat(!chat)}
+      aria-pressed={chat}
+      aria-label="Toggle Chat"
+      variant="Background"
+      fill="None"
+      size="300"
+      radii="300"
+    >
+      <Icon size="50" src={Icons.Message} filled={chat} />
+    </IconButton>
+  );
+}
+
 type RoomNavItemProps = {
   room: Room;
   selected: boolean;
@@ -334,6 +359,25 @@ export function RoomNavItem({
   };
 
   const optionsVisible = hover || !!menuAnchor;
+  const callSession = useCallSession(room);
+  const callMembers = useCallMembers(room, callSession);
+  const startCall = useCallStart(direct);
+  const callEmbed = useCallEmbed();
+  const callPref = useAtomValue(useCallPreferencesAtom());
+  const autoDiscoveryInfo = useAutoDiscoveryInfo();
+
+  const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
+    if (!livekitSupport(autoDiscoveryInfo) && callMembers.length === 0) {
+      return;
+    }
+    if (callEmbed) {
+      return;
+    }
+    if (selected) {
+      evt.preventDefault();
+      startCall(room, callPref);
+    }
+  };
   const avatarNode = (
     <Avatar size="200" radii="400">
       {showAvatar ? (
@@ -360,6 +404,7 @@ export function RoomNavItem({
           filled={selected}
           size="100"
           joinRule={room.getJoinRule()}
+          roomType={room.getType()}
         />
       )}
     </Avatar>
@@ -387,6 +432,13 @@ export function RoomNavItem({
       )}
       {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
         <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
+      )}
+      {room.isCallRoom() && callMembers.length > 0 && (
+        <Badge variant="Critical" fill="Solid" size="400">
+          <Text as="span" size="L400" truncate>
+            {callMembers.length} Live
+          </Text>
+        </Badge>
       )}
     </Box>
   );
@@ -419,12 +471,12 @@ export function RoomNavItem({
           >
             {avatarNode}
           </Box>
-          <NavLink to={linkPath}>
+          <NavLink to={linkPath} onClick={room.isCallRoom() ? handleStartCall : undefined}>
             <NavItemContent style={{ paddingLeft: 0 }}>{contentNode}</NavItemContent>
           </NavLink>
         </Box>
       ) : (
-        <NavLink to={linkPath}>
+        <NavLink to={linkPath} onClick={room.isCallRoom() ? handleStartCall : undefined}>
           <NavItemContent>{contentNode}</NavItemContent>
         </NavLink>
       )}
@@ -432,17 +484,21 @@ export function RoomNavItem({
         <NavItemOptions>
           {itemOptions}
           {optionsVisible && (
-            <PopOut
-              anchor={menuAnchor}
-              offset={menuAnchor?.width === 0 ? 0 : undefined}
-              alignOffset={menuAnchor?.width === 0 ? 0 : -5}
-              position="Bottom"
-              align={menuAnchor?.width === 0 ? 'Start' : 'End'}
-              content={
-                <FocusTrap
-                  focusTrapOptions={{
-                    initialFocus: false,
-                    returnFocusOnDeactivate: false,
+            <>
+              {selected && (callEmbed?.roomId === room.roomId || room.isCallRoom()) && (
+                <CallChatToggle />
+              )}
+              <PopOut
+                anchor={menuAnchor}
+                offset={menuAnchor?.width === 0 ? 0 : undefined}
+                alignOffset={menuAnchor?.width === 0 ? 0 : -5}
+                position="Bottom"
+                align={menuAnchor?.width === 0 ? 'Start' : 'End'}
+                content={
+                  <FocusTrap
+                    focusTrapOptions={{
+                      initialFocus: false,
+                      returnFocusOnDeactivate: false,
                     onDeactivate: () => setMenuAnchor(undefined),
                     clickOutsideDeactivates: true,
                     isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
@@ -457,18 +513,19 @@ export function RoomNavItem({
                   />
                 </FocusTrap>
               }
-            >
-              <IconButton
-                onClick={handleOpenMenu}
-                aria-pressed={!!menuAnchor}
-                variant="Background"
-                fill="None"
-                size="300"
-                radii="300"
-              >
-                <Icon size="50" src={Icons.VerticalDots} />
-              </IconButton>
-            </PopOut>
+                >
+                  <IconButton
+                    onClick={handleOpenMenu}
+                    aria-pressed={!!menuAnchor}
+                    variant="Background"
+                    fill="None"
+                    size="300"
+                    radii="300"
+                  >
+                    <Icon size="50" src={Icons.VerticalDots} />
+                  </IconButton>
+                </PopOut>
+            </>
           )}
         </NavItemOptions>
       )}

@@ -89,6 +89,7 @@ export type ImageViewerMetadata = {
   thumbnailMimeType?: string;
   thumbnailWidth?: number;
   thumbnailHeight?: number;
+  thumbnailSizeBytes?: number;
   thumbnailEncrypted?: boolean;
 };
 
@@ -581,6 +582,13 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             key: 'thumbnailDimensions',
             label: 'Thumbnail Dimensions',
             value: thumbnailDimensions,
+          });
+        }
+        if (typeof metadata?.thumbnailSizeBytes === 'number') {
+          rows.push({
+            key: 'thumbnailSize',
+            label: 'Thumbnail Size',
+            value: bytesToSize(metadata.thumbnailSizeBytes),
           });
         }
         if (typeof metadata?.thumbnailEncrypted === 'boolean') {

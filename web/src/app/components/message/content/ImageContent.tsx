@@ -24,12 +24,17 @@ import {
   IImageInfo,
   IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
+  MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
-import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
+import {
+  FALLBACK_MIMETYPE,
+  isAnimatedImageSource,
+  isDefinitelyStaticImageMimeType,
+} from '../../../utils/mimeTypes';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   decryptFile,
@@ -50,6 +55,7 @@ type RenderImageProps = {
   alt: string;
   title: string;
   src: string;
+  loading?: 'eager' | 'lazy';
   onLoad: () => void;
   onError: () => void;
   onClick: () => void;
@@ -64,6 +70,7 @@ export type ImageThumbnailPreference = {
 type ImageContentResolvedSrc = {
   src: string;
   owned: boolean;
+  bytes?: number;
 };
 
 type ImageContentSource = {
@@ -90,7 +97,12 @@ export type ImageContentProps = {
   thumbnailPreference?: ImageThumbnailPreference;
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
+  showDeveloperTools?: boolean;
 };
+
+const ANIMATED_IMAGE_INLINE_SIZE_LIMIT = 8 * 1024 * 1024;
+const ANIMATED_IMAGE_INLINE_PIXEL_LIMIT = 20_000_000;
+
 export const ImageContent = as<'div', ImageContentProps>(
   (
     {
@@ -108,6 +120,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       thumbnailPreference,
       renderViewer,
       renderImage,
+      showDeveloperTools,
       ...props
     },
     ref
@@ -115,25 +128,52 @@ export const ImageContent = as<'div', ImageContentProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
+    const originalImageIsAnimated = useMemo(
+      () => !!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType),
+      [body, info, mimeType]
+    );
+    const originalImageIsSmallEnoughToAnimate = useMemo(() => {
+      if (!originalImageIsAnimated) return false;
+      if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT) return false;
+      if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
+      return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
+    }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
     const preferredSource = useMemo<ImageContentSource>(() => {
       const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
-      if (thumbnailPreference && typeof thumbnailUrl === 'string') {
-        return {
-          kind: 'thumbnail',
-          url: thumbnailUrl,
-          mimeType: info?.thumbnail_info?.mimetype ?? mimeType,
-          encInfo: info?.thumbnail_file,
-        };
-      }
-      if (thumbnailPreference && !encInfo) {
-        return {
-          kind: 'thumbnail',
-          url,
-          mimeType,
-          width: thumbnailPreference.width,
-          height: thumbnailPreference.height,
-          resizeMethod: thumbnailPreference.resizeMethod,
-        };
+      const hasExplicitThumbnail = typeof thumbnailUrl === 'string';
+      const explicitThumbnailIsDefinitelyStatic = isDefinitelyStaticImageMimeType(
+        info?.thumbnail_info?.mimetype
+      );
+      const shouldUseOriginalInsteadOfExplicitThumbnail =
+        hasExplicitThumbnail &&
+        explicitThumbnailIsDefinitelyStatic &&
+        originalImageIsAnimated &&
+        originalImageIsSmallEnoughToAnimate;
+      const shouldUseOriginalInsteadOfGeneratedThumbnail =
+        !hasExplicitThumbnail &&
+        originalImageIsAnimated &&
+        originalImageIsSmallEnoughToAnimate;
+
+      if (thumbnailPreference) {
+        if (hasExplicitThumbnail) {
+          if (!shouldUseOriginalInsteadOfExplicitThumbnail) {
+            return {
+              kind: 'thumbnail',
+              url: thumbnailUrl,
+              mimeType: info?.thumbnail_info?.mimetype ?? mimeType,
+              encInfo: info?.thumbnail_file,
+            };
+          }
+        } else if (!encInfo && !shouldUseOriginalInsteadOfGeneratedThumbnail) {
+          return {
+            kind: 'thumbnail',
+            url,
+            mimeType,
+            width: thumbnailPreference.width,
+            height: thumbnailPreference.height,
+            resizeMethod: thumbnailPreference.resizeMethod,
+          };
+        }
       }
       return {
         kind: 'full',
@@ -141,7 +181,15 @@ export const ImageContent = as<'div', ImageContentProps>(
         mimeType,
         encInfo,
       };
-    }, [encInfo, info, mimeType, thumbnailPreference, url]);
+    }, [
+      encInfo,
+      info,
+      mimeType,
+      originalImageIsAnimated,
+      originalImageIsSmallEnoughToAnimate,
+      thumbnailPreference,
+      url,
+    ]);
     const encInfoKey = useMemo(
       () => (preferredSource.encInfo ? JSON.stringify(preferredSource.encInfo) : ''),
       [preferredSource.encInfo]
@@ -156,7 +204,10 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
-    const [resolved, setResolved] = useState<{ key: string; src: string; owned: boolean }>();
+    const [resolved, setResolved] = useState<
+      { key: string; src: string; owned: boolean; bytes?: number }
+    >();
+    const [hovered, setHovered] = useState(false);
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
@@ -179,11 +230,11 @@ export const ImageContent = as<'div', ImageContentProps>(
               decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
             mx.getAccessToken()
           );
-          return { src: URL.createObjectURL(fileContent), owned: true };
+          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
         }
         if (useAuthentication) {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return { src: URL.createObjectURL(fileContent), owned: true };
+          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
         }
         return { src: mediaUrl, owned: false };
       }, [mx, preferredSource, useAuthentication, encInfoKey])
@@ -237,6 +288,7 @@ export const ImageContent = as<'div', ImageContentProps>(
           key: pendingKey,
           src: srcState.data.src,
           owned: srcState.data.owned,
+          bytes: srcState.data.bytes,
         };
       });
     }, [srcState.status, srcState.data, pendingKey]);
@@ -258,9 +310,43 @@ export const ImageContent = as<'div', ImageContentProps>(
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
+    const resolvedBytesForCurrent =
+      resolved?.key === requestKey && typeof resolved.bytes === 'number'
+        ? resolved.bytes
+        : undefined;
+    const metadataSizeForCurrent = useMemo(() => {
+      if (!info) return undefined;
+      if (preferredSource.kind === 'thumbnail') {
+        if (typeof info.thumbnail_info?.size === 'number') {
+          return info.thumbnail_info.size;
+        }
+        if (typeof info.size === 'number') {
+          return info.size;
+        }
+        return undefined;
+      }
+      return info.size;
+    }, [info, preferredSource.kind]);
+    const developerSizeBytes = showDeveloperTools
+      ? resolvedBytesForCurrent ?? metadataSizeForCurrent
+      : undefined;
+    const developerSizeLabel =
+      typeof developerSizeBytes === 'number' ? bytesToSize(developerSizeBytes) : undefined;
+    const developerSourceLabel =
+      developerSizeLabel && preferredSource.kind === 'thumbnail' ? 'Thumb' : 'Orig';
+    const developerBadgeLabel =
+      developerSizeLabel && developerSourceLabel
+        ? `${developerSourceLabel} · ${developerSizeLabel}`
+        : undefined;
 
     return (
-      <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
+      <Box
+        className={classNames(css.RelativeBase, className)}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        {...props}
+        ref={ref}
+      >
         {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
           <Overlay open={viewer} backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
@@ -316,6 +402,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               alt: body,
               title: body,
               src: srcForCurrent,
+              loading: 'lazy',
               onLoad: handleLoad,
               onError: handleError,
               onClick: () => {
@@ -403,6 +490,13 @@ export const ImageContent = as<'div', ImageContentProps>(
           <Box className={css.AbsoluteFooter} justifyContent="End" alignContent="Center" gap="200">
             <Badge variant="Secondary" fill="Soft">
               <Text size="L400">{bytesToSize(info.size)}</Text>
+            </Badge>
+          </Box>
+        )}
+        {developerBadgeLabel && !hovered && (
+          <Box className={css.DeveloperSize}>
+            <Badge variant="Secondary" fill="Soft">
+              <Text size="T200">{developerBadgeLabel}</Text>
             </Badge>
           </Box>
         )}

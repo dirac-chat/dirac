@@ -26,6 +26,10 @@ export const UrlPreviewImg = style([
   },
 ]);
 
+export const ClickableUrlPreviewImg = style({
+  cursor: 'pointer',
+});
+
 export const UrlPreviewContent = style([
   DefaultReset,
   {
