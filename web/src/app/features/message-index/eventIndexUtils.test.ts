@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
+import { buildIndexableEvent, getEditContent, reindexStoredEventContent } from './eventIndexUtils';
 import { storedMessageToEventWithRoomId } from './storedEventMapper';
 import type { StoredMessage } from './types';
 
@@ -281,6 +281,58 @@ test('does not treat reply fallback links in formatted body as message URLs', ()
   assert.match(result.searchText ?? '', /Reply text/);
   assert.doesNotMatch(result.searchText ?? '', /previous message/);
   assert.doesNotMatch(result.searchText ?? '', /In reply to/);
+});
+
+test('sanitizes non-cloneable content before indexing', () => {
+  const content: Record<string, unknown> & { self?: unknown } = {
+    msgtype: 'm.text',
+    body: 'Plain text',
+    nested: {
+      fn: () => 'not cloneable',
+      ok: 'value',
+    },
+  };
+  content.self = content;
+
+  const result = buildIndexableEvent({
+    eventId: '$contaminated',
+    roomId: '!room:example.org',
+    sender: '@alice:example.org',
+    originServerTs: 80,
+    type: 'm.room.message',
+    myUserId: '@me:example.org',
+    content,
+  });
+
+  assert.ok(result);
+  assert.deepEqual(result.effectiveContent, {
+    msgtype: 'm.text',
+    body: 'Plain text',
+    nested: {
+      ok: 'value',
+    },
+  });
+});
+
+test('sanitizes edit content before sending it to the index worker', () => {
+  const result = getEditContent({
+    getContent: () => ({
+      'm.new_content': {
+        body: 'Updated body',
+        nested: {
+          fn: () => 'not cloneable',
+          ok: 'value',
+        },
+      },
+    }),
+  } as never);
+
+  assert.deepEqual(result, {
+    body: 'Updated body',
+    nested: {
+      ok: 'value',
+    },
+  });
 });
 
 test('storedMessageToEventWithRoomId reconstructs full content and relations from stored JSON', () => {

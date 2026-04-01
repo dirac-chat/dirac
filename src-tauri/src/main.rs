@@ -7,7 +7,11 @@
 mod menu;
 
 #[cfg(not(debug_assertions))]
-use tauri::{utils::config::AppUrl, WindowUrl};
+use tauri::WebviewUrl;
+#[cfg(not(debug_assertions))]
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+#[cfg(not(debug_assertions))]
+use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
     #[cfg(not(debug_assertions))]
@@ -21,21 +25,84 @@ fn main() {
     let builder = tauri::Builder::default();
 
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menu::menu());
+    let builder = builder.menu(menu::menu);
 
     // Only use localhost plugin in production builds.
     // In dev mode, Vite dev server handles serving.
     #[cfg(not(debug_assertions))]
     let builder = {
         let url = format!("http://localhost:{}", port).parse().unwrap();
-        let window_url = WindowUrl::External(url);
-        context.config_mut().build.dist_dir = AppUrl::Url(window_url.clone());
-        context.config_mut().build.dev_path = AppUrl::Url(window_url.clone());
+        let window_url = WebviewUrl::External(url);
+        context.config_mut().app.windows[0].url = window_url.clone();
         builder.plugin(tauri_plugin_localhost::Builder::new(port).build())
     };
 
     builder
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        .setup(|app| {
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+
+            #[cfg(not(debug_assertions))]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = check_for_updates(handle).await {
+                        eprintln!("failed to check for updates: {err}");
+                    }
+                });
+            }
+
+            Ok(())
+        })
         .run(context)
         .expect("error while building tauri application")
+}
+
+#[cfg(not(debug_assertions))]
+async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Result<()> {
+    let Some(update) = app.updater()?.check().await? else {
+        return Ok(());
+    };
+
+    let mut prompt = format!("Dirac {} is available.", update.version);
+    if let Some(body) = update.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(body);
+    }
+    prompt.push_str("\n\nInstall this update now?");
+
+    let should_install = app
+        .dialog()
+        .message(prompt)
+        .title("Update Available")
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Install".to_string(),
+            "Later".to_string(),
+        ))
+        .blocking_show();
+
+    if !should_install {
+        return Ok(());
+    }
+
+    update
+        .download_and_install(
+            |chunk_length, content_length| {
+                eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
+            },
+            || {
+                eprintln!("update download finished");
+            },
+        )
+        .await?;
+
+    #[cfg(target_os = "windows")]
+    {
+        return Ok(());
+    }
+
+    app.restart();
 }
