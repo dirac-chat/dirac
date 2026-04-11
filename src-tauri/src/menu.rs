@@ -9,7 +9,7 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &Submenu::with_items(
                 app,
-                "Cinny",
+                "Dirac",
                 true,
                 &[
                     &PredefinedMenuItem::about(app, None, Some(AboutMetadata::new()))?,
