@@ -27,6 +27,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { nameInitials } from '../../utils/common';
 import { Notifications } from './notifications';
 import { Devices } from './devices';
+import { Desktop } from './desktop';
 import { EmojisStickers } from './emojis-stickers';
 import { DeveloperTools } from './developer-tools';
 import { About } from './about';
@@ -35,9 +36,11 @@ import { Search } from './search';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
+import { isDesktopApp } from '../../utils/desktop';
 
 export enum SettingsPages {
   GeneralPage,
+  DesktopPage,
   MessagesPage,
   SearchPage,
   AccountPage,
@@ -54,56 +57,64 @@ type SettingsMenuItem = {
   icon: IconSrc;
 };
 
-const useSettingsMenuItems = (): SettingsMenuItem[] =>
+const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
   useMemo(
-    () => [
-      {
-        page: SettingsPages.GeneralPage,
-        name: 'General',
-        icon: Icons.Setting,
-      },
-      {
-        page: SettingsPages.MessagesPage,
-        name: 'Messages',
-        icon: Icons.Message,
-      },
-      {
-        page: SettingsPages.SearchPage,
-        name: 'Search',
-        icon: Icons.Search,
-      },
-      {
-        page: SettingsPages.AccountPage,
-        name: 'Account',
-        icon: Icons.User,
-      },
-      {
-        page: SettingsPages.NotificationPage,
-        name: 'Notifications',
-        icon: Icons.Bell,
-      },
-      {
-        page: SettingsPages.DevicesPage,
-        name: 'Devices',
-        icon: Icons.Monitor,
-      },
-      {
-        page: SettingsPages.EmojisStickersPage,
-        name: 'Emojis & Stickers',
-        icon: Icons.Smile,
-      },
-      {
-        page: SettingsPages.DeveloperToolsPage,
-        name: 'Developer Tools',
-        icon: Icons.Terminal,
-      },
-      {
-        page: SettingsPages.AboutPage,
-        name: 'About',
-        icon: Icons.Info,
-      },
-    ],
-    []
+    () =>
+      [
+        {
+          page: SettingsPages.GeneralPage,
+          name: 'General',
+          icon: Icons.Setting,
+        },
+        includeDesktop
+          ? {
+              page: SettingsPages.DesktopPage,
+              name: 'Desktop',
+              icon: Icons.Monitor,
+            }
+          : undefined,
+        {
+          page: SettingsPages.MessagesPage,
+          name: 'Messages',
+          icon: Icons.Message,
+        },
+        {
+          page: SettingsPages.SearchPage,
+          name: 'Search',
+          icon: Icons.Search,
+        },
+        {
+          page: SettingsPages.AccountPage,
+          name: 'Account',
+          icon: Icons.User,
+        },
+        {
+          page: SettingsPages.NotificationPage,
+          name: 'Notifications',
+          icon: Icons.Bell,
+        },
+        {
+          page: SettingsPages.DevicesPage,
+          name: 'Devices',
+          icon: Icons.Monitor,
+        },
+        {
+          page: SettingsPages.EmojisStickersPage,
+          name: 'Emojis & Stickers',
+          icon: Icons.Smile,
+        },
+        {
+          page: SettingsPages.DeveloperToolsPage,
+          name: 'Developer Tools',
+          icon: Icons.Terminal,
+        },
+        {
+          page: SettingsPages.AboutPage,
+          name: 'About',
+          icon: Icons.Info,
+        },
+      ].filter((item): item is SettingsMenuItem => item !== undefined),
+    [includeDesktop]
   );
 
 type SettingsProps = {
@@ -121,11 +132,12 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
     : undefined;
 
   const screenSize = useScreenSizeContext();
+  const desktopApp = isDesktopApp();
   const [activePage, setActivePage] = useState<SettingsPages | undefined>(() => {
     if (initialPage) return initialPage;
     return screenSize === ScreenSize.Mobile ? undefined : SettingsPages.GeneralPage;
   });
-  const menuItems = useSettingsMenuItems();
+  const menuItems = useSettingsMenuItems(desktopApp);
 
   const handlePageRequestClose = () => {
     if (screenSize === ScreenSize.Mobile) {
@@ -227,12 +239,13 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       {activePage === SettingsPages.GeneralPage && (
         <General requestClose={handlePageRequestClose} />
       )}
+      {activePage === SettingsPages.DesktopPage && desktopApp && (
+        <Desktop requestClose={handlePageRequestClose} />
+      )}
       {activePage === SettingsPages.MessagesPage && (
         <Messages requestClose={handlePageRequestClose} />
       )}
-      {activePage === SettingsPages.SearchPage && (
-        <Search requestClose={handlePageRequestClose} />
-      )}
+      {activePage === SettingsPages.SearchPage && <Search requestClose={handlePageRequestClose} />}
       {activePage === SettingsPages.AccountPage && (
         <Account requestClose={handlePageRequestClose} />
       )}
