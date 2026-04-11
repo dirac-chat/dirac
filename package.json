@@ -11,7 +11,11 @@
     "release": "node scripts/release.mjs"
   },
   "keywords": [],
-  "author": "Ajay Bura",
+  "author": "Dirac contributors",
+  "contributors": [
+    "Ajay Bura",
+    "suzu-shii"
+  ],
   "license": "AGPL-3.0-only",
   "dependencies": {
     "@tauri-apps/api": "2.10.1"
