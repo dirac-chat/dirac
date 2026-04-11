@@ -152,18 +152,18 @@ test('reindexStoredEventContent keeps reply/thread metadata while refreshing der
       urls: [],
     },
     {
-      body: 'New body https://cinny.in',
-      formatted_body: '<a href="https://cinny.in">New body</a>',
+      body: 'New body https://example.com',
+      formatted_body: '<a href="https://example.com">New body</a>',
     },
     '@me:example.org'
   );
 
   assert.ok(result);
-  assert.equal(result.body, 'New body https://cinny.in');
+  assert.equal(result.body, 'New body https://example.com');
   assert.equal(result.threadRootId, '$thread');
   assert.equal(result.replyToEventId, '$reply');
   assert.equal(result.hasUrl, true);
-  assert.equal(result.urls[0]?.domain, 'cinny.in');
+  assert.equal(result.urls[0]?.domain, 'example.com');
 });
 
 test('reindexStoredEventContent drops stale formatted fields removed by an edit', () => {
