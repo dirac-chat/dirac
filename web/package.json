@@ -27,6 +27,7 @@
     "@atlaskit/pragmatic-drag-and-drop-hitbox": "1.0.3",
     "@character-foundry/character-foundry": "0.5.0",
     "@fontsource/inter": "4.5.14",
+    "@tauri-apps/api": "2.10.1",
     "@sqlite.org/sqlite-wasm": "3.51.2-build6",
     "@tanstack/react-query": "5.24.1",
     "@tanstack/react-query-devtools": "5.24.1",

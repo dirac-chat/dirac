@@ -1,0 +1,413 @@
+use notify_rust::Notification;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
+use tauri::{
+    menu::{
+        CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem,
+    },
+    tray::TrayIconBuilder,
+    App, AppHandle, Emitter, Manager, State, Window, WindowEvent,
+};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+
+const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
+const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
+const MAIN_WINDOW_LABEL: &str = "main";
+const TRAY_ID: &str = "main";
+const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
+const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
+const TRAY_QUIT_ID: &str = "tray-quit";
+const TRAY_SHOW_LABEL: &str = "Show";
+const TRAY_HIDE_LABEL: &str = "Hide to Tray";
+const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
+const PROMPT_QUIT_LABEL: &str = "Quit";
+const PROMPT_CANCEL_LABEL: &str = "Cancel";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopSettings {
+    close_to_tray_enabled: bool,
+    close_warning_seen: bool,
+    close_to_tray_toast_seen: bool,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            close_to_tray_enabled: true,
+            close_warning_seen: false,
+            close_to_tray_toast_seen: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSettingsPayload {
+    close_to_tray_enabled: bool,
+}
+
+impl From<&DesktopSettings> for DesktopSettingsPayload {
+    fn from(value: &DesktopSettings) -> Self {
+        Self {
+            close_to_tray_enabled: value.close_to_tray_enabled,
+        }
+    }
+}
+
+pub struct DesktopState {
+    settings: Mutex<DesktopSettings>,
+    is_quitting: AtomicBool,
+    close_prompt_open: AtomicBool,
+    tray_toggle_visibility_item: MenuItem<tauri::Wry>,
+    tray_close_to_tray_item: CheckMenuItem<tauri::Wry>,
+}
+
+#[tauri::command]
+pub fn get_desktop_settings(state: State<'_, DesktopState>) -> DesktopSettingsPayload {
+    let settings = state.settings.lock().unwrap();
+    DesktopSettingsPayload::from(&*settings)
+}
+
+#[tauri::command]
+pub fn set_close_to_tray_enabled(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    enabled: bool,
+) -> Result<DesktopSettingsPayload, String> {
+    set_close_to_tray_enabled_inner(&app, &state, enabled).map_err(|err| err.to_string())
+}
+
+pub fn setup(app: &mut App) -> tauri::Result<()> {
+    let app_handle = app.handle().clone();
+    let settings = load_settings(&app_handle)?;
+
+    let toggle_visibility_item =
+        MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, TRAY_HIDE_LABEL).build(app)?;
+    let close_to_tray_item = CheckMenuItemBuilder::with_id(
+        TRAY_CLOSE_TO_TRAY_ID,
+        "Keep running when window is closed",
+    )
+    .checked(settings.close_to_tray_enabled)
+    .build(app)?;
+    let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let tray_menu = Menu::with_items(
+        app,
+        &[
+            &toggle_visibility_item,
+            &close_to_tray_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&tray_menu)
+        .tooltip("Dirac");
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        tray_builder = tray_builder.icon_as_template(true);
+    }
+
+    tray_builder.build(&app_handle)?;
+
+    app.manage(DesktopState {
+        settings: Mutex::new(settings),
+        is_quitting: AtomicBool::new(false),
+        close_prompt_open: AtomicBool::new(false),
+        tray_toggle_visibility_item: toggle_visibility_item,
+        tray_close_to_tray_item: close_to_tray_item,
+    });
+
+    update_tray_toggle_visibility_label(&app_handle, true)?;
+
+    Ok(())
+}
+
+pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return;
+    };
+
+    if event.id() == TRAY_TOGGLE_VISIBILITY_ID {
+        if let Err(err) = handle_toggle_visibility(app) {
+            eprintln!("failed to toggle window visibility from tray: {err}");
+        }
+        return;
+    }
+
+    if event.id() == TRAY_CLOSE_TO_TRAY_ID {
+        let checked = match state.tray_close_to_tray_item.is_checked() {
+            Ok(value) => value,
+            Err(err) => {
+                eprintln!("failed to read close-to-tray state from tray menu: {err}");
+                return;
+            }
+        };
+
+        if let Err(err) = set_close_to_tray_enabled_inner(app, &state, checked) {
+            eprintln!("failed to update close-to-tray setting from tray menu: {err}");
+        }
+        return;
+    }
+
+    if event.id() == TRAY_QUIT_ID {
+        request_app_exit(app, &state);
+    }
+}
+
+pub fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+
+    let Some(state) = window.app_handle().try_state::<DesktopState>() else {
+        return;
+    };
+
+    if state.is_quitting.load(Ordering::SeqCst) {
+        return;
+    }
+
+    if let WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+
+        let close_to_tray_enabled = {
+            let settings = state.settings.lock().unwrap();
+            settings.close_to_tray_enabled
+        };
+
+        if !close_to_tray_enabled {
+            request_app_exit(window.app_handle(), &state);
+            return;
+        }
+
+        let warning_seen = {
+            let settings = state.settings.lock().unwrap();
+            settings.close_warning_seen
+        };
+
+        if warning_seen {
+            if let Err(err) = hide_main_window(window.app_handle(), &state) {
+                eprintln!("failed to hide main window: {err}");
+            }
+            return;
+        }
+
+        if state
+            .close_prompt_open
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let app = window.app_handle().clone();
+        std::thread::spawn(move || {
+            let result = app
+                .dialog()
+                .message(
+                    "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.",
+                )
+                .title("Keep Dirac running in the background?")
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::YesNoCancelCustom(
+                    PROMPT_HIDE_LABEL.to_string(),
+                    PROMPT_QUIT_LABEL.to_string(),
+                    PROMPT_CANCEL_LABEL.to_string(),
+                ))
+                .blocking_show_with_result();
+
+            let Some(state) = app.try_state::<DesktopState>() else {
+                return;
+            };
+
+            state.close_prompt_open.store(false, Ordering::SeqCst);
+
+            match result {
+                MessageDialogResult::Custom(choice) if choice == PROMPT_HIDE_LABEL => {
+                    if let Err(err) = mark_close_warning_seen(&app, &state) {
+                        eprintln!("failed to persist close warning state: {err}");
+                    }
+
+                    if let Err(err) = hide_main_window(&app, &state) {
+                        eprintln!("failed to hide main window after close prompt: {err}");
+                    }
+                }
+                MessageDialogResult::Custom(choice) if choice == PROMPT_QUIT_LABEL => {
+                    if let Err(err) = mark_close_warning_seen(&app, &state) {
+                        eprintln!("failed to persist close warning state: {err}");
+                    }
+
+                    request_app_exit(&app, &state);
+                }
+                _ => {}
+            }
+        });
+    }
+}
+
+fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
+    let window = main_window(app)?;
+
+    if window.is_visible()? {
+        let state = app.state::<DesktopState>();
+        hide_main_window(app, &state)
+    } else {
+        show_main_window(app)
+    }
+}
+
+fn request_app_exit(app: &AppHandle, state: &DesktopState) {
+    state.is_quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let window = main_window(app)?;
+    window.show()?;
+    let _ = window.unminimize();
+    window.set_focus()?;
+    update_tray_toggle_visibility_label(app, true)
+}
+
+fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
+    let window = main_window(app)?;
+    window.hide()?;
+    update_tray_toggle_visibility_label(app, false)?;
+    maybe_show_close_to_tray_notification(app, state)
+}
+
+fn update_tray_toggle_visibility_label(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    let state = app.state::<DesktopState>();
+    state
+        .tray_toggle_visibility_item
+        .set_text(if visible { TRAY_HIDE_LABEL } else { TRAY_SHOW_LABEL })
+}
+
+fn set_close_to_tray_enabled_inner(
+    app: &AppHandle,
+    state: &DesktopState,
+    enabled: bool,
+) -> tauri::Result<DesktopSettingsPayload> {
+    let settings = update_settings(app, state, |settings| {
+        settings.close_to_tray_enabled = enabled;
+    })?;
+
+    state.tray_close_to_tray_item.set_checked(enabled)?;
+    emit_desktop_settings(app, &settings)?;
+
+    Ok(DesktopSettingsPayload::from(&settings))
+}
+
+fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
+    update_settings(app, state, |settings| {
+        settings.close_warning_seen = true;
+    })?;
+    Ok(())
+}
+
+fn maybe_show_close_to_tray_notification(
+    app: &AppHandle,
+    state: &DesktopState,
+) -> tauri::Result<()> {
+    let should_show = {
+        let settings = state.settings.lock().unwrap();
+        !settings.close_to_tray_toast_seen
+    };
+
+    if !should_show {
+        return Ok(());
+    }
+
+    update_settings(app, state, |settings| {
+        settings.close_to_tray_toast_seen = true;
+    })?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = notify_rust::set_application(&app.config().identifier);
+    }
+
+    if let Err(err) = Notification::new()
+        .summary("Dirac")
+        .body("Dirac is still running in the tray.")
+        .show()
+    {
+        eprintln!("failed to show close-to-tray notification: {err}");
+    }
+
+    Ok(())
+}
+
+fn update_settings<F>(
+    app: &AppHandle,
+    state: &DesktopState,
+    update: F,
+) -> tauri::Result<DesktopSettings>
+where
+    F: FnOnce(&mut DesktopSettings),
+{
+    let settings = {
+        let mut settings = state.settings.lock().unwrap();
+        update(&mut settings);
+        settings.clone()
+    };
+
+    save_settings(app, &settings)?;
+    Ok(settings)
+}
+
+fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
+    app.emit(DESKTOP_SETTINGS_EVENT, DesktopSettingsPayload::from(settings))
+}
+
+fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
+    let path = settings_path(app)?;
+
+    match fs::read_to_string(path) {
+        Ok(contents) => match serde_json::from_str(&contents) {
+            Ok(settings) => Ok(settings),
+            Err(err) => {
+                eprintln!("failed to parse desktop settings, using defaults: {err}");
+                Ok(DesktopSettings::default())
+            }
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DesktopSettings::default()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
+    let path = settings_path(app)?;
+    let contents = serde_json::to_vec_pretty(settings)
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+    fs::write(path, contents)?;
+    Ok(())
+}
+
+fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
+    let dir = app.path().app_config_dir()?;
+    fs::create_dir_all(&dir)?;
+    Ok(dir.join(DESKTOP_SETTINGS_FILE))
+}
+
+fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    app.get_webview_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "main window not found").into()
+    })
+}

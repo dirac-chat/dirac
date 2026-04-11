@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod desktop;
 #[cfg(target_os = "macos")]
 mod menu;
 
@@ -22,7 +23,13 @@ fn main() {
     #[cfg(debug_assertions)]
     let context = tauri::generate_context!();
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            desktop::get_desktop_settings,
+            desktop::set_close_to_tray_enabled,
+        ])
+        .on_menu_event(desktop::handle_menu_event)
+        .on_window_event(desktop::handle_window_event);
 
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::menu);
@@ -41,6 +48,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
+            desktop::setup(app)?;
+
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 

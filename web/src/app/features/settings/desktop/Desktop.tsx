@@ -1,0 +1,121 @@
+import React, { useEffect, useState } from 'react';
+import { Box, Icon, IconButton, Icons, Scroll, Spinner, Switch, Text } from 'folds';
+import { Page, PageContent, PageHeader } from '../../../components/page';
+import { SequenceCard } from '../../../components/sequence-card';
+import { SettingTile } from '../../../components/setting-tile';
+import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
+import {
+  DesktopSettings,
+  getDesktopSettings,
+  listenDesktopSettings,
+  setCloseToTrayEnabled,
+} from '../../../utils/desktop';
+
+type DesktopProps = {
+  requestClose: () => void;
+};
+
+export function Desktop({ requestClose }: DesktopProps) {
+  const [settings, setSettings] = useState<DesktopSettings>();
+  const [updating, setUpdating] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+
+    getDesktopSettings()
+      .then((nextSettings) => {
+        if (mounted) setSettings(nextSettings);
+      })
+      .catch(() => undefined);
+
+    let unlisten: (() => void) | undefined;
+    listenDesktopSettings((nextSettings) => {
+      if (mounted) setSettings(nextSettings);
+    })
+      .then((dispose) => {
+        if (mounted) {
+          unlisten = dispose;
+          return;
+        }
+        dispose();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleCloseToTrayChange = async (enabled: boolean) => {
+    setUpdating(true);
+
+    try {
+      const nextSettings = await setCloseToTrayEnabled(enabled);
+      setSettings(nextSettings);
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  return (
+    <Page>
+      <PageHeader outlined={false}>
+        <Box grow="Yes" gap="200">
+          <Box grow="Yes" alignItems="Center" gap="200">
+            <Text size="H3" truncate>
+              Desktop
+            </Text>
+          </Box>
+          <Box shrink="No">
+            <IconButton onClick={requestClose} variant="Surface">
+              <Icon src={Icons.Cross} />
+            </IconButton>
+          </Box>
+        </Box>
+      </PageHeader>
+      <Box grow="Yes">
+        <Scroll hideTrack visibility="Hover">
+          <PageContent className={SettingsPageContent}>
+            <Box direction="Column" gap="700">
+              <Box direction="Column" gap="100">
+                <Text size="L400">Tray</Text>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  <SettingTile
+                    title="Close to Tray"
+                    description="When enabled, closing the window keeps Dirac running in the tray. Disable this to quit when the window is closed."
+                    after={
+                      settings ? (
+                        <Switch
+                          disabled={updating}
+                          variant="Primary"
+                          value={settings.closeToTrayEnabled}
+                          onChange={handleCloseToTrayChange}
+                        />
+                      ) : (
+                        <Spinner variant="Secondary" />
+                      )
+                    }
+                  />
+                </SequenceCard>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  <SettingTile description="The tray icon is always available so you can show, hide, or quit Dirac from the tray menu." />
+                </SequenceCard>
+              </Box>
+            </Box>
+          </PageContent>
+        </Scroll>
+      </Box>
+    </Page>
+  );
+}
