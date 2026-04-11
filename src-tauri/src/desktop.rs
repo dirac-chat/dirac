@@ -53,12 +53,14 @@ impl Default for DesktopSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSettingsPayload {
     close_to_tray_enabled: bool,
+    tray_supported: bool,
 }
 
-impl From<&DesktopSettings> for DesktopSettingsPayload {
-    fn from(value: &DesktopSettings) -> Self {
+impl DesktopSettingsPayload {
+    fn from_settings(value: &DesktopSettings, tray_supported: bool) -> Self {
         Self {
             close_to_tray_enabled: value.close_to_tray_enabled,
+            tray_supported,
         }
     }
 }
@@ -67,14 +69,24 @@ pub struct DesktopState {
     settings: Mutex<DesktopSettings>,
     is_quitting: AtomicBool,
     close_prompt_open: AtomicBool,
-    tray_toggle_visibility_item: MenuItem<tauri::Wry>,
-    tray_close_to_tray_item: CheckMenuItem<tauri::Wry>,
+    tray: Option<TrayState>,
+}
+
+struct TrayState {
+    toggle_visibility_item: MenuItem<tauri::Wry>,
+    close_to_tray_item: CheckMenuItem<tauri::Wry>,
+}
+
+impl DesktopState {
+    fn tray_supported(&self) -> bool {
+        self.tray.is_some()
+    }
 }
 
 #[tauri::command]
 pub fn get_desktop_settings(state: State<'_, DesktopState>) -> DesktopSettingsPayload {
     let settings = state.settings.lock().unwrap();
-    DesktopSettingsPayload::from(&*settings)
+    DesktopSettingsPayload::from_settings(&settings, state.tray_supported())
 }
 
 #[tauri::command]
@@ -89,51 +101,18 @@ pub fn set_close_to_tray_enabled(
 pub fn setup(app: &mut App) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let settings = load_settings(&app_handle)?;
-
-    let toggle_visibility_item =
-        MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, TRAY_HIDE_LABEL).build(app)?;
-    let close_to_tray_item = CheckMenuItemBuilder::with_id(
-        TRAY_CLOSE_TO_TRAY_ID,
-        "Keep running when window is closed",
-    )
-    .checked(settings.close_to_tray_enabled)
-    .build(app)?;
-    let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let tray_menu = Menu::with_items(
-        app,
-        &[
-            &toggle_visibility_item,
-            &close_to_tray_item,
-            &separator,
-            &quit_item,
-        ],
-    )?;
-
-    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
-        .menu(&tray_menu)
-        .tooltip("Dirac");
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        tray_builder = tray_builder.icon(icon);
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        tray_builder = tray_builder.icon_as_template(true);
-    }
-
-    tray_builder.build(&app_handle)?;
+    let tray = setup_tray(app, &app_handle, settings.close_to_tray_enabled);
 
     app.manage(DesktopState {
         settings: Mutex::new(settings),
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
-        tray_toggle_visibility_item: toggle_visibility_item,
-        tray_close_to_tray_item: close_to_tray_item,
+        tray,
     });
 
-    update_tray_toggle_visibility_label(&app_handle, true)?;
+    if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
+        eprintln!("failed to set initial tray label: {err}");
+    }
 
     Ok(())
 }
@@ -151,7 +130,11 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if event.id() == TRAY_CLOSE_TO_TRAY_ID {
-        let checked = match state.tray_close_to_tray_item.is_checked() {
+        let Some(tray) = &state.tray else {
+            return;
+        };
+
+        let checked = match tray.close_to_tray_item.is_checked() {
             Ok(value) => value,
             Err(err) => {
                 eprintln!("failed to read close-to-tray state from tray menu: {err}");
@@ -186,7 +169,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
 
-        let close_to_tray_enabled = {
+        let close_to_tray_enabled = state.tray_supported() && {
             let settings = state.settings.lock().unwrap();
             settings.close_to_tray_enabled
         };
@@ -294,8 +277,11 @@ fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> 
 
 fn update_tray_toggle_visibility_label(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let state = app.state::<DesktopState>();
-    state
-        .tray_toggle_visibility_item
+    let Some(tray) = &state.tray else {
+        return Ok(());
+    };
+
+    tray.toggle_visibility_item
         .set_text(if visible { TRAY_HIDE_LABEL } else { TRAY_SHOW_LABEL })
 }
 
@@ -308,10 +294,15 @@ fn set_close_to_tray_enabled_inner(
         settings.close_to_tray_enabled = enabled;
     })?;
 
-    state.tray_close_to_tray_item.set_checked(enabled)?;
+    if let Some(tray) = &state.tray {
+        tray.close_to_tray_item.set_checked(enabled)?;
+    }
     emit_desktop_settings(app, &settings)?;
 
-    Ok(DesktopSettingsPayload::from(&settings))
+    Ok(DesktopSettingsPayload::from_settings(
+        &settings,
+        state.tray_supported(),
+    ))
 }
 
 fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
@@ -373,7 +364,11 @@ where
 }
 
 fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
-    app.emit(DESKTOP_SETTINGS_EVENT, DesktopSettingsPayload::from(settings))
+    let state = app.state::<DesktopState>();
+    app.emit(
+        DESKTOP_SETTINGS_EVENT,
+        DesktopSettingsPayload::from_settings(settings, state.tray_supported()),
+    )
 }
 
 fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
@@ -409,5 +404,65 @@ fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
 fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     app.get_webview_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "main window not found").into()
+    })
+}
+
+fn setup_tray(
+    app: &mut App,
+    app_handle: &AppHandle,
+    close_to_tray_enabled: bool,
+) -> Option<TrayState> {
+    match build_tray(app, app_handle, close_to_tray_enabled) {
+        Ok(tray) => Some(tray),
+        Err(err) => {
+            eprintln!("failed to initialize tray support, continuing without tray: {err}");
+            None
+        }
+    }
+}
+
+fn build_tray(
+    app: &mut App,
+    app_handle: &AppHandle,
+    close_to_tray_enabled: bool,
+) -> tauri::Result<TrayState> {
+    let toggle_visibility_item =
+        MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, TRAY_HIDE_LABEL).build(app)?;
+    let close_to_tray_item = CheckMenuItemBuilder::with_id(
+        TRAY_CLOSE_TO_TRAY_ID,
+        "Keep running when window is closed",
+    )
+    .checked(close_to_tray_enabled)
+    .build(app)?;
+    let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let tray_menu = Menu::with_items(
+        app,
+        &[
+            &toggle_visibility_item,
+            &close_to_tray_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&tray_menu)
+        .tooltip("Dirac");
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        tray_builder = tray_builder.icon_as_template(true);
+    }
+
+    tray_builder.build(app_handle)?;
+
+    Ok(TrayState {
+        toggle_visibility_item,
+        close_to_tray_item,
     })
 }

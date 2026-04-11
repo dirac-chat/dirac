@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Spinner, Switch, Text } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -18,18 +18,24 @@ type DesktopProps = {
 export function Desktop({ requestClose }: DesktopProps) {
   const [settings, setSettings] = useState<DesktopSettings>();
   const [updating, setUpdating] = useState(false);
+  const requestVersionRef = useRef(0);
 
   useEffect(() => {
     let mounted = true;
+    const fetchVersion = requestVersionRef.current + 1;
+    requestVersionRef.current = fetchVersion;
 
     getDesktopSettings()
       .then((nextSettings) => {
-        if (mounted) setSettings(nextSettings);
+        if (mounted && requestVersionRef.current === fetchVersion) {
+          setSettings(nextSettings);
+        }
       })
       .catch(() => undefined);
 
     let unlisten: (() => void) | undefined;
     listenDesktopSettings((nextSettings) => {
+      requestVersionRef.current += 1;
       if (mounted) setSettings(nextSettings);
     })
       .then((dispose) => {
@@ -48,11 +54,15 @@ export function Desktop({ requestClose }: DesktopProps) {
   }, []);
 
   const handleCloseToTrayChange = async (enabled: boolean) => {
+    const updateVersion = requestVersionRef.current + 1;
+    requestVersionRef.current = updateVersion;
     setUpdating(true);
 
     try {
       const nextSettings = await setCloseToTrayEnabled(enabled);
-      setSettings(nextSettings);
+      if (requestVersionRef.current === updateVersion) {
+        setSettings(nextSettings);
+      }
     } finally {
       setUpdating(false);
     }
@@ -92,9 +102,9 @@ export function Desktop({ requestClose }: DesktopProps) {
                     after={
                       settings ? (
                         <Switch
-                          disabled={updating}
+                          disabled={updating || !settings.traySupported}
                           variant="Primary"
-                          value={settings.closeToTrayEnabled}
+                          value={settings.traySupported && settings.closeToTrayEnabled}
                           onChange={handleCloseToTrayChange}
                         />
                       ) : (
@@ -109,7 +119,13 @@ export function Desktop({ requestClose }: DesktopProps) {
                   direction="Column"
                   gap="400"
                 >
-                  <SettingTile description="The tray icon is always available so you can show, hide, or quit Dirac from the tray menu." />
+                  <SettingTile
+                    description={
+                      settings?.traySupported
+                        ? 'The tray icon is available so you can show, hide, or quit Dirac from the tray menu.'
+                        : 'Tray support is unavailable in this session, so closing the window will quit Dirac.'
+                    }
+                  />
                 </SequenceCard>
               </Box>
             </Box>
