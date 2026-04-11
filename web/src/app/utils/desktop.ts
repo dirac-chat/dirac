@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
+  traySupported: boolean;
 };
 
 type TauriWindow = Window & {
