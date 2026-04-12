@@ -29,6 +29,7 @@ fn main() {
             desktop::set_close_to_tray_enabled,
         ])
         .on_menu_event(desktop::handle_menu_event)
+        .on_tray_icon_event(desktop::handle_tray_icon_event)
         .on_window_event(desktop::handle_window_event);
 
     #[cfg(target_os = "macos")]

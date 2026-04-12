@@ -13,7 +13,7 @@ use tauri::{
     menu::{
         CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem,
     },
-    tray::TrayIconBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Emitter, Manager, State, Window, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -153,6 +153,31 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
+pub fn handle_tray_icon_event(app: &AppHandle, event: TrayIconEvent) {
+    match event {
+        TrayIconEvent::Click {
+            id,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } if id.as_ref() == TRAY_ID => {
+            if let Err(err) = surface_main_window(app) {
+                eprintln!("failed to surface main window from tray click: {err}");
+            }
+        }
+        TrayIconEvent::DoubleClick {
+            id,
+            button: MouseButton::Left,
+            ..
+        } if id.as_ref() == TRAY_ID => {
+            if let Err(err) = surface_main_window(app) {
+                eprintln!("failed to surface main window from tray double click: {err}");
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if window.label() != MAIN_WINDOW_LABEL {
         return;
@@ -261,7 +286,15 @@ fn request_app_exit(app: &AppHandle, state: &DesktopState) {
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
+    surface_main_window(app)
+}
+
+fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
     let window = main_window(app)?;
+
+    #[cfg(target_os = "macos")]
+    app.show()?;
+
     window.show()?;
     let _ = window.unminimize();
     window.set_focus()?;
@@ -448,6 +481,7 @@ fn build_tray(
 
     let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&tray_menu)
+        .show_menu_on_left_click(false)
         .tooltip("Dirac");
 
     if let Some(icon) = app.default_window_icon().cloned() {
