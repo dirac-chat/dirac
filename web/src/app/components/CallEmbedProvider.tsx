@@ -1,6 +1,5 @@
-import React, { ReactNode, useCallback, useRef } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { config } from 'folds';
 import {
   CallEmbedContextProvider,
   CallEmbedRefContextProvider,
@@ -13,6 +12,9 @@ import { callChatAtom, callEmbedAtom } from '../state/callEmbed';
 import { CallEmbed } from '../plugins/call';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
+
+const CALL_STARTUP_TIMEOUT_MS = 15_000;
+const noop = () => undefined;
 
 function CallUtils({ embed }: { embed: CallEmbed }) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
@@ -34,6 +36,7 @@ type CallEmbedProviderProps = {
 };
 export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const callEmbed = useAtomValue(callEmbedAtom);
+  const setCallEmbed = useSetAtom(callEmbedAtom);
   const callEmbedRef = useRef<HTMLDivElement>(null);
   const joined = useCallJoined(callEmbed);
 
@@ -42,6 +45,49 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const screenSize = useScreenSizeContext();
 
   const chatOnlyView = chat && screenSize !== ScreenSize.Desktop;
+
+  useEffect(() => {
+    if (!callEmbed) return undefined;
+
+    let startupTimer: number | null = null;
+    let removeReadyListener = noop;
+    let removeCapabilitiesListener = noop;
+    let removePreparingErrorListener = noop;
+    let settled = false;
+    const clearStartup = () => {
+      if (settled) return;
+      settled = true;
+      if (startupTimer !== null) {
+        window.clearTimeout(startupTimer);
+      }
+      removeReadyListener();
+      removeCapabilitiesListener();
+      removePreparingErrorListener();
+    };
+
+    const failStartup = () => {
+      if (settled) return;
+      clearStartup();
+      setCallEmbed(undefined);
+    };
+
+    removeReadyListener = callEmbed.onReady(() => {
+      clearStartup();
+    });
+    removeCapabilitiesListener = callEmbed.onCapabilitiesNotified(() => {
+      clearStartup();
+    });
+    removePreparingErrorListener = callEmbed.onPreparingError(() => {
+      failStartup();
+    });
+    startupTimer = window.setTimeout(() => {
+      failStartup();
+    }, CALL_STARTUP_TIMEOUT_MS);
+
+    return () => {
+      clearStartup();
+    };
+  }, [callEmbed, setCallEmbed]);
 
   const callVisible = callEmbed && selectedRoom === callEmbed.roomId && joined && !chatOnlyView;
 
