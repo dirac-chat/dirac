@@ -8,7 +8,7 @@ export const ENCRYPTED_SEARCH_DISABLED_REASON =
   'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
 
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
-  'Persistent local storage is unavailable in this tab, so encrypted search cannot work here. If dirac is open in another tab, close the other tab and reload this one.';
+  'Persistent local storage is unavailable in this runtime, so encrypted search cannot work here. In a browser, close other dirac tabs and reload. In desktop, this usually means the webview could not initialize the local search database.';
 
 export const ENCRYPTED_SEARCH_SIGNED_OUT_REASON = 'You must be signed in to use encrypted search.';
 
