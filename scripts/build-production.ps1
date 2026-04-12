@@ -56,12 +56,6 @@ try {
   }
 
   $tauriCliArgs = @("build")
-  if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and $env:TAURI_PRIVATE_KEY) {
-    $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_PRIVATE_KEY
-  }
-  if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -and $env:TAURI_KEY_PASSWORD) {
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_KEY_PASSWORD
-  }
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     Write-Host "==> No TAURI_SIGNING_PRIVATE_KEY detected; disabling updater artifacts for a local unsigned build"
     $tempConfigPath = [System.IO.Path]::Combine(

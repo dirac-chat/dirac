@@ -60,14 +60,6 @@ fi
 
 tauri_args=(build)
 
-if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${TAURI_PRIVATE_KEY:-}" ]]; then
-  export TAURI_SIGNING_PRIVATE_KEY="${TAURI_PRIVATE_KEY}"
-fi
-
-if [[ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" && -n "${TAURI_KEY_PASSWORD:-}" ]]; then
-  export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_KEY_PASSWORD}"
-fi
-
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   echo "==> No TAURI_SIGNING_PRIVATE_KEY detected; disabling updater artifacts for a local unsigned build"
   temp_config="$(mktemp)"
