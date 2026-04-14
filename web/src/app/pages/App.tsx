@@ -12,6 +12,7 @@ import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
+import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
 
 const queryClient = new QueryClient();
 
@@ -28,6 +29,7 @@ function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig })
 function App() {
   const screenSize = useScreenSize();
   useCompositionEndTracking();
+  useDesktopExternalLinks();
 
   const portalContainer = document.getElementById('portalContainer') ?? undefined;
 
