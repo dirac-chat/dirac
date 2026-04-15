@@ -36,12 +36,25 @@ export const getCallMembershipsForRoom = (
   });
 };
 
-export const useCallSession = (room: Room): MatrixRTCSession => {
+export const useOptionalCallSession = (
+  room: Room,
+  enabled = true
+): MatrixRTCSession | undefined => {
   const mx = useMatrixClient();
 
-  const [session, setSession] = useState(mx.matrixRTC.getRoomSession(room));
+  const [session, setSession] = useState<MatrixRTCSession | undefined>(() =>
+    enabled ? mx.matrixRTC.getRoomSession(room) : undefined
+  );
 
   useEffect(() => {
+    if (!enabled) {
+      setSession(undefined);
+      return undefined;
+    }
+
+    const nextSession = mx.matrixRTC.getRoomSession(room);
+    setSession(nextSession);
+
     const start = (roomId: string) => {
       if (roomId !== room.roomId) return;
       setSession(mx.matrixRTC.getRoomSession(room));
@@ -50,23 +63,36 @@ export const useCallSession = (room: Room): MatrixRTCSession => {
       if (roomId !== room.roomId) return;
       setSession(mx.matrixRTC.getRoomSession(room));
     };
+
     mx.matrixRTC.on(MatrixRTCSessionManagerEvents.SessionStarted, start);
     mx.matrixRTC.on(MatrixRTCSessionManagerEvents.SessionEnded, end);
+
     return () => {
       mx.matrixRTC.off(MatrixRTCSessionManagerEvents.SessionStarted, start);
       mx.matrixRTC.off(MatrixRTCSessionManagerEvents.SessionEnded, end);
     };
-  }, [mx, room]);
+  }, [enabled, mx, room]);
 
   return session;
 };
 
-export const useCallMembers = (room: Room, session: MatrixRTCSession): CallMembership[] => {
+export const useCallSession = (room: Room): MatrixRTCSession =>
+  useOptionalCallSession(room, true) as MatrixRTCSession;
+
+export const useCallMembers = (
+  room: Room,
+  session: MatrixRTCSession | undefined
+): CallMembership[] => {
   const [memberships, setMemberships] = useState<CallMembership[]>(() =>
-    getCallMembershipsForRoom(room, session)
+    session ? getCallMembershipsForRoom(room, session) : []
   );
 
   useEffect(() => {
+    if (!session) {
+      setMemberships((prev) => (prev.length === 0 ? prev : []));
+      return undefined;
+    }
+
     const updateMemberships = () => {
       setMemberships(getCallMembershipsForRoom(room, session));
     };
@@ -82,8 +108,13 @@ export const useCallMembers = (room: Room, session: MatrixRTCSession): CallMembe
   return memberships;
 };
 
-export const useCallMembersChange = (session: MatrixRTCSession, callback: () => void): void => {
+export const useCallMembersChange = (
+  session: MatrixRTCSession | undefined,
+  callback: () => void
+): void => {
   useEffect(() => {
+    if (!session) return undefined;
+
     session.on(MatrixRTCSessionEvent.MembershipsChanged, callback);
     return () => {
       session.removeListener(MatrixRTCSessionEvent.MembershipsChanged, callback);

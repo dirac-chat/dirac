@@ -4,6 +4,7 @@ import React, {
   RefObject,
   forwardRef,
   useCallback,
+  useMemo,
   useState,
 } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
@@ -28,9 +29,15 @@ import {
 import { useFocusWithin, useHover } from 'react-aria';
 import FocusTrap from 'focus-trap-react';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
+import { StackedAvatar } from '../../components/stacked-avatar';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import { getDirectRoomAvatarUrl, getRoomAvatarUrl } from '../../utils/room';
+import {
+  getDirectRoomAvatarUrl,
+  getMemberAvatarMxc,
+  getMemberDisplayName,
+  getRoomAvatarUrl,
+} from '../../utils/room';
 import { nameInitials } from '../../utils/common';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomUnread } from '../../state/hooks/unread';
@@ -44,7 +51,7 @@ import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
-import { getCanonicalAliasOrRoomId, isRoomAlias } from '../../utils/matrix';
+import { getCanonicalAliasOrRoomId, getMxIdLocalPart, isRoomAlias, mxcUrlToHttp } from '../../utils/matrix';
 import { getViaServers } from '../../plugins/via-servers';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useSetting } from '../../state/hooks/settings';
@@ -66,12 +73,22 @@ import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
-import { useCallSession, useCallMembers } from '../../hooks/useCall';
+import { useCallMembers, useOptionalCallSession } from '../../hooks/useCall';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
 import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
 import { livekitSupport } from '../../hooks/useLivekitSupport';
+import { UserAvatar } from '../../components/user-avatar';
+import * as css from './styles.css';
+
+const CALL_MEMBER_AVATAR_LIMIT = 3;
+
+type CallParticipant = {
+  userId: string;
+  name: string;
+  avatarUrl?: string;
+};
 
 type RoomNavItemMenuProps = {
   room: Room;
@@ -359,12 +376,36 @@ export function RoomNavItem({
   };
 
   const optionsVisible = hover || !!menuAnchor;
-  const callSession = useCallSession(room);
+  const callRoom = room.isCallRoom();
+  const callSession = useOptionalCallSession(room, callRoom);
   const callMembers = useCallMembers(room, callSession);
   const startCall = useCallStart(direct);
   const callEmbed = useCallEmbed();
   const callPref = useAtomValue(useCallPreferencesAtom());
   const autoDiscoveryInfo = useAutoDiscoveryInfo();
+  const callParticipants = useMemo<CallParticipant[]>(() => {
+    if (!callRoom || callMembers.length === 0) return [];
+
+    const seen = new Set<string>();
+
+    return callMembers.reduce<CallParticipant[]>((acc, member) => {
+      const userId = member.sender;
+      if (!userId || seen.has(userId)) return acc;
+
+      seen.add(userId);
+
+      const name = getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
+      const avatarMxc = getMemberAvatarMxc(room, userId);
+      const avatarUrl = avatarMxc
+        ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 48, 48) ?? undefined
+        : undefined;
+
+      acc.push({ userId, name, avatarUrl });
+      return acc;
+    }, []);
+  }, [callMembers, callRoom, mx, room, useAuthentication]);
+  const visibleCallParticipants = callParticipants.slice(0, CALL_MEMBER_AVATAR_LIMIT);
+  const callParticipantCount = callParticipants.length;
 
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
     if (!livekitSupport(autoDiscoveryInfo) && callMembers.length === 0) {
@@ -410,9 +451,9 @@ export function RoomNavItem({
     </Avatar>
   );
   const contentNode = (
-    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+    <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
       {!dragHandleRef && <Box shrink="No">{avatarNode}</Box>}
-      <Box as="span" grow="Yes">
+      <Box as="span" grow="Yes" style={{ minWidth: 0 }}>
         <Text priority={unread ? '500' : '300'} as="span" size="Inherit" truncate>
           {room.name}
         </Text>
@@ -433,15 +474,38 @@ export function RoomNavItem({
       {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
         <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
       )}
-      {room.isCallRoom() && callMembers.length > 0 && (
-        <Badge variant="Critical" fill="Solid" size="400">
-          <Text as="span" size="L400" truncate>
-            {callMembers.length} Live
-          </Text>
-        </Badge>
+      {callParticipantCount > 0 && (
+        <Box as="span" className={css.CallActivity}>
+          <Box as="span" className={css.CallAvatarStack}>
+            {visibleCallParticipants.map((participant) => (
+              <StackedAvatar
+                key={participant.userId}
+                size="200"
+                variant="Background"
+                radii="Pill"
+                title={participant.name}
+              >
+                <UserAvatar
+                  userId={participant.userId}
+                  src={participant.avatarUrl}
+                  alt={participant.name}
+                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+                />
+              </StackedAvatar>
+            ))}
+          </Box>
+          <Badge className={css.CallCount} variant="Critical" fill="Solid" size="400">
+            <Text as="span" size="L400" truncate>
+              {optionsVisible ? callParticipantCount : `${callParticipantCount} Live`}
+            </Text>
+          </Badge>
+        </Box>
       )}
     </Box>
   );
+  const navItemContentStyle = optionsVisible
+    ? { paddingRight: config.space.S100 }
+    : undefined;
 
   return (
     <NavItem
@@ -471,13 +535,15 @@ export function RoomNavItem({
           >
             {avatarNode}
           </Box>
-          <NavLink to={linkPath} onClick={room.isCallRoom() ? handleStartCall : undefined}>
-            <NavItemContent style={{ paddingLeft: 0 }}>{contentNode}</NavItemContent>
+          <NavLink to={linkPath} onClick={callRoom ? handleStartCall : undefined}>
+            <NavItemContent style={{ paddingLeft: 0, ...navItemContentStyle }}>
+              {contentNode}
+            </NavItemContent>
           </NavLink>
         </Box>
       ) : (
-        <NavLink to={linkPath} onClick={room.isCallRoom() ? handleStartCall : undefined}>
-          <NavItemContent>{contentNode}</NavItemContent>
+        <NavLink to={linkPath} onClick={callRoom ? handleStartCall : undefined}>
+          <NavItemContent style={navItemContentStyle}>{contentNode}</NavItemContent>
         </NavLink>
       )}
       {(itemOptions || optionsVisible) && (
@@ -485,7 +551,7 @@ export function RoomNavItem({
           {itemOptions}
           {optionsVisible && (
             <>
-              {selected && (callEmbed?.roomId === room.roomId || room.isCallRoom()) && (
+              {selected && (callEmbed?.roomId === room.roomId || callRoom) && (
                 <CallChatToggle />
               )}
               <PopOut
