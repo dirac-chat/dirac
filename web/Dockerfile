@@ -4,6 +4,7 @@ FROM node:20.12.2-alpine3.18 as builder
 WORKDIR /src
 
 COPY .npmrc package.json package-lock.json /src/
+COPY patches /src/patches
 RUN npm ci
 COPY . /src/
 ENV NODE_OPTIONS=--max_old_space_size=4096
