@@ -8,29 +8,26 @@ import { useEffect, useState } from 'react';
 import { MatrixRTCSessionManagerEvents } from 'matrix-js-sdk/lib/matrixrtc/MatrixRTCSessionManager';
 import { useMatrixClient } from './useMatrixClient';
 
-type MatrixRTCSessionWithStatic = typeof MatrixRTCSession & {
-  sessionMembershipsForRoom?: (
-    room: Room,
-    sessionDescription: MatrixRTCSession['sessionDescription']
-  ) => CallMembership[];
-};
-
-type SessionDescriptionWithMemberships = MatrixRTCSession['sessionDescription'] & {
-  memberships?: (CallMembership & { room_id?: string })[];
+type MatrixRTCSessionWithMemberships = MatrixRTCSession & {
+  memberships?: CallMembership[];
+  sessionDescription?: {
+    memberships?: (CallMembership & { room_id?: string })[];
+  };
 };
 
 export const getCallMembershipsForRoom = (
   room: Room,
-  sessionDescription: MatrixRTCSession['sessionDescription']
+  session: MatrixRTCSession
 ): CallMembership[] => {
-  const { sessionMembershipsForRoom } = MatrixRTCSession as MatrixRTCSessionWithStatic;
-  if (typeof sessionMembershipsForRoom === 'function') {
-    return sessionMembershipsForRoom(room, sessionDescription);
+  const rtcSession = session as MatrixRTCSessionWithMemberships;
+
+  // Newer matrix-js-sdk versions keep the resolved live memberships directly on the session.
+  if (Array.isArray(rtcSession.memberships)) {
+    return rtcSession.memberships;
   }
 
-  if (!sessionDescription) return [];
-
-  const { memberships } = sessionDescription as SessionDescriptionWithMemberships;
+  // Fallback for older session shapes that still expose a legacy session description payload.
+  const memberships = rtcSession.sessionDescription?.memberships;
   if (!Array.isArray(memberships)) return [];
 
   return memberships.filter((membership) => {
@@ -66,12 +63,12 @@ export const useCallSession = (room: Room): MatrixRTCSession => {
 
 export const useCallMembers = (room: Room, session: MatrixRTCSession): CallMembership[] => {
   const [memberships, setMemberships] = useState<CallMembership[]>(() =>
-    getCallMembershipsForRoom(room, session.sessionDescription)
+    getCallMembershipsForRoom(room, session)
   );
 
   useEffect(() => {
     const updateMemberships = () => {
-      setMemberships(getCallMembershipsForRoom(room, session.sessionDescription));
+      setMemberships(getCallMembershipsForRoom(room, session));
     };
 
     updateMemberships();

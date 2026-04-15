@@ -44,8 +44,7 @@ export const createCallEmbed = (
   pref?: CallPreferences
 ): CallEmbed => {
   const rtcSession = mx.matrixRTC.getRoomSession(room);
-  const ongoing =
-    getCallMembershipsForRoom(room, rtcSession.sessionDescription).length > 0;
+  const ongoing = getCallMembershipsForRoom(room, rtcSession).length > 0;
 
   const intent = CallEmbed.getIntent(dm, ongoing);
   const widget = CallEmbed.getWidget(mx, room, intent, themeKind);
