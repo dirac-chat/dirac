@@ -41,6 +41,7 @@ import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
+import { openExternalUrl } from '../../utils/desktop';
 
 export function ServerChip({ server }: { server: string }) {
   const mx = useMatrixClient();
@@ -110,7 +111,7 @@ export function ServerChip({ server }: { server: string }) {
                 size="300"
                 radii="300"
                 onClick={() => {
-                  window.open(`https://${server}`, '_blank');
+                  void openExternalUrl(`https://${server}`);
                   close();
                 }}
               >

@@ -1,16 +1,7 @@
 import { useEffect } from 'react';
-import { isDesktopApp } from '../utils/desktop';
+import { isDesktopApp, openExternalUrl } from '../utils/desktop';
 
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
-let openerModulePromise: Promise<typeof import('@tauri-apps/plugin-opener')> | undefined;
-
-const loadOpener = () => {
-  if (!openerModulePromise) {
-    openerModulePromise = import('@tauri-apps/plugin-opener');
-  }
-
-  return openerModulePromise;
-};
 
 const getExternalAnchor = (target: EventTarget | null): HTMLAnchorElement | null => {
   const element =
@@ -50,16 +41,12 @@ export const useDesktopExternalLinks = (): void => {
       if (!OPENABLE_PROTOCOLS.has(url.protocol)) return;
 
       event.preventDefault();
-      void loadOpener()
-        .then(({ openUrl }) => openUrl(url))
-        .catch(() => {
-          window.open(url.toString(), '_blank', 'noopener,noreferrer');
-        });
+      void openExternalUrl(url);
     };
 
-    document.addEventListener('click', handleClick);
+    document.addEventListener('click', handleClick, true);
     return () => {
-      document.removeEventListener('click', handleClick);
+      document.removeEventListener('click', handleClick, true);
     };
   }, []);
 };
