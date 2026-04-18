@@ -17,19 +17,21 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
 
   const handleClick: ReactEventHandler<HTMLElement> = useCallback(
     (evt) => {
-      evt.stopPropagation();
-      evt.preventDefault();
       const target = evt.currentTarget;
       const mentionId = target.getAttribute('data-mention-id');
       if (typeof mentionId !== 'string') return;
 
       if (isUserId(mentionId)) {
+        evt.stopPropagation();
+        evt.preventDefault();
         openProfile(roomId, space?.roomId, mentionId, target.getBoundingClientRect());
         return;
       }
 
       const eventId = target.getAttribute('data-mention-event-id') || undefined;
       if (isRoomId(mentionId) && mx.getRoom(mentionId)) {
+        evt.stopPropagation();
+        evt.preventDefault();
         if (mx.getRoom(mentionId)?.isSpaceRoom()) navigateSpace(mentionId);
         else navigateRoom(mentionId, eventId);
         return;
@@ -38,6 +40,8 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
       const viaServers = target.getAttribute('data-mention-via') || undefined;
       const path = getHomeRoomPath(mentionId, eventId);
 
+      evt.stopPropagation();
+      evt.preventDefault();
       navigate(viaServers ? withSearchParam<_RoomSearchParams>(path, { viaServers }) : path);
     },
     [mx, navigate, navigateRoom, navigateSpace, roomId, space, openProfile]
