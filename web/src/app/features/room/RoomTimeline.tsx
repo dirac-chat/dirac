@@ -3910,8 +3910,9 @@ export function RoomTimeline({
   };
 
   const defaultFrontPlaceholderCount = messageLayout === MessageLayout.Compact ? 5 : 3;
+  const useLinkedEventFrontPlaceholders = !!eventId;
   const focusedLinkedFrontPlaceholderCount = useMemo(() => {
-    if (!eventId || !focusItem?.highlight || scrollViewportHeight <= 0) {
+    if (!useLinkedEventFrontPlaceholders || scrollViewportHeight <= 0) {
       return defaultFrontPlaceholderCount;
     }
 
@@ -3925,7 +3926,12 @@ export function RoomTimeline({
       defaultFrontPlaceholderCount,
       Math.ceil(desiredPlaceholderHeight / estimatedPlaceholderHeight)
     );
-  }, [defaultFrontPlaceholderCount, eventId, focusItem, messageLayout, scrollViewportHeight]);
+  }, [
+    defaultFrontPlaceholderCount,
+    messageLayout,
+    scrollViewportHeight,
+    useLinkedEventFrontPlaceholders,
+  ]);
 
   return (
     <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
