@@ -355,7 +355,10 @@ export const MessageCopyLinkItem = as<
   const handleCopy = () => {
     const eventId = mEvent.getId();
     if (!eventId) return;
-    copyToClipboard(getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room)));
+    const threadRootId = mEvent.threadRootId ?? (room.getThread(eventId) ? eventId : undefined);
+    copyToClipboard(
+      getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room), threadRootId)
+    );
     onClose?.();
   };
 

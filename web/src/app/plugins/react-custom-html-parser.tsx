@@ -122,7 +122,7 @@ export const renderMatrixMention = (
 
   const matrixToRoomEvent = parseMatrixToRoomEvent(href);
   if (matrixToRoomEvent) {
-    const { roomIdOrAlias, eventId, viaServers } = matrixToRoomEvent;
+    const { roomIdOrAlias, eventId, threadRootId, viaServers } = matrixToRoomEvent;
     const mentionRoom = mx.getRoom(
       isRoomAlias(roomIdOrAlias) ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : roomIdOrAlias
     );
@@ -136,6 +136,7 @@ export const renderMatrixMention = (
         })}
         data-mention-id={mentionRoom?.roomId ?? roomIdOrAlias}
         data-mention-event-id={eventId}
+        data-mention-thread-root-id={threadRootId}
         data-mention-via={viaServers?.join(',')}
       >
         {customProps.children

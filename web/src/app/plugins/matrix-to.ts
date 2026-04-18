@@ -2,31 +2,37 @@ const MATRIX_TO_BASE = 'https://matrix.to';
 
 export const getMatrixToUser = (userId: string): string => `${MATRIX_TO_BASE}/#/${userId}`;
 
-const withViaServers = (fragment: string, viaServers: string[]): string =>
-  `${fragment}?${viaServers.map((server) => `via=${server}`).join('&')}`;
-
-export const getMatrixToRoom = (roomIdOrAlias: string, viaServers?: string[]): string => {
-  let fragment = roomIdOrAlias;
-
-  if (Array.isArray(viaServers) && viaServers.length > 0) {
-    fragment = withViaServers(fragment, viaServers);
+const withQueryParams = (
+  fragment: string,
+  params: {
+    viaServers?: string[];
+    threadRootId?: string;
+  }
+): string => {
+  const searchParams = new URLSearchParams();
+  params.viaServers?.forEach((server) => searchParams.append('via', server));
+  if (params.threadRootId) {
+    searchParams.set('thread', params.threadRootId);
   }
 
-  return `${MATRIX_TO_BASE}/#/${fragment}`;
+  const search = searchParams.toString();
+  return search ? `${fragment}?${search}` : fragment;
+};
+
+export const getMatrixToRoom = (roomIdOrAlias: string, viaServers?: string[]): string => {
+  return `${MATRIX_TO_BASE}/#/${withQueryParams(roomIdOrAlias, { viaServers })}`;
 };
 
 export const getMatrixToRoomEvent = (
   roomId: string,
   eventId: string,
-  viaServers?: string[]
+  viaServers?: string[],
+  threadRootId?: string
 ): string => {
-  let fragment = `${roomId}/${eventId}`;
-
-  if (Array.isArray(viaServers) && viaServers.length > 0) {
-    fragment = withViaServers(fragment, viaServers);
-  }
-
-  return `${MATRIX_TO_BASE}/#/${fragment}`;
+  return `${MATRIX_TO_BASE}/#/${withQueryParams(`${roomId}/${eventId}`, {
+    viaServers,
+    threadRootId,
+  })}`;
 };
 
 export type MatrixToRoom = {
@@ -36,6 +42,7 @@ export type MatrixToRoom = {
 
 export type MatrixToRoomEvent = MatrixToRoom & {
   eventId: string;
+  threadRootId?: string;
 };
 
 const MATRIX_TO = /^https?:\/\/matrix\.to\S*$/;
@@ -59,7 +66,8 @@ export const parseMatrixToRoom = (href: string): MatrixToRoom | undefined => {
 
   const roomIdOrAlias = match[1];
   const viaSearchStr = match[2];
-  const viaServers = new URLSearchParams(viaSearchStr).getAll('via');
+  const searchParams = new URLSearchParams(viaSearchStr);
+  const viaServers = searchParams.getAll('via');
 
   return {
     roomIdOrAlias,
@@ -74,11 +82,14 @@ export const parseMatrixToRoomEvent = (href: string): MatrixToRoomEvent | undefi
   const roomIdOrAlias = match[1];
   const eventId = match[2];
   const viaSearchStr = match[3];
-  const viaServers = new URLSearchParams(viaSearchStr).getAll('via');
+  const searchParams = new URLSearchParams(viaSearchStr);
+  const viaServers = searchParams.getAll('via');
+  const threadRootId = searchParams.get('thread') ?? undefined;
 
   return {
     roomIdOrAlias,
     eventId,
+    threadRootId,
     viaServers: viaServers.length === 0 ? undefined : viaServers,
   };
 };
