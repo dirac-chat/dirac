@@ -286,6 +286,8 @@ type RoomTimelineProps = {
 
 const PAGINATION_LIMIT = 80;
 const IMAGE_COMPACTION_WINDOW_MINUTES = 5;
+const LINKED_EVENT_RETRY_DELAY_MS = 400;
+const LINKED_EVENT_MAX_RETRIES = 10;
 
 type ImageCompactionEntry = {
   item: number;
@@ -849,6 +851,9 @@ export function RoomTimeline({
       }
     | undefined
   >();
+  const [pendingLinkedEventId, setPendingLinkedEventId] = useState<string | undefined>(eventId);
+  const pendingLinkedEventRetriesRef = useRef(0);
+  const pendingLinkedEventRetryTimeoutRef = useRef<number>();
   const [imageViewer, setImageViewer] = useState<TimelineImageViewerState | null>(null);
   const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
   imageViewerRef.current = imageViewer;
@@ -890,6 +895,10 @@ export function RoomTimeline({
 
   const [timeline, setTimeline] = useState<Timeline>(() =>
     eventId ? getEmptyTimeline() : getInitialTimeline(room, activeTimelineSet)
+  );
+  const isHighlightedEvent = useCallback(
+    (targetEventId: string) => !!focusItem?.highlight && focusItem.eventId === targetEventId,
+    [focusItem]
   );
   const eventsLength = getTimelinesEventsCount(timeline.linkedTimelines);
   const liveTimelineLinked =
@@ -1506,6 +1515,12 @@ export function RoomTimeline({
       (evtId, lTimelines, evtAbsIndex) => {
         if (!alive()) return;
         const evLength = getTimelinesEventsCount(lTimelines);
+        if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+          window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+          pendingLinkedEventRetryTimeoutRef.current = undefined;
+        }
+        pendingLinkedEventRetriesRef.current = 0;
+        setPendingLinkedEventId((current) => (current === evtId ? undefined : current));
 
         setFocusItem({
           eventId: evtId,
@@ -1523,12 +1538,22 @@ export function RoomTimeline({
       },
       [alive]
     ),
-    useCallback(() => {
+    useCallback((evtId) => {
       if (!alive()) return;
+      if (threadMode && eventId === evtId) {
+        setPendingLinkedEventId(evtId);
+        return;
+      }
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+      pendingLinkedEventRetriesRef.current = 0;
+      setPendingLinkedEventId(undefined);
       setTimeline(getInitialTimeline(room, activeTimelineSet));
       scrollToBottomRef.current.count += 1;
       scrollToBottomRef.current.smooth = false;
-    }, [alive, room, activeTimelineSet])
+    }, [alive, room, activeTimelineSet, threadMode, eventId])
   );
 
   useEffect(() => {
@@ -2044,10 +2069,60 @@ export function RoomTimeline({
 
   useEffect(() => {
     if (eventId) {
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+      pendingLinkedEventRetriesRef.current = 0;
+      setPendingLinkedEventId(eventId);
       setTimeline(getEmptyTimeline());
       loadEventTimeline(eventId);
+      return;
     }
+    if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+      window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+      pendingLinkedEventRetryTimeoutRef.current = undefined;
+    }
+    pendingLinkedEventRetriesRef.current = 0;
+    setPendingLinkedEventId(undefined);
   }, [eventId, loadEventTimeline]);
+
+  useEffect(() => {
+    if (!threadMode || !eventId || pendingLinkedEventId !== eventId) return undefined;
+
+    let disposed = false;
+
+    const scheduleRetry = () => {
+      pendingLinkedEventRetryTimeoutRef.current = window.setTimeout(async () => {
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+        if (disposed || !alive()) return;
+
+        if (pendingLinkedEventRetriesRef.current >= LINKED_EVENT_MAX_RETRIES) {
+          pendingLinkedEventRetriesRef.current = 0;
+          setPendingLinkedEventId(undefined);
+          setTimeline(getInitialTimeline(room, activeTimelineSet));
+          scrollToBottomRef.current.count += 1;
+          scrollToBottomRef.current.smooth = false;
+          return;
+        }
+
+        pendingLinkedEventRetriesRef.current += 1;
+        const loaded = await loadEventTimeline(eventId);
+        if (disposed || !alive() || loaded) return;
+        scheduleRetry();
+      }, LINKED_EVENT_RETRY_DELAY_MS);
+    };
+
+    scheduleRetry();
+
+    return () => {
+      disposed = true;
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+    };
+  }, [threadMode, eventId, pendingLinkedEventId, alive, loadEventTimeline, room, activeTimelineSet]);
 
   // Scroll to bottom on initial timeline load
   useLayoutEffect(() => {
@@ -2145,6 +2220,10 @@ export function RoomTimeline({
       }
       if (timelineDecryptFollowRafRef.current !== undefined) {
         cancelAnimationFrame(timelineDecryptFollowRafRef.current);
+      }
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
       }
     },
     [clearAtBottomFalseTimeout, clearAutoFollowTimeout]
@@ -2791,7 +2870,7 @@ export function RoomTimeline({
       const hasReactions = !!reactionRelations?.getSortedAnnotationsByKey()?.length;
       const highlightedEventId = focusItem?.highlight
         ? group.entries.find(
-            (entry) => entry.eventId === focusItem.eventId || entry.item === focusItem.index
+            (entry) => entry.eventId === focusItem.eventId
           )?.eventId
         : undefined;
 
@@ -2899,7 +2978,7 @@ export function RoomTimeline({
     const reactionRelations = getEventReactions(timelineSet, mEventId);
     const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
     const hasReactions = reactions && reactions.length > 0;
-    const highlighted = focusItem?.index === item && focusItem.highlight;
+    const highlighted = isHighlightedEvent(mEventId);
     const hiddenContentVisible = isHiddenContentVisible(mEventId);
     const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
     const threadSummary = renderThreadSummary(mEventId);
@@ -2970,7 +3049,7 @@ export function RoomTimeline({
   ) => {
     if (parsed.hide) return null;
 
-    const highlighted = focusItem?.index === item && focusItem.highlight;
+    const highlighted = isHighlightedEvent(mEventId);
     const timeJSX = (
       <Time
         ts={mEvent.getTs()}
@@ -3025,7 +3104,7 @@ export function RoomTimeline({
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
 
         const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
         const getContent = (() =>
@@ -3172,7 +3251,7 @@ export function RoomTimeline({
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
         const canToggleHiddenContent =
@@ -3353,7 +3432,7 @@ export function RoomTimeline({
         const reactionRelations = getEventReactions(timelineSet, mEventId);
         const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
         const hasReactions = reactions && reactions.length > 0;
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
         const threadSummary = renderThreadSummary(mEventId);
@@ -3435,7 +3514,7 @@ export function RoomTimeline({
         if (membershipChanged && hideMembershipEvents) return null;
         if (!membershipChanged && hideNickAvatarEvents) return null;
 
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const parsed = parseMemberEvent(mEvent);
 
         const timeJSX = (
@@ -3494,7 +3573,7 @@ export function RoomTimeline({
       const parsed = parseStateEvent(mEvent);
       if (parsed) return renderParsedStateEvent(mEventId, mEvent, item, parsed);
 
-      const highlighted = focusItem?.index === item && focusItem.highlight;
+      const highlighted = isHighlightedEvent(mEventId);
       const senderId = mEvent.getSender() ?? '';
       const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
 
@@ -3545,7 +3624,7 @@ export function RoomTimeline({
       if (mEvent.getRelation()) return null;
       if (mEvent.isRedaction()) return null;
 
-      const highlighted = focusItem?.index === item && focusItem.highlight;
+      const highlighted = isHighlightedEvent(mEventId);
       const senderId = mEvent.getSender() ?? '';
       const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
 
