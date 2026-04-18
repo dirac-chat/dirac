@@ -141,7 +141,9 @@ export const renderMatrixMention = (
       >
         {customProps.children
           ? customProps.children
-          : `Message: ${mentionRoom ? `#${mentionRoom.name}` : roomIdOrAlias}`}
+          : `${threadRootId ? 'Thread message' : 'Message'}: ${
+              mentionRoom ? `#${mentionRoom.name}` : roomIdOrAlias
+            }`}
       </a>
     );
   }

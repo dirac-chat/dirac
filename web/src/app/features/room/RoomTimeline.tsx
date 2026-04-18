@@ -286,6 +286,8 @@ type RoomTimelineProps = {
 
 const PAGINATION_LIMIT = 80;
 const IMAGE_COMPACTION_WINDOW_MINUTES = 5;
+const LINKED_EVENT_RETRY_DELAY_MS = 400;
+const LINKED_EVENT_MAX_RETRIES = 10;
 
 type ImageCompactionEntry = {
   item: number;
@@ -811,6 +813,7 @@ export function RoomTimeline({
   const [followingLive, setFollowingLive] = useState<boolean>(true);
   const followingLiveRef = useRef(followingLive);
   followingLiveRef.current = followingLive;
+  const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelineContentRef = useRef<HTMLDivElement>(null);
@@ -849,6 +852,17 @@ export function RoomTimeline({
       }
     | undefined
   >();
+  const [pendingLinkedEventId, setPendingLinkedEventId] = useState<string | undefined>(eventId);
+  const pendingLinkedEventRetriesRef = useRef(0);
+  const pendingLinkedEventRetryTimeoutRef = useRef<number>();
+  const focusedEventViewportOffsetRef = useRef<
+    | {
+        eventId: string;
+        top: number;
+      }
+    | undefined
+  >();
+  const focusPreserveRafRef = useRef<number>();
   const [imageViewer, setImageViewer] = useState<TimelineImageViewerState | null>(null);
   const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
   imageViewerRef.current = imageViewer;
@@ -891,6 +905,34 @@ export function RoomTimeline({
   const [timeline, setTimeline] = useState<Timeline>(() =>
     eventId ? getEmptyTimeline() : getInitialTimeline(room, activeTimelineSet)
   );
+  const isHighlightedEvent = useCallback(
+    (targetEventId: string) => !!focusItem?.highlight && focusItem.eventId === targetEventId,
+    [focusItem]
+  );
+  const getScrollElement = useCallback(() => scrollRef.current, []);
+  const getMessageElementById = useCallback((targetEventId: string): HTMLElement | undefined => {
+    const timelineContent = timelineContentRef.current;
+    if (!timelineContent) return undefined;
+
+    return Array.from(timelineContent.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+      (element) => element.getAttribute('data-message-id') === targetEventId
+    );
+  }, []);
+  const syncFocusedEventViewportOffset = useCallback(() => {
+    if (!focusItem?.highlight) {
+      focusedEventViewportOffsetRef.current = undefined;
+      return;
+    }
+
+    const scrollElement = getScrollElement();
+    const focusedElement = getMessageElementById(focusItem.eventId);
+    if (!scrollElement || !focusedElement) return;
+
+    focusedEventViewportOffsetRef.current = {
+      eventId: focusItem.eventId,
+      top: focusedElement.offsetTop - scrollElement.scrollTop,
+    };
+  }, [focusItem, getMessageElementById, getScrollElement]);
   const eventsLength = getTimelinesEventsCount(timeline.linkedTimelines);
   const liveTimelineLinked =
     timeline.linkedTimelines[timeline.linkedTimelines.length - 1] ===
@@ -908,8 +950,6 @@ export function RoomTimeline({
     setTimeline,
     PAGINATION_LIMIT
   );
-
-  const getScrollElement = useCallback(() => scrollRef.current, []);
   const syncTimelineScrollMetrics = useCallback(() => {
     const scrollElement = getScrollElement();
     if (!scrollElement) return;
@@ -1506,6 +1546,12 @@ export function RoomTimeline({
       (evtId, lTimelines, evtAbsIndex) => {
         if (!alive()) return;
         const evLength = getTimelinesEventsCount(lTimelines);
+        if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+          window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+          pendingLinkedEventRetryTimeoutRef.current = undefined;
+        }
+        pendingLinkedEventRetriesRef.current = 0;
+        setPendingLinkedEventId((current) => (current === evtId ? undefined : current));
 
         setFocusItem({
           eventId: evtId,
@@ -1523,12 +1569,22 @@ export function RoomTimeline({
       },
       [alive]
     ),
-    useCallback(() => {
+    useCallback((evtId) => {
       if (!alive()) return;
+      if (threadMode && eventId === evtId) {
+        setPendingLinkedEventId(evtId);
+        return;
+      }
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+      pendingLinkedEventRetriesRef.current = 0;
+      setPendingLinkedEventId(undefined);
       setTimeline(getInitialTimeline(room, activeTimelineSet));
       scrollToBottomRef.current.count += 1;
       scrollToBottomRef.current.smooth = false;
-    }, [alive, room, activeTimelineSet])
+    }, [alive, room, activeTimelineSet, threadMode, eventId])
   );
 
   useEffect(() => {
@@ -1854,6 +1910,21 @@ export function RoomTimeline({
     useCallback(() => roomInputRef.current, [roomInputRef])
   );
 
+  useResizeObserver(
+    useMemo(
+      () => (entries) => {
+        if (!scrollRef.current) return;
+        const scrollEntry = getResizeObserverEntry(scrollRef.current, entries);
+        if (!scrollEntry) return;
+
+        const nextHeight = Math.round(scrollEntry.contentRect.height || scrollRef.current.offsetHeight);
+        setScrollViewportHeight((current) => (current === nextHeight ? current : nextHeight));
+      },
+      []
+    ),
+    useCallback(() => scrollRef.current, [])
+  );
+
   // Keep the live timeline pinned when async content expands after initial render
   useResizeObserver(
     useMemo(() => {
@@ -1883,6 +1954,31 @@ export function RoomTimeline({
           previousMetrics.scrollHeight - previousMetrics.viewHeight - previousMetrics.scrollTop <= 2;
 
         if (!heightIncreased || !wasPinnedToBottom) {
+          if (
+            focusItem?.highlight &&
+            focusedEventViewportOffsetRef.current?.eventId === focusItem.eventId
+          ) {
+            if (focusPreserveRafRef.current !== undefined) {
+              cancelAnimationFrame(focusPreserveRafRef.current);
+            }
+            focusPreserveRafRef.current = requestAnimationFrame(() => {
+              focusPreserveRafRef.current = undefined;
+              const focusedElement = getMessageElementById(focusItem.eventId);
+              const previousFocusedOffset = focusedEventViewportOffsetRef.current;
+              if (!focusedElement || !previousFocusedOffset) return;
+
+              const currentTop = focusedElement.offsetTop - scrollElement.scrollTop;
+              const delta = currentTop - previousFocusedOffset.top;
+              if (delta !== 0) {
+                scrollElement.scrollTop += delta;
+              }
+              syncTimelineScrollMetrics();
+              focusedEventViewportOffsetRef.current = {
+                eventId: focusItem.eventId,
+                top: focusedElement.offsetTop - scrollElement.scrollTop,
+              };
+            });
+          }
           return;
         }
 
@@ -1897,7 +1993,14 @@ export function RoomTimeline({
           scheduleAutoFollowConfirmation(requestId);
         });
       };
-    }, [getScrollElement, scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]),
+    }, [
+      focusItem,
+      getMessageElementById,
+      getScrollElement,
+      scheduleAutoFollowConfirmation,
+      startAutoFollow,
+      syncTimelineScrollMetrics,
+    ]),
     useCallback(() => timelineContentRef.current, [])
   );
 
@@ -2044,10 +2147,60 @@ export function RoomTimeline({
 
   useEffect(() => {
     if (eventId) {
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+      pendingLinkedEventRetriesRef.current = 0;
+      setPendingLinkedEventId(eventId);
       setTimeline(getEmptyTimeline());
       loadEventTimeline(eventId);
+      return;
     }
+    if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+      window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+      pendingLinkedEventRetryTimeoutRef.current = undefined;
+    }
+    pendingLinkedEventRetriesRef.current = 0;
+    setPendingLinkedEventId(undefined);
   }, [eventId, loadEventTimeline]);
+
+  useEffect(() => {
+    if (!threadMode || !eventId || pendingLinkedEventId !== eventId) return undefined;
+
+    let disposed = false;
+
+    const scheduleRetry = () => {
+      pendingLinkedEventRetryTimeoutRef.current = window.setTimeout(async () => {
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+        if (disposed || !alive()) return;
+
+        if (pendingLinkedEventRetriesRef.current >= LINKED_EVENT_MAX_RETRIES) {
+          pendingLinkedEventRetriesRef.current = 0;
+          setPendingLinkedEventId(undefined);
+          setTimeline(getInitialTimeline(room, activeTimelineSet));
+          scrollToBottomRef.current.count += 1;
+          scrollToBottomRef.current.smooth = false;
+          return;
+        }
+
+        pendingLinkedEventRetriesRef.current += 1;
+        const loaded = await loadEventTimeline(eventId);
+        if (disposed || !alive() || loaded) return;
+        scheduleRetry();
+      }, LINKED_EVENT_RETRY_DELAY_MS);
+    };
+
+    scheduleRetry();
+
+    return () => {
+      disposed = true;
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
+      }
+    };
+  }, [threadMode, eventId, pendingLinkedEventId, alive, loadEventTimeline, room, activeTimelineSet]);
 
   // Scroll to bottom on initial timeline load
   useLayoutEffect(() => {
@@ -2098,22 +2251,64 @@ export function RoomTimeline({
 
   // scroll to focused message
   useLayoutEffect(() => {
-    if (focusItem && focusItem.scrollTo) {
+    if (!focusItem) return undefined;
+
+    if (focusItem.scrollTo) {
       scrollToItem(focusItem.index, {
         behavior: 'instant',
         align: 'center',
         stopInView: true,
       });
+
+      // Convert the initial jump into a persistent highlighted focus target so
+      // later pagination/range updates can keep the same event pinned in view.
+      setFocusItem((currentItem) => {
+        if (currentItem !== focusItem) return currentItem;
+        return {
+          ...currentItem,
+          scrollTo: false,
+        };
+      });
     }
 
-    setTimeout(() => {
+    const timeoutId = window.setTimeout(() => {
       if (!alive()) return;
       setFocusItem((currentItem) => {
         if (currentItem === focusItem) return undefined;
         return currentItem;
       });
     }, 2000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [alive, focusItem, scrollToItem]);
+
+  useLayoutEffect(() => {
+    if (!focusItem?.highlight || focusItem.scrollTo) {
+      syncFocusedEventViewportOffset();
+      return;
+    }
+
+    const focusedElement = getMessageElementById(focusItem.eventId);
+    if (!focusedElement) return;
+
+    scrollToElement(focusedElement, {
+      behavior: 'instant',
+      align: 'center',
+      stopInView: false,
+    });
+    syncTimelineScrollMetrics();
+    syncFocusedEventViewportOffset();
+  }, [
+    focusItem,
+    getMessageElementById,
+    scrollToElement,
+    syncFocusedEventViewportOffset,
+    syncTimelineScrollMetrics,
+    timeline.range.end,
+    timeline.range.start,
+  ]);
 
   // scroll to bottom of timeline
   const scrollToBottomCount = scrollToBottomRef.current.count;
@@ -2145,6 +2340,13 @@ export function RoomTimeline({
       }
       if (timelineDecryptFollowRafRef.current !== undefined) {
         cancelAnimationFrame(timelineDecryptFollowRafRef.current);
+      }
+      if (focusPreserveRafRef.current !== undefined) {
+        cancelAnimationFrame(focusPreserveRafRef.current);
+      }
+      if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+        window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+        pendingLinkedEventRetryTimeoutRef.current = undefined;
       }
     },
     [clearAtBottomFalseTimeout, clearAutoFollowTimeout]
@@ -2791,7 +2993,7 @@ export function RoomTimeline({
       const hasReactions = !!reactionRelations?.getSortedAnnotationsByKey()?.length;
       const highlightedEventId = focusItem?.highlight
         ? group.entries.find(
-            (entry) => entry.eventId === focusItem.eventId || entry.item === focusItem.index
+            (entry) => entry.eventId === focusItem.eventId
           )?.eventId
         : undefined;
 
@@ -2899,7 +3101,7 @@ export function RoomTimeline({
     const reactionRelations = getEventReactions(timelineSet, mEventId);
     const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
     const hasReactions = reactions && reactions.length > 0;
-    const highlighted = focusItem?.index === item && focusItem.highlight;
+    const highlighted = isHighlightedEvent(mEventId);
     const hiddenContentVisible = isHiddenContentVisible(mEventId);
     const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
     const threadSummary = renderThreadSummary(mEventId);
@@ -2970,7 +3172,7 @@ export function RoomTimeline({
   ) => {
     if (parsed.hide) return null;
 
-    const highlighted = focusItem?.index === item && focusItem.highlight;
+    const highlighted = isHighlightedEvent(mEventId);
     const timeJSX = (
       <Time
         ts={mEvent.getTs()}
@@ -3025,7 +3227,7 @@ export function RoomTimeline({
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
 
         const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
         const getContent = (() =>
@@ -3172,7 +3374,7 @@ export function RoomTimeline({
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
         const canToggleHiddenContent =
@@ -3353,7 +3555,7 @@ export function RoomTimeline({
         const reactionRelations = getEventReactions(timelineSet, mEventId);
         const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
         const hasReactions = reactions && reactions.length > 0;
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const hiddenContentVisible = isHiddenContentVisible(mEventId);
         const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
         const threadSummary = renderThreadSummary(mEventId);
@@ -3435,7 +3637,7 @@ export function RoomTimeline({
         if (membershipChanged && hideMembershipEvents) return null;
         if (!membershipChanged && hideNickAvatarEvents) return null;
 
-        const highlighted = focusItem?.index === item && focusItem.highlight;
+        const highlighted = isHighlightedEvent(mEventId);
         const parsed = parseMemberEvent(mEvent);
 
         const timeJSX = (
@@ -3494,7 +3696,7 @@ export function RoomTimeline({
       const parsed = parseStateEvent(mEvent);
       if (parsed) return renderParsedStateEvent(mEventId, mEvent, item, parsed);
 
-      const highlighted = focusItem?.index === item && focusItem.highlight;
+      const highlighted = isHighlightedEvent(mEventId);
       const senderId = mEvent.getSender() ?? '';
       const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
 
@@ -3545,7 +3747,7 @@ export function RoomTimeline({
       if (mEvent.getRelation()) return null;
       if (mEvent.isRedaction()) return null;
 
-      const highlighted = focusItem?.index === item && focusItem.highlight;
+      const highlighted = isHighlightedEvent(mEventId);
       const senderId = mEvent.getSender() ?? '';
       const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
 
@@ -3707,6 +3909,30 @@ export function RoomTimeline({
     return eventJSX;
   };
 
+  const defaultFrontPlaceholderCount = messageLayout === MessageLayout.Compact ? 5 : 3;
+  const useLinkedEventFrontPlaceholders = !!eventId;
+  const focusedLinkedFrontPlaceholderCount = useMemo(() => {
+    if (!useLinkedEventFrontPlaceholders || scrollViewportHeight <= 0) {
+      return defaultFrontPlaceholderCount;
+    }
+
+    const estimatedPlaceholderHeight = messageLayout === MessageLayout.Compact ? 36 : 84;
+    const desiredPlaceholderHeight = Math.max(
+      Math.round(scrollViewportHeight / 2),
+      estimatedPlaceholderHeight * defaultFrontPlaceholderCount
+    );
+
+    return Math.max(
+      defaultFrontPlaceholderCount,
+      Math.ceil(desiredPlaceholderHeight / estimatedPlaceholderHeight)
+    );
+  }, [
+    defaultFrontPlaceholderCount,
+    messageLayout,
+    scrollViewportHeight,
+    useLinkedEventFrontPlaceholders,
+  ]);
+
   return (
     <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
       {unreadInfo?.readUptoEventId && !unreadInfo?.inLiveTimeline && (
@@ -3787,35 +4013,23 @@ export function RoomTimeline({
 
           {(!liveTimelineLinked || !rangeAtEnd) &&
             (messageLayout === MessageLayout.Compact ? (
-              <>
-                <MessageBase ref={observeFrontAnchor}>
-                  <CompactPlaceholder key={getItems().length} />
+              Array.from({ length: focusedLinkedFrontPlaceholderCount }, (_, index) => (
+                <MessageBase
+                  key={`front-compact-${focusedLinkedFrontPlaceholderCount}-${index}`}
+                  ref={index === 0 ? observeFrontAnchor : undefined}
+                >
+                  <CompactPlaceholder />
                 </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-              </>
+              ))
             ) : (
-              <>
-                <MessageBase ref={observeFrontAnchor}>
-                  <DefaultPlaceholder key={getItems().length} />
+              Array.from({ length: focusedLinkedFrontPlaceholderCount }, (_, index) => (
+                <MessageBase
+                  key={`front-default-${focusedLinkedFrontPlaceholderCount}-${index}`}
+                  ref={index === 0 ? observeFrontAnchor : undefined}
+                >
+                  <DefaultPlaceholder />
                 </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder key={getItems().length} />
-                </MessageBase>
-              </>
+              ))
             ))}
           <span ref={atBottomAnchorRef} />
         </Box>

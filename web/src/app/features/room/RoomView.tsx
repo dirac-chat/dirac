@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Spinner, Text, config } from 'folds';
+import { Box, Text, config } from 'folds';
 import { EventType, Room, RoomEvent, ThreadEvent } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -88,7 +88,6 @@ export function RoomView({
   const selectedThreadId = useSelectedThread();
   const selectedThread = selectedThreadId ? room.getThread(selectedThreadId) : null;
   const threadMode = !!selectedThread;
-  const threadPending = !!selectedThreadId && !selectedThread;
   const { openThread, clearThread } = useRoomThreadNavigation();
   const { navigateRoom } = useRoomNavigate();
   const [, setThreadRefreshTick] = useState(0);
@@ -200,43 +199,19 @@ export function RoomView({
         <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
       )}
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        {threadPending ? (
-          <Box
-            grow="Yes"
-            direction="Column"
-            alignItems="Center"
-            justifyContent="Center"
-            gap="300"
-            style={{ padding: config.space.S400 }}
-          >
-            <Spinner size="400" variant="Secondary" />
-            <Text size="T300" priority="300">
-              Loading thread...
-            </Text>
-          </Box>
-        ) : (
-          <RoomTimeline
-            key={`${roomId}:${selectedThread?.id ?? 'main'}`}
-            room={room}
-            eventId={eventId}
-            thread={selectedThread}
-            roomInputRef={roomInputRef}
-            editor={editor}
-          />
-        )}
+        <RoomTimeline
+          key={`${roomId}:${selectedThread?.id ?? 'main'}`}
+          room={room}
+          eventId={eventId}
+          thread={selectedThread}
+          roomInputRef={roomInputRef}
+          editor={editor}
+        />
         <RoomViewTyping room={room} />
       </Box>
       <Box shrink="No" direction="Column">
         <div style={{ padding: `0 ${config.space.S400}` }}>
-          {threadPending ? (
-            <RoomInputPlaceholder
-              style={{ padding: config.space.S200 }}
-              alignItems="Center"
-              justifyContent="Center"
-            >
-              <Text align="Center">Loading thread...</Text>
-            </RoomInputPlaceholder>
-          ) : tombstoneEvent ? (
+          {tombstoneEvent ? (
             <RoomTombstone
               roomId={roomId}
               body={tombstoneEvent.getContent().body}

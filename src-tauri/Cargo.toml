@@ -2,7 +2,7 @@
 
 [package]
 name = "dirac"
-version = "1.4.5"
+version = "1.4.6"
 description = "A Matrix chat client"
 authors = ["Ajay Bura", "suzu-shii"]
 license = "AGPL-3.0-only"
