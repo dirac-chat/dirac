@@ -813,6 +813,7 @@ export function RoomTimeline({
   const [followingLive, setFollowingLive] = useState<boolean>(true);
   const followingLiveRef = useRef(followingLive);
   followingLiveRef.current = followingLive;
+  const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelineContentRef = useRef<HTMLDivElement>(null);
@@ -1907,6 +1908,21 @@ export function RoomTimeline({
       syncTimelineScrollMetrics,
     ]),
     useCallback(() => roomInputRef.current, [roomInputRef])
+  );
+
+  useResizeObserver(
+    useMemo(
+      () => (entries) => {
+        if (!scrollRef.current) return;
+        const scrollEntry = getResizeObserverEntry(scrollRef.current, entries);
+        if (!scrollEntry) return;
+
+        const nextHeight = Math.round(scrollEntry.contentRect.height || scrollRef.current.offsetHeight);
+        setScrollViewportHeight((current) => (current === nextHeight ? current : nextHeight));
+      },
+      []
+    ),
+    useCallback(() => scrollRef.current, [])
   );
 
   // Keep the live timeline pinned when async content expands after initial render
@@ -3893,6 +3909,24 @@ export function RoomTimeline({
     return eventJSX;
   };
 
+  const defaultFrontPlaceholderCount = messageLayout === MessageLayout.Compact ? 5 : 3;
+  const focusedLinkedFrontPlaceholderCount = useMemo(() => {
+    if (!eventId || !focusItem?.highlight || scrollViewportHeight <= 0) {
+      return defaultFrontPlaceholderCount;
+    }
+
+    const estimatedPlaceholderHeight = messageLayout === MessageLayout.Compact ? 36 : 84;
+    const desiredPlaceholderHeight = Math.max(
+      Math.round(scrollViewportHeight / 2),
+      estimatedPlaceholderHeight * defaultFrontPlaceholderCount
+    );
+
+    return Math.max(
+      defaultFrontPlaceholderCount,
+      Math.ceil(desiredPlaceholderHeight / estimatedPlaceholderHeight)
+    );
+  }, [defaultFrontPlaceholderCount, eventId, focusItem, messageLayout, scrollViewportHeight]);
+
   return (
     <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
       {unreadInfo?.readUptoEventId && !unreadInfo?.inLiveTimeline && (
@@ -3973,35 +4007,23 @@ export function RoomTimeline({
 
           {(!liveTimelineLinked || !rangeAtEnd) &&
             (messageLayout === MessageLayout.Compact ? (
-              <>
-                <MessageBase ref={observeFrontAnchor}>
-                  <CompactPlaceholder key={getItems().length} />
+              Array.from({ length: focusedLinkedFrontPlaceholderCount }, (_, index) => (
+                <MessageBase
+                  key={`front-compact-${focusedLinkedFrontPlaceholderCount}-${index}`}
+                  ref={index === 0 ? observeFrontAnchor : undefined}
+                >
+                  <CompactPlaceholder />
                 </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder key={getItems().length} />
-                </MessageBase>
-              </>
+              ))
             ) : (
-              <>
-                <MessageBase ref={observeFrontAnchor}>
-                  <DefaultPlaceholder key={getItems().length} />
+              Array.from({ length: focusedLinkedFrontPlaceholderCount }, (_, index) => (
+                <MessageBase
+                  key={`front-default-${focusedLinkedFrontPlaceholderCount}-${index}`}
+                  ref={index === 0 ? observeFrontAnchor : undefined}
+                >
+                  <DefaultPlaceholder />
                 </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder key={getItems().length} />
-                </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder key={getItems().length} />
-                </MessageBase>
-              </>
+              ))
             ))}
           <span ref={atBottomAnchorRef} />
         </Box>
