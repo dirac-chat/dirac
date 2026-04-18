@@ -62,9 +62,10 @@ export const makeMentionCustomProps = (
   content?: string
 ): ComponentPropsWithoutRef<'a'> => ({
   style: { cursor: 'pointer' },
-  target: '_blank',
-  rel: 'noreferrer noopener',
+  target: handleMentionClick ? undefined : '_blank',
+  rel: handleMentionClick ? undefined : 'noreferrer noopener',
   role: 'link',
+  'data-internal-mention': handleMentionClick ? 'true' : undefined,
   tabIndex: handleMentionClick ? 0 : -1,
   onKeyDown: handleMentionClick ? onEnterOrSpace(handleMentionClick) : undefined,
   onClick: handleMentionClick,

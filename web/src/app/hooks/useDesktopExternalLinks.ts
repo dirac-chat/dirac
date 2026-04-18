@@ -4,12 +4,17 @@ import { isDesktopApp, openExternalUrl } from '../utils/desktop';
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 
 const getExternalAnchor = (target: EventTarget | null): HTMLAnchorElement | null => {
-  const element =
-    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  let element: Element | null = null;
+  if (target instanceof Element) {
+    element = target;
+  } else if (target instanceof Node) {
+    element = target.parentElement;
+  }
   if (!element) return null;
 
   const anchor = element.closest('a[href]');
   if (!(anchor instanceof HTMLAnchorElement)) return null;
+  if (anchor.dataset.internalMention === 'true') return null;
   if (anchor.target !== '_blank') return null;
   if (anchor.hasAttribute('download')) return null;
 
@@ -28,7 +33,7 @@ export const useDesktopExternalLinks = (): void => {
       const anchor = getExternalAnchor(event.target);
       if (!anchor) return;
 
-      const href = anchor.href;
+      const { href } = anchor;
       if (!href) return;
 
       let url: URL;
@@ -41,7 +46,9 @@ export const useDesktopExternalLinks = (): void => {
       if (!OPENABLE_PROTOCOLS.has(url.protocol)) return;
 
       event.preventDefault();
-      void openExternalUrl(url);
+      openExternalUrl(url).catch(() => {
+        // Ignore opener failures after preventing the default browser navigation.
+      });
     };
 
     document.addEventListener('click', handleClick, true);
