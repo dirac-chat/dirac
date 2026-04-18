@@ -12,7 +12,7 @@ import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
-import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
+import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
 
 const queryClient = new QueryClient();
 
@@ -29,7 +29,6 @@ function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig })
 function App() {
   const screenSize = useScreenSize();
   useCompositionEndTracking();
-  useDesktopExternalLinks();
 
   const portalContainer = document.getElementById('portalContainer') ?? undefined;
 
@@ -50,6 +49,7 @@ function App() {
                     <ClientDisplayNameSync clientConfig={clientConfig} />
                     <QueryClientProvider client={queryClient}>
                       <JotaiProvider>
+                        <DesktopExternalLinkManager />
                         <RouterProvider router={createRouter(clientConfig, screenSize)} />
                       </JotaiProvider>
                       <ReactQueryDevtools initialIsOpen={false} />
