@@ -4,6 +4,8 @@ import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
 import {
   DesktopSettings,
   getDesktopSettings,
@@ -18,6 +20,10 @@ type DesktopProps = {
 export function Desktop({ requestClose }: DesktopProps) {
   const [settings, setSettings] = useState<DesktopSettings>();
   const [updating, setUpdating] = useState(false);
+  const [confirmExternalLinks, setConfirmExternalLinks] = useSetting(
+    settingsAtom,
+    'confirmExternalLinks'
+  );
   const requestVersionRef = useRef(0);
 
   useEffect(() => {
@@ -124,6 +130,27 @@ export function Desktop({ requestClose }: DesktopProps) {
                       settings?.traySupported
                         ? 'The tray icon is available so you can show, hide, or quit Dirac from the tray menu.'
                         : 'Tray support is unavailable in this session, so closing the window will quit Dirac.'
+                    }
+                  />
+                </SequenceCard>
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="L400">Links</Text>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  <SettingTile
+                    title="Warn Before Opening Links"
+                    description="Show a confirmation dialog before Dirac opens an external link in your browser. Users can also disable this from the prompt itself."
+                    after={
+                      <Switch
+                        variant="Primary"
+                        value={confirmExternalLinks}
+                        onChange={setConfirmExternalLinks}
+                      />
                     }
                   />
                 </SequenceCard>

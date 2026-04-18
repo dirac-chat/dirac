@@ -58,6 +58,7 @@ export interface Settings {
   showNotifications: boolean;
   isNotificationSounds: boolean;
   notificationSettings: NotificationSettings;
+  confirmExternalLinks: boolean;
 
   encryptedSearchIndex: boolean;
 
@@ -107,6 +108,7 @@ const defaultSettings: Settings = {
   showNotifications: true,
   isNotificationSounds: true,
   notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
+  confirmExternalLinks: true,
 
   encryptedSearchIndex: true,
 

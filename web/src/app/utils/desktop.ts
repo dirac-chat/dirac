@@ -12,6 +12,7 @@ type TauriWindow = Window & {
 };
 
 const desktopSettingsChangedEvent = 'desktop-settings-changed';
+type ExternalUrlConfirmationHandler = (url: URL) => Promise<boolean>;
 
 export const isDesktopApp = (): boolean => {
   const tauriWindow = window as TauriWindow;
@@ -19,6 +20,7 @@ export const isDesktopApp = (): boolean => {
 };
 
 let openerModulePromise: Promise<typeof import('@tauri-apps/plugin-opener')> | undefined;
+let externalUrlConfirmationHandler: ExternalUrlConfirmationHandler | undefined;
 
 const loadOpener = () => {
   if (!openerModulePromise) {
@@ -28,9 +30,7 @@ const loadOpener = () => {
   return openerModulePromise;
 };
 
-export const openExternalUrl = async (url: string | URL): Promise<void> => {
-  const normalizedUrl = url instanceof URL ? url : new URL(url);
-
+const performExternalUrlOpen = async (normalizedUrl: URL): Promise<void> => {
   if (isDesktopApp()) {
     try {
       const { openUrl } = await loadOpener();
@@ -42,6 +42,29 @@ export const openExternalUrl = async (url: string | URL): Promise<void> => {
   }
 
   window.open(normalizedUrl.toString(), '_blank', 'noopener,noreferrer');
+};
+
+export const setExternalUrlConfirmationHandler = (
+  handler: ExternalUrlConfirmationHandler | undefined
+): (() => void) => {
+  externalUrlConfirmationHandler = handler;
+
+  return () => {
+    if (externalUrlConfirmationHandler === handler) {
+      externalUrlConfirmationHandler = undefined;
+    }
+  };
+};
+
+export const openExternalUrl = async (url: string | URL): Promise<void> => {
+  const normalizedUrl = url instanceof URL ? url : new URL(url);
+
+  if (externalUrlConfirmationHandler) {
+    const confirmed = await externalUrlConfirmationHandler(normalizedUrl);
+    if (!confirmed) return;
+  }
+
+  await performExternalUrlOpen(normalizedUrl);
 };
 
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
