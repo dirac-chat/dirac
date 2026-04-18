@@ -15,15 +15,19 @@ import {
   Text,
 } from 'folds';
 import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
+import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 import { isDesktopApp, setExternalUrlConfirmationHandler } from '../utils/desktop';
 import { stopPropagation } from '../utils/keyboard';
 
+const COMPACT_DIALOG_BREAKPOINT = 520;
+
 export function DesktopExternalLinkManager() {
   useDesktopExternalLinks();
   const screenSize = useScreenSizeContext();
+  const [viewportWidth, setViewportWidth] = useState(document.body.clientWidth);
 
   const [confirmExternalLinks, setConfirmExternalLinks] = useSetting(
     settingsAtom,
@@ -45,6 +49,11 @@ export function DesktopExternalLinkManager() {
       pendingResolveRef.current = undefined;
     },
     []
+  );
+
+  useElementSizeObserver(
+    useCallback(() => document.body, []),
+    useCallback((width) => setViewportWidth(width), [])
   );
 
   useEffect(() => {
@@ -77,6 +86,9 @@ export function DesktopExternalLinkManager() {
     setConfirmExternalLinks(false);
     resolvePending(true);
   }, [setConfirmExternalLinks, resolvePending]);
+
+  const compactLayout =
+    screenSize === ScreenSize.Mobile && viewportWidth <= COMPACT_DIALOG_BREAKPOINT;
 
   if (!pendingUrl) return null;
 
@@ -118,7 +130,7 @@ export function DesktopExternalLinkManager() {
               </IconButton>
             </Header>
             <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
-              <Text size="T300" style={{ whiteSpace: 'nowrap' }}>
+              <Text size="T300" style={{ whiteSpace: compactLayout ? 'normal' : 'nowrap' }}>
                 Dirac is about to open this link in your default browser.
               </Text>
               <Box
@@ -128,28 +140,46 @@ export function DesktopExternalLinkManager() {
                   maxWidth: '100%',
                   padding: config.space.S300,
                   borderRadius: config.radii.R300,
-                  overflowX: 'auto',
                 }}
               >
                 <Text size="T200" priority="300">
                   Destination
                 </Text>
-                <Text size="T300" style={{ whiteSpace: 'nowrap', width: 'fit-content' }}>
+                <Text
+                  size="T300"
+                  style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                >
                   {pendingUrl.toString()}
                 </Text>
               </Box>
-              <Box gap="200" justifyContent="End" style={{ whiteSpace: 'nowrap' }}>
+              <Box
+                direction={compactLayout ? 'Column' : 'Row'}
+                gap="200"
+                justifyContent="End"
+                style={{ whiteSpace: compactLayout ? 'normal' : 'nowrap' }}
+              >
                 <Button
                   size="300"
                   variant="Secondary"
                   fill="Soft"
                   radii="300"
                   onClick={handleCancel}
+                  style={compactLayout ? { width: '100%' } : undefined}
                 >
-                  <Text size="B300">Cancel</Text>
+                  <Text size="B300" style={compactLayout ? { whiteSpace: 'normal' } : undefined}>
+                    Cancel
+                  </Text>
                 </Button>
-                <Button size="300" variant="Primary" radii="300" onClick={handleOpen}>
-                  <Text size="B300">Open Link</Text>
+                <Button
+                  size="300"
+                  variant="Primary"
+                  radii="300"
+                  onClick={handleOpen}
+                  style={compactLayout ? { width: '100%' } : undefined}
+                >
+                  <Text size="B300" style={compactLayout ? { whiteSpace: 'normal' } : undefined}>
+                    Open Link
+                  </Text>
                 </Button>
                 <Button
                   size="300"
@@ -157,8 +187,11 @@ export function DesktopExternalLinkManager() {
                   fill="Soft"
                   radii="300"
                   onClick={handleOpenAndDisablePrompt}
+                  style={compactLayout ? { width: '100%' } : undefined}
                 >
-                  <Text size="B300">Open, Don&apos;t Ask Again</Text>
+                  <Text size="B300" style={compactLayout ? { whiteSpace: 'normal' } : undefined}>
+                    Open, Don&apos;t Ask Again
+                  </Text>
                 </Button>
               </Box>
             </Box>
