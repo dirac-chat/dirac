@@ -854,6 +854,14 @@ export function RoomTimeline({
   const [pendingLinkedEventId, setPendingLinkedEventId] = useState<string | undefined>(eventId);
   const pendingLinkedEventRetriesRef = useRef(0);
   const pendingLinkedEventRetryTimeoutRef = useRef<number>();
+  const focusedEventViewportOffsetRef = useRef<
+    | {
+        eventId: string;
+        top: number;
+      }
+    | undefined
+  >();
+  const focusPreserveRafRef = useRef<number>();
   const [imageViewer, setImageViewer] = useState<TimelineImageViewerState | null>(null);
   const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
   imageViewerRef.current = imageViewer;
@@ -900,6 +908,30 @@ export function RoomTimeline({
     (targetEventId: string) => !!focusItem?.highlight && focusItem.eventId === targetEventId,
     [focusItem]
   );
+  const getScrollElement = useCallback(() => scrollRef.current, []);
+  const getMessageElementById = useCallback((targetEventId: string): HTMLElement | undefined => {
+    const timelineContent = timelineContentRef.current;
+    if (!timelineContent) return undefined;
+
+    return Array.from(timelineContent.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+      (element) => element.getAttribute('data-message-id') === targetEventId
+    );
+  }, []);
+  const syncFocusedEventViewportOffset = useCallback(() => {
+    if (!focusItem?.highlight) {
+      focusedEventViewportOffsetRef.current = undefined;
+      return;
+    }
+
+    const scrollElement = getScrollElement();
+    const focusedElement = getMessageElementById(focusItem.eventId);
+    if (!scrollElement || !focusedElement) return;
+
+    focusedEventViewportOffsetRef.current = {
+      eventId: focusItem.eventId,
+      top: focusedElement.offsetTop - scrollElement.scrollTop,
+    };
+  }, [focusItem, getMessageElementById, getScrollElement]);
   const eventsLength = getTimelinesEventsCount(timeline.linkedTimelines);
   const liveTimelineLinked =
     timeline.linkedTimelines[timeline.linkedTimelines.length - 1] ===
@@ -917,8 +949,6 @@ export function RoomTimeline({
     setTimeline,
     PAGINATION_LIMIT
   );
-
-  const getScrollElement = useCallback(() => scrollRef.current, []);
   const syncTimelineScrollMetrics = useCallback(() => {
     const scrollElement = getScrollElement();
     if (!scrollElement) return;
@@ -1908,6 +1938,31 @@ export function RoomTimeline({
           previousMetrics.scrollHeight - previousMetrics.viewHeight - previousMetrics.scrollTop <= 2;
 
         if (!heightIncreased || !wasPinnedToBottom) {
+          if (
+            focusItem?.highlight &&
+            focusedEventViewportOffsetRef.current?.eventId === focusItem.eventId
+          ) {
+            if (focusPreserveRafRef.current !== undefined) {
+              cancelAnimationFrame(focusPreserveRafRef.current);
+            }
+            focusPreserveRafRef.current = requestAnimationFrame(() => {
+              focusPreserveRafRef.current = undefined;
+              const focusedElement = getMessageElementById(focusItem.eventId);
+              const previousFocusedOffset = focusedEventViewportOffsetRef.current;
+              if (!focusedElement || !previousFocusedOffset) return;
+
+              const currentTop = focusedElement.offsetTop - scrollElement.scrollTop;
+              const delta = currentTop - previousFocusedOffset.top;
+              if (delta !== 0) {
+                scrollElement.scrollTop += delta;
+              }
+              syncTimelineScrollMetrics();
+              focusedEventViewportOffsetRef.current = {
+                eventId: focusItem.eventId,
+                top: focusedElement.offsetTop - scrollElement.scrollTop,
+              };
+            });
+          }
           return;
         }
 
@@ -1922,7 +1977,14 @@ export function RoomTimeline({
           scheduleAutoFollowConfirmation(requestId);
         });
       };
-    }, [getScrollElement, scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]),
+    }, [
+      focusItem,
+      getMessageElementById,
+      getScrollElement,
+      scheduleAutoFollowConfirmation,
+      startAutoFollow,
+      syncTimelineScrollMetrics,
+    ]),
     useCallback(() => timelineContentRef.current, [])
   );
 
@@ -2173,22 +2235,64 @@ export function RoomTimeline({
 
   // scroll to focused message
   useLayoutEffect(() => {
-    if (focusItem && focusItem.scrollTo) {
+    if (!focusItem) return undefined;
+
+    if (focusItem.scrollTo) {
       scrollToItem(focusItem.index, {
         behavior: 'instant',
         align: 'center',
         stopInView: true,
       });
+
+      // Convert the initial jump into a persistent highlighted focus target so
+      // later pagination/range updates can keep the same event pinned in view.
+      setFocusItem((currentItem) => {
+        if (currentItem !== focusItem) return currentItem;
+        return {
+          ...currentItem,
+          scrollTo: false,
+        };
+      });
     }
 
-    setTimeout(() => {
+    const timeoutId = window.setTimeout(() => {
       if (!alive()) return;
       setFocusItem((currentItem) => {
         if (currentItem === focusItem) return undefined;
         return currentItem;
       });
     }, 2000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [alive, focusItem, scrollToItem]);
+
+  useLayoutEffect(() => {
+    if (!focusItem?.highlight || focusItem.scrollTo) {
+      syncFocusedEventViewportOffset();
+      return;
+    }
+
+    const focusedElement = getMessageElementById(focusItem.eventId);
+    if (!focusedElement) return;
+
+    scrollToElement(focusedElement, {
+      behavior: 'instant',
+      align: 'center',
+      stopInView: false,
+    });
+    syncTimelineScrollMetrics();
+    syncFocusedEventViewportOffset();
+  }, [
+    focusItem,
+    getMessageElementById,
+    scrollToElement,
+    syncFocusedEventViewportOffset,
+    syncTimelineScrollMetrics,
+    timeline.range.end,
+    timeline.range.start,
+  ]);
 
   // scroll to bottom of timeline
   const scrollToBottomCount = scrollToBottomRef.current.count;
@@ -2220,6 +2324,9 @@ export function RoomTimeline({
       }
       if (timelineDecryptFollowRafRef.current !== undefined) {
         cancelAnimationFrame(timelineDecryptFollowRafRef.current);
+      }
+      if (focusPreserveRafRef.current !== undefined) {
+        cancelAnimationFrame(focusPreserveRafRef.current);
       }
       if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
         window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
