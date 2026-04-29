@@ -13,6 +13,7 @@ import { createRouter } from './Router';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+import { PWAInstallRenderer } from '../components/pwa-install';
 
 const queryClient = new QueryClient();
 
@@ -50,6 +51,7 @@ function App() {
                     <QueryClientProvider client={queryClient}>
                       <JotaiProvider>
                         <DesktopExternalLinkManager />
+                        <PWAInstallRenderer />
                         <RouterProvider router={createRouter(clientConfig, screenSize)} />
                       </JotaiProvider>
                       <ReactQueryDevtools initialIsOpen={false} />

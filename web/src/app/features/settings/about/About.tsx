@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Text, IconButton, Icon, Icons, Scroll, Button, config, toRem } from 'folds';
+import { useSetAtom } from 'jotai';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -8,6 +9,8 @@ import CinnySVG from '../../../../../public/res/svg/cinny.svg';
 import { clearCacheAndReload } from '../../../../client/initMatrix';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { usePWAInstallState } from '../../../hooks/usePWAInstall';
+import { pwaInstallAtom } from '../../../state/pwaInstall';
 
 type AboutProps = {
   requestClose: () => void;
@@ -29,6 +32,20 @@ export function About({ requestClose }: AboutProps) {
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
+  const pwaState = usePWAInstallState();
+  const setPWA = useSetAtom(pwaInstallAtom);
+
+  const handleInstallApp = useCallback(async () => {
+    if (!pwaState?.deferredPrompt) return;
+    try {
+      const result = await pwaState.deferredPrompt.prompt();
+      if (result.outcome === 'accepted') {
+        setPWA(undefined);
+      }
+    } catch {
+      // prompt failed, ignore
+    }
+  }, [pwaState, setPWA]);
 
   useEffect(() => {
     const tauriApp = (window as TauriWindow).__TAURI__?.app;
@@ -117,6 +134,25 @@ export function About({ requestClose }: AboutProps) {
                   direction="Column"
                   gap="400"
                 >
+                  {pwaState?.deferredPrompt && (
+                    <SettingTile
+                      title="Install App"
+                      description="Add Dirac to your home screen for a faster, app-like experience."
+                      after={
+                        <Button
+                          onClick={handleInstallApp}
+                          variant="Secondary"
+                          fill="Soft"
+                          size="300"
+                          radii="300"
+                          outlined
+                          before={<Icon src={Icons.Download} size="100" filled />}
+                        >
+                          <Text size="B300">Install</Text>
+                        </Button>
+                      }
+                    />
+                  )}
                   <SettingTile
                     title="Clear Cache & Reload"
                     description="Clear all your locally stored data and reload from server."
