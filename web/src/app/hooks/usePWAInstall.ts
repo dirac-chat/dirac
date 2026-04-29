@@ -5,7 +5,7 @@ import { isDesktopApp } from '../utils/desktop';
 
 const PWA_DISMISS_KEY = 'pwa_install_dismissed_at';
 const DISMISS_COOLDOWN_MS = 0; // TODO: restore to 7 * 24 * 60 * 60 * 1000
-const PROMPT_DELAY_MS = 3000;
+const PROMPT_DELAY_MS = 5000;
 
 /**
  * Module-level capture of the beforeinstallprompt event.

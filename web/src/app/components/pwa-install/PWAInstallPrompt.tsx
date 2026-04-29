@@ -50,9 +50,8 @@ export function PWAInstallPrompt() {
         <FocusTrap
           focusTrapOptions={{
             initialFocus: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: dismiss,
-            escapeDeactivates: stopPropagation,
+            clickOutsideDeactivates: false,
+            escapeDeactivates: false,
           }}
         >
           <Modal size="300" flexHeight>
