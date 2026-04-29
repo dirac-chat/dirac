@@ -55,7 +55,7 @@ export function PWAInstallPrompt() {
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Modal size="300">
+          <Modal size="300" flexHeight>
             <Box direction="Column">
               <Header
                 size="500"
