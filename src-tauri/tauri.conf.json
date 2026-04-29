@@ -65,6 +65,9 @@
         "bannerPath": "wix/banner.bmp",
         "dialogImagePath": "wix/dialogImage.bmp"
       }
+    },
+    "android": {
+      "minSdkVersion": 29
     }
   },
   "plugins": {

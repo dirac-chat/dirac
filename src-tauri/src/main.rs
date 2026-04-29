@@ -3,27 +3,31 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(desktop)]
 mod desktop;
 #[cfg(target_os = "macos")]
 mod menu;
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(desktop, not(debug_assertions)))]
 use tauri::WebviewUrl;
-#[cfg(not(debug_assertions))]
+#[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-#[cfg(not(debug_assertions))]
+#[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(desktop, not(debug_assertions)))]
     let port = 44548;
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(desktop, not(debug_assertions)))]
     let mut context = tauri::generate_context!();
-    #[cfg(debug_assertions)]
+    #[cfg(any(not(desktop), debug_assertions))]
     let context = tauri::generate_context!();
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    let builder = builder
         .invoke_handler(tauri::generate_handler![
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
@@ -35,9 +39,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::menu);
 
-    // Only use localhost plugin in production builds.
+    // Only use localhost plugin in production desktop builds.
     // In dev mode, Vite dev server handles serving.
-    #[cfg(not(debug_assertions))]
+    // On mobile, Tauri serves assets via the asset protocol.
+    #[cfg(all(desktop, not(debug_assertions)))]
     let builder = {
         let url = format!("http://localhost:{}", port).parse().unwrap();
         let window_url = WebviewUrl::External(url);
@@ -45,24 +50,30 @@ fn main() {
         builder.plugin(tauri_plugin_localhost::Builder::new(port).build())
     };
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        & !tauri_plugin_window_state::StateFlags::VISIBLE,
-                )
-                .build(),
-        )
+        .plugin(tauri_plugin_dialog::init());
+
+    #[cfg(desktop)]
+    let builder = builder.plugin(
+        tauri_plugin_window_state::Builder::default()
+            .with_state_flags(
+                tauri_plugin_window_state::StateFlags::all()
+                    & !tauri_plugin_window_state::StateFlags::VISIBLE,
+            )
+            .build(),
+    );
+
+    builder
         .setup(|app| {
+            #[cfg(desktop)]
             desktop::setup(app)?;
 
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
-            #[cfg(not(debug_assertions))]
+            #[cfg(all(desktop, not(debug_assertions)))]
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -75,10 +86,10 @@ fn main() {
             Ok(())
         })
         .run(context)
-        .expect("error while building tauri application")
+        .expect("error while building tauri application");
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(desktop, not(debug_assertions)))]
 async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Result<()> {
     let Some(update) = app.updater()?.check().await? else {
         return Ok(());

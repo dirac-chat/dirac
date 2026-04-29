@@ -1,0 +1,15 @@
+{
+    "identifier": "mobile-window",
+    "description": "Capabilities for the mobile app.",
+    "platforms": [
+        "android"
+    ],
+    "windows": [
+        "main"
+    ],
+    "permissions": [
+        "core:default",
+        "opener:default",
+        "dialog:default"
+    ]
+}
