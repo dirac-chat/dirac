@@ -29,6 +29,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -458,6 +459,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     ref
   ) => {
     const mx = useMatrixClient();
+    useModalHistoryClose('image-viewer', requestClose);
     const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
       settingsAtom,
       'imageViewerThumbnailGallery'
