@@ -97,14 +97,16 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { MobileActionMenu } from '../../../components/mobile-action-menu';
 
 type SpaceMenuProps = {
   room: Room;
   requestClose: () => void;
   onUnpin?: (roomId: string) => void;
+  mobile?: boolean;
 };
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
-  ({ room, requestClose, onUnpin }, ref) => {
+  ({ room, requestClose, onUnpin, mobile }, ref) => {
     const mx = useMatrixClient();
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
     const roomToParents = useAtomValue(roomToParentsAtom);
@@ -159,7 +161,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     return (
       <Menu
         ref={ref}
-        style={{ maxWidth: toRem(160), width: '100vw' }}
+        style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}
         onClick={stopMenuPropagation}
         onPointerDown={stopMenuPropagation}
         onTouchStart={stopMenuPropagation}
@@ -173,10 +175,14 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
             }}
           />
         )}
-        <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        <Box
+          direction="Column"
+          gap="100"
+          style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
+        >
           <MenuItem
             onClick={handleMarkAsRead}
-            size="300"
+            size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.CheckTwice} />}
             radii="300"
             disabled={!unread}
@@ -187,7 +193,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           </MenuItem>
           {onUnpin && (
             <MenuItem
-              size="300"
+              size={mobile ? '400' : '300'}
               radii="300"
               onClick={handleUnpin}
               after={<Icon size="100" src={Icons.Pin} />}
@@ -199,12 +205,16 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           )}
         </Box>
         <Line variant="Surface" size="300" />
-        <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        <Box
+          direction="Column"
+          gap="100"
+          style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
+        >
           <MenuItem
             onClick={handleInvite}
             variant="Primary"
             fill="None"
-            size="300"
+            size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.UserPlus} />}
             radii="300"
             aria-pressed={invitePrompt}
@@ -216,7 +226,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           </MenuItem>
           <MenuItem
             onClick={handleCopyLink}
-            size="300"
+            size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.Link} />}
             radii="300"
           >
@@ -226,7 +236,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           </MenuItem>
           <MenuItem
             onClick={handleRoomSettings}
-            size="300"
+            size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.Setting} />}
             radii="300"
           >
@@ -422,6 +432,8 @@ function SpaceTab({
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const screenSize = useScreenSizeContext();
+  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const allChild = useSpaceChildren(
     allRoomsAtom,
     space.roomId,
@@ -445,13 +457,11 @@ function SpaceTab({
   const dropType = dropState?.type;
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
-  const ignoreTriggerOutsideClickUntilRef = useRef(0);
 
   const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     evt.preventDefault();
-    if (mobileOrTablet()) {
+    if (mobileMenu) {
       evt.stopPropagation();
-      ignoreTriggerOutsideClickUntilRef.current = Date.now() + 700;
     }
     const cords = evt.currentTarget.getBoundingClientRect();
     setMenuAnchor((currentState) => {
@@ -462,27 +472,24 @@ function SpaceTab({
 
   return (
     <SidebarItem
-          as="button"
-          type="button"
-          active={selected}
-          data-id={space.roomId}
-          ref={(node) => {
-            targetRef.current = node;
-          }}
-          aria-disabled={disabled}
-          data-drop-child={dropType === 'make-child'}
-          data-drop-above={dropType === 'reorder-above'}
-          data-drop-below={dropType === 'reorder-below'}
-          data-inside-folder={!!folder}
-          onClick={disabled ? undefined : onClick}
-          onContextMenu={handleContextMenu}
-        >
+      as="button"
+      type="button"
+      active={selected}
+      data-id={space.roomId}
+      ref={(node) => {
+        targetRef.current = node;
+      }}
+      aria-disabled={disabled}
+      data-drop-child={dropType === 'make-child'}
+      data-drop-above={dropType === 'reorder-above'}
+      data-drop-below={dropType === 'reorder-below'}
+      data-inside-folder={!!folder}
+      onClick={disabled ? undefined : onClick}
+      onContextMenu={handleContextMenu}
+    >
       <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
         {(triggerRef) => (
-          <SidebarAvatar
-            ref={triggerRef}
-            size={folder ? '300' : '400'}
-          >
+          <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
             <RoomAvatar
               roomId={space.roomId}
               src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
@@ -499,7 +506,17 @@ function SpaceTab({
           <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
         </SidebarItemBadge>
       )}
-      {menuAnchor && (
+      {menuAnchor && mobileMenu && (
+        <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
+          <SpaceMenu
+            mobile
+            room={space}
+            requestClose={() => setMenuAnchor(undefined)}
+            onUnpin={onUnpin}
+          />
+        </MobileActionMenu>
+      )}
+      {menuAnchor && !mobileMenu && (
         <PopOut
           anchor={menuAnchor}
           position="Right"
@@ -510,19 +527,7 @@ function SpaceTab({
                 initialFocus: false,
                 returnFocusOnDeactivate: false,
                 onDeactivate: () => setMenuAnchor(undefined),
-                clickOutsideDeactivates: (evt) => {
-                  const { target } = evt;
-                  if (
-                    mobileOrTablet() &&
-                    Date.now() < ignoreTriggerOutsideClickUntilRef.current &&
-                    target instanceof Node &&
-                    targetRef.current?.contains(target)
-                  ) {
-                    return false;
-                  }
-
-                  return true;
-                },
+                clickOutsideDeactivates: true,
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                 isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                 escapeDeactivates: stopPropagation,
@@ -604,19 +609,19 @@ function ClosedSpaceFolder({
 
   return (
     <SidebarItem
-          as="button"
-          type="button"
-          active={selected}
-          data-id={folder.id}
-          ref={(node) => {
-            handlerRef.current = node;
-          }}
-          aria-disabled={disabled}
-          data-drop-child={dropType === 'make-child'}
-          data-drop-above={dropType === 'reorder-above'}
-          data-drop-below={dropType === 'reorder-below'}
-          onClick={disabled ? undefined : onOpen}
-        >
+      as="button"
+      type="button"
+      active={selected}
+      data-id={folder.id}
+      ref={(node) => {
+        handlerRef.current = node;
+      }}
+      aria-disabled={disabled}
+      data-drop-child={dropType === 'make-child'}
+      data-drop-above={dropType === 'reorder-above'}
+      data-drop-below={dropType === 'reorder-below'}
+      onClick={disabled ? undefined : onOpen}
+    >
       <SidebarItemTooltip tooltip={disabled ? undefined : tooltipName}>
         {(tooltipRef) => (
           <SidebarFolder ref={tooltipRef}>

@@ -16,9 +16,14 @@ import {
 import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { mobileOrTablet } from '../../../utils/user-agent';
+import { MobileActionMenu } from '../../../components/mobile-action-menu';
 
 export function CreateTab() {
   const createSelected = useCreateSelected();
+  const screenSize = useScreenSizeContext();
+  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const navigate = useNavigate();
   const [menuCords, setMenuCords] = useState<RectCords>();
@@ -38,69 +43,81 @@ export function CreateTab() {
     setMenuCords(undefined);
   };
 
+  const menu = (
+    <Menu style={mobileMenu ? { width: '100%' } : undefined}>
+      <Box direction="Column">
+        <SequenceCard
+          style={{ padding: config.space.S300 }}
+          variant="Surface"
+          direction="Column"
+          gap="100"
+          radii="0"
+          as="button"
+          type="button"
+          onClick={handleCreateSpace}
+        >
+          <SettingTile before={<Icon size="400" src={Icons.Space} />}>
+            <Text size="H6">Create Space</Text>
+            <Text size="T300" priority="300">
+              Build a space for your community.
+            </Text>
+          </SettingTile>
+        </SequenceCard>
+        <SequenceCard
+          style={{ padding: config.space.S300 }}
+          variant="Surface"
+          direction="Column"
+          gap="100"
+          radii="0"
+          as="button"
+          type="button"
+          onClick={handleJoinWithAddress}
+        >
+          <SettingTile before={<Icon size="400" src={Icons.Link} />}>
+            <Text size="H6">Join with Address</Text>
+            <Text size="T300" priority="300">
+              Become a part of existing community.
+            </Text>
+          </SettingTile>
+        </SequenceCard>
+      </Box>
+    </Menu>
+  );
+
   return (
     <SidebarItem active={createSelected}>
       <SidebarItemTooltip tooltip="Add Space">
         {(triggerRef) => (
-          <PopOut
-            anchor={menuCords}
-            position="Right"
-            align="Center"
-            content={
-              <FocusTrap
-                focusTrapOptions={{
-                  returnFocusOnDeactivate: false,
-                  initialFocus: false,
-                  onDeactivate: () => setMenuCords(undefined),
-                  clickOutsideDeactivates: true,
-                  isKeyForward: (evt: KeyboardEvent) =>
-                    evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
-                  isKeyBackward: (evt: KeyboardEvent) =>
-                    evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Menu>
-                  <Box direction="Column">
-                    <SequenceCard
-                      style={{ padding: config.space.S300 }}
-                      variant="Surface"
-                      direction="Column"
-                      gap="100"
-                      radii="0"
-                      as="button"
-                      type="button"
-                      onClick={handleCreateSpace}
-                    >
-                      <SettingTile before={<Icon size="400" src={Icons.Space} />}>
-                        <Text size="H6">Create Space</Text>
-                        <Text size="T300" priority="300">
-                          Build a space for your community.
-                        </Text>
-                      </SettingTile>
-                    </SequenceCard>
-                    <SequenceCard
-                      style={{ padding: config.space.S300 }}
-                      variant="Surface"
-                      direction="Column"
-                      gap="100"
-                      radii="0"
-                      as="button"
-                      type="button"
-                      onClick={handleJoinWithAddress}
-                    >
-                      <SettingTile before={<Icon size="400" src={Icons.Link} />}>
-                        <Text size="H6">Join with Address</Text>
-                        <Text size="T300" priority="300">
-                          Become a part of existing community.
-                        </Text>
-                      </SettingTile>
-                    </SequenceCard>
-                  </Box>
-                </Menu>
-              </FocusTrap>
-            }
-          >
+          <>
+            {menuCords && mobileMenu && (
+              <MobileActionMenu open requestClose={() => setMenuCords(undefined)}>
+                {menu}
+              </MobileActionMenu>
+            )}
+            {!mobileMenu && (
+              <PopOut
+                anchor={menuCords}
+                position="Right"
+                align="Center"
+                content={
+                  <FocusTrap
+                    focusTrapOptions={{
+                      returnFocusOnDeactivate: false,
+                      initialFocus: false,
+                      onDeactivate: () => setMenuCords(undefined),
+                      clickOutsideDeactivates: true,
+                      isKeyForward: (evt: KeyboardEvent) =>
+                        evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+                      isKeyBackward: (evt: KeyboardEvent) =>
+                        evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+                      escapeDeactivates: stopPropagation,
+                    }}
+                  >
+                    {menu}
+                  </FocusTrap>
+                }
+              />
+            )}
             <SidebarAvatar
               className={menuCords ? ContainerColor({ variant: 'Surface' }) : undefined}
               as="button"
@@ -126,7 +143,7 @@ export function CreateTab() {
                 }}
               />
             )}
-          </PopOut>
+          </>
         )}
       </SidebarItemTooltip>
     </SidebarItem>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Text, color, config } from 'folds';
+import { Box, Text, config } from 'folds';
 import { EventType, Room, RoomEvent, ThreadEvent } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -26,7 +26,6 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -92,8 +91,6 @@ export function RoomView({
   const { openThread, clearThread } = useRoomThreadNavigation();
   const { navigateRoom } = useRoomNavigate();
   const [, setThreadRefreshTick] = useState(0);
-
-  useAndroidSafeAreaBackground(color.Surface.Container);
 
   const handleThreadBack = useCallback(() => {
     if (!selectedThread) {

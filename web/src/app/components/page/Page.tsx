@@ -1,9 +1,10 @@
 import React, { ComponentProps, MutableRefObject, ReactNode } from 'react';
-import { Box, Header, Line, Scroll, Text, as } from 'folds';
+import { Box, Header, Line, Scroll, Text, as, color } from 'folds';
 import classNames from 'classnames';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import * as css from './style.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 
 type PageRootProps = {
   nav: ReactNode;
@@ -79,15 +80,19 @@ export function PageNavContent({
   );
 }
 
-export const Page = as<'div'>(({ className, ...props }, ref) => (
-  <Box
-    grow="Yes"
-    direction="Column"
-    className={classNames(ContainerColor({ variant: 'Surface' }), className)}
-    {...props}
-    ref={ref}
-  />
-));
+export const Page = as<'div'>(({ className, ...props }, ref) => {
+  useAndroidSafeAreaBackground(color.Surface.Container);
+
+  return (
+    <Box
+      grow="Yes"
+      direction="Column"
+      className={classNames(ContainerColor({ variant: 'Surface' }), className)}
+      {...props}
+      ref={ref}
+    />
+  );
+});
 
 export const PageHeader = as<'div', css.PageHeaderVariants>(
   ({ className, outlined, balance, ...props }, ref) => (

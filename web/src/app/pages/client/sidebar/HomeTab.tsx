@@ -30,11 +30,14 @@ import {
   aggregateNotificationUnread,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
+import { mobileOrTablet } from '../../../utils/user-agent';
+import { MobileActionMenu } from '../../../components/mobile-action-menu';
 
 type HomeMenuProps = {
   requestClose: () => void;
+  mobile?: boolean;
 };
-const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose }, ref) => {
+const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose, mobile }, ref) => {
   const orphanRooms = useHomeRooms();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
@@ -47,11 +50,15 @@ const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose }, re
   };
 
   return (
-    <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
-      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+      <Box
+        direction="Column"
+        gap="100"
+        style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
+      >
         <MenuItem
           onClick={handleMarkAsRead}
-          size="300"
+          size={mobile ? '400' : '300'}
           after={<Icon size="100" src={Icons.CheckTwice} />}
           radii="300"
           aria-disabled={!unread}
@@ -71,12 +78,17 @@ export function HomeTab() {
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
   const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const mDirects = useAtomValue(mDirectAtom);
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const orphanRooms = useOrphanRooms(mx, allRoomsAtom, mDirects, roomToParents);
-  const homeUnread = aggregateNotificationUnread(notificationPreferences, orphanRooms, roomToUnread);
+  const homeUnread = aggregateNotificationUnread(
+    notificationPreferences,
+    orphanRooms,
+    roomToUnread
+  );
   const homeSelected = useHomeSelected();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -92,6 +104,9 @@ export function HomeTab() {
 
   const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     evt.preventDefault();
+    if (mobileMenu) {
+      evt.stopPropagation();
+    }
     const cords = evt.currentTarget.getBoundingClientRect();
     setMenuAnchor((currentState) => {
       if (currentState) return undefined;
@@ -113,7 +128,12 @@ export function HomeTab() {
           <UnreadBadge highlight={homeUnread.highlight > 0} count={homeUnread.total} />
         </SidebarItemBadge>
       )}
-      {menuAnchor && (
+      {menuAnchor && mobileMenu && (
+        <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
+          <HomeMenu mobile requestClose={() => setMenuAnchor(undefined)} />
+        </MobileActionMenu>
+      )}
+      {menuAnchor && !mobileMenu && (
         <PopOut
           anchor={menuAnchor}
           position="Right"
