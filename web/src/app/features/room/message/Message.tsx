@@ -27,6 +27,8 @@ import React, {
   MouseEventHandler,
   ReactNode,
   useCallback,
+  useEffect,
+  useRef,
   useState,
 } from 'react';
 import FocusTrap from 'focus-trap-react';
@@ -87,6 +89,10 @@ import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { PopOut } from '../../../components/popout';
+import { useMediaQuery } from '../../../hooks/useMediaQuery';
+
+const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
+  '(min-width: 751px) and (hover: hover) and (pointer: fine)';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -893,11 +899,51 @@ export const Message = as<'div', MessageProps>(
       return body.includes(myUserId);
     })();
 
+    const autoRevealToolbar = useMediaQuery(MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
     const [hover, setHover] = useState(false);
-    const { hoverProps } = useHover({ onHoverChange: setHover });
-    const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+    const touchAutoRevealBlockRef = useRef(false);
+    const touchAutoRevealTimeoutRef = useRef<number>();
+    const handleAutoRevealChange = useCallback(
+      (nextHover: boolean) => {
+        if (touchAutoRevealBlockRef.current) {
+          if (!nextHover) setHover(false);
+          return;
+        }
+        setHover(autoRevealToolbar && nextHover);
+      },
+      [autoRevealToolbar]
+    );
+    const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
+    const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: handleAutoRevealChange });
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+
+    useEffect(() => {
+      if (!autoRevealToolbar) setHover(false);
+    }, [autoRevealToolbar]);
+
+    useEffect(
+      () => () => {
+        if (touchAutoRevealTimeoutRef.current) {
+          window.clearTimeout(touchAutoRevealTimeoutRef.current);
+        }
+      },
+      []
+    );
+
+    const handleTouchStart = useCallback(() => {
+      touchAutoRevealBlockRef.current = true;
+      setHover(false);
+
+      if (touchAutoRevealTimeoutRef.current) {
+        window.clearTimeout(touchAutoRevealTimeoutRef.current);
+      }
+
+      touchAutoRevealTimeoutRef.current = window.setTimeout(() => {
+        touchAutoRevealBlockRef.current = false;
+        touchAutoRevealTimeoutRef.current = undefined;
+      }, 800);
+    }, []);
 
     const handleDoubleClick: MouseEventHandler = useCallback(
       (evt) => {
@@ -1079,6 +1125,7 @@ export const Message = as<'div', MessageProps>(
         {...props}
         {...hoverProps}
         {...focusWithinProps}
+        onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
         ref={ref}
       >
