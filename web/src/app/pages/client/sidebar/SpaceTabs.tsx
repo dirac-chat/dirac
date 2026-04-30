@@ -96,6 +96,7 @@ import {
   aggregateNotificationUnread,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
+import { mobileOrTablet } from '../../../utils/user-agent';
 
 type SpaceMenuProps = {
   room: Room;
@@ -115,6 +116,12 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const openSpaceSettings = useOpenSpaceSettings();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
+
+    const stopMenuPropagation = (evt: React.SyntheticEvent) => {
+      if (mobileOrTablet()) {
+        evt.stopPropagation();
+      }
+    };
 
     const allChild = useSpaceChildren(
       allRoomsAtom,
@@ -150,7 +157,13 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     };
 
     return (
-      <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
+      <Menu
+        ref={ref}
+        style={{ maxWidth: toRem(160), width: '100vw' }}
+        onClick={stopMenuPropagation}
+        onPointerDown={stopMenuPropagation}
+        onTouchStart={stopMenuPropagation}
+      >
         {invitePrompt && room && (
           <InviteUserPrompt
             room={room}
@@ -432,9 +445,14 @@ function SpaceTab({
   const dropType = dropState?.type;
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const ignoreTriggerOutsideClickUntilRef = useRef(0);
 
   const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     evt.preventDefault();
+    if (mobileOrTablet()) {
+      evt.stopPropagation();
+      ignoreTriggerOutsideClickUntilRef.current = Date.now() + 700;
+    }
     const cords = evt.currentTarget.getBoundingClientRect();
     setMenuAnchor((currentState) => {
       if (currentState) return undefined;
@@ -492,7 +510,19 @@ function SpaceTab({
                 initialFocus: false,
                 returnFocusOnDeactivate: false,
                 onDeactivate: () => setMenuAnchor(undefined),
-                clickOutsideDeactivates: true,
+                clickOutsideDeactivates: (evt) => {
+                  const { target } = evt;
+                  if (
+                    mobileOrTablet() &&
+                    Date.now() < ignoreTriggerOutsideClickUntilRef.current &&
+                    target instanceof Node &&
+                    targetRef.current?.contains(target)
+                  ) {
+                    return false;
+                  }
+
+                  return true;
+                },
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                 isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                 escapeDeactivates: stopPropagation,

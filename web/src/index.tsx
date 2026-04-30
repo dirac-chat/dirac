@@ -20,6 +20,9 @@ import { syncSessionToSW } from './sw-session';
 import { getFallbackMediaSession } from './app/state/sessions';
 
 document.body.classList.add(configClass, varsClass);
+if (/Android/i.test(window.navigator.userAgent)) {
+  document.body.dataset.platform = 'android';
+}
 
 // Register Service Worker
 if ('serviceWorker' in navigator) {
