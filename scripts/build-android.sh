@@ -42,6 +42,9 @@ if ! grep -q 'networkSecurityConfig' src-tauri/gen/android/app/src/main/AndroidM
     src-tauri/gen/android/app/src/main/AndroidManifest.xml
 fi
 
+echo "==> Applying Android launcher icons..."
+bash scripts/prepare-android-icons.sh
+
 # Build
 echo "==> Building APK..."
 npx tauri android build --apk --target aarch64
