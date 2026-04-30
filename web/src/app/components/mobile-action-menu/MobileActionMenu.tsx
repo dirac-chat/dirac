@@ -2,6 +2,7 @@ import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Overlay, OverlayBackdrop } from 'folds';
 
 import * as css from './MobileActionMenu.css';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 type MobileActionMenuProps = {
   open: boolean;
@@ -14,6 +15,8 @@ const OPEN_GUARD_MS = 650;
 export function MobileActionMenu({ open, children, requestClose }: MobileActionMenuProps) {
   const openedAtRef = useRef(0);
   const [interactionGuard, setInteractionGuard] = useState(true);
+
+  useModalHistoryClose('mobile-action-menu', () => requestClose?.(), open);
 
   useEffect(() => {
     if (open) {
@@ -96,6 +99,7 @@ export function MobileActionMenu({ open, children, requestClose }: MobileActionM
       <div className={css.MobileActionMenuLayout}>
         <div
           className={css.MobileActionMenuSurface}
+          role="presentation"
           style={interactionGuard ? { pointerEvents: 'none' } : undefined}
           onClick={stopPropagation}
           onTouchStart={stopPropagation}

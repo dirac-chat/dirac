@@ -36,6 +36,7 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { ModalWide } from '../../../styles/Modal.css';
+import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
 const renderErrorButton = (retry: () => void, text: string) => (
   <TooltipProvider
@@ -83,6 +84,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [textViewer, setTextViewer] = useState(false);
+  useModalHistoryClose('text-file-viewer', () => setTextViewer(false), textViewer);
 
   const [textState, loadText] = useAsyncCallback(
     useCallback(async () => {
@@ -174,6 +176,7 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const [pdfViewer, setPdfViewer] = useState(false);
+  useModalHistoryClose('pdf-file-viewer', () => setPdfViewer(false), pdfViewer);
 
   const [pdfState, loadPdf] = useAsyncCallback(
     useCallback(async () => {

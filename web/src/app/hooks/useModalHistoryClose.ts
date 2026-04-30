@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 const MODAL_HISTORY_TOKEN = '__diracModalHistoryToken';
+const MOBILE_MODAL_HISTORY_QUERY = '(max-width: 750px), (hover: none), (pointer: coarse)';
 
 type ModalHistoryState = {
   [MODAL_HISTORY_TOKEN]?: string;
@@ -9,17 +10,24 @@ type ModalHistoryState = {
 const hasWindowHistory = (): boolean =>
   typeof window !== 'undefined' && typeof window.history?.pushState === 'function';
 
+const shouldUseModalHistory = (): boolean =>
+  hasWindowHistory() && window.matchMedia(MOBILE_MODAL_HISTORY_QUERY).matches;
+
 const createModalHistoryToken = (scope: string): string =>
   `${scope}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
 
-export const useModalHistoryClose = (scope: string, onClose: () => void): void => {
+export const useModalHistoryClose = (
+  scope: string,
+  onClose: () => void,
+  enabled = true
+): void => {
   const onCloseRef = useRef(onClose);
   const tokenRef = useRef<string | null>(null);
 
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!hasWindowHistory()) return undefined;
+    if (!enabled || !shouldUseModalHistory()) return undefined;
 
     const token = createModalHistoryToken(scope);
     tokenRef.current = token;
@@ -56,5 +64,5 @@ export const useModalHistoryClose = (scope: string, onClose: () => void): void =
         window.history.back();
       }
     };
-  }, [scope]);
+  }, [scope, enabled]);
 };

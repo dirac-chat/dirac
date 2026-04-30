@@ -91,6 +91,7 @@ import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { PopOut } from '../../../components/popout';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useLongPress } from '../../../hooks/useLongPress';
+import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
 const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
@@ -165,6 +166,7 @@ export const MessageAllReactionItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-reactions', handleClose, open);
 
   return (
     <>
@@ -227,6 +229,7 @@ export const MessageReadReceiptItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-read-receipts', handleClose, open);
 
   return (
     <>
@@ -311,6 +314,7 @@ export const MessageSourceCodeItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-source', handleClose, open);
 
   return (
     <>
@@ -586,6 +590,7 @@ export const MessageDeleteItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-delete', handleClose, open);
 
   return (
     <>
@@ -717,6 +722,7 @@ export const MessageReportItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-report', handleClose, open);
 
   return (
     <>

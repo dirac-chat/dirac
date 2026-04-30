@@ -24,6 +24,7 @@ import { ReactionViewer } from '../reaction-viewer';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
+import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
 export type ReactionsProps = {
   room: Room;
@@ -37,6 +38,7 @@ export const Reactions = as<'div', ReactionsProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const [viewer, setViewer] = useState<boolean | string>(false);
+    useModalHistoryClose('reaction-viewer', () => setViewer(false), !!viewer);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const myUserId = mx.getUserId();
     const reactions = useRelations(

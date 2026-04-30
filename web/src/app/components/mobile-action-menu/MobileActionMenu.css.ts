@@ -33,6 +33,12 @@ export const MobileActionMenuSurface = style({
   boxShadow: `0 ${toRem(18)} ${toRem(48)} rgb(0 0 0 / 28%)`,
   animation: `${enter} 120ms ease-out`,
   pointerEvents: 'auto',
+  '@media': {
+    '(max-width: 750px), (hover: none), (pointer: coarse)': {
+      width: '100vw',
+      maxWidth: '100vw',
+    },
+  },
 });
 
 globalStyle(`${MobileActionMenuSurface} > *`, {
