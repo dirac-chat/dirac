@@ -14,7 +14,6 @@ import {
   IconButton,
   Icons,
   Input,
-  PopOut,
   RectCords,
   Scroll,
   Spinner,
@@ -57,6 +56,7 @@ import { useGetMemberPowerTag } from '../../../hooks/useMemberPowerTag';
 import { useRoomCreators } from '../../../hooks/useRoomCreators';
 import { getMouseEventCords } from '../../../utils/dom';
 import { useMemberListItems } from '../../../hooks/useMemberListItems';
+import { PopOut } from '../../../components/popout';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,

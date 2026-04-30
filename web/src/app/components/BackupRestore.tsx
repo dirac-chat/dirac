@@ -1,6 +1,9 @@
 import React, { MouseEventHandler, useCallback, useState } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
-import { CryptoApi, KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
+import {
+  useAtom,
+  useSetAtom } from 'jotai';
+import { CryptoApi,
+  KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
 import {
   Badge,
   Box,
@@ -12,7 +15,6 @@ import {
   Icons,
   Menu,
   percent,
-  PopOut,
   ProgressBar,
   RectCords,
   Spinner,
@@ -35,6 +37,7 @@ import {
 import { stopPropagation } from '../utils/keyboard';
 import { useRestoreBackupOnVerification } from '../hooks/useRestoreBackupOnVerification';
 import { useCryptoSecurityState } from '../hooks/useCryptoSecurityState';
+import { PopOut } from './popout';
 
 type BackupStatusProps = {
   enabled: boolean;

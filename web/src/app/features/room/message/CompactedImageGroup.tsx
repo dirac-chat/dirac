@@ -3,18 +3,7 @@ import FocusTrap from 'focus-trap-react';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
-import {
-  Box,
-  Icon,
-  IconButton,
-  Icons,
-  Line,
-  Menu,
-  MenuItem,
-  PopOut,
-  RectCords,
-  Text,
-} from 'folds';
+import { Box, Icon, IconButton, Icons, Line, Menu, MenuItem, RectCords, Text } from 'folds';
 import { IImageContent } from '../../../../types/matrix/common';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { canEditEvent } from '../../../utils/room';
@@ -39,6 +28,7 @@ import {
 } from './Message';
 import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
+import { PopOut } from '../../../components/popout';
 
 export type CompactedImageGroupProps = {
   room: Room;
@@ -243,7 +233,10 @@ function CompactedImageTile({
                       radii="300"
                       data-event-id={eventId}
                       onClick={(evt) => {
-                        onReplyClick(evt as Parameters<MouseEventHandler<HTMLButtonElement>>[0], true);
+                        onReplyClick(
+                          evt as Parameters<MouseEventHandler<HTMLButtonElement>>[0],
+                          true
+                        );
                         closeMenu();
                       }}
                     >
@@ -268,7 +261,12 @@ function CompactedImageTile({
                     </MenuItem>
                   )}
                   {!hideReadReceipts && (
-                    <MessageReadReceiptItem room={room} thread={thread} eventId={eventId} onClose={closeMenu} />
+                    <MessageReadReceiptItem
+                      room={room}
+                      thread={thread}
+                      eventId={eventId}
+                      onClose={closeMenu}
+                    />
                   )}
                   {showDeveloperTools && (
                     <MessageSourceCodeItem room={room} mEvent={mEvent} onClose={closeMenu} />
@@ -276,7 +274,9 @@ function CompactedImageTile({
                   <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
-                  {canPinEvent && <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />}
+                  {canPinEvent && (
+                    <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                  )}
                 </Box>
                 {((!mEvent.isRedacted() && canDelete) || mEvent.getSender() !== mx.getUserId()) && (
                   <>

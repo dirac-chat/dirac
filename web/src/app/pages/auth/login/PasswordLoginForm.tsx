@@ -11,7 +11,6 @@ import {
   Overlay,
   OverlayBackdrop,
   OverlayCenter,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -37,6 +36,7 @@ import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
 import { getResetPasswordPath } from '../../pathUtils';
 import { stopPropagation } from '../../../utils/keyboard';
+import { PopOut } from '../../../components/popout';
 
 function UsernameHint({ server }: { server: string }) {
   const [anchor, setAnchor] = useState<RectCords>();

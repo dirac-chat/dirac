@@ -7,7 +7,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -25,6 +24,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useStateEvent } from '../../../hooks/useStateEvent';
 import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
+import { PopOut } from '../../../components/popout';
 
 const useVisibilityStr = () =>
   useMemo(

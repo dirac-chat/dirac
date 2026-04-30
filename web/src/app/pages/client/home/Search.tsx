@@ -4,12 +4,13 @@ import { Page, PageContent, PageContentCenter, PageHeader } from '../../../compo
 import { MessageSearch } from '../../../features/message-search';
 import { useHomeRooms } from './useHomeRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { BackRouteHandler } from '../../../components/BackRouteHandler';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
 
 export function HomeSearch() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
   const screenSize = useScreenSizeContext();
+  const setMobileNavOpen = useSetMobileNavOpen();
 
   return (
     <Page>
@@ -17,13 +18,9 @@ export function HomeSearch() {
         <Box grow="Yes" alignItems="Center" gap="200">
           <Box grow="Yes" basis="No">
             {screenSize === ScreenSize.Mobile && (
-              <BackRouteHandler>
-                {(onBack) => (
-                  <IconButton onClick={onBack}>
-                    <Icon src={Icons.ArrowLeft} />
-                  </IconButton>
-                )}
-              </BackRouteHandler>
+              <IconButton onClick={() => setMobileNavOpen(true)}>
+                <Icon src={Icons.ArrowLeft} />
+              </IconButton>
             )}
           </Box>
           <Box justifyContent="Center" alignItems="Center" gap="200">

@@ -1,19 +1,8 @@
-import {
-  Box,
-  Button,
-  Icon,
-  Icons,
-  Menu,
-  MenuItem,
-  PopOut,
-  RectCords,
-  Spinner,
-  Text,
-  config,
-} from 'folds';
+import { Box, Button, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text, config } from 'folds';
 import React, { MouseEventHandler, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../../../utils/keyboard';
+import { PopOut } from '../../../components/popout';
 
 export type NotificationLevelOption<T extends string> = {
   label: string;

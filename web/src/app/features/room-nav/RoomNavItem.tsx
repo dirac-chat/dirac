@@ -19,7 +19,6 @@ import {
   Menu,
   MenuItem,
   config,
-  PopOut,
   toRem,
   Line,
   RectCords,
@@ -51,7 +50,12 @@ import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
-import { getCanonicalAliasOrRoomId, getMxIdLocalPart, isRoomAlias, mxcUrlToHttp } from '../../utils/matrix';
+import {
+  getCanonicalAliasOrRoomId,
+  getMxIdLocalPart,
+  isRoomAlias,
+  mxcUrlToHttp,
+} from '../../utils/matrix';
 import { getViaServers } from '../../plugins/via-servers';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useSetting } from '../../state/hooks/settings';
@@ -81,6 +85,7 @@ import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
 import { livekitSupport } from '../../hooks/useLivekitSupport';
 import { UserAvatar } from '../../components/user-avatar';
 import * as css from './styles.css';
+import { PopOut } from '../../components/popout';
 
 const CALL_MEMBER_AVATAR_LIMIT = 3;
 
@@ -100,7 +105,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const mx = useMatrixClient();
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
     const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
-    const { unavailableReason: encryptedSearchUnavailableReason } = useEncryptedSearchAvailability();
+    const { unavailableReason: encryptedSearchUnavailableReason } =
+      useEncryptedSearchAvailability();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const powerLevels = usePowerLevels(room);
     const creators = useRoomCreators(room);
@@ -503,9 +509,7 @@ export function RoomNavItem({
       )}
     </Box>
   );
-  const navItemContentStyle = optionsVisible
-    ? { paddingRight: config.space.S100 }
-    : undefined;
+  const navItemContentStyle = optionsVisible ? { paddingRight: config.space.S100 } : undefined;
 
   return (
     <NavItem
@@ -551,9 +555,7 @@ export function RoomNavItem({
           {itemOptions}
           {optionsVisible && (
             <>
-              {selected && (callEmbed?.roomId === room.roomId || callRoom) && (
-                <CallChatToggle />
-              )}
+              {selected && (callEmbed?.roomId === room.roomId || callRoom) && <CallChatToggle />}
               <PopOut
                 anchor={menuAnchor}
                 offset={menuAnchor?.width === 0 ? 0 : undefined}
@@ -565,32 +567,32 @@ export function RoomNavItem({
                     focusTrapOptions={{
                       initialFocus: false,
                       returnFocusOnDeactivate: false,
-                    onDeactivate: () => setMenuAnchor(undefined),
-                    clickOutsideDeactivates: true,
-                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                    escapeDeactivates: stopPropagation,
-                  }}
-                >
-                  <RoomNavItemMenu
-                    room={room}
-                    requestClose={() => setMenuAnchor(undefined)}
-                    notificationMode={notificationMode}
-                  />
-                </FocusTrap>
-              }
-                >
-                  <IconButton
-                    onClick={handleOpenMenu}
-                    aria-pressed={!!menuAnchor}
-                    variant="Background"
-                    fill="None"
-                    size="300"
-                    radii="300"
+                      onDeactivate: () => setMenuAnchor(undefined),
+                      clickOutsideDeactivates: true,
+                      isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                      isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                      escapeDeactivates: stopPropagation,
+                    }}
                   >
-                    <Icon size="50" src={Icons.VerticalDots} />
-                  </IconButton>
-                </PopOut>
+                    <RoomNavItemMenu
+                      room={room}
+                      requestClose={() => setMenuAnchor(undefined)}
+                      notificationMode={notificationMode}
+                    />
+                  </FocusTrap>
+                }
+              >
+                <IconButton
+                  onClick={handleOpenMenu}
+                  aria-pressed={!!menuAnchor}
+                  variant="Background"
+                  fill="None"
+                  size="300"
+                  radii="300"
+                >
+                  <Icon size="50" src={Icons.VerticalDots} />
+                </IconButton>
+              </PopOut>
             </>
           )}
         </NavItemOptions>

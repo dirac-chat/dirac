@@ -17,6 +17,7 @@ import {
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../../utils/keyboard';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 type PollCreateDialogProps = {
   roomId: string;
@@ -29,6 +30,7 @@ export function PollCreateDialog({ roomId, mx, onClose }: PollCreateDialogProps)
   const [options, setOptions] = useState(['', '']);
   const [multiAnswer, setMultiAnswer] = useState(false);
   const [sending, setSending] = useState(false);
+  useModalHistoryClose('poll-create', onClose);
 
   const addOption = () => {
     if (options.length >= 20) return;

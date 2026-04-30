@@ -13,7 +13,6 @@ import {
   Spinner,
   Menu,
   RectCords,
-  PopOut,
   Checkbox,
   toRem,
   Scroll,
@@ -43,6 +42,7 @@ import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
+import { PopOut } from '../../../components/popout';
 
 function GlobalPackSelector({
   packs,

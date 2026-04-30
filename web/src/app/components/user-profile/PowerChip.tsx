@@ -14,7 +14,6 @@ import {
   Overlay,
   OverlayBackdrop,
   OverlayCenter,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -43,6 +42,7 @@ import { getPowerTagIconSrc, useGetMemberPowerTag } from '../../hooks/useMemberP
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
+import { PopOut } from '../popout';
 
 type SelfDemoteAlertProps = {
   power: number;

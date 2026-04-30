@@ -1,5 +1,6 @@
 import React, { MouseEventHandler, ReactNode, useCallback, useState } from 'react';
-import { useSetAtom } from 'jotai';
+import {
+  useSetAtom } from 'jotai';
 import {
   Box,
   Text,
@@ -7,7 +8,6 @@ import {
   Icon,
   Icons,
   RectCords,
-  PopOut,
   Menu,
   config,
   MenuItem,
@@ -24,6 +24,7 @@ import { backupRestoreProgressAtom, BackupProgressStatus, setBackupRestoreStateA
 import { cryptoRecoveryStatusAtom } from '../state/cryptoRecovery';
 import { runManualCryptoRecovery } from '../features/crypto/cryptoRecovery';
 import { ManualRecoveryResult } from '../features/crypto/types';
+import { PopOut } from './popout';
 
 export enum ManualVerificationMethod {
   RecoveryPassphrase = 'passphrase',

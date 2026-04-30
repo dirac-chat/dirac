@@ -8,7 +8,6 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   Tooltip,
@@ -31,13 +30,14 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
 import { stopPropagation } from '../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { BackRouteHandler } from '../../components/BackRouteHandler';
+import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { PopOut } from '../../components/popout';
 
 type LobbyMenuProps = {
   powerLevels: IPowerLevels;
@@ -146,6 +146,7 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
   const setPeopleDrawer = useSetSetting(settingsAtom, 'isPeopleDrawer');
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const screenSize = useScreenSizeContext();
+  const setMobileNavOpen = useSetMobileNavOpen();
 
   const name = useRoomName(space);
   const avatarMxc = useRoomAvatar(space);
@@ -163,13 +164,9 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
         {screenSize === ScreenSize.Mobile ? (
           <>
             <Box shrink="No">
-              <BackRouteHandler>
-                {(onBack) => (
-                  <IconButton onClick={onBack}>
-                    <Icon src={Icons.ArrowLeft} />
-                  </IconButton>
-                )}
-              </BackRouteHandler>
+              <IconButton onClick={() => setMobileNavOpen(true)}>
+                <Icon src={Icons.ArrowLeft} />
+              </IconButton>
             </Box>
             <Box grow="Yes" justifyContent="Center">
               {showProfile && (

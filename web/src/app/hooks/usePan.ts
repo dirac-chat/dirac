@@ -1,4 +1,5 @@
-import { MouseEventHandler, useEffect, useState } from 'react';
+import type { Dispatch, MouseEventHandler, SetStateAction } from 'react';
+import { useEffect, useState } from 'react';
 
 export type Pan = {
   translateX: number;
@@ -56,6 +57,7 @@ export const usePan = (active: boolean) => {
 
   return {
     pan,
+    setPan: setPan as Dispatch<SetStateAction<Pan>>,
     cursor,
     onMouseDown: handleMouseDown,
   };

@@ -6,13 +6,13 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
 } from 'folds';
 import React, { MouseEventHandler, ReactNode, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
+import { PopOut } from './popout';
 import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,

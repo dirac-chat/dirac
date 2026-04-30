@@ -8,7 +8,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -29,6 +28,7 @@ import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { useResizeObserver } from '../../hooks/useResizeObserver';
 import { stopPropagation } from '../../utils/keyboard';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { PopOut } from '../../components/popout';
 
 type CallControlsProps = {
   callEmbed: CallEmbed;

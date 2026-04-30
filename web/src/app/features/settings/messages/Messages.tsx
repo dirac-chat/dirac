@@ -7,7 +7,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Scroll,
   Switch,
@@ -24,6 +23,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { stopPropagation } from '../../../utils/keyboard';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
+import { PopOut } from '../../../components/popout';
 
 function SelectMessageLayout() {
   const [menuCords, setMenuCords] = useState<RectCords>();

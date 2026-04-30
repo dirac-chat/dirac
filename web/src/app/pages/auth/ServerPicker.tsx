@@ -14,7 +14,6 @@ import {
   Input,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   config,
@@ -23,6 +22,7 @@ import FocusTrap from 'focus-trap-react';
 
 import { useDebounce } from '../../hooks/useDebounce';
 import { stopPropagation } from '../../utils/keyboard';
+import { PopOut } from '../../components/popout';
 
 export function ServerPicker({
   server,

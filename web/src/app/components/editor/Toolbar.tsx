@@ -9,7 +9,6 @@ import {
   IconSrc,
   Line,
   Menu,
-  PopOut,
   RectCords,
   Scroll,
   Text,
@@ -36,6 +35,7 @@ import { KeySymbol } from '../../utils/key-symbol';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { stopPropagation } from '../../utils/keyboard';
+import { PopOut } from '../popout';
 
 function BtnTooltip({ text, shortCode }: { text: string; shortCode?: string }) {
   return (

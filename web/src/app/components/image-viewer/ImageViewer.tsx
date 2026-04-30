@@ -20,6 +20,7 @@ import {
 import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
+import type { Pan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
@@ -27,6 +28,8 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -34,6 +37,11 @@ const GALLERY_ITEM_GAP = 8;
 const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
 const METADATA_ROW_PREVIEW_LIMIT = 700;
 const RAW_METADATA_ROW_PREVIEW_LIMIT = 64;
+const IMAGE_VIEWER_MIN_ZOOM = 0.1;
+const IMAGE_VIEWER_MAX_ZOOM = 5;
+const IMAGE_VIEWER_COMPACT_CONTROLS_QUERY = '(max-width: 750px), (hover: none), (pointer: coarse)';
+const TOUCH_SWIPE_DISTANCE = 60;
+const TOUCH_SWIPE_AXIS_RATIO = 1.35;
 const COMPACT_GENERATION_ROW_KEYS = new Set(['raw', 'promptGraph', 'workflow']);
 const copyFieldIcon: IconSrc = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true" fill="none">
@@ -178,6 +186,44 @@ type MetadataFieldItemProps = {
   previewLimit?: number;
 };
 
+type TouchPoint = {
+  x: number;
+  y: number;
+};
+
+type TouchGestureState =
+  | {
+      mode: 'swipe' | 'pan';
+      start: TouchPoint;
+      last: TouchPoint;
+    }
+  | {
+      mode: 'pinch';
+      startDistance: number;
+      startCenter: TouchPoint;
+      startZoom: number;
+      startPan: Pan;
+    };
+
+const getTouchPoint = (touch: React.Touch): TouchPoint => ({
+  x: touch.clientX,
+  y: touch.clientY,
+});
+
+const getTouchCenter = (firstTouch: React.Touch, secondTouch: React.Touch): TouchPoint => ({
+  x: (firstTouch.clientX + secondTouch.clientX) / 2,
+  y: (firstTouch.clientY + secondTouch.clientY) / 2,
+});
+
+const getTouchDistance = (firstTouch: React.Touch, secondTouch: React.Touch): number => {
+  const deltaX = firstTouch.clientX - secondTouch.clientX;
+  const deltaY = firstTouch.clientY - secondTouch.clientY;
+  return Math.hypot(deltaX, deltaY);
+};
+
+const clampImageViewerZoom = (value: number): number =>
+  Math.min(IMAGE_VIEWER_MAX_ZOOM, Math.max(IMAGE_VIEWER_MIN_ZOOM, value));
+
 const renderInlineCodeText = ({ text, keyPrefix }: RenderInlineTextArgs): React.ReactNode[] => {
   const nodes: React.ReactNode[] = [];
   let cursor = 0;
@@ -272,15 +318,11 @@ function MetadataValueContent({
 }: MetadataValueContentProps) {
   const isTruncated = value.length > previewLimit;
   const renderedText =
-    isTruncated && !expanded
-      ? `${value.slice(0, previewLimit).trimEnd()}...`
-      : value;
+    isTruncated && !expanded ? `${value.slice(0, previewLimit).trimEnd()}...` : value;
 
   return (
     <Box direction="Column" gap="100">
-      <div className={css.ImageViewerMetaValue}>
-        {renderMetadataValueText(renderedText, rowId)}
-      </div>
+      <div className={css.ImageViewerMetaValue}>{renderMetadataValueText(renderedText, rowId)}</div>
       {isTruncated && (
         <button
           className={css.ImageViewerMetaExpandButton}
@@ -306,12 +348,19 @@ function MetadataFieldItem({
 }: MetadataFieldItemProps) {
   return (
     <div className={css.ImageViewerMetaListItem}>
-      <Box className={css.ImageViewerMetaLabelRow} alignItems="Center" justifyContent="SpaceBetween">
+      <Box
+        className={css.ImageViewerMetaLabelRow}
+        alignItems="Center"
+        justifyContent="SpaceBetween"
+      >
         <Text className={css.ImageViewerMetaLabel} size="T200">
           {label}
         </Text>
         <IconButton
-          className={classNames(css.ImageViewerMetaCopyButton, copied && css.ImageViewerMetaCopyButtonSuccess)}
+          className={classNames(
+            css.ImageViewerMetaCopyButton,
+            copied && css.ImageViewerMetaCopyButtonSuccess
+          )}
           size="300"
           variant="SurfaceVariant"
           fill="None"
@@ -354,7 +403,9 @@ const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
   const { card, spec, sourceFormat, containerFormat, warnings } = result;
   const characterBook = card.data.character_book;
   const tags = Array.isArray(card.data.tags)
-    ? card.data.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    ? card.data.tags.filter(
+        (tag): tag is string => typeof tag === 'string' && tag.trim().length > 0
+      )
     : [];
 
   return {
@@ -380,9 +431,8 @@ const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
     groupGreetingCount: Array.isArray(card.data.group_only_greetings)
       ? card.data.group_only_greetings.length
       : 0,
-    lorebookEntryCount: characterBook && Array.isArray(characterBook.entries)
-      ? characterBook.entries.length
-      : 0,
+    lorebookEntryCount:
+      characterBook && Array.isArray(characterBook.entries) ? characterBook.entries.length : 0,
     warnings: warnings ?? [],
   };
 };
@@ -409,6 +459,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     ref
   ) => {
     const mx = useMatrixClient();
+    useModalHistoryClose('image-viewer', requestClose);
     const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
       settingsAtom,
       'imageViewerThumbnailGallery'
@@ -425,8 +476,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       settingsAtom,
       'imageViewerAutoLoadExtraMetadata'
     );
+    const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
-    const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
+    const { pan, setPan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
     const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
     const [thumbnailStateMap, setThumbnailStateMap] = useState<
@@ -437,19 +489,18 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const thumbnailLoadRef = useRef<Map<string, Promise<void>>>(new Map());
     const thumbnailObjectUrlsRef = useRef<Map<string, string>>(new Map());
     const characterCardCacheRef = useRef<Map<string, CharacterCardSummary | null>>(new Map());
-    const generationMetadataCacheRef = useRef<Map<string, GenerationMetadataSummary | null>>(new Map());
+    const generationMetadataCacheRef = useRef<Map<string, GenerationMetadataSummary | null>>(
+      new Map()
+    );
     const extraMetadataDataLoadRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
     const characterCardLoadSeqRef = useRef(0);
     const generationMetadataLoadSeqRef = useRef(0);
     const galleryScrollRef = useRef<HTMLDivElement>(null);
+    const touchGestureRef = useRef<TouchGestureState | null>(null);
     const galleryList = useMemo(() => galleryItems ?? [], [galleryItems]);
-    const galleryVisible =
-      showThumbnailGallery && galleryList.length > 0 && !!onGalleryItemSelect;
+    const galleryVisible = showThumbnailGallery && galleryList.length > 0 && !!onGalleryItemSelect;
     const galleryCurrentIndex = useMemo(
-      () =>
-        galleryCurrentId
-          ? galleryList.findIndex((item) => item.id === galleryCurrentId)
-          : -1,
+      () => (galleryCurrentId ? galleryList.findIndex((item) => item.id === galleryCurrentId) : -1),
       [galleryCurrentId, galleryList]
     );
     const metadataPanelVisible = showMetadataPanel;
@@ -458,9 +509,11 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
       status: 'idle',
     });
-    const [generationMetadataState, setGenerationMetadataState] = useState<GenerationMetadataState>({
-      status: 'idle',
-    });
+    const [generationMetadataState, setGenerationMetadataState] = useState<GenerationMetadataState>(
+      {
+        status: 'idle',
+      }
+    );
     const [expandedMetadataRows, setExpandedMetadataRows] = useState<Record<string, boolean>>({});
     const [copiedMetadataRows, setCopiedMetadataRows] = useState<Record<string, boolean>>({});
     const copyFeedbackTimeoutRef = useRef<Map<string, number>>(new Map());
@@ -541,7 +594,11 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
 
       if (typeof metadata?.encrypted === 'boolean') {
-        rows.push({ key: 'encrypted', label: 'Encrypted', value: metadata.encrypted ? 'Yes' : 'No' });
+        rows.push({
+          key: 'encrypted',
+          label: 'Encrypted',
+          value: metadata.encrypted ? 'Yes' : 'No',
+        });
       }
 
       if (metadata?.eventId) {
@@ -576,7 +633,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             value: metadata.thumbnailMimeType,
           });
         }
-        const thumbnailDimensions = formatDimensions(metadata?.thumbnailWidth, metadata?.thumbnailHeight);
+        const thumbnailDimensions = formatDimensions(
+          metadata?.thumbnailWidth,
+          metadata?.thumbnailHeight
+        );
         if (thumbnailDimensions) {
           rows.push({
             key: 'thumbnailDimensions',
@@ -641,12 +701,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (summary.personality) {
         rows.push({ key: 'personality', label: 'Personality', value: summary.personality });
       }
-      if (summary.scenario) rows.push({ key: 'scenario', label: 'Scenario', value: summary.scenario });
+      if (summary.scenario)
+        rows.push({ key: 'scenario', label: 'Scenario', value: summary.scenario });
       if (summary.firstMessage) {
         rows.push({ key: 'firstMessage', label: 'First Message', value: summary.firstMessage });
       }
       if (summary.messageExample) {
-        rows.push({ key: 'messageExample', label: 'Message Example', value: summary.messageExample });
+        rows.push({
+          key: 'messageExample',
+          label: 'Message Example',
+          value: summary.messageExample,
+        });
       }
       if (summary.creatorNotes) {
         rows.push({ key: 'creatorNotes', label: 'Creator Notes', value: summary.creatorNotes });
@@ -689,7 +754,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       return rows;
     }, [characterCardState]);
     const generationMetadataRows = useMemo(
-      () => (generationMetadataState.status === 'ready' ? generationMetadataState.summary.rows : []),
+      () =>
+        generationMetadataState.status === 'ready' ? generationMetadataState.summary.rows : [],
       [generationMetadataState]
     );
 
@@ -717,7 +783,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
     }, [characterCardCacheKey, src]);
 
-    const ensureCharacterCardData = useCallback(async (): Promise<'ready' | 'not-found' | 'error'> => {
+    const ensureCharacterCardData = useCallback(async (): Promise<
+      'ready' | 'not-found' | 'error'
+    > => {
       const cached = characterCardCacheRef.current.get(characterCardCacheKey);
       if (cached !== undefined) {
         if (cached === null) {
@@ -768,63 +836,62 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
     }, [characterCardCacheKey, loadCurrentImageMetadataBytes]);
 
-    const ensureGenerationMetadataData = useCallback(
-      async (): Promise<'ready' | 'not-found' | 'error'> => {
-        const cached = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
-        if (cached !== undefined) {
-          if (cached === null) {
-            setGenerationMetadataState({ status: 'not-found' });
-            return 'not-found';
-          }
-          setGenerationMetadataState({
-            status: 'ready',
-            summary: cached,
-          });
-          return 'ready';
+    const ensureGenerationMetadataData = useCallback(async (): Promise<
+      'ready' | 'not-found' | 'error'
+    > => {
+      const cached = generationMetadataCacheRef.current.get(generationMetadataCacheKey);
+      if (cached !== undefined) {
+        if (cached === null) {
+          setGenerationMetadataState({ status: 'not-found' });
+          return 'not-found';
         }
+        setGenerationMetadataState({
+          status: 'ready',
+          summary: cached,
+        });
+        return 'ready';
+      }
 
-        const currentSeq = generationMetadataLoadSeqRef.current + 1;
-        generationMetadataLoadSeqRef.current = currentSeq;
-        setGenerationMetadataState({ status: 'loading' });
+      const currentSeq = generationMetadataLoadSeqRef.current + 1;
+      generationMetadataLoadSeqRef.current = currentSeq;
+      setGenerationMetadataState({ status: 'loading' });
 
-        let fileData: Uint8Array;
-        try {
-          fileData = await loadCurrentImageMetadataBytes();
-        } catch (error) {
-          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
-          setGenerationMetadataState({
-            status: 'error',
-            message: error instanceof Error ? error.message : 'Failed to read image data.',
-          });
-          return 'error';
+      let fileData: Uint8Array;
+      try {
+        fileData = await loadCurrentImageMetadataBytes();
+      } catch (error) {
+        if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+        setGenerationMetadataState({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'Failed to read image data.',
+        });
+        return 'error';
+      }
+
+      try {
+        const { extractGenerationMetadata } = await import('./generationMetadata');
+        const summary = await extractGenerationMetadata(fileData);
+        if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+        if (!summary) {
+          generationMetadataCacheRef.current.set(generationMetadataCacheKey, null);
+          setGenerationMetadataState({ status: 'not-found' });
+          return 'not-found';
         }
-
-        try {
-          const { extractGenerationMetadata } = await import('./generationMetadata');
-          const summary = await extractGenerationMetadata(fileData);
-          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
-          if (!summary) {
-            generationMetadataCacheRef.current.set(generationMetadataCacheKey, null);
-            setGenerationMetadataState({ status: 'not-found' });
-            return 'not-found';
-          }
-          generationMetadataCacheRef.current.set(generationMetadataCacheKey, summary);
-          setGenerationMetadataState({
-            status: 'ready',
-            summary,
-          });
-          return 'ready';
-        } catch (error) {
-          if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
-          setGenerationMetadataState({
-            status: 'error',
-            message: error instanceof Error ? error.message : 'Failed to parse generation metadata.',
-          });
-          return 'error';
-        }
-      },
-      [generationMetadataCacheKey, loadCurrentImageMetadataBytes]
-    );
+        generationMetadataCacheRef.current.set(generationMetadataCacheKey, summary);
+        setGenerationMetadataState({
+          status: 'ready',
+          summary,
+        });
+        return 'ready';
+      } catch (error) {
+        if (generationMetadataLoadSeqRef.current !== currentSeq) return 'error';
+        setGenerationMetadataState({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'Failed to parse generation metadata.',
+        });
+        return 'error';
+      }
+    }, [generationMetadataCacheKey, loadCurrentImageMetadataBytes]);
 
     const handleLoadExtraMetadata = useCallback(async () => {
       if (!src) return;
@@ -870,16 +937,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     useEffect(() => {
       if (!src) return;
       if (!metadataPanelVisible || !autoLoadExtraMetadata) return;
-      if (
-        characterCardState.status === 'loading' ||
-        generationMetadataState.status === 'loading'
-      ) {
+      if (characterCardState.status === 'loading' || generationMetadataState.status === 'loading') {
         return;
       }
-      if (
-        characterCardState.status !== 'idle' &&
-        generationMetadataState.status !== 'idle'
-      ) {
+      if (characterCardState.status !== 'idle' && generationMetadataState.status !== 'idle') {
         return;
       }
 
@@ -1017,6 +1078,144 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       setZoom((z) => (z === 1 ? 2 : 1));
     };
 
+    const beginPinchGesture = useCallback(
+      (touches: React.TouchList) => {
+        const firstTouch = touches[0];
+        const secondTouch = touches[1];
+        if (!firstTouch || !secondTouch) return;
+
+        touchGestureRef.current = {
+          mode: 'pinch',
+          startDistance: getTouchDistance(firstTouch, secondTouch),
+          startCenter: getTouchCenter(firstTouch, secondTouch),
+          startZoom: zoom,
+          startPan: pan,
+        };
+      },
+      [pan, zoom]
+    );
+
+    const handleContentTouchStart: React.TouchEventHandler<HTMLDivElement> = (evt) => {
+      if (evt.touches.length >= 2) {
+        evt.preventDefault();
+        beginPinchGesture(evt.touches);
+        return;
+      }
+
+      const firstTouch = evt.touches[0];
+      if (!firstTouch) return;
+      const point = getTouchPoint(firstTouch);
+      touchGestureRef.current = {
+        mode: zoom === 1 ? 'swipe' : 'pan',
+        start: point,
+        last: point,
+      };
+    };
+
+    const handleContentTouchMove: React.TouchEventHandler<HTMLDivElement> = (evt) => {
+      const gesture = touchGestureRef.current;
+      if (!gesture) return;
+
+      if (evt.touches.length >= 2) {
+        evt.preventDefault();
+        if (gesture.mode !== 'pinch') {
+          beginPinchGesture(evt.touches);
+          return;
+        }
+
+        const firstTouch = evt.touches[0];
+        const secondTouch = evt.touches[1];
+        if (!firstTouch || !secondTouch || gesture.startDistance === 0) return;
+
+        const nextDistance = getTouchDistance(firstTouch, secondTouch);
+        const nextCenter = getTouchCenter(firstTouch, secondTouch);
+        const nextZoom = clampImageViewerZoom(
+          gesture.startZoom * (nextDistance / gesture.startDistance)
+        );
+
+        setZoom(nextZoom);
+        setPan({
+          translateX: gesture.startPan.translateX + nextCenter.x - gesture.startCenter.x,
+          translateY: gesture.startPan.translateY + nextCenter.y - gesture.startCenter.y,
+        });
+        return;
+      }
+
+      const firstTouch = evt.touches[0];
+      if (!firstTouch) return;
+
+      const point = getTouchPoint(firstTouch);
+      if (gesture.mode === 'pan') {
+        evt.preventDefault();
+        const deltaX = point.x - gesture.last.x;
+        const deltaY = point.y - gesture.last.y;
+        setPan((current) => ({
+          translateX: current.translateX + deltaX,
+          translateY: current.translateY + deltaY,
+        }));
+        touchGestureRef.current = {
+          ...gesture,
+          last: point,
+        };
+        return;
+      }
+
+      const deltaX = point.x - gesture.start.x;
+      const deltaY = point.y - gesture.start.y;
+      if (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8) {
+        evt.preventDefault();
+      }
+      touchGestureRef.current = {
+        ...gesture,
+        last: point,
+      };
+    };
+
+    const handleContentTouchEnd: React.TouchEventHandler<HTMLDivElement> = (evt) => {
+      const gesture = touchGestureRef.current;
+      if (!gesture) return;
+
+      if (evt.touches.length >= 2) {
+        beginPinchGesture(evt.touches);
+        return;
+      }
+
+      if (evt.touches.length === 1) {
+        const point = getTouchPoint(evt.touches[0]);
+        touchGestureRef.current = {
+          mode: zoom === 1 ? 'swipe' : 'pan',
+          start: point,
+          last: point,
+        };
+        return;
+      }
+
+      touchGestureRef.current = null;
+
+      if (gesture.mode !== 'swipe' || navigationBusy) return;
+
+      const deltaX = gesture.last.x - gesture.start.x;
+      const deltaY = gesture.last.y - gesture.start.y;
+      const isHorizontalSwipe =
+        Math.abs(deltaX) >= TOUCH_SWIPE_DISTANCE &&
+        Math.abs(deltaX) >= Math.abs(deltaY) * TOUCH_SWIPE_AXIS_RATIO;
+
+      if (!isHorizontalSwipe) return;
+
+      evt.preventDefault();
+      if (deltaX < 0 && canNavigateNext) {
+        setBusyNavEdge('right');
+        onNavigateNext?.();
+      } else if (deltaX > 0 && canNavigatePrev) {
+        setBusyNavEdge('left');
+        onNavigatePrev?.();
+      }
+    };
+
+    const handleContentTouchCancel: React.TouchEventHandler<HTMLDivElement> = () => {
+      touchGestureRef.current = null;
+    };
+
     const handleWheel: React.WheelEventHandler = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1070,72 +1269,170 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         {...props}
         ref={ref}
       >
-        <Header className={css.ImageViewerHeader} size="400">
-          <Box grow="Yes" alignItems="Center" gap="200">
-            <IconButton size="300" radii="300" onClick={requestClose}>
-              <Icon size="50" src={Icons.ArrowLeft} />
-            </IconButton>
-            <Text size="T300" truncate>
-              {alt}
-            </Text>
-          </Box>
-          <Box shrink="No" alignItems="Center" gap="200">
-            <IconButton
-              variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom < 1}
-              size="300"
-              radii="Pill"
-              onClick={zoomOut}
-              aria-label="Zoom Out"
-            >
-              <Icon size="50" src={Icons.Minus} />
-            </IconButton>
-            <Chip variant="SurfaceVariant" radii="Pill" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
-              <Text size="B300">{Math.round(zoom * 100)}%</Text>
-            </Chip>
-            <IconButton
-              variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom > 1}
-              size="300"
-              radii="Pill"
-              onClick={zoomIn}
-              aria-label="Zoom In"
-            >
-              <Icon size="50" src={Icons.Plus} />
-            </IconButton>
-            <Chip
-              variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
-              outlined={!showThumbnailGallery}
-              radii="300"
-              onClick={() => setShowThumbnailGallery((value) => !value)}
-              before={<Icon size="50" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Eye} />}
-            >
-              <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
-            </Chip>
-            <Chip
-              variant={showMetadataPanel ? 'SurfaceVariant' : 'Secondary'}
-              outlined={!showMetadataPanel}
-              radii="300"
-              onClick={() => setShowMetadataPanel((value) => !value)}
-              before={<Icon size="50" src={Icons.Info} />}
-            >
-              <Text size="B300">{showMetadataPanel ? 'Hide Metadata' : 'Show Metadata'}</Text>
-            </Chip>
-            <Chip
-              variant="Primary"
-              onClick={handleDownload}
-              radii="300"
-              before={<Icon size="50" src={Icons.Download} />}
-              aria-disabled={!src}
-            >
-              <Text size="B300">Download</Text>
-            </Chip>
-          </Box>
-        </Header>
-        <Box
-          grow="Yes"
-          className={css.ImageViewerContent}
+        <Header
+          className={classNames(
+            css.ImageViewerHeader,
+            compactControls && css.ImageViewerHeaderCompact
+          )}
+          size={compactControls ? '600' : '400'}
         >
+          {compactControls ? (
+            <>
+              <Box grow="Yes" basis="No" alignItems="Center" gap="200">
+                <IconButton
+                  size="400"
+                  radii="300"
+                  onClick={requestClose}
+                  aria-label="Close image viewer"
+                >
+                  <Icon size="100" src={Icons.ArrowLeft} />
+                </IconButton>
+              </Box>
+              <Box shrink="No" alignItems="Center" gap="200">
+                <IconButton
+                  variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
+                  outlined={zoom < 1}
+                  size="400"
+                  radii="Pill"
+                  onClick={zoomOut}
+                  aria-label="Zoom Out"
+                >
+                  <Icon size="100" src={Icons.Minus} />
+                </IconButton>
+                <IconButton
+                  variant="SurfaceVariant"
+                  size="400"
+                  radii="Pill"
+                  onClick={() => setZoom(zoom === 1 ? 2 : 1)}
+                  aria-label={`Toggle zoom, currently ${Math.round(zoom * 100)}%`}
+                  title={`${Math.round(zoom * 100)}%`}
+                >
+                  <Icon size="100" src={Icons.Search} />
+                </IconButton>
+                <IconButton
+                  variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
+                  outlined={zoom > 1}
+                  size="400"
+                  radii="Pill"
+                  onClick={zoomIn}
+                  aria-label="Zoom In"
+                >
+                  <Icon size="100" src={Icons.Plus} />
+                </IconButton>
+              </Box>
+              <Box grow="Yes" basis="No" alignItems="Center" justifyContent="End" gap="200">
+                <IconButton
+                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showThumbnailGallery}
+                  size="400"
+                  radii="300"
+                  onClick={() => setShowThumbnailGallery((value) => !value)}
+                  aria-label={showThumbnailGallery ? 'Hide gallery' : 'Show gallery'}
+                  title={showThumbnailGallery ? 'Hide gallery' : 'Show gallery'}
+                >
+                  <Icon size="100" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Photo} />
+                </IconButton>
+                <IconButton
+                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showMetadataPanel}
+                  size="400"
+                  radii="300"
+                  onClick={() => setShowMetadataPanel((value) => !value)}
+                  aria-label={showMetadataPanel ? 'Hide metadata' : 'Show metadata'}
+                  title={showMetadataPanel ? 'Hide metadata' : 'Show metadata'}
+                >
+                  <Icon size="100" src={Icons.Info} />
+                </IconButton>
+                <IconButton
+                  variant="Primary"
+                  size="400"
+                  radii="300"
+                  onClick={handleDownload}
+                  aria-label="Download image"
+                  aria-disabled={!src}
+                  disabled={!src}
+                >
+                  <Icon size="100" src={Icons.Download} />
+                </IconButton>
+              </Box>
+            </>
+          ) : (
+            <>
+              <Box grow="Yes" alignItems="Center" gap="200">
+                <IconButton
+                  size="300"
+                  radii="300"
+                  onClick={requestClose}
+                  aria-label="Close image viewer"
+                >
+                  <Icon size="50" src={Icons.ArrowLeft} />
+                </IconButton>
+                <Text size="T300" truncate>
+                  {alt}
+                </Text>
+              </Box>
+              <Box shrink="No" alignItems="Center" gap="200">
+                <IconButton
+                  variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
+                  outlined={zoom < 1}
+                  size="300"
+                  radii="Pill"
+                  onClick={zoomOut}
+                  aria-label="Zoom Out"
+                >
+                  <Icon size="50" src={Icons.Minus} />
+                </IconButton>
+                <Chip
+                  variant="SurfaceVariant"
+                  radii="Pill"
+                  onClick={() => setZoom(zoom === 1 ? 2 : 1)}
+                >
+                  <Text size="B300">{Math.round(zoom * 100)}%</Text>
+                </Chip>
+                <IconButton
+                  variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
+                  outlined={zoom > 1}
+                  size="300"
+                  radii="Pill"
+                  onClick={zoomIn}
+                  aria-label="Zoom In"
+                >
+                  <Icon size="50" src={Icons.Plus} />
+                </IconButton>
+                <Chip
+                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showThumbnailGallery}
+                  radii="300"
+                  onClick={() => setShowThumbnailGallery((value) => !value)}
+                  before={
+                    <Icon size="50" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Eye} />
+                  }
+                >
+                  <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
+                </Chip>
+                <Chip
+                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showMetadataPanel}
+                  radii="300"
+                  onClick={() => setShowMetadataPanel((value) => !value)}
+                  before={<Icon size="50" src={Icons.Info} />}
+                >
+                  <Text size="B300">{showMetadataPanel ? 'Hide Metadata' : 'Show Metadata'}</Text>
+                </Chip>
+                <Chip
+                  variant="Primary"
+                  onClick={handleDownload}
+                  radii="300"
+                  before={<Icon size="50" src={Icons.Download} />}
+                  aria-disabled={!src}
+                >
+                  <Text size="B300">Download</Text>
+                </Chip>
+              </Box>
+            </>
+          )}
+        </Header>
+        <Box grow="Yes" className={css.ImageViewerContent}>
           <Box
             className={css.ImageViewerMain}
             justifyContent="Center"
@@ -1143,6 +1440,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             onWheel={handleWheel}
             onMouseMove={handleContentMouseMove}
             onMouseLeave={handleContentMouseLeave}
+            onTouchStart={handleContentTouchStart}
+            onTouchMove={handleContentTouchMove}
+            onTouchEnd={handleContentTouchEnd}
+            onTouchCancel={handleContentTouchCancel}
           >
             {onNavigatePrev && (
               <button

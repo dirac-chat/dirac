@@ -5,7 +5,6 @@ import {
   IconButton,
   Icon,
   Icons,
-  PopOut,
   Menu,
   MenuItem,
   Text,
@@ -30,6 +29,7 @@ import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { getRoomCreatorsForRoomId } from '../../hooks/useRoomCreators';
 import { getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { PopOut } from '../../components/popout';
 
 type HierarchyItemWithParent = HierarchyItem & {
   parentId: string;

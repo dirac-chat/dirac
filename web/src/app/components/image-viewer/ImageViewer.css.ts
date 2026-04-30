@@ -19,6 +19,15 @@ export const ImageViewerHeader = style([
   },
 ]);
 
+export const ImageViewerHeaderCompact = style([
+  DefaultReset,
+  {
+    paddingLeft: config.space.S200,
+    paddingRight: config.space.S200,
+    gap: config.space.S200,
+  },
+]);
+
 export const ImageViewerContent = style([
   DefaultReset,
   {
@@ -39,6 +48,7 @@ export const ImageViewerMain = style([
     minWidth: 0,
     minHeight: 0,
     overflow: 'hidden',
+    touchAction: 'none',
   },
 ]);
 
@@ -78,6 +88,22 @@ globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar-track`, {
 globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar-thumb`, {
   background: color.SurfaceVariant.ContainerLine,
   borderRadius: config.radii.R300,
+});
+
+globalStyle(`${ImageViewerMetaPanelScroll}`, {
+  '@media': {
+    '(max-width: 750px), (hover: none), (pointer: coarse)': {
+      scrollbarWidth: 'none',
+    },
+  },
+});
+
+globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar`, {
+  '@media': {
+    '(max-width: 750px), (hover: none), (pointer: coarse)': {
+      display: 'none',
+    },
+  },
 });
 
 export const ImageViewerMetaPanelInner = style([
@@ -284,6 +310,22 @@ globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar-track`, {
 globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar-thumb`, {
   background: color.SurfaceVariant.ContainerLine,
   borderRadius: config.radii.R300,
+});
+
+globalStyle(`${ImageViewerGalleryScroll}`, {
+  '@media': {
+    '(max-width: 750px), (hover: none), (pointer: coarse)': {
+      scrollbarWidth: 'none',
+    },
+  },
+});
+
+globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar`, {
+  '@media': {
+    '(max-width: 750px), (hover: none), (pointer: coarse)': {
+      display: 'none',
+    },
+  },
 });
 
 export const ImageViewerGalleryTrack = style([

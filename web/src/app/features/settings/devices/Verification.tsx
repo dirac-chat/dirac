@@ -14,7 +14,6 @@ import {
   OverlayCenter,
   IconButton,
   RectCords,
-  PopOut,
   Menu,
   MenuItem,
 } from 'folds';
@@ -36,6 +35,7 @@ import { useAuthMetadata } from '../../../hooks/useAuthMetadata';
 import { withSearchParam } from '../../../pages/pathUtils';
 import { useAccountManagementActions } from '../../../hooks/useAccountManagement';
 import { openExternalUrl } from '../../../utils/desktop';
+import { PopOut } from '../../../components/popout';
 
 type VerificationStatusBadgeProps = {
   verificationStatus: VerificationStatus;

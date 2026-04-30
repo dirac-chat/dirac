@@ -3958,7 +3958,7 @@ export function RoomTimeline({
           </Chip>
         </TimelineFloat>
       )}
-      <Scroll ref={scrollRef} visibility="Hover">
+      <Scroll ref={scrollRef} className={css.TimelineScroll} visibility="Hover">
         <Box
           ref={timelineContentRef}
           direction="Column"

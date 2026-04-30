@@ -9,7 +9,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   config,
@@ -75,6 +74,7 @@ import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
+import { PopOut } from '../../../components/popout';
 
 type HomeMenuProps = {
   requestClose: () => void;
@@ -307,8 +307,7 @@ export function Home() {
   );
   const { openThread } = useRoomThreadNavigation();
   const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
-  const threadRoom =
-    selectedRoom && rooms.includes(selectedRoom.roomId) ? selectedRoom : undefined;
+  const threadRoom = selectedRoom && rooms.includes(selectedRoom.roomId) ? selectedRoom : undefined;
 
   return (
     <PageNav>

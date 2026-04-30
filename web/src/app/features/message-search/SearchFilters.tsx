@@ -15,7 +15,6 @@ import {
   Icons,
   Line,
   config,
-  PopOut,
   Menu,
   MenuItem,
   Header,
@@ -54,6 +53,7 @@ import type {
 } from '../message-index/types';
 
 import { SearchOrderOldest } from './useMessageSearch';
+import { PopOut } from '../../components/popout';
 
 type OrderButtonProps = {
   order?: string;
@@ -172,9 +172,10 @@ const formatReactionIdLabel = (reactionMxcUrl?: string): string | undefined => {
 };
 
 const getReactionPredicateKey = (predicate: ReactionSearchPredicate): string =>
-  `${(predicate.reactions ?? []).map((reaction) => reaction.canonicalKey).sort().join(',')}|${
-    predicate.sender ?? ''
-  }`;
+  `${(predicate.reactions ?? [])
+    .map((reaction) => reaction.canonicalKey)
+    .sort()
+    .join(',')}|${predicate.sender ?? ''}`;
 
 const normalizeReactionUnicode = (value: string): string => value.normalize('NFC');
 
@@ -872,7 +873,11 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
                 />
               </Box>
               <Scroll ref={scrollRef} size="300" hideTrack>
-                <Box direction="Column" gap="100" style={{ padding: config.space.S200, paddingRight: 0 }}>
+                <Box
+                  direction="Column"
+                  gap="100"
+                  style={{ padding: config.space.S200, paddingRight: 0 }}
+                >
                   {domains.length === 0 && (
                     <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
                       No domains found.
@@ -1060,7 +1065,11 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       const targets = getEmoticonSearchStr(emoji, trimmedQuery);
       const list = Array.isArray(targets) ? targets : [targets];
       return list.some((target) =>
-        matchQuery(normalize(target, SEARCH_OPTS.normalizeOptions), normalizedQuery, SEARCH_OPTS.matchOptions)
+        matchQuery(
+          normalize(target, SEARCH_OPTS.normalizeOptions),
+          normalizedQuery,
+          SEARCH_OPTS.matchOptions
+        )
       );
     });
     const ordered = orderSearchItems(trimmedQuery, filtered, getEmoticonSearchStr, SEARCH_OPTS);
@@ -1213,11 +1222,13 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                         </Text>
                       </Box>
                     )}
-                    {!customReactionLoading && reactionQuery.trim() && reactionOptions.length === 0 && (
-                      <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
-                        No reactions found.
-                      </Text>
-                    )}
+                    {!customReactionLoading &&
+                      reactionQuery.trim() &&
+                      reactionOptions.length === 0 && (
+                        <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
+                          No reactions found.
+                        </Text>
+                      )}
                     {reactionOptions.map((option) => {
                       const selected = draftReactions.some(
                         (reaction) => reaction.canonicalKey === option.canonicalKey
@@ -1228,8 +1239,12 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                           key={option.canonicalKey}
                           onClick={() => {
                             setDraftReactions((current) => {
-                              if (current.some((item) => item.canonicalKey === option.canonicalKey)) {
-                                return current.filter((item) => item.canonicalKey !== option.canonicalKey);
+                              if (
+                                current.some((item) => item.canonicalKey === option.canonicalKey)
+                              ) {
+                                return current.filter(
+                                  (item) => item.canonicalKey !== option.canonicalKey
+                                );
                               }
                               return [...current, option];
                             });
@@ -1246,7 +1261,11 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                                   option.reactionMxcUrl
                                 }
                                 alt={option.shortcode}
-                                style={{ width: toRem(18), height: toRem(18), objectFit: 'contain' }}
+                                style={{
+                                  width: toRem(18),
+                                  height: toRem(18),
+                                  objectFit: 'contain',
+                                }}
                               />
                             ) : (
                               <Text size="T300">{option.reactionUnicode}</Text>
@@ -1261,7 +1280,9 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                             </Text>
                             <Text truncate size="T200" priority="300">
                               {option.reactionKind === 'custom'
-                                ? `${formatReactionIdLabel(option.reactionMxcUrl)} · ${option.usageCount ?? 0} uses`
+                                ? `${formatReactionIdLabel(option.reactionMxcUrl)} · ${
+                                    option.usageCount ?? 0
+                                  } uses`
                                 : `:${option.shortcode}:`}
                             </Text>
                           </Box>
@@ -1348,7 +1369,13 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                 </Text>
               </Box>
               <Box gap="100" justifyContent="End">
-                <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleClearDraft}>
+                <Button
+                  size="300"
+                  variant="Secondary"
+                  fill="Soft"
+                  radii="300"
+                  onClick={handleClearDraft}
+                >
                   <Text size="T200">Clear</Text>
                 </Button>
                 <Button
@@ -1685,10 +1712,7 @@ export function SearchFilters({
                 onClick={() => onSelectedRoomsChange(selectedRooms.filter((rId) => rId !== roomId))}
                 radii="Pill"
                 before={
-                  <Icon
-                    size="50"
-                    src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())}
-                  />
+                  <Icon size="50" src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())} />
                 }
                 after={<Icon size="50" src={Icons.Cross} />}
               >

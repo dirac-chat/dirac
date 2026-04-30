@@ -16,7 +16,6 @@ import {
   Button,
   Spinner,
   Chip,
-  PopOut,
   RectCords,
 } from 'folds';
 import { Direction, MatrixError } from 'matrix-js-sdk';
@@ -31,6 +30,7 @@ import { getToday, getYesterday, timeDayMonthYear, timeHourMinute } from '../../
 import { DatePicker, TimePicker } from '../../../components/time-date';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { PopOut } from '../../../components/popout';
 
 type JumpToTimeProps = {
   onCancel: () => void;

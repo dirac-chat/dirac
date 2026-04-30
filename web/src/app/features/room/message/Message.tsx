@@ -15,7 +15,6 @@ import {
   Overlay,
   OverlayBackdrop,
   OverlayCenter,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -28,6 +27,8 @@ import React, {
   MouseEventHandler,
   ReactNode,
   useCallback,
+  useEffect,
+  useRef,
   useState,
 } from 'react';
 import FocusTrap from 'focus-trap-react';
@@ -87,6 +88,13 @@ import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
+import { PopOut } from '../../../components/popout';
+import { useMediaQuery } from '../../../hooks/useMediaQuery';
+import { useLongPress } from '../../../hooks/useLongPress';
+import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
+
+const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
+  '(min-width: 751px) and (hover: hover) and (pointer: fine)';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -158,6 +166,7 @@ export const MessageAllReactionItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-reactions', handleClose, open);
 
   return (
     <>
@@ -220,6 +229,7 @@ export const MessageReadReceiptItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-read-receipts', handleClose, open);
 
   return (
     <>
@@ -228,6 +238,7 @@ export const MessageReadReceiptItem = as<
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              returnFocusOnDeactivate: false,
               onDeactivate: handleClose,
               clickOutsideDeactivates: true,
               escapeDeactivates: stopPropagation,
@@ -303,6 +314,7 @@ export const MessageSourceCodeItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-source', handleClose, open);
 
   return (
     <>
@@ -311,6 +323,7 @@ export const MessageSourceCodeItem = as<
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              returnFocusOnDeactivate: false,
               onDeactivate: handleClose,
               clickOutsideDeactivates: true,
               escapeDeactivates: stopPropagation,
@@ -356,9 +369,7 @@ export const MessageCopyLinkItem = as<
     const eventId = mEvent.getId();
     if (!eventId) return;
     const threadRootId = mEvent.threadRootId ?? (room.getThread(eventId) ? eventId : undefined);
-    copyToClipboard(
-      getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room), threadRootId)
-    );
+    copyToClipboard(getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room), threadRootId));
     onClose?.();
   };
 
@@ -579,6 +590,7 @@ export const MessageDeleteItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-delete', handleClose, open);
 
   return (
     <>
@@ -587,6 +599,7 @@ export const MessageDeleteItem = as<
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              returnFocusOnDeactivate: false,
               onDeactivate: handleClose,
               clickOutsideDeactivates: true,
               escapeDeactivates: stopPropagation,
@@ -709,6 +722,7 @@ export const MessageReportItem = as<
     setOpen(false);
     onClose?.();
   };
+  useModalHistoryClose('message-report', handleClose, open);
 
   return (
     <>
@@ -717,6 +731,7 @@ export const MessageReportItem = as<
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              returnFocusOnDeactivate: false,
               onDeactivate: handleClose,
               clickOutsideDeactivates: true,
               escapeDeactivates: stopPropagation,
@@ -895,11 +910,51 @@ export const Message = as<'div', MessageProps>(
       return body.includes(myUserId);
     })();
 
+    const autoRevealToolbar = useMediaQuery(MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
     const [hover, setHover] = useState(false);
-    const { hoverProps } = useHover({ onHoverChange: setHover });
-    const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+    const touchAutoRevealBlockRef = useRef(false);
+    const touchAutoRevealTimeoutRef = useRef<number>();
+    const handleAutoRevealChange = useCallback(
+      (nextHover: boolean) => {
+        if (touchAutoRevealBlockRef.current) {
+          if (!nextHover) setHover(false);
+          return;
+        }
+        setHover(autoRevealToolbar && nextHover);
+      },
+      [autoRevealToolbar]
+    );
+    const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
+    const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: handleAutoRevealChange });
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+
+    useEffect(() => {
+      if (!autoRevealToolbar) setHover(false);
+    }, [autoRevealToolbar]);
+
+    useEffect(
+      () => () => {
+        if (touchAutoRevealTimeoutRef.current) {
+          window.clearTimeout(touchAutoRevealTimeoutRef.current);
+        }
+      },
+      []
+    );
+
+    const handleTouchStart = useCallback(() => {
+      touchAutoRevealBlockRef.current = true;
+      setHover(false);
+
+      if (touchAutoRevealTimeoutRef.current) {
+        window.clearTimeout(touchAutoRevealTimeoutRef.current);
+      }
+
+      touchAutoRevealTimeoutRef.current = window.setTimeout(() => {
+        touchAutoRevealBlockRef.current = false;
+        touchAutoRevealTimeoutRef.current = undefined;
+      }, 800);
+    }, []);
 
     const handleDoubleClick: MouseEventHandler = useCallback(
       (evt) => {
@@ -1041,12 +1096,30 @@ export const Message = as<'div', MessageProps>(
       });
     };
 
+    const menuOpenedByTouchRef = useRef(false);
+    const longPressHandlers = useLongPress(
+      useCallback(
+        (point) => {
+          if (edit) return;
+          menuOpenedByTouchRef.current = true;
+          setMenuAnchor({
+            x: point.x,
+            y: point.y,
+            width: 0,
+            height: 0,
+          });
+        },
+        [edit]
+      )
+    );
+
     const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
       const target = evt.currentTarget.parentElement?.parentElement ?? evt.currentTarget;
       setMenuAnchor(target.getBoundingClientRect());
     };
 
     const closeMenu = () => {
+      menuOpenedByTouchRef.current = false;
       setMenuAnchor(undefined);
     };
 
@@ -1081,11 +1154,12 @@ export const Message = as<'div', MessageProps>(
         {...props}
         {...hoverProps}
         {...focusWithinProps}
+        onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
         ref={ref}
       >
         {!edit && (hover || !!menuAnchor || !!emojiBoardAnchor) && (
-          <div className={css.MessageOptionsBase}>
+          <div className={css.MessageOptionsBase} hidden={menuOpenedByTouchRef.current}>
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 {canSendReaction &&
@@ -1193,6 +1267,7 @@ export const Message = as<'div', MessageProps>(
                     <FocusTrap
                       focusTrapOptions={{
                         initialFocus: false,
+                        returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
                         clickOutsideDeactivates: true,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
@@ -1387,17 +1462,17 @@ export const Message = as<'div', MessageProps>(
           </div>
         )}
         {messageLayout === MessageLayout.Compact && (
-          <CompactLayout before={headerJSX} onContextMenu={handleContextMenu}>
+          <CompactLayout before={headerJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {msgContentJSX}
           </CompactLayout>
         )}
         {messageLayout === MessageLayout.Bubble && (
-          <BubbleLayout before={avatarJSX} header={headerJSX} onContextMenu={handleContextMenu}>
+          <BubbleLayout before={avatarJSX} header={headerJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {msgContentJSX}
           </BubbleLayout>
         )}
         {messageLayout !== MessageLayout.Compact && messageLayout !== MessageLayout.Bubble && (
-          <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu}>
+          <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {headerJSX}
             {msgContentJSX}
           </ModernLayout>
@@ -1454,12 +1529,29 @@ export const Event = as<'div', EventProps>(
       });
     };
 
+    const menuOpenedByTouchRef = useRef(false);
+    const longPressHandlers = useLongPress(
+      useCallback(
+        (point) => {
+          menuOpenedByTouchRef.current = true;
+          setMenuAnchor({
+            x: point.x,
+            y: point.y,
+            width: 0,
+            height: 0,
+          });
+        },
+        []
+      )
+    );
+
     const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
       const target = evt.currentTarget.parentElement?.parentElement ?? evt.currentTarget;
       setMenuAnchor(target.getBoundingClientRect());
     };
 
     const closeMenu = () => {
+      menuOpenedByTouchRef.current = false;
       setMenuAnchor(undefined);
     };
 
@@ -1477,7 +1569,7 @@ export const Event = as<'div', EventProps>(
         ref={ref}
       >
         {(hover || !!menuAnchor) && (
-          <div className={css.MessageOptionsBase}>
+          <div className={css.MessageOptionsBase} hidden={menuOpenedByTouchRef.current}>
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 <PopOut
@@ -1489,6 +1581,7 @@ export const Event = as<'div', EventProps>(
                     <FocusTrap
                       focusTrapOptions={{
                         initialFocus: false,
+                        returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
                         clickOutsideDeactivates: true,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
@@ -1556,7 +1649,7 @@ export const Event = as<'div', EventProps>(
             </Menu>
           </div>
         )}
-        <div onContextMenu={handleContextMenu}>{children}</div>
+        <div onContextMenu={handleContextMenu} {...longPressHandlers}>{children}</div>
       </MessageBase>
     );
   }
