@@ -2,24 +2,11 @@ import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { pwaInstallAtom, BeforeInstallPromptEvent, PWAInstallState } from '../state/pwaInstall';
 import { isDesktopApp } from '../utils/desktop';
+import { mobileOrTablet } from '../utils/user-agent';
 
 const PWA_DISMISS_KEY = 'pwa_install_dismissed_at';
 const DISMISS_COOLDOWN_MS = 4 * 24 * 60 * 60 * 1000; // 4 days
 const PROMPT_DELAY_MS = 5000;
-
-/**
- * Module-level capture of the beforeinstallprompt event.
- * The browser fires this once per page load, potentially before React mounts
- * the hook inside JotaiProvider. Storing it here ensures we never miss it.
- */
-let capturedPromptEvent: BeforeInstallPromptEvent | undefined;
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeinstallprompt', (e: Event) => {
-    e.preventDefault();
-    capturedPromptEvent = e as BeforeInstallPromptEvent;
-  });
-}
 
 function isStandalone(): boolean {
   return (
@@ -33,6 +20,26 @@ function isDismissedRecently(): boolean {
   if (!dismissedAt) return false;
   const elapsed = Date.now() - Number(dismissedAt);
   return elapsed < DISMISS_COOLDOWN_MS;
+}
+
+function shouldHandlePWAInstallPrompt(): boolean {
+  return mobileOrTablet() && !isDesktopApp() && !isStandalone();
+}
+
+/**
+ * Module-level capture of the beforeinstallprompt event.
+ * The browser fires this once per page load, potentially before React mounts
+ * the hook inside JotaiProvider. Storing it here ensures we never miss it.
+ */
+let capturedPromptEvent: BeforeInstallPromptEvent | undefined;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    if (!shouldHandlePWAInstallPrompt()) return;
+
+    e.preventDefault();
+    capturedPromptEvent = e as BeforeInstallPromptEvent;
+  });
 }
 
 export function saveDismissTimestamp(): void {
@@ -50,7 +57,7 @@ export function usePWAInstall(): void {
   const setPWA = useSetAtom(pwaInstallAtom);
 
   useEffect(() => {
-    if (isDesktopApp() || isStandalone()) return undefined;
+    if (!shouldHandlePWAInstallPrompt()) return undefined;
 
     const seedFromEvent = (prompt: BeforeInstallPromptEvent) => {
       // Always store the deferred prompt so the About page button works
@@ -78,6 +85,8 @@ export function usePWAInstall(): void {
     // Also listen for future events (e.g. if prompt() was called and dismissed,
     // some browsers re-fire the event)
     const handler = (e: Event) => {
+      if (!shouldHandlePWAInstallPrompt()) return;
+
       e.preventDefault();
       const prompt = e as BeforeInstallPromptEvent;
       capturedPromptEvent = prompt;
