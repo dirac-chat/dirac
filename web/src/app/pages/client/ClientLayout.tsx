@@ -1,15 +1,123 @@
-import React, { ReactNode } from 'react';
-import { Box } from 'folds';
+import React, { ReactNode, createContext, useCallback, useContext, useRef, useState } from 'react';
+import { Box, color } from 'folds';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useMobileNavOpenValue, useSetMobileNavOpen } from '../../state/mobileNav';
+import { useSwipeToRevealNav } from '../../hooks/useSwipeToRevealNav';
+import { useCloseMobileNavOnRoute } from '../../hooks/useCloseMobileNavOnRoute';
+import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import * as css from './MobileLayout.css';
+
+/**
+ * Context that provides a DOM node for page-level nav (channel list)
+ * to portal into on mobile. This lets the channel list render in the
+ * nav layer alongside the SidebarNav, even though it's declared inside
+ * PageRoot (which is in the content layer of the component tree).
+ */
+const MobileNavPortalContext = createContext<HTMLElement | null>(null);
+export const useMobileNavPortal = () => useContext(MobileNavPortalContext);
 
 type ClientLayoutProps = {
   nav: ReactNode;
   children: ReactNode;
 };
+
 export function ClientLayout({ nav, children }: ClientLayoutProps) {
+  const screenSize = useScreenSizeContext();
+
+  if (screenSize === ScreenSize.Mobile) {
+    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
+  }
+
+  // Desktop/Tablet: unchanged side-by-side layout
   return (
     <Box grow="Yes">
       <Box shrink="No">{nav}</Box>
       <Box grow="Yes">{children}</Box>
     </Box>
+  );
+}
+
+function MobileClientLayout({ nav, children }: ClientLayoutProps) {
+  const isNavOpen = useMobileNavOpenValue();
+  const setNavOpen = useSetMobileNavOpen();
+  const { containerRef } = useSwipeToRevealNav();
+  const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
+
+  // Auto-open/close nav based on route
+  useCloseMobileNavOnRoute();
+
+  // Set safe area background to match what's visually dominant.
+  // Nav open → nav background color; nav closed → content/Surface color.
+  useAndroidSafeAreaBackground(
+    isNavOpen ? color.Background.Container : color.Surface.Container
+  );
+
+  const handleOverlayTap = useCallback(() => {
+    setNavOpen(false);
+  }, [setNavOpen]);
+
+  // Close nav when user taps any link in the channel list.
+  // Uses native DOM listener because React synthetic events from portaled
+  // content bubble through the React tree (to PageRoot), NOT to the portal
+  // container's React parent. Native DOM events DO bubble through the DOM.
+  const portalNodeRef = useRef<HTMLElement | null>(null);
+  const navClickListenerRef = useRef<((e: Event) => void) | null>(null);
+  const setNavOpenRef = useRef(setNavOpen);
+  setNavOpenRef.current = setNavOpen;
+
+  const pageNavPortalRef = useCallback((node: HTMLElement | null) => {
+    // Clean up previous listener
+    if (portalNodeRef.current && navClickListenerRef.current) {
+      portalNodeRef.current.removeEventListener('click', navClickListenerRef.current);
+    }
+
+    portalNodeRef.current = node;
+
+    if (node) {
+      const listener = (e: Event) => {
+        const target = e.target as HTMLElement;
+        // Close nav if user clicked a navigation item:
+        // - <a> tags: room links (NavLink from react-router)
+        // - [aria-selected] elements: NavItem wrappers (rooms AND threads)
+        // Thread items use <button> (not <a>), so we need the aria-selected check.
+        if (target.closest('a, [aria-selected]')) {
+          setNavOpenRef.current(false);
+        }
+      };
+      node.addEventListener('click', listener);
+      navClickListenerRef.current = listener;
+    } else {
+      navClickListenerRef.current = null;
+    }
+
+    setPageNavPortal(node);
+  }, []);
+
+  return (
+    <MobileNavPortalContext.Provider value={pageNavPortal}>
+      <div className={css.mobileLayoutRoot}>
+        {/* Nav layer: SidebarNav + page nav portal target */}
+        <div className={css.mobileNavLayer}>
+          <Box shrink="No">{nav}</Box>
+          <div ref={pageNavPortalRef} className={css.mobilePageNavPortal} />
+        </div>
+
+        {/* Content layer: slides right to reveal nav */}
+        <div ref={containerRef} className={css.mobileContentLayer}>
+          <Box grow="Yes" direction="Column">
+            {children}
+          </Box>
+          {/* Tap-to-close scrim overlay */}
+          <div
+            className={css.mobileContentOverlay}
+            data-visible={isNavOpen}
+            onClick={handleOverlayTap}
+            role="button"
+            tabIndex={-1}
+            aria-label="Close navigation"
+          />
+        </div>
+      </div>
+    </MobileNavPortalContext.Provider>
   );
 }

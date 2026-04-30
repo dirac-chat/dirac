@@ -15,12 +15,13 @@ import {
   PageHero,
   PageHeroSection,
 } from '../../../components/page';
-import { BackRouteHandler } from '../../../components/BackRouteHandler';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { CreateChat } from '../../../features/create-chat';
 
 export function DirectCreate() {
   const mx = useMatrixClient();
   const screenSize = useScreenSizeContext();
+  const setMobileNavOpen = useSetMobileNavOpen();
 
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -42,13 +43,9 @@ export function DirectCreate() {
       {screenSize === ScreenSize.Mobile && (
         <PageHeader balance outlined={false}>
           <Box grow="Yes" alignItems="Center" gap="200">
-            <BackRouteHandler>
-              {(onBack) => (
-                <IconButton onClick={onBack}>
-                  <Icon src={Icons.ArrowLeft} />
-                </IconButton>
-              )}
-            </BackRouteHandler>
+            <IconButton onClick={() => setMobileNavOpen(true)}>
+              <Icon src={Icons.ArrowLeft} />
+            </IconButton>
           </Box>
         </PageHeader>
       )}

@@ -17,13 +17,14 @@ import { RoomTopicViewer } from '../../../components/room-topic-viewer';
 import * as css from './style.css';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { BackRouteHandler } from '../../../components/BackRouteHandler';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
 
 export function FeaturedRooms() {
   const { featuredCommunities } = useClientConfig();
   const { rooms, spaces } = featuredCommunities ?? {};
   const allRooms = useAtomValue(allRoomsAtom);
   const screenSize = useScreenSizeContext();
+  const setMobileNavOpen = useSetMobileNavOpen();
   const { navigateSpace, navigateRoom } = useRoomNavigate();
 
   return (
@@ -31,13 +32,9 @@ export function FeaturedRooms() {
       {screenSize === ScreenSize.Mobile && (
         <PageHeader>
           <Box shrink="No">
-            <BackRouteHandler>
-              {(onBack) => (
-                <IconButton onClick={onBack}>
-                  <Icon src={Icons.ArrowLeft} />
-                </IconButton>
-              )}
-            </BackRouteHandler>
+            <IconButton onClick={() => setMobileNavOpen(true)}>
+              <Icon src={Icons.ArrowLeft} />
+            </IconButton>
           </Box>
         </PageHeader>
       )}
