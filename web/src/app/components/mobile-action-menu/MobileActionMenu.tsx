@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Overlay, OverlayBackdrop } from 'folds';
 
 import * as css from './MobileActionMenu.css';
@@ -12,33 +12,72 @@ type MobileActionMenuProps = {
 
 const OPEN_GUARD_MS = 650;
 
+// How long to keep the overlay mounted (but invisible) after dismissal,
+// so it can absorb stray click/pointer events the browser synthesises
+// from the touch sequence.  500 ms covers even slow Android devices.
+const DISMISS_LINGER_MS = 500;
+
 export function MobileActionMenu({ open, children, requestClose }: MobileActionMenuProps) {
   const openedAtRef = useRef(0);
   const [interactionGuard, setInteractionGuard] = useState(true);
+  // When true the menu content is hidden but the overlay remains mounted
+  // to absorb stray events before we actually unmount.
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number>();
 
-  useModalHistoryClose('mobile-action-menu', () => requestClose?.(), open);
+  const doClose = useCallback(() => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+    setClosing(false);
+    requestClose?.();
+  }, [requestClose]);
+
+  useModalHistoryClose('mobile-action-menu', doClose, open);
 
   useEffect(() => {
     if (open) {
       openedAtRef.current = Date.now();
       setInteractionGuard(true);
+      setClosing(false);
       const timer = window.setTimeout(() => setInteractionGuard(false), OPEN_GUARD_MS);
       return () => window.clearTimeout(timer);
     }
     setInteractionGuard(true);
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
     return undefined;
   }, [open]);
 
-  const guardedClose = () => {
+  // Clean up on unmount
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    },
+    []
+  );
+
+  // Begin the close sequence: hide content immediately, keep overlay
+  // mounted for DISMISS_LINGER_MS, then actually unmount.
+  const beginClose = useCallback(() => {
+    if (closing) return;
     if (Date.now() - openedAtRef.current < OPEN_GUARD_MS) return;
-    requestClose?.();
-  };
+
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = undefined;
+      requestClose?.();
+    }, DISMISS_LINGER_MS);
+  }, [closing, requestClose]);
 
   // Desktop: click on the backdrop area dismisses the menu.
   const handleClick = (evt: React.MouseEvent) => {
     evt.preventDefault();
     evt.stopPropagation();
-    guardedClose();
+    beginClose();
   };
 
   // Block all touch phases so the browser cannot interpret the dismiss
@@ -51,24 +90,7 @@ export function MobileActionMenu({ open, children, requestClose }: MobileActionM
   const handleTouchEnd = (evt: React.TouchEvent) => {
     evt.preventDefault();
     evt.stopPropagation();
-
-    if (Date.now() - openedAtRef.current < OPEN_GUARD_MS) return;
-
-    // After requestClose() React removes the overlay from the DOM
-    // synchronously.  Some browsers still synthesise a click ~300 ms
-    // later at the same coordinates; with the overlay gone the click
-    // would land on the timeline (e.g. a reply-preview, opening the
-    // image viewer, etc.).  A one-shot capture-phase listener on
-    // document absorbs that stray click.
-    const absorbClick = (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-    };
-    document.addEventListener('click', absorbClick, { capture: true, once: true });
-    window.setTimeout(() => document.removeEventListener('click', absorbClick, true), 400);
-
-    requestClose?.();
+    beginClose();
   };
 
   // Pointer events (pointerdown/pointerup) are a separate track from
@@ -94,9 +116,16 @@ export function MobileActionMenu({ open, children, requestClose }: MobileActionM
       onTouchEnd={handleTouchEnd}
       onPointerDown={handlePointer}
       onPointerUp={handlePointer}
-      backdrop={<OverlayBackdrop style={{ touchAction: 'none' }} />}
+      backdrop={
+        <OverlayBackdrop
+          style={{ touchAction: 'none', ...(closing ? { opacity: 0 } : undefined) }}
+        />
+      }
     >
-      <div className={css.MobileActionMenuLayout}>
+      <div
+        className={css.MobileActionMenuLayout}
+        style={closing ? { visibility: 'hidden' } : undefined}
+      >
         <div
           className={css.MobileActionMenuSurface}
           role="presentation"
