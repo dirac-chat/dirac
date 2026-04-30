@@ -1,6 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Box, Icon, Icons, Menu, MenuItem, PopOut, RectCords, Text, config, toRem } from 'folds';
+import { Box, Icon, Icons, Menu, MenuItem, RectCords, Text, config, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import FocusTrap from 'focus-trap-react';
 import { useOrphanRooms } from '../../../state/hooks/roomList';
@@ -32,6 +32,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
+import { PopOut } from '../../../components/popout';
 
 type HomeMenuProps = {
   requestClose: () => void;

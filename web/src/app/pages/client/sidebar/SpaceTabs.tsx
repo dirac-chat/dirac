@@ -18,7 +18,6 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   config,
@@ -98,6 +97,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
+import { PopOut } from '../../../components/popout';
 
 type SpaceMenuProps = {
   room: Room;

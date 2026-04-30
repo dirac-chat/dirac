@@ -12,7 +12,6 @@ import {
   Icons,
   Input,
   Menu,
-  PopOut,
   RectCords,
   Scroll,
   Spinner,
@@ -27,6 +26,7 @@ import { AsyncStatus } from '../../hooks/useAsyncCallback';
 import { useZoom } from '../../hooks/useZoom';
 import { createPage, usePdfDocumentLoader, usePdfJSLoader } from '../../plugins/pdfjs-dist';
 import { stopPropagation } from '../../utils/keyboard';
+import { PopOut } from '../popout';
 
 export type PdfViewerProps = {
   name: string;

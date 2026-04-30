@@ -9,7 +9,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   config,
@@ -61,6 +60,7 @@ import {
 import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
+import { PopOut } from '../../../components/popout';
 
 type DirectMenuProps = {
   requestClose: () => void;

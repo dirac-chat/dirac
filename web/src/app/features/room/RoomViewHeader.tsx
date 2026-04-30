@@ -17,7 +17,6 @@ import {
   toRem,
   config,
   Line,
-  PopOut,
   RectCords,
   Badge,
   Spinner,
@@ -73,6 +72,7 @@ import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
 import { callChatAtom } from '../../state/callEmbed';
+import { PopOut } from '../../components/popout';
 
 type RoomMenuProps = {
   room: Room;

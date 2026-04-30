@@ -10,7 +10,6 @@ import {
   Badge,
   toRem,
   Spinner,
-  PopOut,
   Menu,
   MenuItem,
   RectCords,
@@ -38,6 +37,7 @@ import { useOpenCreateSpaceModal } from '../../state/hooks/createSpaceModal';
 import { AddExistingModal } from '../add-existing';
 import { CreateRoomType } from '../../components/create-room/types';
 import { BetaNoticeBadge } from '../../components/BetaNoticeBadge';
+import { PopOut } from '../../components/popout';
 
 function SpaceProfileLoading() {
   return (

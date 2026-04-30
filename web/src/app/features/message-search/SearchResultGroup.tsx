@@ -13,7 +13,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   config,
@@ -81,6 +80,7 @@ import type {
 } from '../message-index/types';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { PopOut } from '../../components/popout';
 
 type SearchResultGroupProps = {
   room: Room;
@@ -141,7 +141,9 @@ function SearchResultReactions({
   );
 }
 
-function getAttachmentPlaceholder(event: IEventWithRoomId): { label: string; name?: string } | null {
+function getAttachmentPlaceholder(
+  event: IEventWithRoomId
+): { label: string; name?: string } | null {
   const { content, type } = event;
   const msgType = content.msgtype;
   const hasMediaSource = typeof content.url === 'string' || typeof content.file === 'object';
@@ -440,14 +442,7 @@ export function SearchResultGroup({
   const handleCopyDebugData = useCallback(async () => {
     if (!debugSelection) return;
 
-    const {
-      event,
-      item,
-      mainEventId,
-      openThreadRootId,
-      roomId,
-      roomName,
-    } = debugSelection;
+    const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
     const { storedMessage: cachedStoredMessage } = item;
     let storedMessage: StoredMessage | null | undefined = cachedStoredMessage;
     let storedMessageDebug: StoredMessageDebug | undefined;
@@ -632,24 +627,28 @@ export function SearchResultGroup({
                       data-event-id={mainEventId}
                       data-thread-root-id={openThreadRootId}
                       onClick={handleOpenClick}
-                      onContextMenu={!developerTools ? undefined : (evt) => {
-                        evt.preventDefault();
-                        evt.stopPropagation();
-                        setDebugMenuAnchor({
-                          x: evt.clientX,
-                          y: evt.clientY,
-                          width: 0,
-                          height: 0,
-                        });
-                        setDebugSelection({
-                          roomId: room.roomId,
-                          roomName: room.name,
-                          event,
-                          item,
-                          mainEventId,
-                          openThreadRootId,
-                        });
-                      }}
+                      onContextMenu={
+                        !developerTools
+                          ? undefined
+                          : (evt) => {
+                              evt.preventDefault();
+                              evt.stopPropagation();
+                              setDebugMenuAnchor({
+                                x: evt.clientX,
+                                y: evt.clientY,
+                                width: 0,
+                                height: 0,
+                              });
+                              setDebugSelection({
+                                roomId: room.roomId,
+                                roomName: room.name,
+                                event,
+                                item,
+                                mainEventId,
+                                openThreadRootId,
+                              });
+                            }
+                      }
                       variant="Secondary"
                       radii="400"
                     >

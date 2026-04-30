@@ -12,7 +12,6 @@ import {
   IconButton,
   Icons,
   Line,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -54,6 +53,7 @@ import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { getEditedEvent, getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
+import { PopOut } from '../../../components/popout';
 
 type MessageEditorProps = {
   roomId: string;

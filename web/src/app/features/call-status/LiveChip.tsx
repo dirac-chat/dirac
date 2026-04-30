@@ -9,7 +9,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Scroll,
   Text,
@@ -27,6 +26,7 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { UserAvatar } from '../../components/user-avatar';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { getMouseEventCords } from '../../utils/dom';
+import { PopOut } from '../../components/popout';
 
 type LiveChipProps = {
   room: Room;

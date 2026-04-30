@@ -8,7 +8,6 @@ import {
   Icons,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -37,6 +36,7 @@ import { AuthMetadataProvider } from '../../hooks/useAuthMetadata';
 import { getFallbackSession } from '../../state/sessions';
 import { syncSessionToSW } from '../../../sw-session';
 import { AutoDiscovery } from './AutoDiscovery';
+import { PopOut } from '../../components/popout';
 
 function ClientRootLoading() {
   return (
@@ -190,29 +190,35 @@ export function ClientRoot({ children }: ClientRootProps) {
       <SpecVersions baseUrl={baseUrl!}>
         {mx && <SyncStatus mx={mx} />}
         {loading && <ClientRootOptions mx={mx} />}
-      {(loadState.status === AsyncStatus.Error || startState.status === AsyncStatus.Error) && (
-        <SplashScreen>
-          <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-            <Dialog>
-              <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
-                {loadState.status === AsyncStatus.Error && (
-                  <Text>{`Failed to load. ${loadState.error.message}`}</Text>
-                )}
-                {startState.status === AsyncStatus.Error && (
-                  <Text>{`Failed to start. ${startState.error.message}`}</Text>
-                )}
-                <Button variant="Critical" onClick={mx ? () => startMatrix(mx) : loadMatrix}>
-                  <Text as="span" size="B400">
-                    Retry
-                  </Text>
-                </Button>
-              </Box>
-            </Dialog>
-          </Box>
-        </SplashScreen>
-      )}
-      {loading || !mx ? (
-        <ClientRootLoading />
+        {(loadState.status === AsyncStatus.Error || startState.status === AsyncStatus.Error) && (
+          <SplashScreen>
+            <Box
+              direction="Column"
+              grow="Yes"
+              alignItems="Center"
+              justifyContent="Center"
+              gap="400"
+            >
+              <Dialog>
+                <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+                  {loadState.status === AsyncStatus.Error && (
+                    <Text>{`Failed to load. ${loadState.error.message}`}</Text>
+                  )}
+                  {startState.status === AsyncStatus.Error && (
+                    <Text>{`Failed to start. ${startState.error.message}`}</Text>
+                  )}
+                  <Button variant="Critical" onClick={mx ? () => startMatrix(mx) : loadMatrix}>
+                    <Text as="span" size="B400">
+                      Retry
+                    </Text>
+                  </Button>
+                </Box>
+              </Dialog>
+            </Box>
+          </SplashScreen>
+        )}
+        {loading || !mx ? (
+          <ClientRootLoading />
         ) : (
           <MatrixClientProvider value={mx}>
             <ServerConfigsLoader>

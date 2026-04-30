@@ -8,7 +8,6 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Text,
   Tooltip,
@@ -38,6 +37,7 @@ import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { PopOut } from '../../components/popout';
 
 type LobbyMenuProps = {
   powerLevels: IPowerLevels;

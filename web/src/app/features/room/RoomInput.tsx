@@ -29,7 +29,6 @@ import {
   Overlay,
   OverlayBackdrop,
   OverlayCenter,
-  PopOut,
   Scroll,
   Text,
   config,
@@ -131,6 +130,7 @@ import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
+import { PopOut } from '../../components/popout';
 
 interface RoomInputProps {
   editor: Editor;
@@ -360,10 +360,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             };
           });
 
-          if (
-            shouldAttempt &&
-            selectedFilesRef.current.some((item) => item.id === fileItem.id)
-          ) {
+          if (shouldAttempt && selectedFilesRef.current.some((item) => item.id === fileItem.id)) {
             animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
           }
         })().catch((error) => {
@@ -376,9 +373,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               updatedAt: Date.now(),
               progress: 1,
               reason:
-                error instanceof Error
-                  ? error.message
-                  : 'Animated thumbnail inspection failed',
+                error instanceof Error ? error.message : 'Animated thumbnail inspection failed',
             },
           }));
         });
@@ -894,11 +889,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
         />
         {showPollDialog && (
-          <PollCreateDialog
-            roomId={roomId}
-            mx={mx}
-            onClose={() => setShowPollDialog(false)}
-          />
+          <PollCreateDialog roomId={roomId} mx={mx} onClose={() => setShowPollDialog(false)} />
         )}
       </div>
     );

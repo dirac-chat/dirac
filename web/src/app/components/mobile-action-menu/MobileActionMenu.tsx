@@ -6,7 +6,7 @@ import * as css from './MobileActionMenu.css';
 type MobileActionMenuProps = {
   open: boolean;
   children: ReactNode;
-  requestClose: () => void;
+  requestClose?: () => void;
 };
 
 const OPEN_GUARD_MS = 650;
@@ -24,7 +24,7 @@ export function MobileActionMenu({ open, children, requestClose }: MobileActionM
     evt.preventDefault();
     evt.stopPropagation();
     if (Date.now() - openedAtRef.current < OPEN_GUARD_MS) return;
-    requestClose();
+    requestClose?.();
   };
 
   const stopPropagation = (evt: React.SyntheticEvent) => {

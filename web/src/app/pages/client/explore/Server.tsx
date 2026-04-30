@@ -19,7 +19,6 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Scroll,
   Spinner,
@@ -45,6 +44,7 @@ import { getMxIdServer } from '../../../utils/matrix';
 import { stopPropagation } from '../../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BackRouteHandler } from '../../../components/BackRouteHandler';
+import { PopOut } from '../../../components/popout';
 
 const useServerSearchParams = (searchParams: URLSearchParams): ExploreServerPathSearchParams =>
   useMemo(

@@ -17,7 +17,6 @@ import {
   Line,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -95,6 +94,7 @@ import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { useCallEmbed } from '../../../hooks/useCallEmbed';
+import { PopOut } from '../../../components/popout';
 
 type SpaceMenuProps = {
   room: Room;
@@ -445,7 +445,9 @@ export function Space() {
             notificationPreferences,
             roomId,
             roomToUnread.get(roomId)
-          ) || roomId === selectedRoomId || callEmbed?.roomId === roomId;
+          ) ||
+          roomId === selectedRoomId ||
+          callEmbed?.roomId === roomId;
         if (showRoom) return false;
         return true;
       },
@@ -484,8 +486,7 @@ export function Space() {
     return pinnedSpaceRooms;
   }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId]);
   const visibleUnpinnedHierarchy = useMemo(
-    () =>
-      visibleHierarchy.filter((item) => 'space' in item || !pinnedRooms.has(item.roomId)),
+    () => visibleHierarchy.filter((item) => 'space' in item || !pinnedRooms.has(item.roomId)),
     [visibleHierarchy, pinnedRooms]
   );
   const mutedCategoryId = makeNavCategoryId(space.roomId, 'muted');
@@ -580,7 +581,7 @@ export function Space() {
                 </NavItemContent>
               </NavLink>
             </NavItem>
-            </NavCategory>
+          </NavCategory>
           <PinnedRoomsCategory
             allPinnedRoomIds={pinnedRoomIds}
             roomIds={pinnedSpaceRooms}
@@ -592,7 +593,9 @@ export function Space() {
             scrollRef={scrollRef}
             getRoom={(roomId) => mx.getRoom(roomId) ?? undefined}
             getLinkPath={getToLink}
-            getNotificationMode={(roomId) => getRoomNotificationMode(notificationPreferences, roomId)}
+            getNotificationMode={(roomId) =>
+              getRoomNotificationMode(notificationPreferences, roomId)
+            }
             showAvatar={(roomId) => mDirects.has(roomId)}
             direct={(roomId) => mDirects.has(roomId)}
           />
@@ -679,7 +682,10 @@ export function Space() {
                         showAvatar={mDirects.has(roomId)}
                         direct={mDirects.has(roomId)}
                         linkPath={getToLink(roomId)}
-                        notificationMode={getRoomNotificationMode(notificationPreferences, room.roomId)}
+                        notificationMode={getRoomNotificationMode(
+                          notificationPreferences,
+                          room.roomId
+                        )}
                       />
                     </VirtualTile>
                   );

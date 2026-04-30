@@ -20,7 +20,6 @@ import {
   Input,
   Menu,
   MenuItem,
-  PopOut,
   RectCords,
   Scroll,
   Switch,
@@ -48,6 +47,7 @@ import {
 import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
+import { PopOut } from '../../../components/popout';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -725,8 +725,9 @@ function Editor() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="ENTER for Newline"
-          description={`Use ${isMacOS() ? KeySymbol.Command : 'Ctrl'
-            } + ENTER to send message and ENTER for newline.`}
+          description={`Use ${
+            isMacOS() ? KeySymbol.Command : 'Ctrl'
+          } + ENTER to send message and ENTER for newline.`}
           after={<Switch variant="Primary" value={enterForNewline} onChange={setEnterForNewline} />}
         />
       </SequenceCard>

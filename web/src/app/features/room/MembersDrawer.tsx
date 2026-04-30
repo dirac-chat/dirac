@@ -17,7 +17,6 @@ import {
   Icons,
   Input,
   MenuItem,
-  PopOut,
   RectCords,
   Scroll,
   Spinner,
@@ -62,6 +61,7 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useMemberListItems } from '../../hooks/useMemberListItems';
 import { AvatarPresence, PresenceBadge } from '../../components/presence';
 import { Presence } from '../../hooks/useUserPresence';
+import { PopOut } from '../../components/popout';
 
 type MemberDrawerHeaderProps = {
   room: Room;
@@ -144,7 +144,9 @@ function MemberItem({
         <AvatarPresence
           variant="Background"
           badge={
-            showPresence ? <PresenceBadge presence={presence} size="200" status={undefined} /> : null
+            showPresence ? (
+              <PresenceBadge presence={presence} size="200" status={undefined} />
+            ) : null
           }
         >
           <Avatar size="200">

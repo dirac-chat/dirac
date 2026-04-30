@@ -15,7 +15,6 @@ import {
   Overlay,
   OverlayBackdrop,
   OverlayCenter,
-  PopOut,
   RectCords,
   Spinner,
   Text,
@@ -87,6 +86,7 @@ import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
+import { PopOut } from '../../../components/popout';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -356,9 +356,7 @@ export const MessageCopyLinkItem = as<
     const eventId = mEvent.getId();
     if (!eventId) return;
     const threadRootId = mEvent.threadRootId ?? (room.getThread(eventId) ? eventId : undefined);
-    copyToClipboard(
-      getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room), threadRootId)
-    );
+    copyToClipboard(getMatrixToRoomEvent(room.roomId, eventId, getViaServers(room), threadRootId));
     onClose?.();
   };
 

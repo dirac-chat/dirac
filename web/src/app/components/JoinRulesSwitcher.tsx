@@ -8,7 +8,6 @@ import {
   Icons,
   IconSrc,
   RectCords,
-  PopOut,
   Menu,
   Button,
   Spinner,
@@ -16,6 +15,7 @@ import {
 import { JoinRule } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
+import { PopOut } from './popout';
 
 export type ExtraJoinRules = 'knock_restricted';
 export type ExtendedJoinRules = JoinRule | ExtraJoinRules;

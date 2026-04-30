@@ -10,7 +10,6 @@ import {
   Button,
   Input,
   RectCords,
-  PopOut,
   Menu,
   config,
   Spinner,
@@ -49,6 +48,7 @@ import { useAlive } from '../../../hooks/useAlive';
 import { BetaNoticeBadge } from '../../../components/BetaNoticeBadge';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { creatorsSupported } from '../../../utils/matrix';
+import { PopOut } from '../../../components/popout';
 
 type EditPowerProps = {
   maxPower: number;
