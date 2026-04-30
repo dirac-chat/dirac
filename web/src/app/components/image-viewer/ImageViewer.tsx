@@ -1320,8 +1320,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               </Box>
               <Box grow="Yes" basis="No" alignItems="Center" justifyContent="End" gap="200">
                 <IconButton
-                  variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
-                  outlined={!showThumbnailGallery}
+                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showThumbnailGallery}
                   size="400"
                   radii="300"
                   onClick={() => setShowThumbnailGallery((value) => !value)}
@@ -1331,8 +1331,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   <Icon size="100" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Photo} />
                 </IconButton>
                 <IconButton
-                  variant={showMetadataPanel ? 'SurfaceVariant' : 'Secondary'}
-                  outlined={!showMetadataPanel}
+                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showMetadataPanel}
                   size="400"
                   radii="300"
                   onClick={() => setShowMetadataPanel((value) => !value)}
@@ -1398,8 +1398,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   <Icon size="50" src={Icons.Plus} />
                 </IconButton>
                 <Chip
-                  variant={showThumbnailGallery ? 'SurfaceVariant' : 'Secondary'}
-                  outlined={!showThumbnailGallery}
+                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showThumbnailGallery}
                   radii="300"
                   onClick={() => setShowThumbnailGallery((value) => !value)}
                   before={
@@ -1409,8 +1409,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
                 </Chip>
                 <Chip
-                  variant={showMetadataPanel ? 'SurfaceVariant' : 'Secondary'}
-                  outlined={!showMetadataPanel}
+                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
+                  outlined={showMetadataPanel}
                   radii="300"
                   onClick={() => setShowMetadataPanel((value) => !value)}
                   before={<Icon size="50" src={Icons.Info} />}

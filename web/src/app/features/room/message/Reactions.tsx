@@ -23,6 +23,7 @@ import * as css from './styles.css';
 import { ReactionViewer } from '../reaction-viewer';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useMediaQuery } from '../../../hooks/useMediaQuery';
 
 export type ReactionsProps = {
   room: Room;
@@ -36,6 +37,7 @@ export const Reactions = as<'div', ReactionsProps>(
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const [viewer, setViewer] = useState<boolean | string>(false);
+    const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const myUserId = mx.getUserId();
     const reactions = useRelations(
       relations,
@@ -63,6 +65,23 @@ export const Reactions = as<'div', ReactionsProps>(
           if (rEvents.length === 0 || typeof key !== 'string') return null;
           const myREvent = myUserId ? rEvents.find(factoryEventSentBy(myUserId)) : undefined;
           const isPressed = !!myREvent?.getRelation();
+
+          if (!showTooltips) {
+            return (
+              <Reaction
+                key={key}
+                data-reaction-key={key}
+                aria-pressed={isPressed}
+                mx={mx}
+                reaction={key}
+                count={events.size}
+                onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
+                onContextMenu={handleViewReaction}
+                aria-disabled={!canSendReaction}
+                useAuthentication={useAuthentication}
+              />
+            );
+          }
 
           return (
             <TooltipProvider
