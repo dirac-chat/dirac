@@ -12,11 +12,12 @@ import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
 type PageRootProps = {
   nav: ReactNode;
   children: ReactNode;
+  mobileNavPortal?: boolean;
 };
 
-export function PageRoot({ nav, children }: PageRootProps) {
+export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProps) {
   const screenSize = useScreenSizeContext();
-  const mobileNavPortal = useMobileNavPortal();
+  const mobileNavPortalTarget = useMobileNavPortal();
   const isMobile = screenSize === ScreenSize.Mobile;
 
   if (isMobile) {
@@ -27,12 +28,14 @@ export function PageRoot({ nav, children }: PageRootProps) {
     // (overriding its desktop fixed-width class).
     return (
       <>
-        {mobileNavPortal
+        {mobileNavPortal && mobileNavPortalTarget
           ? createPortal(
-              <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
+              <div
+                className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}
+              >
                 {nav}
               </div>,
-              mobileNavPortal
+              mobileNavPortalTarget
             )
           : nav}
         <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>

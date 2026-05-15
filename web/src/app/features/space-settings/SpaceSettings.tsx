@@ -91,6 +91,7 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
 
   return (
     <PageRoot
+      mobileNavPortal={false}
       nav={
         screenSize === ScreenSize.Mobile && activePage !== undefined ? undefined : (
           <PageNav size="300">

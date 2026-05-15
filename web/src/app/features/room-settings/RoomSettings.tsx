@@ -86,8 +86,7 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
 
   const screenSize = useScreenSizeContext();
   const menuItems = useRoomSettingsMenuItems(room.hasEncryptionStateEvent());
-  const defaultPage =
-    screenSize === ScreenSize.Mobile ? undefined : RoomSettingsPage.GeneralPage;
+  const defaultPage = screenSize === ScreenSize.Mobile ? undefined : RoomSettingsPage.GeneralPage;
   const initialActivePage =
     initialPage !== undefined && menuItems.some((item) => item.page === initialPage)
       ? initialPage
@@ -104,6 +103,7 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
 
   return (
     <PageRoot
+      mobileNavPortal={false}
       nav={
         screenSize === ScreenSize.Mobile && activePage !== undefined ? undefined : (
           <PageNav size="300">

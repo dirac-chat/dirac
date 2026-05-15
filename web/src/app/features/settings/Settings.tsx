@@ -149,6 +149,7 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
 
   return (
     <PageRoot
+      mobileNavPortal={false}
       nav={
         screenSize === ScreenSize.Mobile && activePage !== undefined ? undefined : (
           <PageNav size="300">
