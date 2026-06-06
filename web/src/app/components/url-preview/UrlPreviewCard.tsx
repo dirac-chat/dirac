@@ -131,8 +131,18 @@ function renderMultilinePreviewText(value: string): React.ReactNode {
   }, []);
 }
 
+// Returns the canonical `/<user>/status/<id>` portion of a tweet path, dropping any
+// trailing segments such as `/photo/1` or `/video/1`. fxTwitter's API 404s on those
+// suffixes, so we normalize before building API/preview URLs (the displayed link keeps
+// the original URL).
+function getTwitterStatusPath(pathname: string): string | null {
+  const match =
+    pathname.match(/^\/(?:i\/web\/)?status\/\d+/i) || pathname.match(/^\/[^/]+\/status\/\d+/i);
+  return match ? match[0] : null;
+}
+
 function isTwitterStatusPath(pathname: string): boolean {
-  return /^\/(?:i\/web\/)?status\/\d+/i.test(pathname) || /^\/[^/]+\/status\/\d+/i.test(pathname);
+  return getTwitterStatusPath(pathname) !== null;
 }
 
 function isTwitterHost(hostname: string): boolean {
@@ -231,8 +241,12 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
 function getTwitterStatusApiUrl(url: string): string | null {
   try {
     const u = new URL(url);
-    if (!isTwitterHost(u.hostname) || !isTwitterStatusPath(u.pathname)) return null;
+    const statusPath = getTwitterStatusPath(u.pathname);
+    if (!isTwitterHost(u.hostname) || !statusPath) return null;
     u.hostname = 'api.fxtwitter.com';
+    u.pathname = statusPath;
+    u.search = '';
+    u.hash = '';
     return u.href;
   } catch {
     return null;
@@ -289,8 +303,12 @@ function getPreviewUrl(url: string): string {
   try {
     const u = new URL(url);
     // Use fxTwitter only for status URLs; profile pages can return unresolved placeholders.
-    if (isTwitterHost(u.hostname) && isTwitterStatusPath(u.pathname)) {
+    const statusPath = getTwitterStatusPath(u.pathname);
+    if (isTwitterHost(u.hostname) && statusPath) {
       u.hostname = 'fxtwitter.com';
+      u.pathname = statusPath;
+      u.search = '';
+      u.hash = '';
       return u.href;
     }
   } catch {
