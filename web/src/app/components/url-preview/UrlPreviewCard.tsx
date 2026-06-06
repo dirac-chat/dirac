@@ -81,6 +81,14 @@ type TwitterStatItem = {
   value: number;
 };
 
+// Session-lived caches for parsed fxTwitter responses, keyed by the fetch URL /
+// profile handle. The previous Synapse-backed previews were cached by matrix-js-sdk,
+// so revisiting a room rendered instantly; our raw fetches have no such cache, which
+// made cards visibly re-load and shift layout on every channel switch. Caching the
+// parsed result lets a previously-seen tweet render on the first frame.
+const twitterStatusCache = new Map<string, TwitterStatus | null>();
+const twitterProfileCache = new Map<string, TwitterProfile | null>();
+
 function isTemplatePlaceholder(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || !trimmed.includes('{') || !trimmed.includes('}')) return false;
@@ -846,10 +854,18 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
     const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
-    const [profile, setProfile] = useState<TwitterProfile | null>(null);
-    const [status, setStatus] = useState<TwitterStatus | null>(null);
-    const [profileSettled, setProfileSettled] = useState(false);
-    const [statusSettled, setStatusSettled] = useState(false);
+    const [profile, setProfile] = useState<TwitterProfile | null>(() =>
+      profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
+    );
+    const [status, setStatus] = useState<TwitterStatus | null>(() =>
+      twitterStatusApiUrl ? twitterStatusCache.get(twitterStatusApiUrl) ?? null : null
+    );
+    const [profileSettled, setProfileSettled] = useState(
+      () => !profileHandle || twitterProfileCache.has(profileHandle)
+    );
+    const [statusSettled, setStatusSettled] = useState(
+      () => !twitterStatusApiUrl || twitterStatusCache.has(twitterStatusApiUrl)
+    );
     const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
@@ -876,6 +892,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         setProfileSettled(true);
         return undefined;
       }
+      if (twitterProfileCache.has(profileHandle)) {
+        setProfile(twitterProfileCache.get(profileHandle) ?? null);
+        setProfileSettled(true);
+        return undefined;
+      }
 
       let disposed = false;
       setProfile(null);
@@ -884,8 +905,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
+          const parsed = parseFxTwitterProfile(data, profileHandle);
+          twitterProfileCache.set(profileHandle, parsed);
           if (disposed) return;
-          setProfile(parseFxTwitterProfile(data, profileHandle));
+          setProfile(parsed);
           setProfileSettled(true);
         })
         .catch(() => {
@@ -905,6 +928,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         setStatusSettled(true);
         return undefined;
       }
+      if (twitterStatusCache.has(twitterStatusApiUrl)) {
+        setStatus(twitterStatusCache.get(twitterStatusApiUrl) ?? null);
+        setStatusSettled(true);
+        return undefined;
+      }
 
       let disposed = false;
       setStatus(null);
@@ -913,8 +941,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       fetch(twitterStatusApiUrl)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
+          const parsed = parseFxTwitterStatus(data);
+          twitterStatusCache.set(twitterStatusApiUrl, parsed);
           if (disposed) return;
-          setStatus(parseFxTwitterStatus(data));
+          setStatus(parsed);
           setStatusSettled(true);
         })
         .catch(() => {
