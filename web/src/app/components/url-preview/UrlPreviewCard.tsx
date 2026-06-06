@@ -34,6 +34,10 @@ import { stopPropagation } from '../../utils/keyboard';
 import * as mediaCss from '../media/media.css';
 
 const linkStyles = { color: color.Success.Main };
+// Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
+// embed rendered purely from fxTwitter data). TwitterEmbed reads every `prev` field
+// defensively, so an empty object simply means "no Synapse enrichment".
+const EMPTY_PREVIEW: IPreviewUrlResponse = {} as IPreviewUrlResponse;
 const imageButtonResetStyles: React.CSSProperties = {
   border: 'none',
   padding: 0,
@@ -58,6 +62,12 @@ type TwitterStatus = {
   retweets?: number;
   likes?: number;
   views?: number;
+  photoUrl?: string;
+  author?: {
+    name?: string;
+    screenName?: string;
+    avatarUrl?: string;
+  };
   video?: {
     url: string;
     format?: string;
@@ -398,6 +408,26 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const externalType = external ? getSafeText(external.type).toLowerCase() : '';
   const externalVideoUrl = external ? getSafeText(external.url) : '';
   const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
+  const photos = media && Array.isArray(media.photos) ? media.photos : [];
+  const firstPhoto = photos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const firstPhotoUrl = firstPhoto ? getSafeText(firstPhoto.url) : '';
+  // For multi-photo tweets fxTwitter exposes a single "mosaic" image that collages
+  // every photo together — prefer it so we show the whole set instead of just the
+  // first photo. It's only present for 2+ photos, so single-photo tweets fall back
+  // to the lone photo. Prefer webp (smaller) and fall back to jpeg.
+  const mosaic = media ? asObject(media.mosaic) : null;
+  const mosaicFormats = mosaic ? asObject(mosaic.formats) : null;
+  const mosaicUrl = mosaicFormats
+    ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
+    : '';
+  const photoUrl = mosaicUrl || firstPhotoUrl;
+  const author = asObject(tweet.author);
+  const authorName = author ? getSafeText(author.name) : '';
+  const authorScreenName = author ? getSafeText(author.screen_name) : '';
+  const authorAvatarRaw = author ? getSafeText(author.avatar_url) : '';
+  const authorAvatarUrl = authorAvatarRaw ? getHighResTwitterAvatarUrl(authorAvatarRaw) : '';
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -405,6 +435,14 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (retweets !== null) status.retweets = retweets;
   if (likes !== null) status.likes = likes;
   if (views !== null) status.views = views;
+  if (photoUrl) status.photoUrl = photoUrl;
+  if (authorName || authorScreenName || authorAvatarUrl) {
+    status.author = {
+      name: authorName || undefined,
+      screenName: authorScreenName || undefined,
+      avatarUrl: authorAvatarUrl || undefined,
+    };
+  }
   if (videoUrl || fallbackVideoUrl) {
     status.video = {
       url: videoUrl || fallbackVideoUrl,
@@ -487,9 +525,19 @@ function TwitterEmbed({
     getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
   ).trim();
   const statusStatItems = !isProfileLink ? getTwitterStatItems(status) : [];
+  // Resolve the large preview image. In the normal path we have structured fxTwitter
+  // data and prefer genuine posted media (status.photoUrl) — a text-only tweet has
+  // neither a photo nor an og:image, so it correctly shows no image. In the Synapse
+  // fallback we have no structured data: og:image is whatever fxTwitter chose as the
+  // link preview (the real photo for media tweets, the author avatar for text-only
+  // ones). We can't tell which from the re-hosted mxc URL, so we show it like any
+  // other link preview — keeping real photos is worth the occasional avatar in this
+  // already-degraded path.
   let fullImgUrl: string | null = null;
   if (profile?.avatarUrl) {
     fullImgUrl = profile.avatarUrl;
+  } else if (status?.photoUrl) {
+    fullImgUrl = status.photoUrl;
   } else if (ogImage) {
     fullImgUrl = mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false);
   }
@@ -681,6 +729,41 @@ function TwitterEmbed({
       </Box>
     ) : null;
 
+  // Author identity for status tweets: a small avatar + name/handle byline, shown
+  // above the tweet text. This is deliberately distinct from the large posted-media
+  // slot so the author's profile picture never reads as the image the tweet posted.
+  const author = isProfileLink ? undefined : status?.author;
+  const authorName = author?.name?.trim();
+  const authorScreenName = author?.screenName?.trim();
+  const authorNode =
+    authorName || authorScreenName ? (
+      <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+        {author?.avatarUrl && (
+          <AuthImg
+            useAuthentication={useAuthentication}
+            accessToken={mx.getAccessToken()}
+            src={author.avatarUrl}
+            alt={authorName || authorScreenName || 'X author'}
+            style={{
+              width: '24px',
+              height: '24px',
+              borderRadius: '999px',
+              objectFit: 'cover',
+              objectPosition: 'center',
+              flexShrink: 0,
+            }}
+          />
+        )}
+        <Text truncate size="T200" priority="400" style={{ minWidth: 0 }}>
+          {authorName ? <b>{authorName}</b> : null}
+          {authorName && authorScreenName ? ' ' : null}
+          {authorScreenName ? (
+            <span style={{ opacity: 0.6 }}>@{authorScreenName}</span>
+          ) : null}
+        </Text>
+      </Box>
+    ) : null;
+
   return (
     <UrlPreviewContent>
       <Text
@@ -695,11 +778,12 @@ function TwitterEmbed({
       >
         {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
       </Text>
-      {usefulTitle && (
-        <Text truncate priority="400">
-          <b>{previewTitle}</b>
-        </Text>
-      )}
+      {authorNode ||
+        (usefulTitle && (
+          <Text truncate priority="400">
+            <b>{previewTitle}</b>
+          </Text>
+        ))}
       {descriptionNode}
       {statsNode}
       {mediaNode}
@@ -746,32 +830,50 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
     const [profile, setProfile] = useState<TwitterProfile | null>(null);
     const [status, setStatus] = useState<TwitterStatus | null>(null);
+    const [profileSettled, setProfileSettled] = useState(false);
+    const [statusSettled, setStatusSettled] = useState(false);
     const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
 
+    // fxTwitter is the primary source for X/Twitter links. The Synapse preview
+    // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
+    // fxTwitter fetch finishes without usable data. This avoids the redundant Synapse
+    // round-trip for every X link and keeps the embed working even when Synapse's
+    // link-preview backend can't reach the network.
+    const isTwitter = isTwitterUrl(url);
+    const twitterSettled = profileSettled && statusSettled;
+    const twitterHasData = Boolean(profile || status);
+    const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
+
     useEffect(() => {
-      loadPreview();
-    }, [loadPreview]);
+      if (needsSynapsePreview) loadPreview();
+    }, [needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
       if (!profileHandle) {
         setProfile(null);
+        setProfileSettled(true);
         return undefined;
       }
 
       let disposed = false;
+      setProfile(null);
+      setProfileSettled(false);
 
       fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
           if (disposed) return;
           setProfile(parseFxTwitterProfile(data, profileHandle));
+          setProfileSettled(true);
         })
         .catch(() => {
-          if (!disposed) setProfile(null);
+          if (disposed) return;
+          setProfile(null);
+          setProfileSettled(true);
         });
 
       return () => {
@@ -782,19 +884,25 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     useEffect(() => {
       if (!twitterStatusApiUrl) {
         setStatus(null);
+        setStatusSettled(true);
         return undefined;
       }
 
       let disposed = false;
+      setStatus(null);
+      setStatusSettled(false);
 
       fetch(twitterStatusApiUrl)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
           if (disposed) return;
           setStatus(parseFxTwitterStatus(data));
+          setStatusSettled(true);
         })
         .catch(() => {
-          if (!disposed) setStatus(null);
+          if (disposed) return;
+          setStatus(null);
+          setStatusSettled(true);
         });
 
       return () => {
@@ -893,8 +1001,6 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       [gallery, galleryImageInfo?.alt, url]
     );
 
-    if (previewStatus.status === AsyncStatus.Error) return null;
-
     const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
       const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
       const hasImage = ogImage.length > 0;
@@ -924,8 +1030,15 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         const hasProfileContent = Boolean(
           profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
         );
-        const hasStatusVideo = Boolean(status?.video?.url);
-        if (!videoUrl && !hasStatusVideo && !hasImage && !description && !usefulTitle && !hasProfileContent)
+        const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
+        if (
+          !videoUrl &&
+          !hasStatusContent &&
+          !hasImage &&
+          !description &&
+          !usefulTitle &&
+          !hasProfileContent
+        )
           return null;
         return {
           withoutContainer: false,
@@ -1152,10 +1265,33 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       };
     };
 
-    const previewContent =
-      previewStatus.status === AsyncStatus.Success ? renderContent(previewStatus.data) : null;
+    const previewData =
+      previewStatus.status === AsyncStatus.Success ? previewStatus.data : null;
 
-    if (previewStatus.status === AsyncStatus.Success && !previewContent) return null;
+    let loading: boolean;
+    let previewContent: UrlPreviewRenderContent | null;
+    if (isTwitter && !twitterSettled) {
+      // Still fetching fxTwitter data — its result (not Synapse) drives the embed.
+      loading = true;
+      previewContent = null;
+    } else if (isTwitter && twitterHasData) {
+      // Render straight from fxTwitter; Synapse preview isn't needed or requested.
+      loading = false;
+      previewContent = renderContent(previewData ?? EMPTY_PREVIEW);
+    } else if (previewStatus.status === AsyncStatus.Error) {
+      // Synapse fallback failed (non-Twitter, or fxTwitter returned nothing).
+      loading = false;
+      previewContent = null;
+    } else if (previewData) {
+      loading = false;
+      previewContent = renderContent(previewData);
+    } else {
+      // Synapse fallback still in flight.
+      loading = true;
+      previewContent = null;
+    }
+
+    if (!loading && !previewContent) return null;
 
     return (
       <>
@@ -1185,11 +1321,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             </OverlayCenter>
           </Overlay>
         )}
-        {previewStatus.status === AsyncStatus.Success && previewContent?.withoutContainer ? (
+        {!loading && previewContent?.withoutContainer ? (
           previewContent.node
         ) : (
           <UrlPreview {...props} ref={ref}>
-            {previewStatus.status === AsyncStatus.Success ? (
+            {!loading ? (
               previewContent?.node
             ) : (
               <Box grow="Yes" alignItems="Center" justifyContent="Center">
