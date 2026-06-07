@@ -2,18 +2,20 @@
 import React, {
   ComponentPropsWithoutRef,
   ReactEventHandler,
+  ReactNode,
   Suspense,
   lazy,
   useMemo,
   useState,
 } from 'react';
-import {
+import parse, {
   Element,
   Text as DOMText,
   HTMLReactParserOptions,
   attributesToProps,
   domToReact,
 } from 'html-react-parser';
+import sanitizeHtml from 'sanitize-html';
 import { MatrixClient } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
@@ -28,7 +30,7 @@ import {
   isRoomAlias,
   mxcUrlToHttp,
 } from '../utils/matrix';
-import { getMemberDisplayName } from '../utils/room';
+import { getMemberDisplayName, trimReplyFromFormattedBody } from '../utils/room';
 import { EMOJI_PATTERN, sanitizeForRegex, URL_NEG_LB } from '../utils/regex';
 import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
 import { findAndReplace } from '../utils/findAndReplace';
@@ -182,6 +184,44 @@ export const scaleSystemEmoji = (text: string): (string | JSX.Element)[] =>
     ),
     (txt) => txt
   );
+
+// Render a reply preview from a formatted body, keeping spoiler contents
+// censored. The plain `body` has no spoiler markup, so deriving the preview
+// from it would leak spoilered text. We strip the formatted body down to plain
+// text plus spoiler spans, then render those spans hidden and non-interactive.
+export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode => {
+  const onlySpoilers = sanitizeHtml(
+    trimReplyFromFormattedBody(formattedBody).replace(/<br\s*\/?>/gi, ' '),
+    {
+      allowedTags: ['span'],
+      allowedAttributes: { span: ['data-mx-spoiler'] },
+      disallowedTagsMode: 'discard',
+    }
+  );
+
+  const opts: HTMLReactParserOptions = {
+    replace: (domNode) => {
+      if (domNode instanceof DOMText) {
+        return <>{scaleSystemEmoji(domNode.data)}</>;
+      }
+      if (
+        domNode instanceof Element &&
+        domNode.name === 'span' &&
+        'data-mx-spoiler' in domNode.attribs
+      ) {
+        const reason = domNode.attribs['data-mx-spoiler'];
+        return (
+          <span className={css.Spoiler({ active: true })} title={reason || undefined}>
+            {domToReact(domNode.children, opts)}
+          </span>
+        );
+      }
+      return undefined;
+    },
+  };
+
+  return parse(onlySpoilers, opts);
+};
 
 export const makeHighlightRegex = (highlights: string[]): RegExp | undefined => {
   const pattern = highlights.map(sanitizeForRegex).join('|');

@@ -8,7 +8,10 @@ import { LinePlaceholder } from './placeholder';
 import { randomNumberBetween } from '../../utils/common';
 import * as css from './Reply.css';
 import { MessageBadEncryptedContent, MessageDeletedContent, MessageFailedContent } from './content';
-import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import {
+  scaleSystemEmoji,
+  scaleSystemEmojiWithSpoilers,
+} from '../../plugins/react-custom-html-parser';
 import { useRoomEvent } from '../../hooks/useRoomEvent';
 import colorMXID from '../../../util/colorMXID';
 import { GetMemberPowerTag } from '../../hooks/useMemberPowerTag';
@@ -87,9 +90,14 @@ export const Reply = as<'div', ReplyProps>(
     const replyEvent = useRoomEvent(room, replyEventId, getFromLocalTimeline);
 
     const sender = replyEvent?.getSender();
-    const body = replyEvent
-      ? getEventDisplayBody(replyEvent.getType(), replyEvent.getContent<Record<string, unknown>>())
-      : undefined;
+    const content = replyEvent?.getContent<Record<string, unknown>>();
+    const body =
+      replyEvent && content ? getEventDisplayBody(replyEvent.getType(), content) : undefined;
+    const formattedBody =
+      content?.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string'
+        ? content.formatted_body
+        : undefined;
+    const hasSpoiler = formattedBody?.includes('data-mx-spoiler') ?? false;
     const powerTag = sender ? getMemberPowerTag?.(sender) : undefined;
     const tagColor = powerTag?.color ? accessibleTagColors?.get(powerTag.color) : undefined;
 
@@ -101,8 +109,15 @@ export const Reply = as<'div', ReplyProps>(
       <MessageFailedContent />
     );
 
-    const badEncryption = replyEvent?.getContent().msgtype === 'm.bad.encrypted';
-    const bodyJSX = body ? scaleSystemEmoji(trimReplyFromBody(body)) : fallbackBody;
+    const badEncryption = content?.msgtype === 'm.bad.encrypted';
+    let bodyJSX: ReactNode;
+    if (hasSpoiler && formattedBody) {
+      bodyJSX = scaleSystemEmojiWithSpoilers(formattedBody);
+    } else if (body) {
+      bodyJSX = scaleSystemEmoji(trimReplyFromBody(body));
+    } else {
+      bodyJSX = fallbackBody;
+    }
 
     return (
       <Box direction="Row" gap="200" alignItems="Center" {...props} ref={ref}>
