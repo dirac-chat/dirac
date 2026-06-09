@@ -56,6 +56,25 @@ type TwitterProfile = {
   avatarUrl?: string;
 };
 
+type TwitterAuthor = {
+  name?: string;
+  screenName?: string;
+  avatarUrl?: string;
+};
+
+type TwitterVideo = {
+  url: string;
+  format?: string;
+  type?: 'video' | 'gif';
+};
+
+type TwitterQuote = {
+  text?: string;
+  author?: TwitterAuthor;
+  photoUrl?: string;
+  video?: TwitterVideo;
+};
+
 type TwitterStatus = {
   text?: string;
   replies?: number;
@@ -63,16 +82,9 @@ type TwitterStatus = {
   likes?: number;
   views?: number;
   photoUrl?: string;
-  author?: {
-    name?: string;
-    screenName?: string;
-    avatarUrl?: string;
-  };
-  video?: {
-    url: string;
-    format?: string;
-    type?: 'video' | 'gif';
-  };
+  author?: TwitterAuthor;
+  quote?: TwitterQuote;
+  video?: TwitterVideo;
 };
 
 type TwitterStatItem = {
@@ -407,6 +419,86 @@ function toNonNegativeNumber(value: unknown): number | null {
   return null;
 }
 
+// Pick the best single image for a tweet's media. For multi-photo tweets fxTwitter
+// exposes a single "mosaic" image that collages every photo together — prefer it so
+// we show the whole set instead of just the first photo. It's only present for 2+
+// photos, so single-photo tweets fall back to the lone photo. Prefer webp (smaller)
+// and fall back to jpeg.
+function getFxTwitterPhotoUrl(media: Record<string, unknown> | null): string {
+  if (!media) return '';
+  const photos = Array.isArray(media.photos) ? media.photos : [];
+  const firstPhoto = photos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const firstPhotoUrl = firstPhoto ? getSafeText(firstPhoto.url) : '';
+  const mosaic = asObject(media.mosaic);
+  const mosaicFormats = mosaic ? asObject(mosaic.formats) : null;
+  const mosaicUrl = mosaicFormats
+    ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
+    : '';
+  return mosaicUrl || firstPhotoUrl;
+}
+
+function parseFxTwitterAuthor(tweet: Record<string, unknown>): TwitterAuthor | undefined {
+  const author = asObject(tweet.author);
+  const name = author ? getSafeText(author.name) : '';
+  const screenName = author ? getSafeText(author.screen_name) : '';
+  const avatarRaw = author ? getSafeText(author.avatar_url) : '';
+  const avatarUrl = avatarRaw ? getHighResTwitterAvatarUrl(avatarRaw) : '';
+  if (!name && !screenName && !avatarUrl) return undefined;
+  return {
+    name: name || undefined,
+    screenName: screenName || undefined,
+    avatarUrl: avatarUrl || undefined,
+  };
+}
+
+// A tweet's playable video: a real posted video/gif (media.videos[0]), falling back
+// to an embedded external video (media.external) when there's no native one.
+function parseFxTwitterVideo(media: Record<string, unknown> | null): TwitterVideo | undefined {
+  if (!media) return undefined;
+  const videos = Array.isArray(media.videos) ? media.videos : [];
+  const firstVideo = videos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
+  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
+  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
+  const videoType =
+    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
+      ? (videoTypeRaw as 'video' | 'gif')
+      : undefined;
+  const external = asObject(media.external);
+  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
+  const externalVideoUrl = external ? getSafeText(external.url) : '';
+  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
+  const resolvedUrl = videoUrl || fallbackVideoUrl;
+  if (!resolvedUrl) return undefined;
+  return {
+    url: resolvedUrl,
+    format: videoFormat || undefined,
+    type: videoType,
+  };
+}
+
+function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | undefined {
+  const quoteTweet = asObject(tweet.quote);
+  if (!quoteTweet) return undefined;
+  const text = getSafeText(quoteTweet.text);
+  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
+  const author = parseFxTwitterAuthor(quoteTweet);
+  const media = asObject(quoteTweet.media);
+  const photoUrl = getFxTwitterPhotoUrl(media);
+  const video = parseFxTwitterVideo(media);
+  if (!normalizedText && !author && !photoUrl && !video) return undefined;
+  return {
+    text: normalizedText || undefined,
+    author,
+    photoUrl: photoUrl || undefined,
+    video,
+  };
+}
+
 function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const root = asObject(payload);
   const tweet = root ? asObject(root.tweet) : null;
@@ -419,41 +511,10 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const likes = toNonNegativeNumber(tweet.likes);
   const views = toNonNegativeNumber(tweet.views);
   const media = asObject(tweet.media);
-  const videos = media && Array.isArray(media.videos) ? media.videos : [];
-  const firstVideo = videos
-    .map((item) => asObject(item))
-    .find((item): item is Record<string, unknown> => item !== null);
-  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
-  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
-  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
-  const videoType =
-    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
-      ? (videoTypeRaw as 'video' | 'gif')
-      : undefined;
-  const external = media ? asObject(media.external) : null;
-  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
-  const externalVideoUrl = external ? getSafeText(external.url) : '';
-  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
-  const photos = media && Array.isArray(media.photos) ? media.photos : [];
-  const firstPhoto = photos
-    .map((item) => asObject(item))
-    .find((item): item is Record<string, unknown> => item !== null);
-  const firstPhotoUrl = firstPhoto ? getSafeText(firstPhoto.url) : '';
-  // For multi-photo tweets fxTwitter exposes a single "mosaic" image that collages
-  // every photo together — prefer it so we show the whole set instead of just the
-  // first photo. It's only present for 2+ photos, so single-photo tweets fall back
-  // to the lone photo. Prefer webp (smaller) and fall back to jpeg.
-  const mosaic = media ? asObject(media.mosaic) : null;
-  const mosaicFormats = mosaic ? asObject(mosaic.formats) : null;
-  const mosaicUrl = mosaicFormats
-    ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
-    : '';
-  const photoUrl = mosaicUrl || firstPhotoUrl;
-  const author = asObject(tweet.author);
-  const authorName = author ? getSafeText(author.name) : '';
-  const authorScreenName = author ? getSafeText(author.screen_name) : '';
-  const authorAvatarRaw = author ? getSafeText(author.avatar_url) : '';
-  const authorAvatarUrl = authorAvatarRaw ? getHighResTwitterAvatarUrl(authorAvatarRaw) : '';
+  const photoUrl = getFxTwitterPhotoUrl(media);
+  const video = parseFxTwitterVideo(media);
+  const author = parseFxTwitterAuthor(tweet);
+  const quote = parseFxTwitterQuote(tweet);
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -462,20 +523,9 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (likes !== null) status.likes = likes;
   if (views !== null) status.views = views;
   if (photoUrl) status.photoUrl = photoUrl;
-  if (authorName || authorScreenName || authorAvatarUrl) {
-    status.author = {
-      name: authorName || undefined,
-      screenName: authorScreenName || undefined,
-      avatarUrl: authorAvatarUrl || undefined,
-    };
-  }
-  if (videoUrl || fallbackVideoUrl) {
-    status.video = {
-      url: videoUrl || fallbackVideoUrl,
-      format: videoFormat || undefined,
-      type: videoType,
-    };
-  }
+  if (author) status.author = author;
+  if (quote) status.quote = quote;
+  if (video) status.video = video;
 
   if (Object.keys(status).length === 0) return null;
   return status;
@@ -501,6 +551,54 @@ function formatCompactCount(value: number): string {
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value);
+}
+
+// Sandboxed <video> in an iframe so posted videos/gifs play inline without leaking
+// a referrer. Shared by the main tweet and any quoted tweet.
+function TwitterVideoFrame({
+  videoUrl,
+  videoType,
+  isGif,
+  maxHeight,
+}: {
+  videoUrl: string;
+  videoType: string;
+  isGif: boolean;
+  maxHeight: number;
+}) {
+  const iframeHtml = `
+    <html>
+      <head>
+        <meta name="referrer" content="no-referrer" />
+        <style>
+          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+          video { width: 100%; height: 100%; object-fit: contain; }
+        </style>
+      </head>
+      <body>
+        <video ${isGif ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
+          <source src="${videoUrl}" type="${videoType}">
+        </video>
+      </body>
+    </html>
+  `;
+  return (
+    <iframe
+      srcDoc={iframeHtml}
+      title="Video player"
+      style={{
+        width: '100%',
+        aspectRatio: '16/9',
+        maxHeight: `${maxHeight}px`,
+        border: 'none',
+        borderRadius: '4px',
+        marginTop: '4px',
+        backgroundColor: '#000',
+      }}
+      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+      allowFullScreen
+    />
+  );
 }
 
 function TwitterEmbed({
@@ -581,42 +679,14 @@ function TwitterEmbed({
     setIsExpanded(false);
   }, [description, isProfileLink, url]);
 
-  const iframeHtml = videoUrl
-    ? `
-    <html>
-      <head>
-        <meta name="referrer" content="no-referrer" />
-        <style>
-          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
-          video { width: 100%; height: 100%; object-fit: contain; }
-        </style>
-      </head>
-      <body>
-        <video ${isGifVideo ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
-          <source src="${videoUrl}" type="${videoType}">
-        </video>
-      </body>
-    </html>
-  `
-    : '';
-
   let mediaNode: React.ReactNode = null;
   if (videoUrl) {
     mediaNode = (
-      <iframe
-        srcDoc={iframeHtml}
-        title="Video player"
-        style={{
-          width: '100%',
-          aspectRatio: '16/9',
-          maxHeight: '400px',
-          border: 'none',
-          borderRadius: '4px',
-          marginTop: '4px',
-          backgroundColor: '#000',
-        }}
-        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-        allowFullScreen
+      <TwitterVideoFrame
+        videoUrl={videoUrl}
+        videoType={videoType}
+        isGif={isGifVideo}
+        maxHeight={400}
       />
     );
   } else if (imgSrc && !imgErrored) {
@@ -790,6 +860,90 @@ function TwitterEmbed({
       </Box>
     ) : null;
 
+  // Quoted tweet: a tweet that quote-tweets another renders the quoted post as a
+  // nested, bordered card below the main text — its author byline, text and any
+  // image, mirroring how X displays a quote.
+  const quote = isProfileLink ? undefined : status?.quote;
+  const quoteAuthorName = quote?.author?.name?.trim();
+  const quoteAuthorScreenName = quote?.author?.screenName?.trim();
+  const quoteText = quote?.text?.trim();
+  const quoteNode = quote ? (
+    <Box
+      direction="Column"
+      gap="100"
+      style={{
+        marginTop: '4px',
+        padding: config.space.S200,
+        border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
+        borderRadius: config.radii.R400,
+        minWidth: 0,
+      }}
+    >
+      {(quoteAuthorName || quoteAuthorScreenName) && (
+        <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+          {quote.author?.avatarUrl && (
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={quote.author.avatarUrl}
+              alt={quoteAuthorName || quoteAuthorScreenName || 'X author'}
+              style={{
+                width: '20px',
+                height: '20px',
+                borderRadius: '999px',
+                objectFit: 'cover',
+                objectPosition: 'center',
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <Text truncate size="T200" priority="400" style={{ minWidth: 0 }}>
+            {quoteAuthorName ? <b>{quoteAuthorName}</b> : null}
+            {quoteAuthorName && quoteAuthorScreenName ? ' ' : null}
+            {quoteAuthorScreenName ? (
+              <span style={{ opacity: 0.6 }}>@{quoteAuthorScreenName}</span>
+            ) : null}
+          </Text>
+        </Box>
+      )}
+      {quoteText && (
+        <Text size="T200" priority="300">
+          <UrlPreviewDescription style={{ WebkitLineClamp: 4 }}>
+            {renderMultilinePreviewText(quoteText)}
+          </UrlPreviewDescription>
+        </Text>
+      )}
+      {quote.video ? (
+        <TwitterVideoFrame
+          videoUrl={quote.video.url}
+          videoType={quote.video.format || 'video/mp4'}
+          isGif={quote.video.type === 'gif'}
+          maxHeight={300}
+        />
+      ) : (
+        quote.photoUrl && (
+          <AuthImg
+            useAuthentication={useAuthentication}
+            accessToken={mx.getAccessToken()}
+            src={quote.photoUrl}
+            alt={quoteText || 'Quoted tweet image'}
+            onResolvedClick={onImageClick}
+            style={{
+              maxWidth: '100%',
+              maxHeight: '300px',
+              borderRadius: '4px',
+              objectFit: 'contain',
+              objectPosition: 'left top',
+              width: 'auto',
+              height: 'auto',
+              cursor: 'pointer',
+            }}
+          />
+        )
+      )}
+    </Box>
+  ) : null;
+
   return (
     <UrlPreviewContent>
       <Text
@@ -813,6 +967,7 @@ function TwitterEmbed({
       {descriptionNode}
       {statsNode}
       {mediaNode}
+      {quoteNode}
     </UrlPreviewContent>
   );
 }
