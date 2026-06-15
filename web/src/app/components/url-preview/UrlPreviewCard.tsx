@@ -69,18 +69,19 @@ type TwitterVideo = {
   type?: 'video' | 'gif';
 };
 
-type TwitterQuote = {
-  text?: string;
-  author?: TwitterAuthor;
-  photoUrl?: string;
-  video?: TwitterVideo;
-};
-
 type TwitterTranslation = {
   text: string;
   sourceLang?: string;
   sourceLangName?: string;
   provider?: string;
+};
+
+type TwitterQuote = {
+  text?: string;
+  author?: TwitterAuthor;
+  photoUrl?: string;
+  video?: TwitterVideo;
+  translation?: TwitterTranslation;
 };
 
 type TwitterStatus = {
@@ -279,6 +280,15 @@ function getPreviewTargetLang(): string {
 // Capitalize a translation provider name for display (e.g. `grok` -> `Grok`).
 function formatTranslationProvider(provider: string): string {
   return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
+// The credit line shown atop a translation, e.g. "Translated from Japanese by Grok".
+function buildTranslationLabel(translation: TwitterTranslation): string {
+  let label = 'Translated';
+  const fromLang = translation.sourceLangName || translation.sourceLang;
+  if (fromLang) label += ` from ${fromLang}`;
+  if (translation.provider) label += ` by ${formatTranslationProvider(translation.provider)}`;
+  return label;
 }
 
 function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
@@ -505,24 +515,6 @@ function parseFxTwitterVideo(media: Record<string, unknown> | null): TwitterVide
   };
 }
 
-function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | undefined {
-  const quoteTweet = asObject(tweet.quote);
-  if (!quoteTweet) return undefined;
-  const text = getSafeText(quoteTweet.text);
-  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
-  const author = parseFxTwitterAuthor(quoteTweet);
-  const media = asObject(quoteTweet.media);
-  const photoUrl = getFxTwitterPhotoUrl(media);
-  const video = parseFxTwitterVideo(media);
-  if (!normalizedText && !author && !photoUrl && !video) return undefined;
-  return {
-    text: normalizedText || undefined,
-    author,
-    photoUrl: photoUrl || undefined,
-    video,
-  };
-}
-
 // fxTwitter only includes a `translation` object when a target language was requested
 // and it actually translated the tweet. We additionally drop no-op results — same
 // source/target language, or a translation identical to the original — so a card never
@@ -551,6 +543,27 @@ function parseFxTwitterTranslation(
     sourceLang: sourceLang || undefined,
     sourceLangName: getSafeText(translation.source_lang_en) || undefined,
     provider: getSafeText(translation.provider) || undefined,
+  };
+}
+
+function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | undefined {
+  const quoteTweet = asObject(tweet.quote);
+  if (!quoteTweet) return undefined;
+  const text = getSafeText(quoteTweet.text);
+  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
+  const author = parseFxTwitterAuthor(quoteTweet);
+  const media = asObject(quoteTweet.media);
+  const photoUrl = getFxTwitterPhotoUrl(media);
+  const video = parseFxTwitterVideo(media);
+  // A quoted tweet is itself a full tweet object, so it carries its own translation.
+  const translation = parseFxTwitterTranslation(quoteTweet, normalizedText);
+  if (!normalizedText && !author && !photoUrl && !video) return undefined;
+  return {
+    text: normalizedText || undefined,
+    author,
+    photoUrl: photoUrl || undefined,
+    video,
+    translation,
   };
 }
 
@@ -774,10 +787,7 @@ function TwitterEmbed({
   const isLongTranslation = translation
     ? translation.text.length > 280 || translationLineCount > initialDescriptionLineClamp
     : false;
-  let translationLabel = 'Translated';
-  const translationFromLang = translation?.sourceLangName || translation?.sourceLang;
-  if (translationFromLang) translationLabel += ` from ${translationFromLang}`;
-  if (translation?.provider) translationLabel += ` by ${formatTranslationProvider(translation.provider)}`;
+  const translationLabel = translation ? buildTranslationLabel(translation) : '';
 
   useEffect(() => {
     setIsExpanded(false);
@@ -1066,6 +1076,8 @@ function TwitterEmbed({
   const quoteAuthorName = quote?.author?.name?.trim();
   const quoteAuthorScreenName = quote?.author?.screenName?.trim();
   const quoteText = quote?.text?.trim();
+  const quoteTranslation = quote?.translation;
+  const quoteTranslationLabel = quoteTranslation ? buildTranslationLabel(quoteTranslation) : '';
   const quoteNode = quote ? (
     <Box
       direction="Column"
@@ -1111,6 +1123,18 @@ function TwitterEmbed({
             {renderMultilinePreviewText(quoteText)}
           </UrlPreviewDescription>
         </Text>
+      )}
+      {quoteTranslation && (
+        <Box direction="Column" gap="100">
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            {quoteTranslationLabel}
+          </Text>
+          <Text size="T200" priority="300">
+            <UrlPreviewDescription style={{ WebkitLineClamp: 4 }}>
+              {renderMultilinePreviewText(quoteTranslation.text)}
+            </UrlPreviewDescription>
+          </Text>
+        </Box>
       )}
       {quote.video ? (
         <TwitterVideoFrame
