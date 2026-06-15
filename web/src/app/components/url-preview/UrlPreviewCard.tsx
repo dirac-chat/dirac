@@ -32,6 +32,7 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 import * as mediaCss from '../media/media.css';
+import i18n from '../../i18n';
 
 const linkStyles = { color: color.Success.Main };
 // Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
@@ -75,6 +76,13 @@ type TwitterQuote = {
   video?: TwitterVideo;
 };
 
+type TwitterTranslation = {
+  text: string;
+  sourceLang?: string;
+  sourceLangName?: string;
+  provider?: string;
+};
+
 type TwitterStatus = {
   text?: string;
   replies?: number;
@@ -85,6 +93,7 @@ type TwitterStatus = {
   author?: TwitterAuthor;
   quote?: TwitterQuote;
   video?: TwitterVideo;
+  translation?: TwitterTranslation;
 };
 
 type TwitterStatItem = {
@@ -258,13 +267,27 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
   };
 }
 
-function getTwitterStatusApiUrl(url: string): string | null {
+// The UI language we want tweets translated into: the user's locale (primary subtag
+// only, e.g. `pt` from `pt-BR`), falling back to English. fxTwitter translates a tweet
+// when this differs from the tweet's own language and leaves it untouched otherwise.
+function getPreviewTargetLang(): string {
+  const lng = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase();
+  return lng.split('-')[0] || 'en';
+}
+
+// Capitalize a translation provider name for display (e.g. `grok` -> `Grok`).
+function formatTranslationProvider(provider: string): string {
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
+function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
   try {
     const u = new URL(url);
     const statusPath = getTwitterStatusPath(u.pathname);
     if (!isTwitterHost(u.hostname) || !statusPath) return null;
     u.hostname = 'api.fxtwitter.com';
-    u.pathname = statusPath;
+    // Appending a language code asks fxTwitter for a translation alongside the original.
+    u.pathname = targetLang ? `${statusPath}/${targetLang}` : statusPath;
     u.search = '';
     u.hash = '';
     return u.href;
@@ -499,6 +522,37 @@ function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | und
   };
 }
 
+// fxTwitter only includes a `translation` object when a target language was requested
+// and it actually translated the tweet. We additionally drop no-op results — same
+// source/target language, or a translation identical to the original — so a card never
+// shows a redundant "translated" block for a tweet already in the user's language.
+function parseFxTwitterTranslation(
+  tweet: Record<string, unknown>,
+  originalText: string
+): TwitterTranslation | undefined {
+  const translation = asObject(tweet.translation);
+  if (!translation) return undefined;
+
+  const text = getSafeText(translation.text);
+  if (!text) return undefined;
+
+  const sourceLang = getSafeText(translation.source_lang);
+  const targetLang = getSafeText(translation.target_lang);
+  if (sourceLang && targetLang && sourceLang.toLowerCase() === targetLang.toLowerCase()) {
+    return undefined;
+  }
+
+  const normalizedText = normalizeMultilinePreviewText(text).trim();
+  if (!normalizedText || normalizedText === originalText) return undefined;
+
+  return {
+    text: normalizedText,
+    sourceLang: sourceLang || undefined,
+    sourceLangName: getSafeText(translation.source_lang_en) || undefined,
+    provider: getSafeText(translation.provider) || undefined,
+  };
+}
+
 function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const root = asObject(payload);
   const tweet = root ? asObject(root.tweet) : null;
@@ -515,6 +569,7 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const video = parseFxTwitterVideo(media);
   const author = parseFxTwitterAuthor(tweet);
   const quote = parseFxTwitterQuote(tweet);
+  const translation = parseFxTwitterTranslation(tweet, normalizedText);
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -526,6 +581,7 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (author) status.author = author;
   if (quote) status.quote = quote;
   if (video) status.video = video;
+  if (translation) status.translation = translation;
 
   if (Object.keys(status).length === 0) return null;
   return status;
@@ -669,15 +725,37 @@ function TwitterEmbed({
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isOriginalExpanded, setIsOriginalExpanded] = useState(false);
+  const [isTranslationExpanded, setIsTranslationExpanded] = useState(false);
   const initialDescriptionLineClamp = isProfileLink ? 6 : 8;
   const descriptionLineCount = description ? description.split('\n').length : 0;
   const isLongDescription =
     !isProfileLink &&
     (description.length > 280 || descriptionLineCount > initialDescriptionLineClamp);
 
+  // When fxTwitter returns a translation we show it in its own card and demote the
+  // original to a short, expandable snippet — the translation becomes the primary text.
+  const translation = isProfileLink ? undefined : status?.translation;
+  const ORIGINAL_COLLAPSED_LEN = 280;
+  const isOriginalLong = Boolean(translation) && description.length > ORIGINAL_COLLAPSED_LEN;
+  const originalDisplayText =
+    translation && isOriginalLong && !isOriginalExpanded
+      ? `${description.slice(0, ORIGINAL_COLLAPSED_LEN).trimEnd()}…`
+      : description;
+  const translationLineCount = translation ? translation.text.split('\n').length : 0;
+  const isLongTranslation = translation
+    ? translation.text.length > 280 || translationLineCount > initialDescriptionLineClamp
+    : false;
+  let translationLabel = 'Translated';
+  const translationFromLang = translation?.sourceLangName || translation?.sourceLang;
+  if (translationFromLang) translationLabel += ` from ${translationFromLang}`;
+  if (translation?.provider) translationLabel += ` by ${formatTranslationProvider(translation.provider)}`;
+
   useEffect(() => {
     setIsExpanded(false);
-  }, [description, isProfileLink, url]);
+    setIsOriginalExpanded(false);
+    setIsTranslationExpanded(false);
+  }, [description, isProfileLink, url, translation?.text]);
 
   let mediaNode: React.ReactNode = null;
   if (videoUrl) {
@@ -814,6 +892,90 @@ function TwitterEmbed({
       )}
     </Box>
   ) : null;
+
+  // Translated tweets: the original text is shown as a short, expandable snippet, and
+  // the translation lives in its own bordered card below it (header line crediting the
+  // source language and provider). Mirrors how fxTwitter's own embeds present both.
+  const originalNode = description ? (
+    <Box direction="Column">
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription style={{ WebkitLineClamp: 'unset', maxHeight: 'none' }}>
+          {renderMultilinePreviewText(originalDisplayText)}
+        </UrlPreviewDescription>
+      </Text>
+      {isOriginalLong && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsOriginalExpanded((expanded) => !expanded);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            marginTop: '4px',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          {isOriginalExpanded ? 'Read less' : 'Read more'}
+        </Text>
+      )}
+    </Box>
+  ) : null;
+  const translationNode = translation ? (
+    <Box
+      direction="Column"
+      gap="100"
+      style={{
+        marginTop: '4px',
+        padding: config.space.S200,
+        border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
+        borderRadius: config.radii.R400,
+        minWidth: 0,
+      }}
+    >
+      <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+        {translationLabel}
+      </Text>
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription
+          style={
+            isTranslationExpanded
+              ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+              : { WebkitLineClamp: initialDescriptionLineClamp }
+          }
+        >
+          {renderMultilinePreviewText(translation.text)}
+        </UrlPreviewDescription>
+      </Text>
+      {isLongTranslation && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsTranslationExpanded((expanded) => !expanded);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          {isTranslationExpanded ? 'Read less' : 'Read more'}
+        </Text>
+      )}
+    </Box>
+  ) : null;
+  const bodyNode = translation ? (
+    <>
+      {originalNode}
+      {translationNode}
+    </>
+  ) : (
+    descriptionNode
+  );
   const statsNode =
     statusStatItems.length > 0 ? (
       <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>
@@ -964,7 +1126,7 @@ function TwitterEmbed({
             <b>{previewTitle}</b>
           </Text>
         ))}
-      {descriptionNode}
+      {bodyNode}
       {statsNode}
       {mediaNode}
       {quoteNode}
@@ -1008,7 +1170,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const useAuthentication = useMediaAuthentication();
     const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
-    const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
+    const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
     const [profile, setProfile] = useState<TwitterProfile | null>(() =>
       profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
     );
