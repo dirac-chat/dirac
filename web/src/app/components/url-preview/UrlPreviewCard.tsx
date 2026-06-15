@@ -1026,6 +1026,11 @@ function TwitterEmbed({
             {item.emoji} {formatCompactCount(item.value)}
           </Text>
         ))}
+        {statusStatItems.length > 0 && formattedTimestamp && (
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            ·
+          </Text>
+        )}
         {formattedTimestamp && (
           <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
             {formattedTimestamp}
