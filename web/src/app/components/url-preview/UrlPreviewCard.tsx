@@ -94,6 +94,7 @@ type TwitterStatus = {
   quote?: TwitterQuote;
   video?: TwitterVideo;
   translation?: TwitterTranslation;
+  createdAt?: number;
 };
 
 type TwitterStatItem = {
@@ -553,6 +554,19 @@ function parseFxTwitterTranslation(
   };
 }
 
+// The tweet's post time, in epoch ms. Prefer the numeric `created_timestamp` (seconds)
+// and fall back to parsing the human `created_at` string.
+function parseFxTwitterCreatedAt(tweet: Record<string, unknown>): number | undefined {
+  const seconds = toPositiveNumber(tweet.created_timestamp);
+  if (seconds !== null) return seconds * 1000;
+  const raw = getSafeText(tweet.created_at);
+  if (raw) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const root = asObject(payload);
   const tweet = root ? asObject(root.tweet) : null;
@@ -570,6 +584,7 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const author = parseFxTwitterAuthor(tweet);
   const quote = parseFxTwitterQuote(tweet);
   const translation = parseFxTwitterTranslation(tweet, normalizedText);
+  const createdAt = parseFxTwitterCreatedAt(tweet);
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -582,6 +597,7 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (quote) status.quote = quote;
   if (video) status.video = video;
   if (translation) status.translation = translation;
+  if (createdAt !== undefined) status.createdAt = createdAt;
 
   if (Object.keys(status).length === 0) return null;
   return status;
@@ -607,6 +623,18 @@ function formatCompactCount(value: number): string {
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value);
+}
+
+// A tweet's post time as a compact, locale-aware "Mar 21, 2006, 8:50 PM" string.
+function formatTweetTimestamp(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
 }
 
 // Sandboxed <video> in an iframe so posted videos/gifs play inline without leaking
@@ -976,14 +1004,23 @@ function TwitterEmbed({
   ) : (
     descriptionNode
   );
+  // Engagement counts and the post time share one compact "meta" row below the tweet.
+  // The timestamp is dimmed and trails the stats so it stays unobtrusive.
+  const tweetTimestamp = isProfileLink ? undefined : status?.createdAt;
+  const formattedTimestamp = tweetTimestamp ? formatTweetTimestamp(tweetTimestamp) : '';
   const statsNode =
-    statusStatItems.length > 0 ? (
+    statusStatItems.length > 0 || formattedTimestamp ? (
       <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>
         {statusStatItems.map((item) => (
           <Text key={item.key} as="span" size="T200" priority="300">
             {item.emoji} {formatCompactCount(item.value)}
           </Text>
         ))}
+        {formattedTimestamp && (
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            {formattedTimestamp}
+          </Text>
+        )}
       </Box>
     ) : null;
 
