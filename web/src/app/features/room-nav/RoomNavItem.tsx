@@ -62,6 +62,8 @@ import {
 } from '../../utils/matrix';
 import { getViaServers } from '../../plugins/via-servers';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
@@ -345,6 +347,14 @@ export function RoomNavItem({
 }: RoomNavItemProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const screenSize = useScreenSizeContext();
+  const selectedRoomId = useSelectedRoom();
+  // On mobile the room list is reached two ways: navigating to an index route
+  // (no room open) or swiping the open room aside (the room stays routed). In
+  // the latter case pushing the next room would make the back gesture land on
+  // the previous room instead of the list. Replacing history when a room is
+  // already open keeps "back" returning to the list either way.
+  const replaceHistory = screenSize === ScreenSize.Mobile && selectedRoomId !== undefined;
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
@@ -537,14 +547,22 @@ export function RoomNavItem({
           >
             {avatarNode}
           </Box>
-          <NavLink to={linkPath} onClick={callRoom ? handleStartCall : undefined}>
+          <NavLink
+            to={linkPath}
+            replace={replaceHistory}
+            onClick={callRoom ? handleStartCall : undefined}
+          >
             <NavItemContent style={{ paddingLeft: 0, ...navItemContentStyle }}>
               {contentNode}
             </NavItemContent>
           </NavLink>
         </Box>
       ) : (
-        <NavLink to={linkPath} onClick={callRoom ? handleStartCall : undefined}>
+        <NavLink
+          to={linkPath}
+          replace={replaceHistory}
+          onClick={callRoom ? handleStartCall : undefined}
+        >
           <NavItemContent style={navItemContentStyle}>{contentNode}</NavItemContent>
         </NavLink>
       )}
