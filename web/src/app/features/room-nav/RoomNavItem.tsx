@@ -27,7 +27,10 @@ import {
 } from 'folds';
 import { useFocusWithin, useHover } from 'react-aria';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
@@ -585,6 +588,7 @@ export function RoomNavItem({
                   fill="None"
                   size="300"
                   radii="300"
+                  data-nav-keep-open
                 >
                   <Icon size="50" src={Icons.VerticalDots} />
                 </IconButton>
