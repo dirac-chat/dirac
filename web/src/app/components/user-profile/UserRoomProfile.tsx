@@ -2,12 +2,13 @@ import { Box, Button, config, Icon, Icons, Text } from 'folds';
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserHero, UserHeroName } from './UserHero';
-import { getMxIdServer, mxcUrlToHttp } from '../../utils/matrix';
+import { getDMRoomFor, getMxIdServer, mxcUrlToHttp } from '../../utils/matrix';
 import { getMemberAvatarMxc, getMemberDisplayName } from '../../utils/room';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { usePowerLevels } from '../../hooks/usePowerLevels';
 import { useRoom } from '../../hooks/useRoom';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useUserPresence } from '../../hooks/useUserPresence';
 import { IgnoredUserAlert, MutualRoomsChip, OptionsChip, ServerChip, ShareChip } from './UserChips';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
@@ -30,6 +31,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const navigate = useNavigate();
+  const { navigateRoom } = useRoomNavigate();
   const closeUserRoomProfile = useCloseUserRoomProfile();
   const ignoredUsers = useIgnoredUsers();
   const ignored = ignoredUsers.includes(userId);
@@ -60,11 +62,27 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const presence = useUserPresence(userId);
 
   const handleMessage = () => {
+    // Resolve the existing DM before closing so we can jump straight into it
+    // rather than landing on the create-chat form when a chat already exists.
+    const existingDm = getDMRoomFor(mx, userId)?.roomId;
+
     closeUserRoomProfile();
-    const directSearchParam: DirectCreateSearchParams = {
-      userId,
-    };
-    navigate(withSearchParam(getDirectCreatePath(), directSearchParam));
+
+    // Defer navigation a tick past the close. On mobile the profile is a vaul
+    // drawer whose useModalHistoryClose pushes a history token on open and pops
+    // it (history.back) on unmount; navigating in the same tick races that pop
+    // and the back can cancel the navigation. Letting the drawer unmount first
+    // lets the token unwind cleanly, then we navigate.
+    setTimeout(() => {
+      if (existingDm) {
+        navigateRoom(existingDm);
+        return;
+      }
+      const directSearchParam: DirectCreateSearchParams = {
+        userId,
+      };
+      navigate(withSearchParam(getDirectCreatePath(), directSearchParam));
+    }, 100);
   };
 
   return (
