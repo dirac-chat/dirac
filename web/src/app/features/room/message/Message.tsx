@@ -89,6 +89,10 @@ import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { PopOut } from '../../../components/popout';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useLongPress } from '../../../hooks/useLongPress';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
@@ -1269,7 +1273,8 @@ export const Message = as<'div', MessageProps>(
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
-                        clickOutsideDeactivates: true,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                         isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                         escapeDeactivates: stopPropagation,
@@ -1583,7 +1588,8 @@ export const Event = as<'div', EventProps>(
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
-                        clickOutsideDeactivates: true,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                         isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                         escapeDeactivates: stopPropagation,
