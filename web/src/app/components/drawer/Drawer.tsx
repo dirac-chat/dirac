@@ -79,7 +79,19 @@ export function Drawer({
   }, []);
 
   return (
-    <Vaul.Root open={open} onOpenChange={handleOpenChange} shouldScaleBackground={false}>
+    <Vaul.Root
+      open={open}
+      onOpenChange={handleOpenChange}
+      shouldScaleBackground={false}
+      // vaul's repositionInputs writes an explicit pixel height onto the sheet
+      // once an input is focused (to fit it above the keyboard) and caches the
+      // pre-keyboard height as "initial". That locks the sheet's height, so
+      // content added afterward (e.g. the editor's formatting toolbar) can't
+      // grow it and overflows into a scroll area instead. Disable it and let
+      // our CSS (bottom:0 + content height + maxHeight) size the sheet; the
+      // soft keyboard is handled by the platform.
+      repositionInputs={false}
+    >
       {/* No `handleOnly`: the whole sheet is draggable. handleOnly made vaul
           capture the pointer on the handle, but the handle has no onPointerUp
           (vaul delegates release to Content), so a drag via the handle never
@@ -96,7 +108,18 @@ export function Drawer({
           // unmounts on pointerdown to cause click-through.
           onClick={() => requestClose?.()}
         />
-        <Vaul.Content className={css.DrawerContent} aria-describedby={undefined}>
+        <Vaul.Content
+          className={css.DrawerContent}
+          aria-describedby={undefined}
+          // Radix dismisses a drawer on any pointer-down outside its content.
+          // Child drawers (e.g. the emoji board opened from the edit drawer)
+          // portal to <body> as siblings, so interacting with one counts as
+          // "outside" the parent and would dismiss it — there was no way back.
+          // Neutralize Radix's outside-dismiss entirely; dismissal still flows
+          // through the overlay tap, drag-to-close and the Android back button.
+          // A child drawer now stacks on top and closing it reveals the parent.
+          onPointerDownOutside={(e) => e.preventDefault()}
+        >
           {/* preventCycle: with no snap points a handle tap is a no-op rather
               than triggering vaul's snap-cycle path. */}
           <Vaul.Handle preventCycle className={css.DrawerHandle} />
