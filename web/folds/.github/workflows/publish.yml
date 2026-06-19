@@ -1,0 +1,52 @@
+name: Lint, Types and Deploy
+
+on:
+  pull_request:
+    branches: "*"
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+      - name: Setup node
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 20.12.2
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+      - name: Setup node
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 20.12.2
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck
+
+  publish:
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [lint, typecheck]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+      - name: Setup node
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 20.12.2
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - run: npm run semantic-release
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

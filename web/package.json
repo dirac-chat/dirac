@@ -54,7 +54,7 @@
     "emojibase-data": "15.3.2",
     "file-saver": "2.0.5",
     "focus-trap-react": "10.0.2",
-    "folds": "2.5.0",
+    "folds": "file:folds",
     "gifuct-js": "2.1.2",
     "html-dom-parser": "4.0.0",
     "html-react-parser": "4.2.0",

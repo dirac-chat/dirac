@@ -1,0 +1,8 @@
+# dist is intentionally committed: this is a vendored copy consumed via
+# `file:folds` with `prepare: "true"`, so nothing rebuilds dist on install.
+# The built (and locally patched) output must live in git.
+storybook-static
+node_modules
+yarn-error.log
+.DS_Store
+devAssets
