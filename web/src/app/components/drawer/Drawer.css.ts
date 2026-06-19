@@ -83,25 +83,6 @@ globalStyle(`${DrawerBody} [data-ui-before], ${DrawerBody} [data-ui-after]`, {
   minHeight: toRem(48),
 });
 
-// folds interactive items apply their highlight via `:hover` (background-color).
-// On a touch WebView there is no pointer-out to clear `:hover`, so the last
-// tapped item stays highlighted after the finger lifts. Neutralize the hover
-// layer on touch devices — press feedback still comes from `:active`, which
-// clears on touchend. We gate on BOTH (hover: none) AND (pointer: coarse):
-// Samsung devices with an S Pen report (hover: hover) even though the primary
-// input is touch, so (hover: none) alone misses them — (pointer: coarse) catches
-// them. Scoped to the drawer; desktop/fine-pointer behavior is untouched.
-// !important to beat folds' equal-specificity `.x:hover` rule regardless of order.
-// `:not(:active)` so the press highlight (folds `:active`) still shows while the
-// finger is down; we only strip the *sticky* `:hover` that lingers after release.
-globalStyle(`${DrawerContent} *:hover:not(:active)`, {
-  '@media': {
-    '(hover: none), (pointer: coarse)': {
-      backgroundColor: 'transparent !important',
-    },
-  },
-});
-
 globalStyle(`${DrawerBody} .${MessageQuickReaction}`, {
   width: toRem(32),
   minWidth: toRem(32),

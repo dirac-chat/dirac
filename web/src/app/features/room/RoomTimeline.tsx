@@ -111,6 +111,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
+import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -4083,6 +4084,7 @@ export function RoomTimeline({
           </OverlayCenter>
         </Overlay>
       )}
+      <MessageViewerRenderer />
     </Box>
   );
 }

@@ -69,11 +69,11 @@ import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/sett
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import * as css from './styles.css';
-import { EventReaders } from '../../../components/event-readers';
+import { useSetAtom } from 'jotai';
+import { messageViewerAtom } from './messageViewer';
 import { TextViewer } from '../../../components/text-viewer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EmojiBoard } from '../../../components/emoji-board';
-import { ReactionViewer } from '../reaction-viewer';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
 import { copyToClipboard } from '../../../utils/dom';
@@ -164,57 +164,31 @@ export const MessageAllReactionItem = as<
     onClose?: () => void;
   }
 >(({ room, relations, onClose, ...props }, ref) => {
-  const [open, setOpen] = useState(false);
+  const setViewer = useSetAtom(messageViewerAtom);
 
-  const handleClose = () => {
-    setOpen(false);
-    onClose?.();
-  };
-  useModalHistoryClose('message-reactions', handleClose, open);
-
+  // Close this menu first, then open the reactions viewer (rendered outside the
+  // menu by MessageViewerRenderer) so it replaces the menu rather than stacking.
+  // The timeout mirrors handleAddReactions: closeMenu unmounts the menu drawer,
+  // which calls history.back(); opening synchronously would let that back()'s
+  // popstate immediately close the just-opened viewer drawer.
   return (
-    <>
-      <Overlay
-        onContextMenu={(evt: any) => {
-          evt.stopPropagation();
-        }}
-        open={open}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: () => handleClose(),
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Modal variant="Surface" size="300">
-              <ReactionViewer
-                room={room}
-                relations={relations}
-                requestClose={() => setOpen(false)}
-              />
-            </Modal>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
-      <MenuItem
-        size="300"
-        after={<Icon size="100" src={Icons.Smile} />}
-        radii="300"
-        onClick={() => setOpen(true)}
-        {...props}
-        ref={ref}
-        aria-pressed={open}
-      >
-        <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-          View Reactions
-        </Text>
-      </MenuItem>
-    </>
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Smile} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        setTimeout(() => {
+          setViewer({ kind: 'reactions', room, relations });
+        }, 100);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        View Reactions
+      </Text>
+    </MenuItem>
   );
 });
 
@@ -227,52 +201,28 @@ export const MessageReadReceiptItem = as<
     onClose?: () => void;
   }
 >(({ room, thread, eventId, onClose, ...props }, ref) => {
-  const [open, setOpen] = useState(false);
+  const setViewer = useSetAtom(messageViewerAtom);
 
-  const handleClose = () => {
-    setOpen(false);
-    onClose?.();
-  };
-  useModalHistoryClose('message-read-receipts', handleClose, open);
-
+  // See MessageAllReactionItem: close the menu, then open the viewer after the
+  // menu's history.back() popstate settles, so the viewer isn't auto-dismissed.
   return (
-    <>
-      <Overlay open={open} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: handleClose,
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Modal variant="Surface" size="300">
-              <EventReaders
-                room={room}
-                thread={thread}
-                eventId={eventId}
-                requestClose={handleClose}
-              />
-            </Modal>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
-      <MenuItem
-        size="300"
-        after={<Icon size="100" src={Icons.CheckTwice} />}
-        radii="300"
-        onClick={() => setOpen(true)}
-        {...props}
-        ref={ref}
-        aria-pressed={open}
-      >
-        <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-          Read Receipts
-        </Text>
-      </MenuItem>
-    </>
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.CheckTwice} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        setTimeout(() => {
+          setViewer({ kind: 'readReceipts', room, thread, eventId });
+        }, 100);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Read Receipts
+      </Text>
+    </MenuItem>
   );
 });
 
