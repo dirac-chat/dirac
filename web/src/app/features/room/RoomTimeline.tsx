@@ -112,7 +112,6 @@ import { MessageLayout, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { MessageEditRenderer } from './message/MessageEditRenderer';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
@@ -286,6 +285,8 @@ type RoomTimelineProps = {
   thread?: Thread | null;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
+  editId?: string;
+  setEditId: (editId?: string) => void;
 };
 
 const PAGINATION_LIMIT = 80;
@@ -678,6 +679,8 @@ export function RoomTimeline({
   thread,
   roomInputRef,
   editor,
+  editId,
+  setEditId,
 }: RoomTimelineProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -738,7 +741,6 @@ export function RoomTimeline({
     (mEvent: MatrixEvent) => canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId()),
     [canRedact, canDeleteOwn, mx]
   );
-  const [editId, setEditId] = useState<string>();
   const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
 
   const isHiddenContentVisible = useCallback(
@@ -4093,12 +4095,6 @@ export function RoomTimeline({
         </Overlay>
       )}
       <MessageViewerRenderer />
-      <MessageEditRenderer
-        room={room}
-        editId={editId}
-        imagePackRooms={imagePackRooms}
-        onCancel={handleEdit}
-      />
       <EncUrlPreviewPrompt room={room} />
     </Box>
   );

@@ -76,6 +76,7 @@ export function RoomView({
 
   const { roomId } = room;
   const editor = useEditor();
+  const [editId, setEditId] = useState<string>();
 
   const mx = useMatrixClient();
 
@@ -206,6 +207,8 @@ export function RoomView({
           thread={selectedThread}
           roomInputRef={roomInputRef}
           editor={editor}
+          editId={editId}
+          setEditId={setEditId}
         />
         <RoomViewTyping room={room} />
       </Box>
@@ -227,6 +230,8 @@ export function RoomView({
                   threadRootId={selectedThread?.id}
                   onThreadSent={openThread}
                   fileDropContainerRef={roomViewRef}
+                  editId={editId}
+                  setEditId={setEditId}
                   ref={roomInputRef}
                 />
               )}

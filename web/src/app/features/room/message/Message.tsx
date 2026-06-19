@@ -895,9 +895,9 @@ export const Message = as<'div', MessageProps>(
 
     // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
     // and (because portal events bubble through this subtree) is swallowed by
-    // the message's own touch handlers. The editor is hosted in a bottom-sheet
-    // drawer by `MessageEditRenderer`, mounted outside any Message in the room
-    // timeline. Desktop keeps the classic inline editor in place of the body.
+    // the message's own touch handlers. Mobile instead edits in the main
+    // composer (RoomInput), Discord-style. Desktop keeps the classic inline
+    // editor in place of the body.
     const screenSize = useScreenSizeContext();
     const editInline =
       !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
@@ -1357,11 +1357,10 @@ export const Message = as<'div', MessageProps>(
                               radii="300"
                               data-event-id={mEvent.getId()}
                               onClick={() => {
-                                // Close the menu first, then open the edit
-                                // drawer after its history.back() popstate has
-                                // settled. Opening synchronously lets the menu's
-                                // back-nav pop the edit drawer right back off.
-                                // Mirrors the reactions / read-receipts items.
+                                // Close the menu first, then enter edit mode once
+                                // its history.back() popstate has settled, so the
+                                // menu's back-nav can't immediately cancel the
+                                // edit. Mirrors the reactions / read-receipts items.
                                 const editId = mEvent.getId();
                                 closeMenu();
                                 setTimeout(() => onEditId(editId), 100);
