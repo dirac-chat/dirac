@@ -32,8 +32,13 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 import * as mediaCss from '../media/media.css';
+import i18n from '../../i18n';
 
 const linkStyles = { color: color.Success.Main };
+// Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
+// embed rendered purely from fxTwitter data). TwitterEmbed reads every `prev` field
+// defensively, so an empty object simply means "no Synapse enrichment".
+const EMPTY_PREVIEW: IPreviewUrlResponse = {} as IPreviewUrlResponse;
 const imageButtonResetStyles: React.CSSProperties = {
   border: 'none',
   padding: 0,
@@ -52,17 +57,45 @@ type TwitterProfile = {
   avatarUrl?: string;
 };
 
+type TwitterAuthor = {
+  name?: string;
+  screenName?: string;
+  avatarUrl?: string;
+};
+
+type TwitterVideo = {
+  url: string;
+  format?: string;
+  type?: 'video' | 'gif';
+};
+
+type TwitterTranslation = {
+  text: string;
+  sourceLang?: string;
+  sourceLangName?: string;
+  provider?: string;
+};
+
+type TwitterQuote = {
+  text?: string;
+  author?: TwitterAuthor;
+  photoUrl?: string;
+  video?: TwitterVideo;
+  translation?: TwitterTranslation;
+};
+
 type TwitterStatus = {
   text?: string;
   replies?: number;
   retweets?: number;
   likes?: number;
   views?: number;
-  video?: {
-    url: string;
-    format?: string;
-    type?: 'video' | 'gif';
-  };
+  photoUrl?: string;
+  author?: TwitterAuthor;
+  quote?: TwitterQuote;
+  video?: TwitterVideo;
+  translation?: TwitterTranslation;
+  createdAt?: number;
 };
 
 type TwitterStatItem = {
@@ -70,6 +103,14 @@ type TwitterStatItem = {
   emoji: string;
   value: number;
 };
+
+// Session-lived caches for parsed fxTwitter responses, keyed by the fetch URL /
+// profile handle. The previous Synapse-backed previews were cached by matrix-js-sdk,
+// so revisiting a room rendered instantly; our raw fetches have no such cache, which
+// made cards visibly re-load and shift layout on every channel switch. Caching the
+// parsed result lets a previously-seen tweet render on the first frame.
+const twitterStatusCache = new Map<string, TwitterStatus | null>();
+const twitterProfileCache = new Map<string, TwitterProfile | null>();
 
 function isTemplatePlaceholder(value: string): boolean {
   const trimmed = value.trim();
@@ -121,8 +162,18 @@ function renderMultilinePreviewText(value: string): React.ReactNode {
   }, []);
 }
 
+// Returns the canonical `/<user>/status/<id>` portion of a tweet path, dropping any
+// trailing segments such as `/photo/1` or `/video/1`. fxTwitter's API 404s on those
+// suffixes, so we normalize before building API/preview URLs (the displayed link keeps
+// the original URL).
+function getTwitterStatusPath(pathname: string): string | null {
+  const match =
+    pathname.match(/^\/(?:i\/web\/)?status\/\d+/i) || pathname.match(/^\/[^/]+\/status\/\d+/i);
+  return match ? match[0] : null;
+}
+
 function isTwitterStatusPath(pathname: string): boolean {
-  return /^\/(?:i\/web\/)?status\/\d+/i.test(pathname) || /^\/[^/]+\/status\/\d+/i.test(pathname);
+  return getTwitterStatusPath(pathname) !== null;
 }
 
 function isTwitterHost(hostname: string): boolean {
@@ -218,11 +269,38 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
   };
 }
 
-function getTwitterStatusApiUrl(url: string): string | null {
+// The UI language we want tweets translated into: the user's locale (primary subtag
+// only, e.g. `pt` from `pt-BR`), falling back to English. fxTwitter translates a tweet
+// when this differs from the tweet's own language and leaves it untouched otherwise.
+function getPreviewTargetLang(): string {
+  const lng = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase();
+  return lng.split('-')[0] || 'en';
+}
+
+// Capitalize a translation provider name for display (e.g. `grok` -> `Grok`).
+function formatTranslationProvider(provider: string): string {
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
+// The credit line shown atop a translation, e.g. "Translated from Japanese by Grok".
+function buildTranslationLabel(translation: TwitterTranslation): string {
+  let label = 'Translated';
+  const fromLang = translation.sourceLangName || translation.sourceLang;
+  if (fromLang) label += ` from ${fromLang}`;
+  if (translation.provider) label += ` by ${formatTranslationProvider(translation.provider)}`;
+  return label;
+}
+
+function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
   try {
     const u = new URL(url);
-    if (!isTwitterHost(u.hostname) || !isTwitterStatusPath(u.pathname)) return null;
+    const statusPath = getTwitterStatusPath(u.pathname);
+    if (!isTwitterHost(u.hostname) || !statusPath) return null;
     u.hostname = 'api.fxtwitter.com';
+    // Appending a language code asks fxTwitter for a translation alongside the original.
+    u.pathname = targetLang ? `${statusPath}/${targetLang}` : statusPath;
+    u.search = '';
+    u.hash = '';
     return u.href;
   } catch {
     return null;
@@ -279,8 +357,12 @@ function getPreviewUrl(url: string): string {
   try {
     const u = new URL(url);
     // Use fxTwitter only for status URLs; profile pages can return unresolved placeholders.
-    if (isTwitterHost(u.hostname) && isTwitterStatusPath(u.pathname)) {
+    const statusPath = getTwitterStatusPath(u.pathname);
+    if (isTwitterHost(u.hostname) && statusPath) {
       u.hostname = 'fxtwitter.com';
+      u.pathname = statusPath;
+      u.search = '';
+      u.hash = '';
       return u.href;
     }
   } catch {
@@ -371,6 +453,133 @@ function toNonNegativeNumber(value: unknown): number | null {
   return null;
 }
 
+// Pick the best single image for a tweet's media. For multi-photo tweets fxTwitter
+// exposes a single "mosaic" image that collages every photo together — prefer it so
+// we show the whole set instead of just the first photo. It's only present for 2+
+// photos, so single-photo tweets fall back to the lone photo. Prefer webp (smaller)
+// and fall back to jpeg.
+function getFxTwitterPhotoUrl(media: Record<string, unknown> | null): string {
+  if (!media) return '';
+  const photos = Array.isArray(media.photos) ? media.photos : [];
+  const firstPhoto = photos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const firstPhotoUrl = firstPhoto ? getSafeText(firstPhoto.url) : '';
+  const mosaic = asObject(media.mosaic);
+  const mosaicFormats = mosaic ? asObject(mosaic.formats) : null;
+  const mosaicUrl = mosaicFormats
+    ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
+    : '';
+  return mosaicUrl || firstPhotoUrl;
+}
+
+function parseFxTwitterAuthor(tweet: Record<string, unknown>): TwitterAuthor | undefined {
+  const author = asObject(tweet.author);
+  const name = author ? getSafeText(author.name) : '';
+  const screenName = author ? getSafeText(author.screen_name) : '';
+  const avatarRaw = author ? getSafeText(author.avatar_url) : '';
+  const avatarUrl = avatarRaw ? getHighResTwitterAvatarUrl(avatarRaw) : '';
+  if (!name && !screenName && !avatarUrl) return undefined;
+  return {
+    name: name || undefined,
+    screenName: screenName || undefined,
+    avatarUrl: avatarUrl || undefined,
+  };
+}
+
+// A tweet's playable video: a real posted video/gif (media.videos[0]), falling back
+// to an embedded external video (media.external) when there's no native one.
+function parseFxTwitterVideo(media: Record<string, unknown> | null): TwitterVideo | undefined {
+  if (!media) return undefined;
+  const videos = Array.isArray(media.videos) ? media.videos : [];
+  const firstVideo = videos
+    .map((item) => asObject(item))
+    .find((item): item is Record<string, unknown> => item !== null);
+  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
+  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
+  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
+  const videoType =
+    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
+      ? (videoTypeRaw as 'video' | 'gif')
+      : undefined;
+  const external = asObject(media.external);
+  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
+  const externalVideoUrl = external ? getSafeText(external.url) : '';
+  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
+  const resolvedUrl = videoUrl || fallbackVideoUrl;
+  if (!resolvedUrl) return undefined;
+  return {
+    url: resolvedUrl,
+    format: videoFormat || undefined,
+    type: videoType,
+  };
+}
+
+// fxTwitter only includes a `translation` object when a target language was requested
+// and it actually translated the tweet. We additionally drop no-op results — same
+// source/target language, or a translation identical to the original — so a card never
+// shows a redundant "translated" block for a tweet already in the user's language.
+function parseFxTwitterTranslation(
+  tweet: Record<string, unknown>,
+  originalText: string
+): TwitterTranslation | undefined {
+  const translation = asObject(tweet.translation);
+  if (!translation) return undefined;
+
+  const text = getSafeText(translation.text);
+  if (!text) return undefined;
+
+  const sourceLang = getSafeText(translation.source_lang);
+  const targetLang = getSafeText(translation.target_lang);
+  if (sourceLang && targetLang && sourceLang.toLowerCase() === targetLang.toLowerCase()) {
+    return undefined;
+  }
+
+  const normalizedText = normalizeMultilinePreviewText(text).trim();
+  if (!normalizedText || normalizedText === originalText) return undefined;
+
+  return {
+    text: normalizedText,
+    sourceLang: sourceLang || undefined,
+    sourceLangName: getSafeText(translation.source_lang_en) || undefined,
+    provider: getSafeText(translation.provider) || undefined,
+  };
+}
+
+function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | undefined {
+  const quoteTweet = asObject(tweet.quote);
+  if (!quoteTweet) return undefined;
+  const text = getSafeText(quoteTweet.text);
+  const normalizedText = text ? normalizeMultilinePreviewText(text).trim() : '';
+  const author = parseFxTwitterAuthor(quoteTweet);
+  const media = asObject(quoteTweet.media);
+  const photoUrl = getFxTwitterPhotoUrl(media);
+  const video = parseFxTwitterVideo(media);
+  // A quoted tweet is itself a full tweet object, so it carries its own translation.
+  const translation = parseFxTwitterTranslation(quoteTweet, normalizedText);
+  if (!normalizedText && !author && !photoUrl && !video) return undefined;
+  return {
+    text: normalizedText || undefined,
+    author,
+    photoUrl: photoUrl || undefined,
+    video,
+    translation,
+  };
+}
+
+// The tweet's post time, in epoch ms. Prefer the numeric `created_timestamp` (seconds)
+// and fall back to parsing the human `created_at` string.
+function parseFxTwitterCreatedAt(tweet: Record<string, unknown>): number | undefined {
+  const seconds = toPositiveNumber(tweet.created_timestamp);
+  if (seconds !== null) return seconds * 1000;
+  const raw = getSafeText(tweet.created_at);
+  if (raw) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const root = asObject(payload);
   const tweet = root ? asObject(root.tweet) : null;
@@ -383,21 +592,12 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   const likes = toNonNegativeNumber(tweet.likes);
   const views = toNonNegativeNumber(tweet.views);
   const media = asObject(tweet.media);
-  const videos = media && Array.isArray(media.videos) ? media.videos : [];
-  const firstVideo = videos
-    .map((item) => asObject(item))
-    .find((item): item is Record<string, unknown> => item !== null);
-  const videoUrl = firstVideo ? getSafeText(firstVideo.url) : '';
-  const videoFormat = firstVideo ? getSafeText(firstVideo.format) : '';
-  const videoTypeRaw = firstVideo ? getSafeText(firstVideo.type).toLowerCase() : '';
-  const videoType =
-    videoTypeRaw === 'video' || videoTypeRaw === 'gif'
-      ? (videoTypeRaw as 'video' | 'gif')
-      : undefined;
-  const external = media ? asObject(media.external) : null;
-  const externalType = external ? getSafeText(external.type).toLowerCase() : '';
-  const externalVideoUrl = external ? getSafeText(external.url) : '';
-  const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
+  const photoUrl = getFxTwitterPhotoUrl(media);
+  const video = parseFxTwitterVideo(media);
+  const author = parseFxTwitterAuthor(tweet);
+  const quote = parseFxTwitterQuote(tweet);
+  const translation = parseFxTwitterTranslation(tweet, normalizedText);
+  const createdAt = parseFxTwitterCreatedAt(tweet);
 
   const status: TwitterStatus = {};
   if (normalizedText) status.text = normalizedText;
@@ -405,13 +605,12 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (retweets !== null) status.retweets = retweets;
   if (likes !== null) status.likes = likes;
   if (views !== null) status.views = views;
-  if (videoUrl || fallbackVideoUrl) {
-    status.video = {
-      url: videoUrl || fallbackVideoUrl,
-      format: videoFormat || undefined,
-      type: videoType,
-    };
-  }
+  if (photoUrl) status.photoUrl = photoUrl;
+  if (author) status.author = author;
+  if (quote) status.quote = quote;
+  if (video) status.video = video;
+  if (translation) status.translation = translation;
+  if (createdAt !== undefined) status.createdAt = createdAt;
 
   if (Object.keys(status).length === 0) return null;
   return status;
@@ -437,6 +636,66 @@ function formatCompactCount(value: number): string {
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value);
+}
+
+// A tweet's post time as a compact, locale-aware "Mar 21, 2006, 8:50 PM" string.
+function formatTweetTimestamp(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
+}
+
+// Sandboxed <video> in an iframe so posted videos/gifs play inline without leaking
+// a referrer. Shared by the main tweet and any quoted tweet.
+function TwitterVideoFrame({
+  videoUrl,
+  videoType,
+  isGif,
+  maxHeight,
+}: {
+  videoUrl: string;
+  videoType: string;
+  isGif: boolean;
+  maxHeight: number;
+}) {
+  const iframeHtml = `
+    <html>
+      <head>
+        <meta name="referrer" content="no-referrer" />
+        <style>
+          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+          video { width: 100%; height: 100%; object-fit: contain; }
+        </style>
+      </head>
+      <body>
+        <video ${isGif ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
+          <source src="${videoUrl}" type="${videoType}">
+        </video>
+      </body>
+    </html>
+  `;
+  return (
+    <iframe
+      srcDoc={iframeHtml}
+      title="Video player"
+      style={{
+        width: '100%',
+        aspectRatio: '16/9',
+        maxHeight: `${maxHeight}px`,
+        border: 'none',
+        borderRadius: '4px',
+        marginTop: '4px',
+        backgroundColor: '#000',
+      }}
+      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+      allowFullScreen
+    />
+  );
 }
 
 function TwitterEmbed({
@@ -487,9 +746,19 @@ function TwitterEmbed({
     getPreviewText(prev, ['og:description', 'twitter:description', 'description'])
   ).trim();
   const statusStatItems = !isProfileLink ? getTwitterStatItems(status) : [];
+  // Resolve the large preview image. In the normal path we have structured fxTwitter
+  // data and prefer genuine posted media (status.photoUrl) — a text-only tweet has
+  // neither a photo nor an og:image, so it correctly shows no image. In the Synapse
+  // fallback we have no structured data: og:image is whatever fxTwitter chose as the
+  // link preview (the real photo for media tweets, the author avatar for text-only
+  // ones). We can't tell which from the re-hosted mxc URL, so we show it like any
+  // other link preview — keeping real photos is worth the occasional avatar in this
+  // already-degraded path.
   let fullImgUrl: string | null = null;
   if (profile?.avatarUrl) {
     fullImgUrl = profile.avatarUrl;
+  } else if (status?.photoUrl) {
+    fullImgUrl = status.photoUrl;
   } else if (ogImage) {
     fullImgUrl = mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false);
   }
@@ -497,52 +766,43 @@ function TwitterEmbed({
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isOriginalExpanded, setIsOriginalExpanded] = useState(false);
+  const [isTranslationExpanded, setIsTranslationExpanded] = useState(false);
   const initialDescriptionLineClamp = isProfileLink ? 6 : 8;
   const descriptionLineCount = description ? description.split('\n').length : 0;
   const isLongDescription =
     !isProfileLink &&
     (description.length > 280 || descriptionLineCount > initialDescriptionLineClamp);
 
+  // When fxTwitter returns a translation we show it in its own card and demote the
+  // original to a short, expandable snippet — the translation becomes the primary text.
+  const translation = isProfileLink ? undefined : status?.translation;
+  const ORIGINAL_COLLAPSED_LEN = 280;
+  const isOriginalLong = Boolean(translation) && description.length > ORIGINAL_COLLAPSED_LEN;
+  const originalDisplayText =
+    translation && isOriginalLong && !isOriginalExpanded
+      ? `${description.slice(0, ORIGINAL_COLLAPSED_LEN).trimEnd()}…`
+      : description;
+  const translationLineCount = translation ? translation.text.split('\n').length : 0;
+  const isLongTranslation = translation
+    ? translation.text.length > 280 || translationLineCount > initialDescriptionLineClamp
+    : false;
+  const translationLabel = translation ? buildTranslationLabel(translation) : '';
+
   useEffect(() => {
     setIsExpanded(false);
-  }, [description, isProfileLink, url]);
-
-  const iframeHtml = videoUrl
-    ? `
-    <html>
-      <head>
-        <meta name="referrer" content="no-referrer" />
-        <style>
-          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
-          video { width: 100%; height: 100%; object-fit: contain; }
-        </style>
-      </head>
-      <body>
-        <video ${isGifVideo ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
-          <source src="${videoUrl}" type="${videoType}">
-        </video>
-      </body>
-    </html>
-  `
-    : '';
+    setIsOriginalExpanded(false);
+    setIsTranslationExpanded(false);
+  }, [description, isProfileLink, url, translation?.text]);
 
   let mediaNode: React.ReactNode = null;
   if (videoUrl) {
     mediaNode = (
-      <iframe
-        srcDoc={iframeHtml}
-        title="Video player"
-        style={{
-          width: '100%',
-          aspectRatio: '16/9',
-          maxHeight: '400px',
-          border: 'none',
-          borderRadius: '4px',
-          marginTop: '4px',
-          backgroundColor: '#000',
-        }}
-        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-        allowFullScreen
+      <TwitterVideoFrame
+        videoUrl={videoUrl}
+        videoType={videoType}
+        isGif={isGifVideo}
+        maxHeight={400}
       />
     );
   } else if (imgSrc && !imgErrored) {
@@ -670,16 +930,247 @@ function TwitterEmbed({
       )}
     </Box>
   ) : null;
+
+  // Translated tweets: the original text is shown as a short, expandable snippet, and
+  // the translation lives in its own bordered card below it (header line crediting the
+  // source language and provider). Mirrors how fxTwitter's own embeds present both.
+  const originalNode = description ? (
+    <Box direction="Column">
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription style={{ WebkitLineClamp: 'unset', maxHeight: 'none' }}>
+          {renderMultilinePreviewText(originalDisplayText)}
+        </UrlPreviewDescription>
+      </Text>
+      {isOriginalLong && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsOriginalExpanded((expanded) => !expanded);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            marginTop: '4px',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          {isOriginalExpanded ? 'Read less' : 'Read more'}
+        </Text>
+      )}
+    </Box>
+  ) : null;
+  const translationNode = translation ? (
+    <Box
+      direction="Column"
+      gap="100"
+      style={{
+        marginTop: '4px',
+        padding: config.space.S200,
+        border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
+        borderRadius: config.radii.R400,
+        minWidth: 0,
+      }}
+    >
+      <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+        {translationLabel}
+      </Text>
+      <Text size="T200" priority="300">
+        <UrlPreviewDescription
+          style={
+            isTranslationExpanded
+              ? { WebkitLineClamp: 'unset', maxHeight: 'none' }
+              : { WebkitLineClamp: initialDescriptionLineClamp }
+          }
+        >
+          {renderMultilinePreviewText(translation.text)}
+        </UrlPreviewDescription>
+      </Text>
+      {isLongTranslation && (
+        <Text
+          as="span"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            setIsTranslationExpanded((expanded) => !expanded);
+          }}
+          style={{
+            color: color.Primary.Main,
+            cursor: 'pointer',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+          }}
+        >
+          {isTranslationExpanded ? 'Read less' : 'Read more'}
+        </Text>
+      )}
+    </Box>
+  ) : null;
+  const bodyNode = translation ? (
+    <>
+      {originalNode}
+      {translationNode}
+    </>
+  ) : (
+    descriptionNode
+  );
+  // Engagement counts and the post time share one compact "meta" row below the tweet.
+  // The timestamp is dimmed and trails the stats so it stays unobtrusive.
+  const tweetTimestamp = isProfileLink ? undefined : status?.createdAt;
+  const formattedTimestamp = tweetTimestamp ? formatTweetTimestamp(tweetTimestamp) : '';
   const statsNode =
-    statusStatItems.length > 0 ? (
+    statusStatItems.length > 0 || formattedTimestamp ? (
       <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>
         {statusStatItems.map((item) => (
           <Text key={item.key} as="span" size="T200" priority="300">
             {item.emoji} {formatCompactCount(item.value)}
           </Text>
         ))}
+        {statusStatItems.length > 0 && formattedTimestamp && (
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            ·
+          </Text>
+        )}
+        {formattedTimestamp && (
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            {formattedTimestamp}
+          </Text>
+        )}
       </Box>
     ) : null;
+
+  // Author identity for status tweets: a small avatar + name/handle byline, shown
+  // above the tweet text. This is deliberately distinct from the large posted-media
+  // slot so the author's profile picture never reads as the image the tweet posted.
+  const author = isProfileLink ? undefined : status?.author;
+  const authorName = author?.name?.trim();
+  const authorScreenName = author?.screenName?.trim();
+  const authorNode =
+    authorName || authorScreenName ? (
+      <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+        {author?.avatarUrl && (
+          <AuthImg
+            useAuthentication={useAuthentication}
+            accessToken={mx.getAccessToken()}
+            src={author.avatarUrl}
+            alt={authorName || authorScreenName || 'X author'}
+            style={{
+              width: '24px',
+              height: '24px',
+              borderRadius: '999px',
+              objectFit: 'cover',
+              objectPosition: 'center',
+              flexShrink: 0,
+            }}
+          />
+        )}
+        <Text truncate size="T200" priority="400" style={{ minWidth: 0 }}>
+          {authorName ? <b>{authorName}</b> : null}
+          {authorName && authorScreenName ? ' ' : null}
+          {authorScreenName ? (
+            <span style={{ opacity: 0.6 }}>@{authorScreenName}</span>
+          ) : null}
+        </Text>
+      </Box>
+    ) : null;
+
+  // Quoted tweet: a tweet that quote-tweets another renders the quoted post as a
+  // nested, bordered card below the main text — its author byline, text and any
+  // image, mirroring how X displays a quote.
+  const quote = isProfileLink ? undefined : status?.quote;
+  const quoteAuthorName = quote?.author?.name?.trim();
+  const quoteAuthorScreenName = quote?.author?.screenName?.trim();
+  const quoteText = quote?.text?.trim();
+  const quoteTranslation = quote?.translation;
+  const quoteTranslationLabel = quoteTranslation ? buildTranslationLabel(quoteTranslation) : '';
+  const quoteNode = quote ? (
+    <Box
+      direction="Column"
+      gap="100"
+      style={{
+        marginTop: '4px',
+        padding: config.space.S200,
+        border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
+        borderRadius: config.radii.R400,
+        minWidth: 0,
+      }}
+    >
+      {(quoteAuthorName || quoteAuthorScreenName) && (
+        <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+          {quote.author?.avatarUrl && (
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={quote.author.avatarUrl}
+              alt={quoteAuthorName || quoteAuthorScreenName || 'X author'}
+              style={{
+                width: '20px',
+                height: '20px',
+                borderRadius: '999px',
+                objectFit: 'cover',
+                objectPosition: 'center',
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <Text truncate size="T200" priority="400" style={{ minWidth: 0 }}>
+            {quoteAuthorName ? <b>{quoteAuthorName}</b> : null}
+            {quoteAuthorName && quoteAuthorScreenName ? ' ' : null}
+            {quoteAuthorScreenName ? (
+              <span style={{ opacity: 0.6 }}>@{quoteAuthorScreenName}</span>
+            ) : null}
+          </Text>
+        </Box>
+      )}
+      {quoteText && (
+        <Text size="T200" priority="300">
+          <UrlPreviewDescription style={{ WebkitLineClamp: 4 }}>
+            {renderMultilinePreviewText(quoteText)}
+          </UrlPreviewDescription>
+        </Text>
+      )}
+      {quoteTranslation && (
+        <Box direction="Column" gap="100">
+          <Text as="span" size="T200" priority="300" style={{ opacity: 0.6 }}>
+            {quoteTranslationLabel}
+          </Text>
+          <Text size="T200" priority="300">
+            <UrlPreviewDescription style={{ WebkitLineClamp: 4 }}>
+              {renderMultilinePreviewText(quoteTranslation.text)}
+            </UrlPreviewDescription>
+          </Text>
+        </Box>
+      )}
+      {quote.video ? (
+        <TwitterVideoFrame
+          videoUrl={quote.video.url}
+          videoType={quote.video.format || 'video/mp4'}
+          isGif={quote.video.type === 'gif'}
+          maxHeight={300}
+        />
+      ) : (
+        quote.photoUrl && (
+          <AuthImg
+            useAuthentication={useAuthentication}
+            accessToken={mx.getAccessToken()}
+            src={quote.photoUrl}
+            alt={quoteText || 'Quoted tweet image'}
+            onResolvedClick={onImageClick}
+            style={{
+              maxWidth: '100%',
+              maxHeight: '300px',
+              borderRadius: '4px',
+              objectFit: 'contain',
+              objectPosition: 'left top',
+              width: 'auto',
+              height: 'auto',
+              cursor: 'pointer',
+            }}
+          />
+        )
+      )}
+    </Box>
+  ) : null;
 
   return (
     <UrlPreviewContent>
@@ -695,14 +1186,16 @@ function TwitterEmbed({
       >
         {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
       </Text>
-      {usefulTitle && (
-        <Text truncate priority="400">
-          <b>{previewTitle}</b>
-        </Text>
-      )}
-      {descriptionNode}
+      {authorNode ||
+        (usefulTitle && (
+          <Text truncate priority="400">
+            <b>{previewTitle}</b>
+          </Text>
+        ))}
+      {bodyNode}
       {statsNode}
       {mediaNode}
+      {quoteNode}
     </UrlPreviewContent>
   );
 }
@@ -743,35 +1236,68 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const useAuthentication = useMediaAuthentication();
     const gallery = useContext(UrlPreviewGalleryContext);
     const profileHandle = getTwitterProfileHandle(url);
-    const twitterStatusApiUrl = getTwitterStatusApiUrl(url);
-    const [profile, setProfile] = useState<TwitterProfile | null>(null);
-    const [status, setStatus] = useState<TwitterStatus | null>(null);
+    const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
+    const [profile, setProfile] = useState<TwitterProfile | null>(() =>
+      profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
+    );
+    const [status, setStatus] = useState<TwitterStatus | null>(() =>
+      twitterStatusApiUrl ? twitterStatusCache.get(twitterStatusApiUrl) ?? null : null
+    );
+    const [profileSettled, setProfileSettled] = useState(
+      () => !profileHandle || twitterProfileCache.has(profileHandle)
+    );
+    const [statusSettled, setStatusSettled] = useState(
+      () => !twitterStatusApiUrl || twitterStatusCache.has(twitterStatusApiUrl)
+    );
     const [localImgViewer, setLocalImgViewer] = useState<{ src: string; alt: string } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
 
+    // fxTwitter is the primary source for X/Twitter links. The Synapse preview
+    // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
+    // fxTwitter fetch finishes without usable data. This avoids the redundant Synapse
+    // round-trip for every X link and keeps the embed working even when Synapse's
+    // link-preview backend can't reach the network.
+    const isTwitter = isTwitterUrl(url);
+    const twitterSettled = profileSettled && statusSettled;
+    const twitterHasData = Boolean(profile || status);
+    const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
+
     useEffect(() => {
-      loadPreview();
-    }, [loadPreview]);
+      if (needsSynapsePreview) loadPreview();
+    }, [needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
       if (!profileHandle) {
         setProfile(null);
+        setProfileSettled(true);
+        return undefined;
+      }
+      if (twitterProfileCache.has(profileHandle)) {
+        setProfile(twitterProfileCache.get(profileHandle) ?? null);
+        setProfileSettled(true);
         return undefined;
       }
 
       let disposed = false;
+      setProfile(null);
+      setProfileSettled(false);
 
       fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
+          const parsed = parseFxTwitterProfile(data, profileHandle);
+          twitterProfileCache.set(profileHandle, parsed);
           if (disposed) return;
-          setProfile(parseFxTwitterProfile(data, profileHandle));
+          setProfile(parsed);
+          setProfileSettled(true);
         })
         .catch(() => {
-          if (!disposed) setProfile(null);
+          if (disposed) return;
+          setProfile(null);
+          setProfileSettled(true);
         });
 
       return () => {
@@ -782,19 +1308,32 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     useEffect(() => {
       if (!twitterStatusApiUrl) {
         setStatus(null);
+        setStatusSettled(true);
+        return undefined;
+      }
+      if (twitterStatusCache.has(twitterStatusApiUrl)) {
+        setStatus(twitterStatusCache.get(twitterStatusApiUrl) ?? null);
+        setStatusSettled(true);
         return undefined;
       }
 
       let disposed = false;
+      setStatus(null);
+      setStatusSettled(false);
 
       fetch(twitterStatusApiUrl)
         .then((response) => (response.ok ? response.json() : null))
         .then((data) => {
+          const parsed = parseFxTwitterStatus(data);
+          twitterStatusCache.set(twitterStatusApiUrl, parsed);
           if (disposed) return;
-          setStatus(parseFxTwitterStatus(data));
+          setStatus(parsed);
+          setStatusSettled(true);
         })
         .catch(() => {
-          if (!disposed) setStatus(null);
+          if (disposed) return;
+          setStatus(null);
+          setStatusSettled(true);
         });
 
       return () => {
@@ -893,8 +1432,6 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       [gallery, galleryImageInfo?.alt, url]
     );
 
-    if (previewStatus.status === AsyncStatus.Error) return null;
-
     const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
       const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
       const hasImage = ogImage.length > 0;
@@ -924,8 +1461,15 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         const hasProfileContent = Boolean(
           profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
         );
-        const hasStatusVideo = Boolean(status?.video?.url);
-        if (!videoUrl && !hasStatusVideo && !hasImage && !description && !usefulTitle && !hasProfileContent)
+        const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
+        if (
+          !videoUrl &&
+          !hasStatusContent &&
+          !hasImage &&
+          !description &&
+          !usefulTitle &&
+          !hasProfileContent
+        )
           return null;
         return {
           withoutContainer: false,
@@ -1152,10 +1696,33 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       };
     };
 
-    const previewContent =
-      previewStatus.status === AsyncStatus.Success ? renderContent(previewStatus.data) : null;
+    const previewData =
+      previewStatus.status === AsyncStatus.Success ? previewStatus.data : null;
 
-    if (previewStatus.status === AsyncStatus.Success && !previewContent) return null;
+    let loading: boolean;
+    let previewContent: UrlPreviewRenderContent | null;
+    if (isTwitter && !twitterSettled) {
+      // Still fetching fxTwitter data — its result (not Synapse) drives the embed.
+      loading = true;
+      previewContent = null;
+    } else if (isTwitter && twitterHasData) {
+      // Render straight from fxTwitter; Synapse preview isn't needed or requested.
+      loading = false;
+      previewContent = renderContent(previewData ?? EMPTY_PREVIEW);
+    } else if (previewStatus.status === AsyncStatus.Error) {
+      // Synapse fallback failed (non-Twitter, or fxTwitter returned nothing).
+      loading = false;
+      previewContent = null;
+    } else if (previewData) {
+      loading = false;
+      previewContent = renderContent(previewData);
+    } else {
+      // Synapse fallback still in flight.
+      loading = true;
+      previewContent = null;
+    }
+
+    if (!loading && !previewContent) return null;
 
     return (
       <>
@@ -1185,11 +1752,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             </OverlayCenter>
           </Overlay>
         )}
-        {previewStatus.status === AsyncStatus.Success && previewContent?.withoutContainer ? (
+        {!loading && previewContent?.withoutContainer ? (
           previewContent.node
         ) : (
           <UrlPreview {...props} ref={ref}>
-            {previewStatus.status === AsyncStatus.Success ? (
+            {!loading ? (
               previewContent?.node
             ) : (
               <Box grow="Yes" alignItems="Center" justifyContent="Center">

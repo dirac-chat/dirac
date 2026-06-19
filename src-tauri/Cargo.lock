@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "dirac"
-version = "1.4.6"
+version = "1.4.7"
 dependencies = [
  "notify-rust",
  "serde",
