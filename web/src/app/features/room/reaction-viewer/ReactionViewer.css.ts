@@ -1,5 +1,5 @@
 import { style } from '@vanilla-extract/css';
-import { DefaultReset, color, config } from 'folds';
+import { DefaultReset, color, config, toRem } from 'folds';
 
 export const ReactionViewer = style([
   DefaultReset,
@@ -8,13 +8,15 @@ export const ReactionViewer = style([
   },
 ]);
 
-export const Sidebar = style({
+// Horizontal wrapping tabber across the top. Capped to a few rows; the inner
+// Scroll takes over if a message has an unusually large number of reactions.
+export const Tabber = style({
   backgroundColor: color.Background.Container,
   color: color.Background.OnContainer,
+  maxHeight: toRem(132),
 });
-export const SidebarContent = style({
+export const TabberContent = style({
   padding: config.space.S200,
-  paddingRight: 0,
 });
 
 export const Header = style({
