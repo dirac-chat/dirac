@@ -112,6 +112,7 @@ import { MessageLayout, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
+import { MessageEditRenderer } from './message/MessageEditRenderer';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -4085,6 +4086,12 @@ export function RoomTimeline({
         </Overlay>
       )}
       <MessageViewerRenderer />
+      <MessageEditRenderer
+        room={room}
+        editId={editId}
+        imagePackRooms={imagePackRooms}
+        onCancel={handleEdit}
+      />
     </Box>
   );
 }

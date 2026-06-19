@@ -59,6 +59,25 @@ export function Drawer({
     [close]
   );
 
+  // vaul captures the pointer on every content pointer-down (via
+  // setPointerCapture) for its drag gesture. On Android that capture stops
+  // inputs / contenteditable from taking focus, so the soft keyboard never
+  // opens and the field is dead — while buttons still work because they fire
+  // on click/pointer-up. When a press starts on an editable control, keep the
+  // event from bubbling to vaul's drag handler so focus lands normally. The
+  // field itself (the event target) has already seen the event by the time it
+  // bubbles here, and presses on non-editable areas still drag the sheet.
+  const handleBodyPointerDown = useCallback((evt: React.PointerEvent) => {
+    const target = evt.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable="true"], [role="textbox"]'
+      )
+    ) {
+      evt.stopPropagation();
+    }
+  }, []);
+
   return (
     <Vaul.Root open={open} onOpenChange={handleOpenChange} shouldScaleBackground={false}>
       {/* No `handleOnly`: the whole sheet is draggable. handleOnly made vaul
@@ -84,7 +103,9 @@ export function Drawer({
           <Vaul.Title style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
             {label}
           </Vaul.Title>
-          <div className={css.DrawerBody}>{children}</div>
+          <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>
+            {children}
+          </div>
         </Vaul.Content>
       </Vaul.Portal>
     </Vaul.Root>

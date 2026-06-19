@@ -96,6 +96,8 @@ import {
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useLongPress } from '../../../hooks/useLongPress';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { mobileOrTablet } from '../../../utils/user-agent';
 
 const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
@@ -855,6 +857,15 @@ export const Message = as<'div', MessageProps>(
     const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
     const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = mEvent.getSender() ?? '';
+
+    // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
+    // and (because portal events bubble through this subtree) is swallowed by
+    // the message's own touch handlers. The editor is hosted in a bottom-sheet
+    // drawer by `MessageEditRenderer`, mounted outside any Message in the room
+    // timeline. Desktop keeps the classic inline editor in place of the body.
+    const screenSize = useScreenSizeContext();
+    const editInline =
+      !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
     const myUserId = mx.getUserId();
     const isMentioned = (() => {
       if (!myUserId || senderId === myUserId) return false;
@@ -1017,7 +1028,7 @@ export const Message = as<'div', MessageProps>(
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
-        {edit && onEditId ? (
+        {editInline ? (
           <MessageEditor
             style={{
               maxWidth: '100%',
@@ -1027,7 +1038,7 @@ export const Message = as<'div', MessageProps>(
             room={room}
             mEvent={mEvent}
             imagePackRooms={imagePackRooms}
-            onCancel={() => onEditId()}
+            onCancel={() => onEditId?.()}
           />
         ) : (
           children
@@ -1311,8 +1322,14 @@ export const Message = as<'div', MessageProps>(
                               radii="300"
                               data-event-id={mEvent.getId()}
                               onClick={() => {
-                                onEditId(mEvent.getId());
+                                // Close the menu first, then open the edit
+                                // drawer after its history.back() popstate has
+                                // settled. Opening synchronously lets the menu's
+                                // back-nav pop the edit drawer right back off.
+                                // Mirrors the reactions / read-receipts items.
+                                const editId = mEvent.getId();
                                 closeMenu();
+                                setTimeout(() => onEditId(editId), 100);
                               }}
                             >
                               <Text
