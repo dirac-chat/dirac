@@ -289,7 +289,7 @@ fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
     surface_main_window(app)
 }
 
-fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
+pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
     let window = main_window(app)?;
 
     #[cfg(target_os = "macos")]

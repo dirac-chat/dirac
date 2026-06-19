@@ -26,6 +26,16 @@ fn main() {
 
     let builder = tauri::Builder::default();
 
+    // Must be the first plugin registered. When a second launch is attempted,
+    // this fires in the already-running instance and surfaces its window
+    // instead of spawning a duplicate process/tray.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        if let Err(err) = desktop::surface_main_window(app) {
+            eprintln!("failed to surface window from second instance: {err}");
+        }
+    }));
+
     #[cfg(desktop)]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
