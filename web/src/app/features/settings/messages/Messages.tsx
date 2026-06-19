@@ -14,6 +14,7 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
@@ -64,7 +65,8 @@ function SelectMessageLayout() {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>
@@ -133,7 +135,8 @@ function SelectMessageSpacing() {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>

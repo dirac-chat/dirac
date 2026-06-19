@@ -1,6 +1,7 @@
 import React, { MouseEventHandler, useState } from 'react';
 import { Box, Button, Chip, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { SettingTile } from '../setting-tile';
 import { SequenceCard } from '../sequence-card';
 import { stopPropagation } from '../../utils/keyboard';
@@ -48,7 +49,8 @@ export function RoomVersionSelector({
                 focusTrapOptions={{
                   initialFocus: false,
                   onDeactivate: () => setMenuCords(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) =>
                     evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                   isKeyBackward: (evt: KeyboardEvent) =>

@@ -1,4 +1,5 @@
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { Box, Button, config, Menu, RectCords, Text } from 'folds';
 import React, { MouseEventHandler, ReactNode, useState } from 'react';
 import { stopPropagation } from '../utils/keyboard';
@@ -25,7 +26,8 @@ export function HexColorPickerPopOut({ picker, onRemove, children }: HexColorPic
         <FocusTrap
           focusTrapOptions={{
             onDeactivate: () => setCords(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >

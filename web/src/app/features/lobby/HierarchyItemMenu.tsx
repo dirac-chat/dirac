@@ -1,5 +1,6 @@
 import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import {
   Box,
   IconButton,
@@ -255,7 +256,8 @@ export function HierarchyItemMenu({
                 initialFocus: false,
                 returnFocusOnDeactivate: false,
                 onDeactivate: () => setMenuAnchor(undefined),
-                clickOutsideDeactivates: true,
+                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                allowOutsideClick: drawerAwareAllowOutsideClick,
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                 isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                 escapeDeactivates: stopPropagation,

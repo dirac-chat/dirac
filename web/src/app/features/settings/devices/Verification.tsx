@@ -18,6 +18,7 @@ import {
   MenuItem,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { CryptoApi, VerificationRequest } from 'matrix-js-sdk/lib/crypto-api';
 import { VerificationStatus } from '../../../hooks/useDeviceVerificationStatus';
 import { InfoCard } from '../../../components/info-card';
@@ -306,7 +307,8 @@ export function DeviceVerificationOptions() {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>

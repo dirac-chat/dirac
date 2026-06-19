@@ -28,6 +28,7 @@ import {
 } from 'folds';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { MatrixClient, Method, RoomType } from 'matrix-js-sdk';
@@ -185,7 +186,8 @@ function ThirdPartyProtocolsSelector({
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -281,7 +283,8 @@ function LimitButton({ limit, onLimitChange }: LimitButtonProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >

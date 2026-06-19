@@ -27,6 +27,7 @@ import {
 } from 'folds';
 import { useFocusWithin, useHover } from 'react-aria';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
@@ -568,7 +569,8 @@ export function RoomNavItem({
                       initialFocus: false,
                       returnFocusOnDeactivate: false,
                       onDeactivate: () => setMenuAnchor(undefined),
-                      clickOutsideDeactivates: true,
+                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                      allowOutsideClick: drawerAwareAllowOutsideClick,
                       isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                       isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                       escapeDeactivates: stopPropagation,

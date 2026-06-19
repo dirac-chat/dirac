@@ -1,5 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import {
   Box,
   Avatar,
@@ -395,7 +396,8 @@ export function RoomViewHeader({
                         <FocusTrap
                           focusTrapOptions={{
                             initialFocus: false,
-                            clickOutsideDeactivates: true,
+                            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                            allowOutsideClick: drawerAwareAllowOutsideClick,
                             onDeactivate: () => setViewTopic(false),
                             escapeDeactivates: stopPropagation,
                           }}
@@ -493,7 +495,8 @@ export function RoomViewHeader({
                   initialFocus: false,
                   returnFocusOnDeactivate: false,
                   onDeactivate: () => setMentionsMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,
@@ -552,7 +555,8 @@ export function RoomViewHeader({
                   initialFocus: false,
                   returnFocusOnDeactivate: false,
                   onDeactivate: () => setPinMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,
@@ -610,7 +614,8 @@ export function RoomViewHeader({
                   initialFocus: false,
                   returnFocusOnDeactivate: false,
                   onDeactivate: () => setMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,

@@ -21,6 +21,7 @@ import {
   Chip,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { Room } from 'matrix-js-sdk';
 import { useGlobalImagePacks, useRoomsImagePacks } from '../../../hooks/useImagePacks';
@@ -451,7 +452,8 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                       focusTrapOptions={{
                         initialFocus: false,
                         onDeactivate: () => setMenuCords(undefined),
-                        clickOutsideDeactivates: true,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) =>
                           evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                         isKeyBackward: (evt: KeyboardEvent) =>

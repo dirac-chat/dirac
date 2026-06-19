@@ -21,6 +21,7 @@ import {
   Text,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import {
   BackupProgressStatus,
   backupRestoreProgressAtom,
@@ -206,7 +207,8 @@ export function BackupRestoreTile({ crypto }: BackupRestoreTileProps) {
                 focusTrapOptions={{
                   initialFocus: false,
                   onDeactivate: () => setMenuCords(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) =>
                     evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                   isKeyBackward: (evt: KeyboardEvent) =>

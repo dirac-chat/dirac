@@ -16,6 +16,7 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import classNames from 'classnames';
 import { MatrixError, Room } from 'matrix-js-sdk';
 import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
@@ -271,7 +272,8 @@ function AddRoomButton({ item }: { item: HierarchyItem }) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setCords(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
             escapeDeactivates: stopPropagation,
@@ -348,7 +350,8 @@ function AddSpaceButton({ item }: { item: HierarchyItem }) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setCords(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
             escapeDeactivates: stopPropagation,

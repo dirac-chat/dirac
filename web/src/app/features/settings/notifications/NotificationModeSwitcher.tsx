@@ -1,6 +1,7 @@
 import { Box, Button, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text, config } from 'folds';
 import React, { MouseEventHandler, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 
@@ -64,7 +65,8 @@ export function NotificationModeSwitcher<T extends string>({
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>

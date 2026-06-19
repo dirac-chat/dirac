@@ -20,6 +20,7 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import FileSaver from 'file-saver';
 import * as css from './PdfViewer.css';
 import { AsyncStatus } from '../../hooks/useAsyncCallback';
@@ -201,7 +202,8 @@ export const PdfViewer = as<'div', PdfViewerProps>(
                     focusTrapOptions={{
                       initialFocus: false,
                       onDeactivate: () => setJumpAnchor(undefined),
-                      clickOutsideDeactivates: true,
+                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                      allowOutsideClick: drawerAwareAllowOutsideClick,
                       escapeDeactivates: stopPropagation,
                     }}
                   >
