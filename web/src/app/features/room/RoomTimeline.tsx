@@ -158,6 +158,7 @@ import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useSuppressClickAfterScroll } from '../../hooks/useSuppressClickAfterScroll';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useImagePackRooms } from '../../hooks/useImagePackRooms';
@@ -913,6 +914,11 @@ export function RoomTimeline({
     [focusItem]
   );
   const getScrollElement = useCallback(() => scrollRef.current, []);
+
+  // Swallow taps that are really the tail of a scroll/fling so the timeline
+  // doesn't open images, profiles or menus while the user is scrolling.
+  useSuppressClickAfterScroll(scrollRef);
+
   const getMessageElementById = useCallback((targetEventId: string): HTMLElement | undefined => {
     const timelineContent = timelineContentRef.current;
     if (!timelineContent) return undefined;
