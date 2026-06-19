@@ -3,6 +3,21 @@ import { DefaultReset, config, toRem } from 'folds';
 
 export const MessageBase = style({
   position: 'relative',
+  '@media': {
+    // Touch devices only: native text selection on the bubble fights long-press
+    // (you fall into a sticky selection mode that has to be dismissed before the
+    // UI responds again). Suppress selection + the long-press callout so a press
+    // reliably opens the message menu instead. Snippet copying moves to the
+    // menu's "Select Text" item, which opens the body in a selectable box.
+    // Links / usernames / avatars still take their taps — this only affects
+    // text selection, not click/pointer handlers. Pointer-fine devices (desktop,
+    // hybrids with a mouse) keep normal drag-to-select.
+    '(hover: none) and (pointer: coarse)': {
+      userSelect: 'none',
+      WebkitUserSelect: 'none',
+      WebkitTouchCallout: 'none',
+    },
+  },
 });
 export const MessageBaseBubbleCollapsed = style({
   paddingTop: 0,

@@ -5,6 +5,7 @@ import { messageViewerAtom } from './messageViewer';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { ReactionViewer } from '../reaction-viewer';
 import { EventReaders } from '../../../components/event-readers';
+import { TextViewer } from '../../../components/text-viewer';
 
 /**
  * Single host for the message reactions / read-receipts viewers. Mounted once
@@ -23,6 +24,24 @@ export function MessageViewerRenderer() {
     return (
       <DrawerOrModal open requestClose={close} scope="message-reactions">
         <ReactionViewer room={viewer.room} relations={viewer.relations} requestClose={close} />
+      </DrawerOrModal>
+    );
+  }
+
+  if (viewer.kind === 'selectText') {
+    return (
+      <DrawerOrModal open requestClose={close} scope="message-select-text">
+        {/* data-vaul-no-drag: a touch-drag inside the text box is the user
+            selecting a snippet, not dragging the sheet. Without it vaul would
+            hijack the gesture to drag/dismiss the drawer. Drag-to-close still
+            works from the grab handle, and the overlay tap / back button close. */}
+        <TextViewer
+          data-vaul-no-drag
+          name="Select Text"
+          text={viewer.text}
+          langName="text"
+          requestClose={close}
+        />
       </DrawerOrModal>
     );
   }

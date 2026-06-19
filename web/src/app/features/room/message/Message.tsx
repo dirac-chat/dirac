@@ -418,6 +418,41 @@ export function MessageCopyTextItem({ room, mEvent, onClose }: MessageCopyTextIt
   );
 }
 
+type MessageSelectTextItemProps = {
+  room: Room;
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+// Touch only: the bubble has `user-select: none` so long-press reliably opens
+// the menu rather than starting a native selection. This opens the body text in
+// a selectable box (TextViewer) for snippet copying, hosted by
+// MessageViewerRenderer outside the menu — same pattern as the reactions viewer.
+export function MessageSelectTextItem({ room, mEvent, onClose }: MessageSelectTextItemProps) {
+  const setViewer = useSetAtom(messageViewerAtom);
+  const text = getMessageTextForCopy(room, mEvent);
+  if (!text) return null;
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Text} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        // See MessageAllReactionItem: let the menu's history.back() settle
+        // before opening, so the viewer isn't auto-dismissed.
+        setTimeout(() => {
+          setViewer({ kind: 'selectText', text });
+        }, 100);
+      }}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Select Text
+      </Text>
+    </MenuItem>
+  );
+}
+
 type MessageDownloadImageItemProps = {
   mEvent: MatrixEvent;
   onClose?: () => void;
@@ -1387,6 +1422,13 @@ export const Message = as<'div', MessageProps>(
                             />
                           )}
                           <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                          {(screenSize === ScreenSize.Mobile || mobileOrTablet()) && (
+                            <MessageSelectTextItem
+                              room={room}
+                              mEvent={mEvent}
+                              onClose={closeMenu}
+                            />
+                          )}
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
