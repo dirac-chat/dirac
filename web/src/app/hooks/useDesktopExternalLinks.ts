@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { isDesktopApp, openExternalUrl } from '../utils/desktop';
+import { isTauriApp, openExternalUrl } from '../utils/desktop';
 
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 
@@ -23,7 +23,10 @@ const getExternalAnchor = (target: EventTarget | null): HTMLAnchorElement | null
 
 export const useDesktopExternalLinks = (): void => {
   useEffect(() => {
-    if (!isDesktopApp()) return undefined;
+    // Intercept in any native build (desktop and Android) — a tapped link must
+    // open in the OS browser, not navigate the in-app webview. In a real browser
+    // this is skipped so the anchor's target="_blank" opens a new tab natively.
+    if (!isTauriApp()) return undefined;
 
     const handleClick = (event: MouseEvent) => {
       if (event.defaultPrevented) return;

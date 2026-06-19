@@ -2225,55 +2225,73 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
     );
   }
 
+  // A lone preview doesn't need the carousel — rendering it in the horizontal
+  // Scroll makes a card wider than the viewport overflow and pop the "next"
+  // arrow (awful for the common single-link case). Render it as a plain,
+  // width-constrained block; keep the carousel only when there's more than one.
+  const single = React.Children.toArray(children).filter(React.isValidElement).length <= 1;
+
   return (
     <UrlPreviewGalleryContext.Provider value={galleryContextValue}>
-      <Box
-        direction="Column"
-        {...props}
-        ref={ref}
-        style={{ marginTop: config.space.S200, position: 'relative' }}
-      >
-        <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
-          <Box shrink="No" alignItems="Center">
-            <div ref={backAnchorRef} />
-            {!backVisible && (
-              <>
-                <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
-                <IconButton
-                  className={css.UrlPreviewHolderBtn({ position: 'Left' })}
-                  variant="Secondary"
-                  radii="Pill"
-                  size="300"
-                  outlined
-                  onClick={handleScrollBack}
-                >
-                  <Icon size="300" src={Icons.ArrowLeft} />
-                </IconButton>
-              </>
-            )}
-            <Box alignItems="Inherit" gap="200">
-              {children}
-
-              {!frontVisible && (
+      {single ? (
+        <Box
+          direction="Column"
+          className={css.SingleUrlPreviewHolder}
+          {...props}
+          ref={ref}
+          style={{ marginTop: config.space.S200, position: 'relative' }}
+        >
+          {children}
+        </Box>
+      ) : (
+        <Box
+          direction="Column"
+          {...props}
+          ref={ref}
+          style={{ marginTop: config.space.S200, position: 'relative' }}
+        >
+          <Scroll ref={scrollRef} direction="Horizontal" size="0" visibility="Hover" hideTrack>
+            <Box shrink="No" alignItems="Center">
+              <div ref={backAnchorRef} />
+              {!backVisible && (
                 <>
-                  <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                  <div className={css.UrlPreviewHolderGradient({ position: 'Left' })} />
                   <IconButton
-                    className={css.UrlPreviewHolderBtn({ position: 'Right' })}
-                    variant="Primary"
+                    className={css.UrlPreviewHolderBtn({ position: 'Left' })}
+                    variant="Secondary"
                     radii="Pill"
                     size="300"
                     outlined
-                    onClick={handleScrollFront}
+                    onClick={handleScrollBack}
                   >
-                    <Icon size="300" src={Icons.ArrowRight} />
+                    <Icon size="300" src={Icons.ArrowLeft} />
                   </IconButton>
                 </>
               )}
-              <div ref={frontAnchorRef} />
+              <Box alignItems="Inherit" gap="200">
+                {children}
+
+                {!frontVisible && (
+                  <>
+                    <div className={css.UrlPreviewHolderGradient({ position: 'Right' })} />
+                    <IconButton
+                      className={css.UrlPreviewHolderBtn({ position: 'Right' })}
+                      variant="Primary"
+                      radii="Pill"
+                      size="300"
+                      outlined
+                      onClick={handleScrollFront}
+                    >
+                      <Icon size="300" src={Icons.ArrowRight} />
+                    </IconButton>
+                  </>
+                )}
+                <div ref={frontAnchorRef} />
+              </Box>
             </Box>
-          </Box>
-        </Scroll>
-      </Box>
+          </Scroll>
+        </Box>
+      )}
       {galleryViewer && (
         <Overlay open backdrop={<OverlayBackdrop />}>
           <OverlayCenter>

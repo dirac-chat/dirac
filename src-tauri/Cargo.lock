@@ -740,8 +740,10 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tauri-plugin-fs",
  "tauri-plugin-localhost",
  "tauri-plugin-opener",
+ "tauri-plugin-sharetarget",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
@@ -4317,6 +4319,18 @@ dependencies = [
  "url",
  "windows 0.61.3",
  "zbus 5.14.0",
+]
+
+[[package]]
+name = "tauri-plugin-sharetarget"
+version = "0.1.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin",
+ "thiserror 1.0.50",
 ]
 
 [[package]]

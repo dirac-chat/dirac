@@ -69,11 +69,11 @@ import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/sett
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import * as css from './styles.css';
-import { EventReaders } from '../../../components/event-readers';
+import { useSetAtom } from 'jotai';
+import { messageViewerAtom } from './messageViewer';
 import { TextViewer } from '../../../components/text-viewer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EmojiBoard } from '../../../components/emoji-board';
-import { ReactionViewer } from '../reaction-viewer';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
 import { copyToClipboard } from '../../../utils/dom';
@@ -89,9 +89,15 @@ import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { PopOut } from '../../../components/popout';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useLongPress } from '../../../hooks/useLongPress';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { mobileOrTablet } from '../../../utils/user-agent';
 
 const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
@@ -160,57 +166,31 @@ export const MessageAllReactionItem = as<
     onClose?: () => void;
   }
 >(({ room, relations, onClose, ...props }, ref) => {
-  const [open, setOpen] = useState(false);
+  const setViewer = useSetAtom(messageViewerAtom);
 
-  const handleClose = () => {
-    setOpen(false);
-    onClose?.();
-  };
-  useModalHistoryClose('message-reactions', handleClose, open);
-
+  // Close this menu first, then open the reactions viewer (rendered outside the
+  // menu by MessageViewerRenderer) so it replaces the menu rather than stacking.
+  // The timeout mirrors handleAddReactions: closeMenu unmounts the menu drawer,
+  // which calls history.back(); opening synchronously would let that back()'s
+  // popstate immediately close the just-opened viewer drawer.
   return (
-    <>
-      <Overlay
-        onContextMenu={(evt: any) => {
-          evt.stopPropagation();
-        }}
-        open={open}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: () => handleClose(),
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Modal variant="Surface" size="300">
-              <ReactionViewer
-                room={room}
-                relations={relations}
-                requestClose={() => setOpen(false)}
-              />
-            </Modal>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
-      <MenuItem
-        size="300"
-        after={<Icon size="100" src={Icons.Smile} />}
-        radii="300"
-        onClick={() => setOpen(true)}
-        {...props}
-        ref={ref}
-        aria-pressed={open}
-      >
-        <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-          View Reactions
-        </Text>
-      </MenuItem>
-    </>
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Smile} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        setTimeout(() => {
+          setViewer({ kind: 'reactions', room, relations });
+        }, 100);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        View Reactions
+      </Text>
+    </MenuItem>
   );
 });
 
@@ -223,52 +203,28 @@ export const MessageReadReceiptItem = as<
     onClose?: () => void;
   }
 >(({ room, thread, eventId, onClose, ...props }, ref) => {
-  const [open, setOpen] = useState(false);
+  const setViewer = useSetAtom(messageViewerAtom);
 
-  const handleClose = () => {
-    setOpen(false);
-    onClose?.();
-  };
-  useModalHistoryClose('message-read-receipts', handleClose, open);
-
+  // See MessageAllReactionItem: close the menu, then open the viewer after the
+  // menu's history.back() popstate settles, so the viewer isn't auto-dismissed.
   return (
-    <>
-      <Overlay open={open} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: handleClose,
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Modal variant="Surface" size="300">
-              <EventReaders
-                room={room}
-                thread={thread}
-                eventId={eventId}
-                requestClose={handleClose}
-              />
-            </Modal>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
-      <MenuItem
-        size="300"
-        after={<Icon size="100" src={Icons.CheckTwice} />}
-        radii="300"
-        onClick={() => setOpen(true)}
-        {...props}
-        ref={ref}
-        aria-pressed={open}
-      >
-        <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-          Read Receipts
-        </Text>
-      </MenuItem>
-    </>
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.CheckTwice} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        setTimeout(() => {
+          setViewer({ kind: 'readReceipts', room, thread, eventId });
+        }, 100);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Read Receipts
+      </Text>
+    </MenuItem>
   );
 });
 
@@ -457,6 +413,41 @@ export function MessageCopyTextItem({ room, mEvent, onClose }: MessageCopyTextIt
     >
       <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
         Copy Text
+      </Text>
+    </MenuItem>
+  );
+}
+
+type MessageSelectTextItemProps = {
+  room: Room;
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+// Touch only: the bubble has `user-select: none` so long-press reliably opens
+// the menu rather than starting a native selection. This opens the body text in
+// a selectable box (TextViewer) for snippet copying, hosted by
+// MessageViewerRenderer outside the menu — same pattern as the reactions viewer.
+export function MessageSelectTextItem({ room, mEvent, onClose }: MessageSelectTextItemProps) {
+  const setViewer = useSetAtom(messageViewerAtom);
+  const text = getMessageTextForCopy(room, mEvent);
+  if (!text) return null;
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Text} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        // See MessageAllReactionItem: let the menu's history.back() settle
+        // before opening, so the viewer isn't auto-dismissed.
+        setTimeout(() => {
+          setViewer({ kind: 'selectText', text });
+        }, 100);
+      }}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Select Text
       </Text>
     </MenuItem>
   );
@@ -901,6 +892,15 @@ export const Message = as<'div', MessageProps>(
     const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
     const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = mEvent.getSender() ?? '';
+
+    // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
+    // and (because portal events bubble through this subtree) is swallowed by
+    // the message's own touch handlers. Mobile instead edits in the main
+    // composer (RoomInput), Discord-style. Desktop keeps the classic inline
+    // editor in place of the body.
+    const screenSize = useScreenSizeContext();
+    const editInline =
+      !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
     const myUserId = mx.getUserId();
     const isMentioned = (() => {
       if (!myUserId || senderId === myUserId) return false;
@@ -1063,7 +1063,7 @@ export const Message = as<'div', MessageProps>(
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
-        {edit && onEditId ? (
+        {editInline ? (
           <MessageEditor
             style={{
               maxWidth: '100%',
@@ -1073,7 +1073,7 @@ export const Message = as<'div', MessageProps>(
             room={room}
             mEvent={mEvent}
             imagePackRooms={imagePackRooms}
-            onCancel={() => onEditId()}
+            onCancel={() => onEditId?.()}
           />
         ) : (
           children
@@ -1269,7 +1269,8 @@ export const Message = as<'div', MessageProps>(
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
-                        clickOutsideDeactivates: true,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                         isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                         escapeDeactivates: stopPropagation,
@@ -1356,8 +1357,13 @@ export const Message = as<'div', MessageProps>(
                               radii="300"
                               data-event-id={mEvent.getId()}
                               onClick={() => {
-                                onEditId(mEvent.getId());
+                                // Close the menu first, then enter edit mode once
+                                // its history.back() popstate has settled, so the
+                                // menu's back-nav can't immediately cancel the
+                                // edit. Mirrors the reactions / read-receipts items.
+                                const editId = mEvent.getId();
                                 closeMenu();
+                                setTimeout(() => onEditId(editId), 100);
                               }}
                             >
                               <Text
@@ -1415,6 +1421,13 @@ export const Message = as<'div', MessageProps>(
                             />
                           )}
                           <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                          {(screenSize === ScreenSize.Mobile || mobileOrTablet()) && (
+                            <MessageSelectTextItem
+                              room={room}
+                              mEvent={mEvent}
+                              onClose={closeMenu}
+                            />
+                          )}
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
@@ -1583,7 +1596,8 @@ export const Event = as<'div', EventProps>(
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
                         onDeactivate: () => setMenuAnchor(undefined),
-                        clickOutsideDeactivates: true,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                         isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                         escapeDeactivates: stopPropagation,

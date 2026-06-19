@@ -133,8 +133,16 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 
 type SearchProps = {
   requestClose: () => void;
+  /**
+   * When provided, picking a room invokes this instead of navigating to it
+   * (used by the share-to flow). Returning leaves closing to `requestClose`.
+   */
+  onSelectRoom?: (roomId: string, isSpace: boolean) => void;
+  /** Optional content rendered above the search input (e.g. a share preview). */
+  header?: React.ReactNode;
+  placeholder?: string;
 };
-export function Search({ requestClose }: SearchProps) {
+export function Search({ requestClose, onSelectRoom, header, placeholder }: SearchProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -179,6 +187,12 @@ export function Search({ requestClose }: SearchProps) {
     : undefined;
 
   const openRoomId = (roomId: string, isSpace: boolean) => {
+    if (onSelectRoom) {
+      // The caller owns closing — it may reject the pick (e.g. a space) and
+      // keep the picker open.
+      onSelectRoom(roomId, isSpace);
+      return;
+    }
     if (isSpace) navigateSpace(roomId);
     else navigateRoom(roomId);
     requestClose();
@@ -258,6 +272,12 @@ export function Search({ requestClose }: SearchProps) {
           }}
         >
           <Modal size="400" style={{ maxHeight: toRem(400), borderRadius: config.radii.R500 }}>
+            {header && (
+              <Box shrink="No" direction="Column">
+                {header}
+                <Line size="300" />
+              </Box>
+            )}
             <Box
               shrink="No"
               style={{ padding: config.space.S400, paddingBottom: 0 }}
@@ -269,7 +289,7 @@ export function Search({ requestClose }: SearchProps) {
                 variant="Background"
                 radii="400"
                 outlined
-                placeholder="Search in Room, DM, and Space names"
+                placeholder={placeholder ?? 'Search in Room, DM, and Space names'}
                 before={<Icon size="200" src={Icons.Search} />}
                 onChange={handleInputChange}
                 onKeyDown={handleInputKeyDown}

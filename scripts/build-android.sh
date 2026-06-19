@@ -25,22 +25,8 @@ if [ ! -d "src-tauri/gen/android" ]; then
   npx tauri android init
 fi
 
-# Apply patches (idempotent)
-mkdir -p src-tauri/gen/android/app/src/main/res/xml
-cat > src-tauri/gen/android/app/src/main/res/xml/network_security_config.xml << 'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-  <domain-config cleartextTrafficPermitted="true">
-    <domain includeSubdomains="false">localhost</domain>
-    <domain includeSubdomains="false">127.0.0.1</domain>
-  </domain-config>
-</network-security-config>
-EOF
-
-if ! grep -q 'networkSecurityConfig' src-tauri/gen/android/app/src/main/AndroidManifest.xml; then
-  sed -i 's|<application|<application android:networkSecurityConfig="@xml/network_security_config"|' \
-    src-tauri/gen/android/app/src/main/AndroidManifest.xml
-fi
+# Apply manifest patches (cleartext localhost + share-target filters). Idempotent.
+bash scripts/prepare-android-manifest.sh src-tauri/gen/android
 
 echo "==> Applying Android launcher icons..."
 bash scripts/prepare-android-icons.sh

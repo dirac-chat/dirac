@@ -1,0 +1,176 @@
+package app.tauri.sharetarget
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.util.Log
+import android.webkit.WebView
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+
+private const val TAG = "ShareTarget"
+
+@InvokeArg
+class PingArgs {
+    var value: String? = null
+}
+
+/**
+ * Receives Android share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) and
+ * makes them available to the webview.
+ *
+ * Two delivery paths, both funnelling into one drainable queue:
+ *  - **Warm** (app already running): [onNewIntent] enqueues the share and fires
+ *    a payload-less `share-available` nudge so the (already-listening) JS drains.
+ *  - **Cold** (a share *launched* the app): the JS isn't listening yet and the
+ *    in-memory queue/[load] timing is fragile, so we don't rely on it. Instead
+ *    [popShareQueue] reads `activity.intent` — the launch intent, which persists
+ *    for the activity's lifetime — exactly once, when JS first drains (i.e. once
+ *    it has mounted and is ready). This is immune to load/webview timing, the
+ *    lost nudge, and any boot-time activity re-creation.
+ *
+ * JS drains via the `popShareQueue` command, which is the single source of
+ * truth, so there is no event/queue duplication to reconcile.
+ */
+@TauriPlugin
+class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
+    private val shareQueue = mutableListOf<JSObject>()
+
+    // The launch intent (cold start) is consumed once, lazily, on the first
+    // drain. A warm onNewIntent supersedes it and also flips this true. Written
+    // on the main thread (onNewIntent), read on the command thread.
+    @Volatile
+    private var launchIntentConsumed = false
+
+    override fun load(webView: WebView) {
+        super.load(webView)
+        // Diagnostic only — the launch intent is consumed lazily in
+        // popShareQueue, not here (JS may not be ready at load time).
+        Log.i(TAG, "load: launch action=${activity.intent?.action}")
+    }
+
+    /** Warm path: app already running, a new share is delivered. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A new intent supersedes the launch intent for cold-start purposes.
+        launchIntentConsumed = true
+        activity.intent = intent
+        if (enqueueShareIntent(intent)) {
+            trigger("share-available", JSObject())
+        }
+    }
+
+    /** Drain the queue: returns everything received since the last call. */
+    @Command
+    fun popShareQueue(invoke: Invoke) {
+        val shares = JSArray()
+        synchronized(shareQueue) {
+            // Cold start: pull the launch intent in exactly once, now that JS is
+            // ready to receive it.
+            if (!launchIntentConsumed) {
+                launchIntentConsumed = true
+                val launch = activity.intent
+                val action = launch?.action
+                if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+                    enqueueShareIntent(launch)
+                }
+            }
+            shareQueue.forEach { shares.put(it) }
+            shareQueue.clear()
+        }
+        Log.i(TAG, "popShareQueue: returning ${shares.length()} share(s)")
+        val ret = JSObject()
+        ret.put("shares", shares)
+        invoke.resolve(ret)
+    }
+
+    @Command
+    fun ping(invoke: Invoke) {
+        val args = invoke.parseArgs(PingArgs::class.java)
+        val ret = JSObject()
+        ret.put("value", args.value ?: "default value :(")
+        invoke.resolve(ret)
+    }
+
+    /** Build a payload from a share intent and enqueue it. Returns true if it
+     *  was a share (and thus enqueued). Reentrant-safe under shareQueue. */
+    private fun enqueueShareIntent(intent: Intent): Boolean {
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
+
+        val payload = JSObject()
+        payload.put("contentType", intent.type)
+
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (!text.isNullOrEmpty()) {
+            payload.put("text", text)
+        }
+
+        val items = JSArray()
+        for (uri in extractStreamUris(intent)) {
+            items.put(uriToItem(activity.applicationContext, uri))
+        }
+        payload.put("items", items)
+
+        Log.i(TAG, "enqueue share: action=$action items=${items.length()} hasText=${text != null}")
+
+        synchronized(shareQueue) { shareQueue.add(payload) }
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractStreamUris(intent: Intent): List<Uri> {
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+                }
+                if (uri != null) listOf(uri) else emptyList()
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uris ?: emptyList()
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun uriToItem(context: Context, uri: Uri): JSObject {
+        val item = JSObject()
+        item.put("uri", uri.toString())
+        item.put("mime", context.contentResolver.getType(uri))
+        item.put("name", getNameFromUri(context, uri))
+        return item
+    }
+
+    private fun getNameFromUri(context: Context, uri: Uri): String? {
+        var displayName: String? = null
+        if (uri.scheme == "content") {
+            val projection = arrayOf(OpenableColumns.DISPLAY_NAME)
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val columnIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (columnIdx >= 0) displayName = cursor.getString(columnIdx)
+                }
+            }
+        }
+        if (displayName.isNullOrEmpty()) {
+            displayName = uri.lastPathSegment
+        }
+        return displayName
+    }
+}

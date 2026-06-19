@@ -18,7 +18,7 @@ import {
   RoomMessageEventContent,
 } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
-import { Transforms, Editor } from 'slate';
+import { Transforms, Editor, Descendant } from 'slate';
 import {
   Box,
   Dialog,
@@ -107,6 +107,7 @@ import {
 } from './msgContent';
 import { getMemberDisplayName, getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { CommandAutocomplete } from './CommandAutocomplete';
+import { getMessageEditContent, getMessageEditInitialValue } from './message/messageEdit';
 import { Command, SHRUG, TABLEFLIP, UNFLIP, useCommands } from '../../hooks/useCommands';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { mobileOrTablet } from '../../utils/user-agent';
@@ -139,9 +140,14 @@ interface RoomInputProps {
   room: Room;
   threadRootId?: string;
   onThreadSent?: (threadRootId: string) => void;
+  editId?: string;
+  setEditId?: (editId?: string) => void;
 }
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
-  ({ editor, fileDropContainerRef, roomId, room, threadRootId, onThreadSent }, ref) => {
+  (
+    { editor, fileDropContainerRef, roomId, room, threadRootId, onThreadSent, editId, setEditId },
+    ref
+  ) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
@@ -159,6 +165,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
     const [showPollDialog, setShowPollDialog] = useState(false);
     const replyUserID = replyDraft?.userId;
+
+    // On touch the message is edited in-place in this composer (Discord-style),
+    // not in a separate drawer/inline editor. `editId` is owned by RoomView and
+    // shared with the timeline; desktop keeps its inline editor and ignores this.
+    const composerEdit = mobileOrTablet();
+    const editMEvent = composerEdit && editId ? room.findEventById(editId) : undefined;
+    const editing = !!editMEvent;
+    const cancelEdit = useCallback(() => setEditId?.(undefined), [setEditId]);
 
     const powerLevelTags = usePowerLevelTags(room, powerLevels);
     const creatorsTag = useRoomCreatorsTag();
@@ -289,17 +303,68 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       Transforms.insertFragment(editor, msgDraft);
     }, [editor, msgDraft]);
 
+    // Swap the editor between the in-progress draft and the message being edited.
+    // Entering edit stashes the draft and loads the message body; leaving edit
+    // (save, cancel or the message vanishing) restores the stashed draft.
+    const editStateRef = useRef<{ editId?: string; stashed: Descendant[] | null }>({
+      stashed: null,
+    });
+    const editIdRef = useRef(editId);
+    editIdRef.current = editId;
+    useEffect(() => {
+      if (!composerEdit) return;
+      const state = editStateRef.current;
+      const activeEditId = editMEvent ? editId : undefined;
+
+      const replaceEditorContent = (value: Descendant[]) => {
+        Transforms.select(editor, {
+          anchor: Editor.start(editor, []),
+          focus: Editor.end(editor, []),
+        });
+        editor.insertFragment(value);
+        moveCursor(editor);
+      };
+
+      if (activeEditId && activeEditId !== state.editId && editMEvent) {
+        if (state.editId === undefined) {
+          state.stashed = isEmptyEditor(editor)
+            ? null
+            : JSON.parse(JSON.stringify(editor.children));
+        }
+        state.editId = activeEditId;
+        setReplyDraft(undefined);
+        replaceEditorContent(getMessageEditInitialValue(room, editMEvent, isMarkdown));
+      } else if (!activeEditId && state.editId !== undefined) {
+        state.editId = undefined;
+        if (state.stashed) {
+          replaceEditorContent(state.stashed);
+        } else {
+          resetEditor(editor);
+        }
+        state.stashed = null;
+      }
+    }, [composerEdit, editId, editMEvent, editor, room, isMarkdown, setReplyDraft]);
+
+    // Editing is transient — switching main/thread cancels it (matches the old
+    // per-timeline edit state that reset on thread change).
+    useEffect(() => {
+      if (editIdRef.current) setEditId?.(undefined);
+    }, [threadRootId, setEditId]);
+
     useEffect(
       () => () => {
-        if (!isEmptyEditor(editor)) {
-          const parsedDraft = JSON.parse(JSON.stringify(editor.children));
-          setMsgDraft(parsedDraft);
-        } else {
-          setMsgDraft([]);
-        }
+        // When unmounting mid-edit, persist the stashed draft, not the edit body.
+        const editingNow = composerEdit && editIdRef.current;
+        const draftToSave = editingNow
+          ? editStateRef.current.stashed ?? []
+          : isEmptyEditor(editor)
+          ? []
+          : JSON.parse(JSON.stringify(editor.children));
+        setMsgDraft(draftToSave);
         resetEditor(editor);
         resetEditorHistory(editor);
       },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       [roomId, editor, setMsgDraft]
     );
 
@@ -476,6 +541,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     };
 
     const submit = useCallback(() => {
+      if (composerEdit && editMEvent) {
+        const content = getMessageEditContent(mx, room, roomId, editMEvent, editor, isMarkdown);
+        if (content) {
+          mx.sendMessage(roomId, content as RoomMessageEventContent);
+        }
+        // Leaving edit mode restores the stashed draft via the edit effect.
+        setEditId?.(undefined);
+        sendTypingStatus(false);
+        return;
+      }
+
       uploadBoardHandlers.current?.handleSend();
 
       const commandName = getBeginCommand(editor);
@@ -582,6 +658,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       threadRootId,
       ensureThreadExists,
       onThreadSent,
+      composerEdit,
+      editMEvent,
+      room,
+      setEditId,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -599,10 +679,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             setAutocompleteQuery(undefined);
             return;
           }
+          if (editing) {
+            cancelEdit();
+            return;
+          }
           setReplyDraft(undefined);
         }
       },
-      [submit, setReplyDraft, enterForNewline, autocompleteQuery, isComposing]
+      [submit, setReplyDraft, enterForNewline, autocompleteQuery, isComposing, editing, cancelEdit]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -749,7 +833,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
           top={
-            replyDraft && (
+            editing ? (
               <div>
                 <Box
                   alignItems="Center"
@@ -757,7 +841,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
                 >
                   <IconButton
-                    onClick={() => setReplyDraft(undefined)}
+                    onClick={cancelEdit}
                     variant="SurfaceVariant"
                     size="300"
                     radii="300"
@@ -765,31 +849,55 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     <Icon src={Icons.Cross} size="50" />
                   </IconButton>
                   <Box direction="Row" gap="200" alignItems="Center">
-                    {replyDraft.relation?.rel_type === RelationType.Thread && <ThreadIndicator />}
-                    <ReplyLayout
-                      userColor={replyUsernameColor}
-                      username={
-                        <Text size="T300" truncate>
-                          <b>
-                            {getMemberDisplayName(room, replyDraft.userId) ??
-                              getMxIdLocalPart(replyDraft.userId) ??
-                              replyDraft.userId}
-                          </b>
-                        </Text>
-                      }
-                    >
-                      <Text size="T300" truncate>
-                        {trimReplyFromBody(replyDraft.body)}
-                      </Text>
-                    </ReplyLayout>
+                    <Icon src={Icons.Pencil} size="50" />
+                    <Text size="T300">Editing Message</Text>
                   </Box>
                 </Box>
               </div>
+            ) : (
+              replyDraft && (
+                <div>
+                  <Box
+                    alignItems="Center"
+                    gap="300"
+                    style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                  >
+                    <IconButton
+                      onClick={() => setReplyDraft(undefined)}
+                      variant="SurfaceVariant"
+                      size="300"
+                      radii="300"
+                    >
+                      <Icon src={Icons.Cross} size="50" />
+                    </IconButton>
+                    <Box direction="Row" gap="200" alignItems="Center">
+                      {replyDraft.relation?.rel_type === RelationType.Thread && <ThreadIndicator />}
+                      <ReplyLayout
+                        userColor={replyUsernameColor}
+                        username={
+                          <Text size="T300" truncate>
+                            <b>
+                              {getMemberDisplayName(room, replyDraft.userId) ??
+                                getMxIdLocalPart(replyDraft.userId) ??
+                                replyDraft.userId}
+                            </b>
+                          </Text>
+                        }
+                      >
+                        <Text size="T300" truncate>
+                          {trimReplyFromBody(replyDraft.body)}
+                        </Text>
+                      </ReplyLayout>
+                    </Box>
+                  </Box>
+                </div>
+              )
             )
           }
           before={
             <IconButton
               onClick={() => pickFile('*')}
+              disabled={editing}
               variant="SurfaceVariant"
               size="300"
               radii="300"

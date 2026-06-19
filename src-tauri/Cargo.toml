@@ -33,6 +33,13 @@ tauri-plugin-single-instance = "2.3.4"
 tauri-plugin-updater = "2.10.0"
 tauri-plugin-window-state = "2.4.1"
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and
+# read the shared content:// bytes. The sharetarget plugin is vendored (see
+# plugins/tauri-plugin-sharetarget/VENDOR.md for the local patches).
+tauri-plugin-sharetarget = { path = "plugins/tauri-plugin-sharetarget" }
+tauri-plugin-fs = "2"
+
 [features]
 # by default Tauri runs in production mode
 # when `tauri dev` runs it is executed with `cargo run --no-default-features` if `devUrl` is a URL

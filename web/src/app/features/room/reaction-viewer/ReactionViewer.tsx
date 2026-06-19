@@ -70,13 +70,22 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
     return (
       <Box
         className={classNames(css.ReactionViewer, className)}
-        direction="Row"
+        direction="Column"
         {...props}
         ref={ref}
       >
-        <Box shrink="No" className={css.Sidebar}>
+        {/* Emoji tabber: a horizontal wrapping row across the top (replaces the
+            old left sidebar) so reactions sit within easy one-thumb reach on
+            mobile rather than along the far edge. */}
+        <Box shrink="No" className={css.Tabber}>
           <Scroll visibility="Hover" hideTrack size="300">
-            <Box className={css.SidebarContent} direction="Column" gap="200">
+            <Box
+              className={css.TabberContent}
+              direction="Row"
+              wrap="Wrap"
+              gap="200"
+              alignItems="Center"
+            >
               {reactions.map(([key, evts]) => {
                 if (typeof key !== 'string') return null;
                 return (
@@ -94,7 +103,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
             </Box>
           </Scroll>
         </Box>
-        <Line variant="Surface" direction="Vertical" size="300" />
+        <Line variant="Surface" direction="Horizontal" size="300" />
         <Box grow="Yes" direction="Column">
           <Header className={css.Header} variant="Surface" size="600">
             <Box grow="Yes">

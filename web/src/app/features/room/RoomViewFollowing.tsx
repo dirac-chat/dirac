@@ -1,20 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Avatar,
-  Box,
-  Icon,
-  Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-  as,
-  config,
-} from 'folds';
+import { Avatar, Box, Icon, Icons, Text, as, config } from 'folds';
 import { Room, Thread } from 'matrix-js-sdk';
 import classNames from 'classnames';
-import FocusTrap from 'focus-trap-react';
 
 import { getMemberDisplayName } from '../../utils/room';
 import { getMxIdLocalPart } from '../../utils/matrix';
@@ -23,7 +10,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomLatestRenderedEvent } from '../../hooks/useRoomLatestRenderedEvent';
 import { useRoomEventReaders } from '../../hooks/useRoomEventReaders';
 import { EventReaders } from '../../components/event-readers';
-import { stopPropagation } from '../../utils/keyboard';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/hooks/settings';
@@ -115,28 +102,15 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
 
     return (
       <>
-        {eventId && (
-          <Overlay open={open} backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setOpen(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal variant="Surface" size="300">
-                  <EventReaders
-                    room={room}
-                    thread={thread}
-                    eventId={eventId}
-                    requestClose={() => setOpen(false)}
-                  />
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+        {eventId && open && (
+          <DrawerOrModal open requestClose={() => setOpen(false)} scope="following-read-receipts">
+            <EventReaders
+              room={room}
+              thread={thread}
+              eventId={eventId}
+              requestClose={() => setOpen(false)}
+            />
+          </DrawerOrModal>
         )}
         <Box
           as={names.length > 0 ? 'button' : 'div'}

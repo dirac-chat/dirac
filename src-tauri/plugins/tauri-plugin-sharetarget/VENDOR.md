@@ -1,0 +1,32 @@
+# Vendored: tauri-plugin-sharetarget
+
+Source: <https://gitlab.com/lafleurdeboum/tauri-plugin-sharetarget> @ v0.1.6
+License: GPL-2.0-or-later, © la Fleur <lafleur@boum.org>
+
+Vendored (not consumed from crates.io) because the upstream plugin needed
+changes that are specific to dirac and that we want under our own build:
+
+## Local changes vs upstream
+
+- **Cold-start capture.** Upstream only handled `onNewIntent` (warm path), so a
+  share that *launches* the app was dropped. We consume the launch intent
+  (`activity.intent`, which persists for the activity's lifetime) lazily inside
+  `popShareQueue` — i.e. when JS first drains, once it's actually ready. This is
+  robust against `load()`/webview timing, the lost nudge event, and any
+  boot-time activity re-creation (an in-memory enqueue at `load()` time was not).
+- **Native queue + `popShareQueue` command.** Instead of only firing an event
+  (which is lost if JS isn't listening yet on cold start), intents are buffered
+  in a native queue and JS drains them via the new `pop_share_queue` command.
+  A payload-less `share-available` event is emitted as a nudge.
+- **`ACTION_SEND_MULTIPLE`.** Upstream supported a single file; we also parse
+  multi-file shares (`EXTRA_STREAM` as a `Uri` list).
+- **Per-item metadata.** Each shared stream is resolved to `{ uri, name, mime }`
+  via the ContentResolver, returned as an `items` array (was a single `stream`).
+- **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
+  package; the (small) JS bridge lives in cinny at
+  `web/src/app/dirac/shareTarget.ts`.
+- **build.rs.** Dropped `ios_path` (no iOS sources in this vendored copy).
+
+The shared file bytes are read on the JS side from the `content://` URI via
+`@tauri-apps/plugin-fs`'s `readFile`, per the Tauri-endorsed approach
+(<https://github.com/tauri-apps/tauri/discussions/11548>).

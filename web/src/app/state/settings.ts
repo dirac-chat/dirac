@@ -42,6 +42,12 @@ export interface Settings {
   mediaAutoLoad: boolean;
   urlPreview: boolean;
   encUrlPreview: boolean;
+  // Whether the user has been asked about (and made a choice on) encrypted-room
+  // link previews. encUrlPreview defaults off for privacy, but that's too
+  // non-obvious to discover — when this is false we surface a one-time prompt in
+  // the first encrypted room so the choice is explicit. Per-device (localStorage),
+  // so a fresh login on a new device prompts again.
+  encUrlPreviewDecided: boolean;
   showHiddenEvents: boolean;
   showRedactedContent: boolean;
   legacyUsernameColor: boolean;
@@ -92,6 +98,7 @@ const defaultSettings: Settings = {
   mediaAutoLoad: true,
   urlPreview: true,
   encUrlPreview: false,
+  encUrlPreviewDecided: false,
   showHiddenEvents: false,
   showRedactedContent: false,
   legacyUsernameColor: false,
@@ -121,10 +128,18 @@ const defaultSettings: Settings = {
 export const getSettings = () => {
   const settings = localStorage.getItem(STORAGE_KEY);
   if (settings === null) return defaultSettings;
-  const parsed = JSON.parse(settings) as Settings;
+  const parsed = JSON.parse(settings) as Partial<Settings>;
+  // Migration: existing installs predate `encUrlPreviewDecided`, so it would
+  // default to false and re-prompt users who had already chosen. If they had
+  // encrypted previews turned on, that's an explicit choice — mark it decided so
+  // the first-run prompt doesn't appear. (Explicit-off is indistinguishable from
+  // never-set, so those users get prompted once, which is harmless.)
+  const encUrlPreviewDecided =
+    parsed.encUrlPreviewDecided ?? parsed.encUrlPreview === true;
   return {
     ...defaultSettings,
     ...parsed,
+    encUrlPreviewDecided,
     notificationSettings: {
       ...DEFAULT_NOTIFICATION_SETTINGS,
       ...parsed.notificationSettings,

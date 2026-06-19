@@ -111,6 +111,8 @@ import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
+import { MessageViewerRenderer } from './message/MessageViewerRenderer';
+import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -155,6 +157,7 @@ import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useSuppressClickAfterScroll } from '../../hooks/useSuppressClickAfterScroll';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useImagePackRooms } from '../../hooks/useImagePackRooms';
@@ -282,6 +285,8 @@ type RoomTimelineProps = {
   thread?: Thread | null;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
+  editId?: string;
+  setEditId: (editId?: string) => void;
 };
 
 const PAGINATION_LIMIT = 80;
@@ -674,6 +679,8 @@ export function RoomTimeline({
   thread,
   roomInputRef,
   editor,
+  editId,
+  setEditId,
 }: RoomTimelineProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -734,7 +741,6 @@ export function RoomTimeline({
     (mEvent: MatrixEvent) => canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId()),
     [canRedact, canDeleteOwn, mx]
   );
-  const [editId, setEditId] = useState<string>();
   const [visibleHiddenContent, setVisibleHiddenContent] = useState<Set<string>>(() => new Set());
 
   const isHiddenContentVisible = useCallback(
@@ -910,6 +916,11 @@ export function RoomTimeline({
     [focusItem]
   );
   const getScrollElement = useCallback(() => scrollRef.current, []);
+
+  // Swallow taps that are really the tail of a scroll/fling so the timeline
+  // doesn't open images, profiles or menus while the user is scrolling.
+  useSuppressClickAfterScroll(scrollRef);
+
   const getMessageElementById = useCallback((targetEventId: string): HTMLElement | undefined => {
     const timelineContent = timelineContentRef.current;
     if (!timelineContent) return undefined;
@@ -4083,6 +4094,8 @@ export function RoomTimeline({
           </OverlayCenter>
         </Overlay>
       )}
+      <MessageViewerRenderer />
+      <EncUrlPreviewPrompt room={room} />
     </Box>
   );
 }

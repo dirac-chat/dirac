@@ -18,6 +18,9 @@
     "permissions": [
         "core:default",
         "opener:default",
-        "dialog:default"
+        "dialog:default",
+        "sharetarget:default",
+        "fs:default",
+        "fs:allow-read-file"
     ]
 }

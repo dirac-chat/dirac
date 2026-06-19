@@ -26,9 +26,18 @@ pub fn run() {
             tauri::WebviewUrl::External(dev_url.parse().unwrap());
     }
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    // Android share-to-chat: the sharetarget plugin queues incoming share
+    // intents; plugin-fs lets the webview read the shared content:// bytes.
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_sharetarget::init());
+
+    builder
         .run(context)
         .expect("error while running tauri application");
 }

@@ -1,5 +1,9 @@
 experiment
 dist
+# Vendored folds is consumed via `file:folds` with `prepare: "true"`, so its
+# prebuilt (and locally patched) dist must be committed despite the rule above.
+!folds/dist
+!folds/dist/**
 node_modules
 devAssets
 
