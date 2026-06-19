@@ -19,7 +19,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting, useSetSetting } from '../../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { stopPropagation } from '../../../utils/keyboard';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -281,6 +281,7 @@ function MediaAndPreviews() {
   const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [encUrlPreview, setEncUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
+  const setEncUrlPreviewDecided = useSetSetting(settingsAtom, 'encUrlPreviewDecided');
   const [compactImageAttachmentMessages, setCompactImageAttachmentMessages] = useSetting(
     settingsAtom,
     'compactImageAttachmentMessages'
@@ -326,7 +327,17 @@ function MediaAndPreviews() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Url Preview in Encrypted Room"
-          after={<Switch variant="Primary" value={encUrlPreview} onChange={setEncUrlPreview} />}
+          after={
+            <Switch
+              variant="Primary"
+              value={encUrlPreview}
+              onChange={(value) => {
+                setEncUrlPreview(value);
+                // Toggling here is an explicit choice; suppress the first-run prompt.
+                setEncUrlPreviewDecided(true);
+              }}
+            />
+          }
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">

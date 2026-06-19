@@ -113,6 +113,7 @@ import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { MessageEditRenderer } from './message/MessageEditRenderer';
+import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -4092,6 +4093,7 @@ export function RoomTimeline({
         imagePackRooms={imagePackRooms}
         onCancel={handleEdit}
       />
+      <EncUrlPreviewPrompt room={room} />
     </Box>
   );
 }
