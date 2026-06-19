@@ -168,13 +168,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
         onTouchStart={stopMenuPropagation}
       >
         {invitePrompt && room && (
-          <InviteUserPrompt
-            room={room}
-            requestClose={() => {
-              setInvitePrompt(false);
-              requestClose();
-            }}
-          />
+          <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box
           direction="Column"

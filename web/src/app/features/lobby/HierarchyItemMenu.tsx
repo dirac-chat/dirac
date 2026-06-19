@@ -1,6 +1,5 @@
 import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import {
   Box,
   IconButton,
@@ -15,6 +14,7 @@ import {
   Spinner,
   toRem,
 } from 'folds';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { HierarchyItem } from '../../hooks/useSpaceHierarchy';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { MSpaceChildContent, StateEvent } from '../../../types/matrix/room';
@@ -120,11 +120,9 @@ function RemoveMenuItem({
 
 function InviteMenuItem({
   item,
-  requestClose,
   disabled,
 }: {
   item: HierarchyItemWithParent;
-  requestClose: () => void;
   disabled?: boolean;
 }) {
   const mx = useMatrixClient();
@@ -151,13 +149,7 @@ function InviteMenuItem({
         </Text>
       </MenuItem>
       {invitePrompt && room && (
-        <InviteUserPrompt
-          room={room}
-          requestClose={() => {
-            setInvitePrompt(false);
-            requestClose();
-          }}
-        />
+        <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
       )}
     </>
   );
@@ -280,11 +272,7 @@ export function HierarchyItemMenu({
                         </Text>
                       </MenuItem>
                     )}
-                    <InviteMenuItem
-                      item={item}
-                      requestClose={handleRequestClose}
-                      disabled={!canInvite()}
-                    />
+                    <InviteMenuItem item={item} disabled={!canInvite()} />
                     <SettingsMenuItem item={item} requestClose={handleRequestClose} />
                     <UseStateProvider initial={false}>
                       {(promptLeave, setPromptLeave) => (
