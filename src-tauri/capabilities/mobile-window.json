@@ -4,6 +4,14 @@
     "platforms": [
         "android"
     ],
+    "remote": {
+        "urls": [
+            "http://localhost:9080",
+            "http://127.0.0.1:9080",
+            "http://localhost:44548",
+            "http://127.0.0.1:44548"
+        ]
+    },
     "windows": [
         "main"
     ],
