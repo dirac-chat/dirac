@@ -19,6 +19,7 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 
 import { useDebounce } from '../../hooks/useDebounce';
 import { stopPropagation } from '../../utils/keyboard';
@@ -101,7 +102,8 @@ export function ServerPicker({
                 focusTrapOptions={{
                   initialFocus: false,
                   onDeactivate: () => setServerMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,

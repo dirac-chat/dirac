@@ -28,6 +28,7 @@ import {
 } from 'folds';
 import { SearchOrderBy } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
@@ -89,7 +90,8 @@ function OrderButton({ order, onChange, allowOldest }: OrderButtonProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -329,7 +331,8 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -507,7 +510,8 @@ function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuth
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -677,7 +681,8 @@ function SelectMentionButton({
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -852,7 +857,8 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -1171,7 +1177,8 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -1436,7 +1443,8 @@ function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -1547,7 +1555,8 @@ function DateFilterButton({ label, value, min, max, onChange }: DateFilterButton
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >

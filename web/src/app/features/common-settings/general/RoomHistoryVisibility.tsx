@@ -14,6 +14,7 @@ import {
 import { HistoryVisibility, MatrixError } from 'matrix-js-sdk';
 import { RoomHistoryVisibilityEventContent } from 'matrix-js-sdk/lib/types';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -109,7 +110,8 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
                   initialFocus: false,
                   returnFocusOnDeactivate: false,
                   onDeactivate: () => setMenuAnchor(undefined),
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,

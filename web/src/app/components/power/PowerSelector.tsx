@@ -1,5 +1,6 @@
 import React, { forwardRef, MouseEventHandler, ReactNode, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { Box, config, Menu, MenuItem, Scroll, Text, toRem, RectCords } from 'folds';
 import { getPowers, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { PowerColorBadge } from './PowerColorBadge';
@@ -71,7 +72,8 @@ export function PowerSwitcher({ powerLevelTags, value, onChange, children }: Pow
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setMenuCords(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             isKeyForward: (evt: KeyboardEvent) =>
               evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',

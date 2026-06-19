@@ -28,6 +28,7 @@ import {
 } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { useSetting } from '../../../state/hooks/settings';
@@ -115,7 +116,8 @@ function SelectTheme({ disabled }: { disabled?: boolean }) {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>
@@ -195,7 +197,8 @@ function SystemThemePreferences() {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setLTCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>
@@ -236,7 +239,8 @@ function SystemThemePreferences() {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setDTCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>
@@ -382,7 +386,8 @@ function DateHint({ hasChanges, handleReset }: DateHintProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setAnchor(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -638,7 +643,8 @@ function PresetDateFormat({ value, onChange }: PresetDateFormatProps) {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>

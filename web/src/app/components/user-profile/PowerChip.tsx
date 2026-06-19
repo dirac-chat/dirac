@@ -21,6 +21,7 @@ import {
 } from 'folds';
 import React, { MouseEventHandler, useCallback, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { isKeyHotkey } from 'is-hotkey';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
@@ -57,7 +58,8 @@ function SelfDemoteAlert({ power, onCancel, onChange }: SelfDemoteAlertProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -107,7 +109,8 @@ function SharedPowerAlert({ power, onCancel, onChange }: SharedPowerAlertProps) 
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -229,7 +232,8 @@ export function PowerChip({ userId }: { userId: string }) {
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: close,
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               escapeDeactivates: stopPropagation,
               isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
               isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),

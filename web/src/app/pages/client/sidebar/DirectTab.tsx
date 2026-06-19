@@ -2,6 +2,7 @@ import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Box, Icon, Icons, Menu, MenuItem, RectCords, Text, config, toRem } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { useDirects } from '../../../state/hooks/roomList';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -139,7 +140,8 @@ export function DirectTab() {
                 initialFocus: false,
                 returnFocusOnDeactivate: false,
                 onDeactivate: () => setMenuAnchor(undefined),
-                clickOutsideDeactivates: true,
+                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                allowOutsideClick: drawerAwareAllowOutsideClick,
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                 isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                 escapeDeactivates: stopPropagation,

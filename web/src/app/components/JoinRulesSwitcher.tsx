@@ -14,6 +14,7 @@ import {
 } from 'folds';
 import { JoinRule } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { PopOut } from './popout';
 
@@ -102,7 +103,8 @@ export function JoinRulesSwitcher<T extends ExtendedJoinRules[]>({
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: () => setCords(undefined),
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
             escapeDeactivates: stopPropagation,

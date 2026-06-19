@@ -1,6 +1,7 @@
 import React, { MouseEventHandler, useMemo, useState } from 'react';
 import { Box, Button, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { ImageUsage } from '../../plugins/custom-emoji';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
@@ -92,7 +93,8 @@ export function UsageSwitcher({ usage, onChange, canEdit }: UsageSwitcherProps) 
             focusTrapOptions={{
               initialFocus: false,
               onDeactivate: () => setMenuCords(undefined),
-              clickOutsideDeactivates: true,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
               isKeyForward: (evt: KeyboardEvent) =>
                 evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
               isKeyBackward: (evt: KeyboardEvent) =>

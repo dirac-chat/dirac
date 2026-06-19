@@ -1,6 +1,7 @@
 /* eslint-disable react/destructuring-assignment */
 import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { HTMLReactParserOptions } from 'html-react-parser';
@@ -691,7 +692,8 @@ export function SearchResultGroup({
               focusTrapOptions={{
                 initialFocus: false,
                 onDeactivate: closeDebugMenu,
-                clickOutsideDeactivates: true,
+                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                allowOutsideClick: drawerAwareAllowOutsideClick,
                 escapeDeactivates: stopPropagation,
               }}
             >

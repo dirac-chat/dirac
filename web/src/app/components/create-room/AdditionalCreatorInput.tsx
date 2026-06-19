@@ -16,6 +16,7 @@ import {
 } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import React, {
   ChangeEventHandler,
   KeyboardEventHandler,
@@ -179,7 +180,8 @@ export function AdditionalCreatorInput({
               <FocusTrap
                 focusTrapOptions={{
                   onDeactivate: handleCloseMenu,
-                  clickOutsideDeactivates: true,
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
                   isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                   isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                   escapeDeactivates: stopPropagation,

@@ -1,6 +1,7 @@
 import React, { MouseEventHandler, useState } from 'react';
 import { Box, config, Icon, Icons, Menu, RectCords, Text } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useNavigate } from 'react-router-dom';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import { stopPropagation } from '../../../utils/keyboard';
@@ -106,7 +107,8 @@ export function CreateTab() {
                       returnFocusOnDeactivate: false,
                       initialFocus: false,
                       onDeactivate: () => setMenuCords(undefined),
-                      clickOutsideDeactivates: true,
+                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                      allowOutsideClick: drawerAwareAllowOutsideClick,
                       isKeyForward: (evt: KeyboardEvent) =>
                         evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                       isKeyBackward: (evt: KeyboardEvent) =>

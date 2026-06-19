@@ -1,5 +1,6 @@
 import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import {
   Dialog,
   Overlay,
@@ -92,7 +93,8 @@ export function JumpToTime({ onCancel, onSubmit }: JumpToTimeProps) {
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             escapeDeactivates: stopPropagation,
           }}
         >
@@ -141,7 +143,8 @@ export function JumpToTime({ onCancel, onSubmit }: JumpToTimeProps) {
                           focusTrapOptions={{
                             initialFocus: false,
                             onDeactivate: () => setTimePickerCords(undefined),
-                            clickOutsideDeactivates: true,
+                            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                            allowOutsideClick: drawerAwareAllowOutsideClick,
                             isKeyForward: (evt: KeyboardEvent) =>
                               evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                             isKeyBackward: (evt: KeyboardEvent) =>
@@ -182,7 +185,8 @@ export function JumpToTime({ onCancel, onSubmit }: JumpToTimeProps) {
                           focusTrapOptions={{
                             initialFocus: false,
                             onDeactivate: () => setDatePickerCords(undefined),
-                            clickOutsideDeactivates: true,
+                            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                            allowOutsideClick: drawerAwareAllowOutsideClick,
                             isKeyForward: (evt: KeyboardEvent) =>
                               evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
                             isKeyBackward: (evt: KeyboardEvent) =>
