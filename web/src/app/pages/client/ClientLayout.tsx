@@ -48,9 +48,7 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
 
   // Set safe area background to match what's visually dominant.
   // Nav open → nav background color; nav closed → content/Surface color.
-  useAndroidSafeAreaBackground(
-    isNavOpen ? color.Background.Container : color.Surface.Container
-  );
+  useAndroidSafeAreaBackground(isNavOpen ? color.Background.Container : color.Surface.Container);
 
   const handleOverlayTap = useCallback(() => {
     setNavOpen(false);
@@ -76,6 +74,11 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
     if (node) {
       const listener = (e: Event) => {
         const target = e.target as HTMLElement;
+        // A control that opens its own menu/drawer (e.g. a room's three-dot
+        // button) lives inside the [aria-selected] NavItem row but is NOT
+        // navigation. Without this opt-out its click would close the nav,
+        // sliding the content layer + scrim over the list behind the menu.
+        if (target.closest('[data-nav-keep-open]')) return;
         // Close nav if user clicked a navigation item:
         // - <a> tags: room links (NavLink from react-router)
         // - [aria-selected] elements: NavItem wrappers (rooms AND threads)
