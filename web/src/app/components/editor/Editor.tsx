@@ -8,7 +8,16 @@ import React, {
   useState,
 } from 'react';
 import { Box, Scroll, Text } from 'folds';
-import { Descendant, Editor, createEditor } from 'slate';
+import {
+  Descendant,
+  Editor,
+  Element as SlateElement,
+  Node as SlateNode,
+  Path,
+  Range,
+  Transforms,
+  createEditor,
+} from 'slate';
 import {
   Slate,
   Editable,
@@ -52,8 +61,41 @@ const withVoid = (editor: Editor): Editor => {
   return editor;
 };
 
+// Backspacing an inline-void emoji: Slate's default first SELECTS the void (the
+// browser then selects its <img> — the "white border" — which is a non-text
+// selection, so Android closes the soft keyboard) and only deletes on a second
+// press. When the caret sits immediately after an inline void, delete that void
+// in one press instead, leaving the caret in place — no selection, no keyboard
+// close, no caret skip.
+const withInlineVoidDeleteFix = (editor: Editor): Editor => {
+  const { deleteBackward } = editor;
+  editor.deleteBackward = (unit) => {
+    const { selection } = editor;
+    if (selection && Range.isCollapsed(selection)) {
+      const { path, offset } = selection.anchor;
+      const index = path[path.length - 1];
+      if (offset === 0 && index > 0) {
+        const prevPath = Path.previous(path);
+        const prevNode = SlateNode.get(editor, prevPath);
+        if (
+          SlateElement.isElement(prevNode) &&
+          editor.isInline(prevNode) &&
+          editor.isVoid(prevNode)
+        ) {
+          Transforms.removeNodes(editor, { at: prevPath });
+          return;
+        }
+      }
+    }
+    deleteBackward(unit);
+  };
+  return editor;
+};
+
 export const useEditor = (): Editor => {
-  const [editor] = useState(() => withInline(withVoid(withReact(withHistory(createEditor())))));
+  const [editor] = useState(() =>
+    withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+  );
   return editor;
 };
 
