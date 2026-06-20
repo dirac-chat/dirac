@@ -5,10 +5,6 @@ import {
   Icon,
   IconButton,
   Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -16,7 +12,6 @@ import {
   color,
   config,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
@@ -29,8 +24,7 @@ import { tryDecodeURIComponent } from '../../utils/dom';
 import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
-import { ModalWide } from '../../styles/Modal.css';
-import { stopPropagation } from '../../utils/keyboard';
+import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
 
@@ -1727,30 +1721,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     return (
       <>
         {localImgViewer && (
-          <Overlay open backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setLocalImgViewer(null),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal
-                  className={ModalWide}
-                  size="500"
-                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
-                >
-                  <ImageViewer
-                    src={localImgViewer.src}
-                    alt={localImgViewer.alt}
-                    requestClose={() => setLocalImgViewer(null)}
-                  />
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+          <AttachmentViewerOverlay open requestClose={() => setLocalImgViewer(null)}>
+            <ImageViewer
+              src={localImgViewer.src}
+              alt={localImgViewer.alt}
+              requestClose={() => setLocalImgViewer(null)}
+            />
+          </AttachmentViewerOverlay>
         )}
         {!loading && previewContent?.withoutContainer ? (
           previewContent.node
@@ -2188,38 +2165,21 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
           </Box>
         </Box>
         {galleryViewer && (
-          <Overlay open backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: handleCloseGalleryViewer,
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal
-                  className={ModalWide}
-                  size="500"
-                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
-                >
-                  <ImageViewer
-                    src={galleryViewer.src}
-                    alt={galleryViewer.alt}
-                    requestClose={handleCloseGalleryViewer}
-                    canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
-                    canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
-                    onNavigatePrev={handleGalleryPrev}
-                    onNavigateNext={handleGalleryNext}
-                    navigationBusy={galleryViewer.navigating}
-                    galleryItems={galleryItems}
-                    galleryCurrentId={galleryViewer.previewUrl}
-                    onGalleryItemSelect={handleGallerySelect}
-                  />
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+          <AttachmentViewerOverlay open requestClose={handleCloseGalleryViewer}>
+            <ImageViewer
+              src={galleryViewer.src}
+              alt={galleryViewer.alt}
+              requestClose={handleCloseGalleryViewer}
+              canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+              canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+              onNavigatePrev={handleGalleryPrev}
+              onNavigateNext={handleGalleryNext}
+              navigationBusy={galleryViewer.navigating}
+              galleryItems={galleryItems}
+              galleryCurrentId={galleryViewer.previewUrl}
+              onGalleryItemSelect={handleGallerySelect}
+            />
+          </AttachmentViewerOverlay>
         )}
       </UrlPreviewGalleryContext.Provider>
     );
@@ -2293,38 +2253,21 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(({ children, wr
         </Box>
       )}
       {galleryViewer && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                onDeactivate: handleCloseGalleryViewer,
-                clickOutsideDeactivates: true,
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <Modal
-                className={ModalWide}
-                size="500"
-                onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
-              >
-                <ImageViewer
-                  src={galleryViewer.src}
-                  alt={galleryViewer.alt}
-                  requestClose={handleCloseGalleryViewer}
-                  canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
-                  canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
-                  onNavigatePrev={handleGalleryPrev}
-                  onNavigateNext={handleGalleryNext}
-                  navigationBusy={galleryViewer.navigating}
-                  galleryItems={galleryItems}
-                  galleryCurrentId={galleryViewer.previewUrl}
-                  onGalleryItemSelect={handleGallerySelect}
-                />
-              </Modal>
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+        <AttachmentViewerOverlay open requestClose={handleCloseGalleryViewer}>
+          <ImageViewer
+            src={galleryViewer.src}
+            alt={galleryViewer.alt}
+            requestClose={handleCloseGalleryViewer}
+            canNavigatePrev={typeof galleryViewer.prevUrl === 'string'}
+            canNavigateNext={typeof galleryViewer.nextUrl === 'string'}
+            onNavigatePrev={handleGalleryPrev}
+            onNavigateNext={handleGalleryNext}
+            navigationBusy={galleryViewer.navigating}
+            galleryItems={galleryItems}
+            galleryCurrentId={galleryViewer.previewUrl}
+            onGalleryItemSelect={handleGallerySelect}
+          />
+        </AttachmentViewerOverlay>
       )}
     </UrlPreviewGalleryContext.Provider>
   );

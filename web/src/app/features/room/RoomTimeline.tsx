@@ -11,7 +11,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import FocusTrap from 'focus-trap-react';
 import {
   Direction,
   EventTimeline,
@@ -45,10 +44,6 @@ import {
   Icon,
   Icons,
   Line,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -142,7 +137,6 @@ import {
 } from '../../../types/matrix/common';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
-import { stopPropagation } from '../../utils/keyboard';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import {
@@ -151,6 +145,7 @@ import {
   ImageViewerMetadata,
   ImageViewerResolvedImage,
 } from '../../components/image-viewer';
+import { AttachmentViewerOverlay } from '../../components/attachment-viewer';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
@@ -176,7 +171,6 @@ import { UserAvatar } from '../../components/user-avatar';
 import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThumbnailContent } from '../../components/message/content/ThumbnailContent';
-import { ModalWide } from '../../styles/Modal.css';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
@@ -4059,40 +4053,23 @@ export function RoomTimeline({
         </TimelineFloat>
       )}
       {imageViewer && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                onDeactivate: handleImageViewerClose,
-                clickOutsideDeactivates: true,
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <Modal
-                className={ModalWide}
-                size="500"
-                onContextMenu={(evt) => evt.stopPropagation()}
-              >
-                <ImageViewer
-                  src={imageViewer.src}
-                  alt={imageViewer.alt}
-                  requestClose={handleImageViewerClose}
-                  metadata={imageViewer.metadata}
-                  canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
-                  canNavigateNext={typeof imageViewer.nextIndex === 'number'}
-                  onNavigatePrev={handleImageViewerPrev}
-                  onNavigateNext={handleImageViewerNext}
-                  navigationBusy={imageViewer.navigating}
-                  imageLoading={imageViewer.showLoadingIndicator}
-                  galleryItems={timelineImageGalleryItems}
-                  galleryCurrentId={imageViewer.eventId}
-                  onGalleryItemSelect={handleTimelineGallerySelect}
-                />
-              </Modal>
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+        <AttachmentViewerOverlay open requestClose={handleImageViewerClose}>
+          <ImageViewer
+            src={imageViewer.src}
+            alt={imageViewer.alt}
+            requestClose={handleImageViewerClose}
+            metadata={imageViewer.metadata}
+            canNavigatePrev={typeof imageViewer.prevIndex === 'number'}
+            canNavigateNext={typeof imageViewer.nextIndex === 'number'}
+            onNavigatePrev={handleImageViewerPrev}
+            onNavigateNext={handleImageViewerNext}
+            navigationBusy={imageViewer.navigating}
+            imageLoading={imageViewer.showLoadingIndicator}
+            galleryItems={timelineImageGalleryItems}
+            galleryCurrentId={imageViewer.eventId}
+            onGalleryItemSelect={handleTimelineGallerySelect}
+          />
+        </AttachmentViewerOverlay>
       )}
       <MessageViewerRenderer />
       <EncUrlPreviewPrompt room={room} />

@@ -2,7 +2,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParseResult } from '@character-foundry/character-foundry/loader';
-import FileSaver from 'file-saver';
 import classNames from 'classnames';
 import {
   Box,
@@ -22,6 +21,7 @@ import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import type { Pan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
+import { saveFile } from '../../utils/desktop';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -33,6 +33,11 @@ import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
+// Taller thumbnails on touch devices — the strip is the primary way to switch
+// images there, so the larger tap target is worth the extra height. Width (and
+// thus the horizontal virtualizer) is unchanged; only the item box grows, and
+// thumbnails are object-fit: cover so they don't distort.
+const GALLERY_ITEM_HEIGHT_COMPACT = 96;
 const GALLERY_ITEM_GAP = 8;
 const GALLERY_ITEM_SIZE = GALLERY_ITEM_WIDTH + GALLERY_ITEM_GAP;
 const METADATA_ROW_PREVIEW_LIMIT = 700;
@@ -564,6 +569,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       'imageViewerAutoLoadExtraMetadata'
     );
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
+    const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, setPan, cursor, onMouseDown } = usePan(zoom !== 1);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
@@ -1314,7 +1320,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const handleDownload = async () => {
       if (!src) return;
       const fileContent = await downloadMedia(src, mx.getAccessToken());
-      FileSaver.saveAs(fileContent, getDownloadFileName(alt, src, fileContent.type));
+      await saveFile(fileContent, getDownloadFileName(alt, src, fileContent.type));
     };
 
     const handleContentMouseMove: React.MouseEventHandler<HTMLDivElement> = (evt) => {
@@ -1372,7 +1378,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   onClick={requestClose}
                   aria-label="Close image viewer"
                 >
-                  <Icon size="100" src={Icons.ArrowLeft} />
+                  {/* size 400 matches the room timeline header's mobile back
+                      arrow (same glyph, same scale) so the two read as one. */}
+                  <Icon size="400" src={Icons.ArrowLeft} />
                 </IconButton>
               </Box>
               <Box shrink="No" alignItems="Center" gap="200">
@@ -1824,7 +1832,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <div
                 className={css.ImageViewerGalleryTrack}
                 style={{
-                  height: `${GALLERY_ITEM_HEIGHT}px`,
+                  height: `${galleryItemHeight}px`,
                   width: `${Math.max(galleryVirtualizer.getTotalSize(), GALLERY_ITEM_WIDTH)}px`,
                 }}
               >
@@ -1845,7 +1853,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                       style={{
                         transform: `translateX(${virtualItem.start}px)`,
                         width: `${GALLERY_ITEM_WIDTH}px`,
-                        height: `${GALLERY_ITEM_HEIGHT}px`,
+                        height: `${galleryItemHeight}px`,
                       }}
                       onClick={() => onGalleryItemSelect?.(item.id)}
                       aria-label={item.alt}
