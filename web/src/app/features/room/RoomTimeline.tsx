@@ -1929,8 +1929,22 @@ export function RoomTimeline({
 
         const nextHeight = Math.round(scrollEntry.contentRect.height || scrollRef.current.offsetHeight);
         setScrollViewportHeight((current) => (current === nextHeight ? current : nextHeight));
+
+        // The composer-resize observer above only re-pins when the editor's own
+        // height changes. When the scroll viewport itself shrinks or grows —
+        // e.g. the soft keyboard opening resizes the WebView on mobile — the
+        // composer height is unchanged, so without this the bottom of the
+        // timeline ends up hidden behind the composer (looks like the chat
+        // scrolled up). Re-pin to the latest message if we were following live.
+        const scrollElement = getScrollElement();
+        if (scrollElement && followingLiveRef.current) {
+          const requestId = startAutoFollow();
+          scrollToBottom(scrollElement);
+          scheduleAutoFollowConfirmation(requestId);
+          syncTimelineScrollMetrics();
+        }
       },
-      []
+      [getScrollElement, startAutoFollow, scheduleAutoFollowConfirmation, syncTimelineScrollMetrics]
     ),
     useCallback(() => scrollRef.current, [])
   );
@@ -4051,6 +4065,11 @@ export function RoomTimeline({
             radii="Pill"
             outlined
             before={<Icon size="50" src={Icons.ArrowBottom} />}
+            // Keep the soft keyboard up when jumping to the latest message:
+            // cancel the default focus shift so the composer never blurs.
+            // Otherwise the keyboard flashes away as the timeline teleports
+            // down, and you'd have to re-open it to type the next message.
+            onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
             onClick={handleJumpToLatest}
           >
             <Text size="L400">Jump to Latest</Text>

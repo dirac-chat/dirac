@@ -905,6 +905,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               variant="SurfaceVariant"
               size="300"
               radii="300"
+              // Keep the soft keyboard / editor focus when opening the file
+              // picker, so it returns after picking instead of staying gone.
+              onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
             >
               <Icon src={Icons.PlusCircle} />
             </IconButton>
@@ -915,6 +918,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 variant="SurfaceVariant"
                 size="300"
                 radii="300"
+                // Keep the soft keyboard up when toggling the formatting bar:
+                // cancel the default focus shift so the Slate input never blurs
+                // (same trick as the toolbar's own buttons in Toolbar.tsx).
+                onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
                 onClick={() => setToolbar(!toolbar)}
               >
                 <Icon src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
@@ -986,7 +993,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   </PopOut>
                 )}
               </UseStateProvider>
-              <IconButton onClick={submit} variant="SurfaceVariant" size="300" radii="300">
+              <IconButton
+                onClick={submit}
+                // Keep the soft keyboard up after sending so you can fire off
+                // several messages without re-tapping the field (Discord-style).
+                onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
+                variant="SurfaceVariant"
+                size="300"
+                radii="300"
+              >
                 <Icon src={Icons.Send} />
               </IconButton>
             </>

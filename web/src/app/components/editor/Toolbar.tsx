@@ -264,8 +264,17 @@ export function Toolbar() {
     : ReactEditor.isFocused(editor);
   const [isMarkdown, setIsMarkdown] = useSetting(settingsAtom, 'isMarkdown');
 
+  // Keep the soft keyboard up while toggling formatting. A pointer-down on a
+  // toolbar button would otherwise blur the Slate input (dismissing the mobile
+  // keyboard and bouncing the layout) before onClick re-focuses it. Cancelling
+  // the default focus shift on mousedown keeps focus on the editor the whole
+  // time; the per-button `ReactEditor.focus` calls become harmless no-ops.
+  // preventDefault still applies when called during the bubble phase, so one
+  // handler on the container covers every button inside it.
+  const preventBlur: MouseEventHandler = (evt) => evt.preventDefault();
+
   return (
-    <Box className={css.EditorToolbarBase}>
+    <Box className={css.EditorToolbarBase} onMouseDown={preventBlur}>
       <Scroll direction="Horizontal" size="0">
         <Box className={css.EditorToolbar} alignItems="Center" gap="300">
           <>
