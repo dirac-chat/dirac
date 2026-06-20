@@ -1,19 +1,6 @@
 import React, { useState } from 'react';
-import {
-  Avatar,
-  Box,
-  color,
-  config,
-  Icon,
-  Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-} from 'folds';
+import { Avatar, Box, color, config, Icon, Icons, Text } from 'folds';
 import classNames from 'classnames';
-import FocusTrap from 'focus-trap-react';
 import * as css from './styles.css';
 import { UserAvatar } from '../user-avatar';
 import colorMXID from '../../../util/colorMXID';
@@ -22,7 +9,7 @@ import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
 import { ImageViewer } from '../image-viewer';
-import { stopPropagation } from '../../utils/keyboard';
+import { AttachmentViewerOverlay } from '../attachment-viewer';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 
@@ -77,29 +64,9 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
           </Avatar>
         </AvatarPresence>
         {viewAvatar && avatarUrl && (
-          <Overlay open backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setViewAvatar(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal
-                  size="500"
-                  onContextMenu={(evt: React.MouseEvent) => evt.stopPropagation()}
-                >
-                  <ImageViewer
-                    src={avatarUrl}
-                    alt={userId}
-                    requestClose={() => setViewAvatar(false)}
-                  />
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+          <AttachmentViewerOverlay open requestClose={() => setViewAvatar(false)}>
+            <ImageViewer src={avatarUrl} alt={userId} requestClose={() => setViewAvatar(false)} />
+          </AttachmentViewerOverlay>
         )}
       </div>
     </Box>

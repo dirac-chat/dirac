@@ -34,7 +34,6 @@ import React, {
 import FocusTrap from 'focus-trap-react';
 import { useHover, useFocusWithin } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import FileSaver from 'file-saver';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
@@ -98,6 +97,7 @@ import { useLongPress } from '../../../hooks/useLongPress';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { saveFile } from '../../../utils/desktop';
 
 const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
@@ -479,8 +479,7 @@ export function MessageDownloadImageItem({ mEvent, onClose }: MessageDownloadIma
             )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
 
-        const fileURL = URL.createObjectURL(fileContent);
-        FileSaver.saveAs(fileURL, imageAttachment.body);
+        await saveFile(fileContent, imageAttachment.body);
       } catch {
         // no-op
       }

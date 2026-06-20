@@ -6,10 +6,6 @@ import {
   Chip,
   Icon,
   Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   Tooltip,
@@ -18,7 +14,6 @@ import {
 } from 'folds';
 import classNames from 'classnames';
 import { BlurhashCanvas } from 'react-blurhash';
-import FocusTrap from 'focus-trap-react';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import {
   IImageInfo,
@@ -35,7 +30,6 @@ import {
   isAnimatedImageSource,
   isDefinitelyStaticImageMimeType,
 } from '../../../utils/mimeTypes';
-import { stopPropagation } from '../../../utils/keyboard';
 import {
   decryptFile,
   downloadEncryptedMedia,
@@ -43,7 +37,7 @@ import {
   mxcUrlToHttp,
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { ModalWide } from '../../../styles/Modal.css';
+import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { validBlurHash } from '../../../utils/blurHash';
 
 type RenderViewerProps = {
@@ -348,30 +342,13 @@ export const ImageContent = as<'div', ImageContentProps>(
         ref={ref}
       >
         {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
-          <Overlay open={viewer} backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setViewer(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal
-                  className={ModalWide}
-                  size="500"
-                  onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
-                >
-                  {renderViewer({
-                    src: srcForCurrent,
-                    alt: body,
-                    requestClose: () => setViewer(false),
-                  })}
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+          <AttachmentViewerOverlay open={viewer} requestClose={() => setViewer(false)}>
+            {renderViewer({
+              src: srcForCurrent,
+              alt: body,
+              requestClose: () => setViewer(false),
+            })}
+          </AttachmentViewerOverlay>
         )}
         {typeof blurHash === 'string' && !load && (
           <BlurhashCanvas
