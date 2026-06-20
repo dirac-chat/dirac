@@ -56,13 +56,7 @@ import {
   getMemberDisplayName,
   trimReplyFromBody,
 } from '../../../utils/room';
-import {
-  decryptFile,
-  downloadEncryptedMedia,
-  downloadMedia,
-  getMxIdLocalPart,
-  mxcUrlToHttp,
-} from '../../../utils/matrix';
+import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -97,7 +91,8 @@ import { useLongPress } from '../../../hooks/useLongPress';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
-import { saveFile } from '../../../utils/desktop';
+import { mediaStableId } from '../../../utils/downloadName';
+import { useMediaDownload } from '../../../hooks/useMediaDownload';
 
 const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
@@ -369,6 +364,7 @@ const getMessageTextForCopy = (room: Room, mEvent: MatrixEvent): string | undefi
 
 type MessageImageAttachment = {
   body: string;
+  filename?: string;
   mimeType: string;
   url: string;
   encInfo?: EncryptedAttachmentInfo;
@@ -384,6 +380,7 @@ const getMessageImageAttachment = (mEvent: MatrixEvent): MessageImageAttachment 
 
   return {
     body: content.filename ?? content.body ?? 'Image',
+    filename: typeof content.filename === 'string' ? content.filename : undefined,
     mimeType: content.info?.mimetype ?? FALLBACK_MIMETYPE,
     url,
     encInfo: content.file,
@@ -460,32 +457,25 @@ type MessageDownloadImageItemProps = {
 export function MessageDownloadImageItem({ mEvent, onClose }: MessageDownloadImageItemProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const startDownload = useMediaDownload();
   const imageAttachment = getMessageImageAttachment(mEvent);
 
   if (!imageAttachment) return null;
 
   const handleDownload = () => {
     onClose?.();
-    const downloadImage = async () => {
-      try {
-        const mediaUrl = mxcUrlToHttp(mx, imageAttachment.url, useAuthentication);
-        if (!mediaUrl) throw new Error('Invalid media URL');
-
-        const fileContent = imageAttachment.encInfo
-          ? await downloadEncryptedMedia(
-              mediaUrl,
-              (encBuf) => decryptFile(encBuf, imageAttachment.mimeType, imageAttachment.encInfo),
-              mx.getAccessToken()
-            )
-          : await downloadMedia(mediaUrl, mx.getAccessToken());
-
-        await saveFile(fileContent, imageAttachment.body);
-      } catch {
-        // no-op
-      }
-    };
-
-    downloadImage().catch(() => undefined);
+    const mediaUrl = mxcUrlToHttp(mx, imageAttachment.url, useAuthentication);
+    if (!mediaUrl) return;
+    startDownload({
+      src: mediaUrl,
+      encInfo: imageAttachment.encInfo,
+      mimeType: imageAttachment.mimeType,
+      filename: imageAttachment.filename,
+      body: imageAttachment.body,
+      stableId: mediaStableId(imageAttachment.encInfo, imageAttachment.url),
+      nameUrl: imageAttachment.url,
+      kind: 'image',
+    });
   };
 
   return (

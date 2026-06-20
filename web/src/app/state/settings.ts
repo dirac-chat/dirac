@@ -1,6 +1,9 @@
 import { atom } from 'jotai';
 import { DEFAULT_NOTIFICATION_SETTINGS } from '../notifications/settings';
 import { NotificationSettings } from '../notifications/types';
+import { isAndroid } from '../utils/user-agent';
+import type { DownloadSuffixMode } from '../utils/downloadName';
+import type { DownloadSaveMode } from './downloads';
 
 const STORAGE_KEY = 'settings';
 export type DateFormat =
@@ -61,6 +64,15 @@ export interface Settings {
   imageViewerMetadataPanelTab: ImageViewerMetadataPanelTab;
   imageViewerAutoLoadExtraMetadata: boolean;
 
+  // Append a short deterministic code before the extension of downloaded files so
+  // distinct attachments never collide on name. Defaults to 'all' on Android
+  // (where the OS save dialog otherwise corrupts the extension on collision) and
+  // 'generic' elsewhere (tidy placeholder names without touching real filenames).
+  downloadFilenameSuffix: DownloadSuffixMode;
+  // Desktop only: whether downloads prompt for a save location ('ask') or save
+  // silently to the default folder ('default'). Android always uses the SAF picker.
+  downloadSaveMode: DownloadSaveMode;
+
   showNotifications: boolean;
   isNotificationSounds: boolean;
   notificationSettings: NotificationSettings;
@@ -111,6 +123,9 @@ const defaultSettings: Settings = {
   imageViewerInfoPanel: false,
   imageViewerMetadataPanelTab: 'metadata',
   imageViewerAutoLoadExtraMetadata: false,
+
+  downloadFilenameSuffix: isAndroid() ? 'all' : 'generic',
+  downloadSaveMode: 'ask',
 
   showNotifications: true,
   isNotificationSounds: true,

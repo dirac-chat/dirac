@@ -1,0 +1,182 @@
+// Resolve the filename an attachment should be saved under.
+//
+// The base rule: honor the uploader's filename. In Matrix that is
+// `content.filename` (or `content.body` when there is no separate filename). For
+// link-preview / external images there is no filename, so we derive one from the
+// source URL. A missing extension is filled in from the MIME type.
+//
+// On top of that we can append a short, deterministic suffix *before* the
+// extension — "report.pdf" -> "report-a3f9.pdf" — so that distinct files never
+// share a name. This exists because Android's Storage Access Framework, on a
+// name collision, appends its counter *after* the extension ("report.pdf (1)"),
+// producing an unopenable file; giving every download a unique name up front
+// stops it from ever needing to. The suffix is derived from a stable per-upload
+// identifier (the encrypted hash, else the mxc id, else the source URL), so the
+// same file always resolves to the same name — re-downloading does not pile up
+// copies. See `DownloadSuffixMode` for when it is applied.
+
+// Characters that are illegal in filenames on common filesystems (plus control chars).
+// eslint-disable-next-line no-control-regex
+const FILENAME_UNSAFE_CHARS = /[\\/:*?"<>|\x00-\x1f]/g;
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/x-icon': 'ico',
+  'image/tiff': 'tiff',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+};
+
+export const hasFileExtension = (name: string): boolean => /\.[a-z0-9]{1,5}$/i.test(name.trim());
+
+export const looksLikeUrl = (value: string): boolean =>
+  /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || /^www\./i.test(value.trim());
+
+export const extensionFromMime = (mime?: string): string | undefined =>
+  mime ? MIME_EXTENSIONS[mime.toLowerCase().split(';')[0].trim()] : undefined;
+
+// Pull a usable extension out of an http(s) media URL — either a real `.ext` suffix
+// or Twitter's `?format=jpg` query param. Skips blob:/data: URLs, which carry none.
+export const extensionFromUrl = (url?: string): string | undefined => {
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return undefined;
+  try {
+    const parsed = new URL(url, 'https://invalid.local');
+    const format = parsed.searchParams.get('format');
+    if (format && /^[a-z0-9]{1,5}$/i.test(format)) return format.toLowerCase();
+    const segment = parsed.pathname.split('/').pop() ?? '';
+    const match = segment.match(/\.([a-z0-9]{1,5})$/i);
+    return match ? match[1].toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+// The last path segment of an http(s) URL, minus any extension — e.g. a Twitter
+// status URL yields the status id. Skips blob:/data: URLs (opaque UUIDs).
+export const baseNameFromUrl = (url?: string): string => {
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return '';
+  try {
+    const parsed = new URL(url, 'https://invalid.local');
+    const segment = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '');
+    return segment.replace(/\.[a-z0-9]{1,5}$/i, '');
+  } catch {
+    return '';
+  }
+};
+
+const sanitizeFileName = (name: string): string =>
+  name.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+const extensionFromName = (name: string): string | undefined =>
+  name.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase();
+
+// Names that clients auto-generate for pasted images / screenshots — not
+// something the uploader actually typed. Used only to decide whether the
+// 'generic' suffix mode applies; correctness on Android does not depend on this
+// list being complete (that mode is 'all' there).
+const GENERIC_NAME =
+  /^(image|photo|screenshot|video|audio|file|unnamed[ _-]?file)(\.[a-z0-9]{1,5})?$/i;
+
+export const isGenericAttachmentName = (name?: string): boolean => {
+  const trimmed = (name ?? '').trim();
+  return trimmed.length === 0 || GENERIC_NAME.test(trimmed);
+};
+
+// cyrb53 — a small, fast, deterministic non-cryptographic string hash. We only
+// need stable, well-distributed bits to fold into a short token, not crypto.
+/* eslint-disable no-bitwise */
+const cyrb53 = (str: string): number => {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+};
+/* eslint-enable no-bitwise */
+
+// A 4-character base36 token ([0-9a-z]) derived deterministically from `input`.
+export const shortDownloadToken = (input: string): string =>
+  cyrb53(input).toString(36).padStart(4, '0').slice(-4);
+
+const insertBeforeExtension = (name: string, suffix: string): string => {
+  const match = name.match(/^(.*?)(\.[a-z0-9]{1,5})$/i);
+  return match ? `${match[1]}-${suffix}${match[2]}` : `${name}-${suffix}`;
+};
+
+// The deterministic per-upload identifier the suffix is derived from: prefer the
+// encrypted ciphertext hash, fall back to the mxc/media URL, then any URL.
+export const mediaStableId = (
+  encInfo?: { hashes?: Record<string, string> },
+  ...urls: Array<string | undefined>
+): string | undefined =>
+  encInfo?.hashes?.sha256 || urls.find((url) => typeof url === 'string' && url.length > 0);
+
+// off     — never append a suffix.
+// generic — append only to client-generated placeholder names (image.png, …).
+// all     — append to every download. The Android default, since SAF's collision
+//           rename corrupts the extension and only universal uniqueness avoids it.
+export type DownloadSuffixMode = 'off' | 'generic' | 'all';
+
+export type ResolveDownloadNameOptions = {
+  // The uploader's filename (Matrix `content.filename`).
+  filename?: string;
+  // The message body — the filename when there is no `filename`, otherwise a caption.
+  body?: string;
+  mimeType?: string;
+  // Media URL, used to recover a name/extension for link-preview images.
+  url?: string;
+  // Deterministic per-upload id for the suffix (see `mediaStableId`). Falls back
+  // to `url`, then the resolved name, when absent.
+  stableId?: string;
+  // Base label and default extension family for synthesized names.
+  kind?: 'image' | 'file';
+  suffixMode?: DownloadSuffixMode;
+};
+
+export const resolveDownloadName = ({
+  filename,
+  body,
+  mimeType,
+  url,
+  stableId,
+  kind = 'image',
+  suffixMode = 'off',
+}: ResolveDownloadNameOptions): string => {
+  const raw = (filename ?? body ?? '').trim();
+  const generic = !raw || looksLikeUrl(raw) ? !baseNameFromUrl(url) : isGenericAttachmentName(raw);
+
+  let base: string;
+  // A real, uploader-supplied filename → keep it verbatim (just sanitized).
+  if (raw && !looksLikeUrl(raw) && !isGenericAttachmentName(raw)) {
+    const sane = sanitizeFileName(raw);
+    base = hasFileExtension(sane)
+      ? sane
+      : `${sane}.${extensionFromUrl(url) ?? extensionFromMime(mimeType) ?? 'bin'}`;
+  } else {
+    const ext =
+      extensionFromUrl(url) ?? extensionFromMime(mimeType) ?? extensionFromName(raw) ?? 'bin';
+    // Link-preview style: no real filename, but the URL carries a usable base.
+    const urlBase = sanitizeFileName(baseNameFromUrl(url));
+    const label = urlBase || (kind === 'file' ? 'file' : 'image');
+    base = hasFileExtension(label) ? label : `${label}.${ext}`;
+  }
+
+  const applySuffix = suffixMode === 'all' || (suffixMode === 'generic' && generic);
+  if (!applySuffix) return base;
+
+  const token = shortDownloadToken(stableId || url || base);
+  return insertBeforeExtension(base, token);
+};

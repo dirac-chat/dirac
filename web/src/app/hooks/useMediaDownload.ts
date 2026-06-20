@@ -1,0 +1,127 @@
+import { useCallback } from 'react';
+import { useSetAtom } from 'jotai';
+import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
+import { useMatrixClient } from './useMatrixClient';
+import {
+  DownloadTask,
+  downloadTasksAtom,
+  nextDownloadId,
+  registerDownloadController,
+  unregisterDownloadController,
+} from '../state/downloads';
+import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/hooks/settings';
+import { decryptFile, downloadMediaWithProgress } from '../utils/matrix';
+import { saveFile } from '../utils/desktop';
+import { resolveDownloadName } from '../utils/downloadName';
+import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
+
+// How long a finished/cancelled bar lingers before removing itself.
+const AUTO_DISMISS_MS = 4000;
+
+export type StartDownloadParams = {
+  // A fetchable URL — an authenticated http(s) media URL or a blob: URL. Callers
+  // that hold an mxc URL should resolve it with mxcUrlToHttp first.
+  src: string;
+  // When set, `src` points at the ciphertext and is decrypted after download.
+  encInfo?: EncryptedAttachmentInfo;
+  mimeType?: string;
+  // Inputs for resolveDownloadName (the final on-disk filename).
+  filename?: string;
+  body?: string;
+  // Deterministic per-upload id for the filename suffix (see mediaStableId).
+  stableId?: string;
+  // Original media URL for name/extension derivation (defaults to `src`).
+  nameUrl?: string;
+  kind?: 'image' | 'file';
+};
+
+export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
+  const mx = useMatrixClient();
+  const setTasks = useSetAtom(downloadTasksAtom);
+  const [suffixMode] = useSetting(settingsAtom, 'downloadFilenameSuffix');
+  const [saveMode] = useSetting(settingsAtom, 'downloadSaveMode');
+
+  const updateTask = useCallback(
+    (id: string, patch: Partial<DownloadTask>) => {
+      setTasks((tasks) => tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    },
+    [setTasks]
+  );
+
+  const scheduleDismiss = useCallback(
+    (id: string) => {
+      window.setTimeout(() => {
+        setTasks((tasks) => tasks.filter((t) => t.id !== id));
+      }, AUTO_DISMISS_MS);
+    },
+    [setTasks]
+  );
+
+  return useCallback(
+    (params: StartDownloadParams) => {
+      const id = nextDownloadId();
+      const controller = new AbortController();
+      registerDownloadController(id, controller);
+
+      const initialName = params.filename ?? params.body ?? 'file';
+      setTasks((tasks) => [
+        { id, filename: initialName, status: 'downloading', received: 0 },
+        ...tasks,
+      ]);
+
+      const run = async () => {
+        try {
+          const downloaded = await downloadMediaWithProgress(params.src, {
+            accessToken: mx.getAccessToken(),
+            signal: controller.signal,
+            onProgress: ({ received, total }) => updateTask(id, { received, total }),
+          });
+
+          const blob = params.encInfo
+            ? await decryptFile(
+                await downloaded.arrayBuffer(),
+                params.mimeType ?? FALLBACK_MIMETYPE,
+                params.encInfo
+              )
+            : downloaded;
+
+          const name = resolveDownloadName({
+            filename: params.filename,
+            body: params.body,
+            mimeType: blob.type || params.mimeType,
+            url: params.nameUrl ?? params.src,
+            stableId: params.stableId,
+            kind: params.kind ?? 'image',
+            suffixMode,
+          });
+          updateTask(id, { filename: name });
+
+          const saved = await saveFile(blob, name, { mode: saveMode });
+          if (!saved) {
+            // User dismissed the native Save As picker — treat as a cancel.
+            updateTask(id, { status: 'cancelled' });
+          } else {
+            updateTask(id, { status: 'done' });
+          }
+          scheduleDismiss(id);
+        } catch (err) {
+          if (controller.signal.aborted) {
+            updateTask(id, { status: 'cancelled' });
+            scheduleDismiss(id);
+          } else {
+            updateTask(id, {
+              status: 'error',
+              error: err instanceof Error ? err.message : 'Download failed',
+            });
+          }
+        } finally {
+          unregisterDownloadController(id);
+        }
+      };
+
+      run();
+    },
+    [mx, setTasks, updateTask, scheduleDismiss, suffixMode, saveMode]
+  );
+};
