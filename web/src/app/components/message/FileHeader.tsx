@@ -1,17 +1,12 @@
-import { Badge, Box, Icon, IconButton, Icons, Spinner, Text, as, toRem } from 'folds';
-import React, { ReactNode, useCallback } from 'react';
+import { Badge, Box, Icon, IconButton, Icons, Text, as, toRem } from 'folds';
+import React, { ReactNode } from 'react';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { mimeTypeToExt } from '../../utils/mimeTypes';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import {
-  decryptFile,
-  downloadEncryptedMedia,
-  downloadMedia,
-  mxcUrlToHttp,
-} from '../../utils/matrix';
-import { saveFile } from '../../utils/desktop';
+import { mxcUrlToHttp } from '../../utils/matrix';
+import { mediaStableId } from '../../utils/downloadName';
+import { useMediaDownload } from '../../hooks/useMediaDownload';
 
 const badgeStyles = { maxWidth: toRem(100) };
 
@@ -24,36 +19,25 @@ type FileDownloadButtonProps = {
 export function FileDownloadButton({ filename, url, mimeType, encInfo }: FileDownloadButtonProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const startDownload = useMediaDownload();
 
-  const [downloadState, download] = useAsyncCallback(
-    useCallback(async () => {
-      const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
-      if (!mediaUrl) throw new Error('Invalid media URL');
-      const fileContent = encInfo
-        ? await downloadEncryptedMedia(mediaUrl, (encBuf) => decryptFile(encBuf, mimeType, encInfo), mx.getAccessToken())
-        : await downloadMedia(mediaUrl, mx.getAccessToken());
+  const handleDownload = () => {
+    const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+    if (!mediaUrl) return;
+    startDownload({
+      src: mediaUrl,
+      encInfo,
+      mimeType,
+      filename,
+      stableId: mediaStableId(encInfo, url),
+      nameUrl: url,
+      kind: 'file',
+    });
+  };
 
-      const fileURL = URL.createObjectURL(fileContent);
-      await saveFile(fileContent, filename);
-      return fileURL;
-    }, [mx, url, useAuthentication, mimeType, encInfo, filename])
-  );
-
-  const downloading = downloadState.status === AsyncStatus.Loading;
-  const hasError = downloadState.status === AsyncStatus.Error;
   return (
-    <IconButton
-      disabled={downloading}
-      onClick={download}
-      variant={hasError ? 'Critical' : 'SurfaceVariant'}
-      size="300"
-      radii="300"
-    >
-      {downloading ? (
-        <Spinner size="100" variant={hasError ? 'Critical' : 'Secondary'} />
-      ) : (
-        <Icon size="100" src={Icons.Download} />
-      )}
+    <IconButton onClick={handleDownload} variant="SurfaceVariant" size="300" radii="300">
+      <Icon size="100" src={Icons.Download} />
     </IconButton>
   );
 }

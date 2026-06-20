@@ -22,6 +22,7 @@ import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
+import { DownloadSuffixMode } from '../../../utils/downloadName';
 import { stopPropagation } from '../../../utils/keyboard';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
@@ -280,6 +281,81 @@ function Timeline() {
   );
 }
 
+const DOWNLOAD_SUFFIX_ITEMS: { mode: DownloadSuffixMode; name: string }[] = [
+  { mode: 'off', name: 'Off' },
+  { mode: 'generic', name: 'Generic names only' },
+  { mode: 'all', name: 'All files' },
+];
+
+function SelectDownloadFilenameSuffix() {
+  const [menuCords, setMenuCords] = useState<RectCords>();
+  const [suffixMode, setSuffixMode] = useSetting(settingsAtom, 'downloadFilenameSuffix');
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuCords(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSelect = (mode: DownloadSuffixMode) => {
+    setSuffixMode(mode);
+    setMenuCords(undefined);
+  };
+
+  return (
+    <>
+      <Button
+        size="300"
+        variant="Secondary"
+        outlined
+        fill="Soft"
+        radii="300"
+        after={<Icon size="300" src={Icons.ChevronBottom} />}
+        onClick={handleMenu}
+      >
+        <Text size="T300">
+          {DOWNLOAD_SUFFIX_ITEMS.find((i) => i.mode === suffixMode)?.name ?? suffixMode}
+        </Text>
+      </Button>
+      <PopOut
+        anchor={menuCords}
+        offset={5}
+        position="Bottom"
+        align="End"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: () => setMenuCords(undefined),
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
+              isKeyForward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+              isKeyBackward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu>
+              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                {DOWNLOAD_SUFFIX_ITEMS.map((item) => (
+                  <MenuItem
+                    key={item.mode}
+                    size="300"
+                    variant={suffixMode === item.mode ? 'Primary' : 'Surface'}
+                    radii="300"
+                    onClick={() => handleSelect(item.mode)}
+                  >
+                    <Text size="T300">{item.name}</Text>
+                  </MenuItem>
+                ))}
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
+
 function MediaAndPreviews() {
   const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
@@ -319,6 +395,13 @@ function MediaAndPreviews() {
               onChange={(value) => setMediaAutoLoad(!value)}
             />
           }
+        />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Unique Download Filenames"
+          description="Add a short code before the extension (e.g. image-a3f9.png) so downloads never collide. Defaults to all files on Android, where the system file picker otherwise corrupts the extension on a name clash."
+          after={<SelectDownloadFilenameSuffix />}
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">

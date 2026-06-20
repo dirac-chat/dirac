@@ -146,6 +146,7 @@ import {
   ImageViewerResolvedImage,
 } from '../../components/image-viewer';
 import { AttachmentViewerOverlay } from '../../components/attachment-viewer';
+import { mediaStableId } from '../../utils/downloadName';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
@@ -329,6 +330,7 @@ type Timeline = {
 type TimelineImageEvent = {
   eventId: string;
   alt: string;
+  filename?: string;
   url: string;
   size?: number;
   width?: number;
@@ -380,6 +382,7 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
   return {
     eventId,
     alt: typeof content.body === 'string' && content.body.trim().length > 0 ? content.body : 'Image',
+    filename: typeof content.filename === 'string' ? content.filename : undefined,
     url: mediaUrl,
     size: content.info?.size,
     width: content.info?.w,
@@ -399,6 +402,8 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
 
 const getTimelineImageViewerMetadata = (imageEvent: TimelineImageEvent): ImageViewerMetadata => ({
   sourceUrl: imageEvent.url,
+  filename: imageEvent.filename,
+  downloadId: mediaStableId(imageEvent.encInfo, imageEvent.url),
   mimeType: imageEvent.mimeType,
   sizeBytes: imageEvent.size,
   width: imageEvent.width,

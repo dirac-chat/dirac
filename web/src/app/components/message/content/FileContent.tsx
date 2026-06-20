@@ -29,7 +29,8 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
-import { saveFile } from '../../../utils/desktop';
+import { mediaStableId } from '../../../utils/downloadName';
+import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
 const renderErrorButton = (retry: () => void, text: string) => (
@@ -215,42 +216,32 @@ export type DownloadFileProps = {
 export function DownloadFile({ body, mimeType, url, info, encInfo }: DownloadFileProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const startDownload = useMediaDownload();
 
-  const [downloadState, download] = useAsyncCallback(
-    useCallback(async () => {
-      const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
-      if (!mediaUrl) throw new Error('Invalid media URL');
-      const fileContent = encInfo
-        ? await downloadEncryptedMedia(mediaUrl, (encBuf) => decryptFile(encBuf, mimeType, encInfo), mx.getAccessToken())
-        : await downloadMedia(mediaUrl, mx.getAccessToken());
+  const handleDownload = () => {
+    const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+    if (!mediaUrl) return;
+    startDownload({
+      src: mediaUrl,
+      encInfo,
+      mimeType,
+      body,
+      stableId: mediaStableId(encInfo, url),
+      nameUrl: url,
+      kind: 'file',
+    });
+  };
 
-      const fileURL = URL.createObjectURL(fileContent);
-      await saveFile(fileContent, body);
-      return fileURL;
-    }, [mx, url, useAuthentication, mimeType, encInfo, body])
-  );
-
-  return downloadState.status === AsyncStatus.Error ? (
-    renderErrorButton(download, `Retry Download (${bytesToSize(info.size ?? 0)})`)
-  ) : (
+  // Progress, completion and errors are surfaced by the download toast bar above
+  // the composer, so this button just kicks off the transfer.
+  return (
     <Button
       variant="Secondary"
       fill="Soft"
       radii="300"
       size="400"
-      onClick={() =>
-        downloadState.status === AsyncStatus.Success
-          ? saveFile(downloadState.data, body)
-          : download()
-      }
-      disabled={downloadState.status === AsyncStatus.Loading}
-      before={
-        downloadState.status === AsyncStatus.Loading ? (
-          <Spinner fill="Soft" size="100" variant="Secondary" />
-        ) : (
-          <Icon size="100" src={Icons.Download} filled />
-        )
-      }
+      onClick={handleDownload}
+      before={<Icon size="100" src={Icons.Download} filled />}
     >
       <Text size="B400" truncate>{`Download (${bytesToSize(info.size ?? 0)})`}</Text>
     </Button>

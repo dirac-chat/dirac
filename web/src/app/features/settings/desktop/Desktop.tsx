@@ -24,6 +24,7 @@ export function Desktop({ requestClose }: DesktopProps) {
     settingsAtom,
     'confirmExternalLinks'
   );
+  const [downloadSaveMode, setDownloadSaveMode] = useSetting(settingsAtom, 'downloadSaveMode');
   const requestVersionRef = useRef(0);
 
   useEffect(() => {
@@ -150,6 +151,27 @@ export function Desktop({ requestClose }: DesktopProps) {
                         variant="Primary"
                         value={confirmExternalLinks}
                         onChange={setConfirmExternalLinks}
+                      />
+                    }
+                  />
+                </SequenceCard>
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="L400">Downloads</Text>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  <SettingTile
+                    title="Ask Where to Save"
+                    description="Show a Save As dialog for each download so you can choose the location. Turn off to save silently to your default downloads folder."
+                    after={
+                      <Switch
+                        variant="Primary"
+                        value={downloadSaveMode === 'ask'}
+                        onChange={(value) => setDownloadSaveMode(value ? 'ask' : 'default')}
                       />
                     }
                   />

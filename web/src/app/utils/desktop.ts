@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isAndroid, mobileOrTablet } from './user-agent';
+import type { DownloadSaveMode } from '../state/downloads';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -60,11 +61,18 @@ const loadFs = () => {
   return fsModulePromise;
 };
 
-// Native saving only fully works in the Android shell, where both the dialog
-// and fs plugins are registered (see src-tauri/src/lib.rs). The desktop shell
-// registers dialog but not fs, so routing it here would pop a save dialog and
-// then fail to write — keep desktop (and the browser) on the FileSaver path.
-const canNativeSave = (): boolean => isTauriApp() && isAndroid();
+// When to route through the native Save As dialog + fs plugin instead of the
+// browser FileSaver path. Android always does: its WebView never hands blob:
+// downloads to the OS, so the SAF picker is the only way to save at all. Desktop
+// does only in 'ask' mode — in 'default' mode it keeps the silent FileSaver path
+// (saves to the default download folder with no prompt). Plain browser builds
+// always use FileSaver. Both shells register the dialog and fs plugins (see
+// src-tauri/src/main.rs and lib.rs).
+const shouldNativeSave = (mode: DownloadSaveMode): boolean => {
+  if (!isTauriApp()) return false;
+  if (isAndroid()) return true;
+  return mode === 'ask';
+};
 
 const toBytes = async (data: Blob | string): Promise<Uint8Array> => {
   const blob = typeof data === 'string' ? await (await fetch(data)).blob() : data;
@@ -83,17 +91,32 @@ const toBytes = async (data: Blob | string): Promise<Uint8Array> => {
  * `data` may be a Blob or an object/blob: URL. Resolves once written, or when
  * the user cancels the OS picker. Never rejects — a native-path failure falls
  * back to FileSaver so the user still gets a download attempt.
+ *
+ * Returns whether the file was actually written. `false` means the user
+ * dismissed the native Save As picker (so callers can treat it as a cancel).
  */
-export const saveFile = async (data: Blob | string, filename: string): Promise<void> => {
-  if (canNativeSave()) {
+export type SaveFileOptions = {
+  mode?: DownloadSaveMode;
+};
+
+export const saveFile = async (
+  data: Blob | string,
+  filename: string,
+  options: SaveFileOptions = {}
+): Promise<boolean> => {
+  // Default silent so non-download callers (recovery key, key backup, PDF export)
+  // keep their existing behavior; the media-download hook passes the user's
+  // chosen mode explicitly. Android always uses the SAF picker regardless.
+  const { mode = 'default' } = options;
+  if (shouldNativeSave(mode)) {
     try {
       const { save } = await loadDialog();
       const destination = await save({ defaultPath: filename });
-      if (!destination) return; // user dismissed the picker
+      if (!destination) return false; // user dismissed the picker
       const bytes = await toBytes(data);
       const { writeFile } = await loadFs();
       await writeFile(destination, bytes);
-      return;
+      return true;
     } catch {
       // Fall through to the browser saver if the native path is unavailable.
     }
@@ -101,6 +124,7 @@ export const saveFile = async (data: Blob | string, filename: string): Promise<v
 
   const FileSaver = (await import('file-saver')).default;
   FileSaver.saveAs(data, filename);
+  return true;
 };
 
 const performExternalUrlOpen = async (normalizedUrl: URL): Promise<void> => {

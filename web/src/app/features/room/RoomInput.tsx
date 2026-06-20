@@ -62,6 +62,7 @@ import {
 } from '../../components/editor';
 import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
 import { UseStateProvider } from '../../components/UseStateProvider';
+import { DownloadToasts } from './DownloadToasts';
 import {
   TUploadContent,
   encryptFile,
@@ -833,7 +834,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
           top={
-            editing ? (
+            <>
+              <DownloadToasts />
+              {editing ? (
               <div>
                 <Box
                   alignItems="Center"
@@ -892,7 +895,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   </Box>
                 </div>
               )
-            )
+            )}
+            </>
           }
           before={
             <IconButton

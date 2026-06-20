@@ -318,6 +318,61 @@ export const downloadEncryptedMedia = async (
   return decryptedContent;
 };
 
+export type DownloadProgress = {
+  received: number;
+  // Undefined when the server omits Content-Length — callers should treat this
+  // as an indeterminate download (animated bar rather than a percentage).
+  total?: number;
+};
+
+export type DownloadMediaOptions = {
+  accessToken?: string | null;
+  signal?: AbortSignal;
+  onProgress?: (progress: DownloadProgress) => void;
+};
+
+// Like downloadMedia, but streams the response body so callers can report
+// progress and abort mid-flight. Falls back to a single blob read when the
+// runtime can't stream (no ReadableStream body).
+export const downloadMediaWithProgress = async (
+  src: string,
+  { accessToken, signal, onProgress }: DownloadMediaOptions = {}
+): Promise<Blob> => {
+  const headers: Record<string, string> = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const res = await fetch(src, { method: 'GET', headers, signal });
+  if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
+
+  const lengthHeader = res.headers.get('Content-Length');
+  const parsedTotal = lengthHeader ? parseInt(lengthHeader, 10) : NaN;
+  const total = Number.isFinite(parsedTotal) ? parsedTotal : undefined;
+  const contentType = res.headers.get('Content-Type') ?? undefined;
+
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const blob = await res.blob();
+    onProgress?.({ received: blob.size, total: total ?? blob.size });
+    return blob;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  onProgress?.({ received: 0, total });
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.length;
+      onProgress?.({ received, total });
+    }
+  }
+  return new Blob(chunks as BlobPart[], contentType ? { type: contentType } : undefined);
+};
+
 export const rateLimitedActions = async <T, R = void>(
   data: T[],
   callback: (item: T, index: number) => Promise<R>,

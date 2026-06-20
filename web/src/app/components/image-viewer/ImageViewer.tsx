@@ -20,11 +20,9 @@ import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import type { Pan } from '../../hooks/usePan';
-import { downloadMedia } from '../../utils/matrix';
-import { saveFile } from '../../utils/desktop';
+import { useMediaDownload } from '../../hooks/useMediaDownload';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
@@ -54,93 +52,6 @@ const copyFieldIcon: IconSrc = () => (
     <rect x="4" y="3" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
   </svg>
 );
-
-// Characters that are illegal in filenames on common filesystems (plus control chars).
-// eslint-disable-next-line no-control-regex
-const FILENAME_UNSAFE_CHARS = /[\\/:*?"<>|\x00-\x1f]/g;
-
-const MIME_EXTENSIONS: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/png': 'png',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/avif': 'avif',
-  'image/svg+xml': 'svg',
-  'image/bmp': 'bmp',
-  'image/x-icon': 'ico',
-  'image/tiff': 'tiff',
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'video/quicktime': 'mov',
-};
-
-const hasFileExtension = (name: string): boolean => /\.[a-z0-9]{1,5}$/i.test(name.trim());
-
-const looksLikeUrl = (value: string): boolean =>
-  /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || /^www\./i.test(value.trim());
-
-const extensionFromMime = (mime?: string): string | undefined =>
-  mime ? MIME_EXTENSIONS[mime.toLowerCase().split(';')[0].trim()] : undefined;
-
-// Pull a usable extension out of an http(s) media URL — either a real `.ext` suffix
-// or Twitter's `?format=jpg` query param. Skips blob:/data: URLs, which carry none.
-const extensionFromUrl = (url?: string): string | undefined => {
-  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return undefined;
-  try {
-    const parsed = new URL(url, 'https://invalid.local');
-    const format = parsed.searchParams.get('format');
-    if (format && /^[a-z0-9]{1,5}$/i.test(format)) return format.toLowerCase();
-    const segment = parsed.pathname.split('/').pop() ?? '';
-    const match = segment.match(/\.([a-z0-9]{1,5})$/i);
-    return match ? match[1].toLowerCase() : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-// The last path segment of an http(s) URL, minus any extension — e.g. a Twitter
-// status URL yields the status id. Skips blob:/data: URLs (opaque UUIDs).
-const baseNameFromUrl = (url?: string): string => {
-  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return '';
-  try {
-    const parsed = new URL(url, 'https://invalid.local');
-    const segment = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '');
-    return segment.replace(/\.[a-z0-9]{1,5}$/i, '');
-  } catch {
-    return '';
-  }
-};
-
-/**
- * Build a sensible download filename. The viewer's `alt` is a real filename for room
- * media (e.g. "photo.jpg") but a page title or raw URL for link previews — saving the
- * latter verbatim produced names like "https___x.com_user_status_123" with no
- * extension. We keep alt when it already looks like a filename, otherwise derive a
- * clean base from the image URL (or a non-URL alt) and append an extension inferred
- * from the URL or the downloaded blob's MIME type.
- */
-function getDownloadFileName(alt: string, src?: string, mimeType?: string): string {
-  const trimmedAlt = alt.trim();
-
-  // Room media etc. already pass a proper filename — keep it (just sanitized).
-  if (trimmedAlt && !looksLikeUrl(trimmedAlt) && hasFileExtension(trimmedAlt)) {
-    return trimmedAlt.replace(FILENAME_UNSAFE_CHARS, '_');
-  }
-
-  const extension = extensionFromUrl(src) ?? extensionFromMime(mimeType) ?? 'bin';
-
-  let base = '';
-  if (trimmedAlt && !looksLikeUrl(trimmedAlt)) {
-    base = trimmedAlt;
-  } else {
-    base = baseNameFromUrl(src) || baseNameFromUrl(trimmedAlt) || 'image';
-  }
-  base = base.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
-  if (!base) base = 'image';
-
-  return hasFileExtension(base) ? base : `${base}.${extension}`;
-}
 
 const formatDimensions = (width?: number, height?: number): string | undefined => {
   if (typeof width !== 'number' || typeof height !== 'number') return undefined;
@@ -177,6 +88,9 @@ export type ImageViewerGalleryItem = {
 
 export type ImageViewerMetadata = {
   sourceUrl?: string;
+  filename?: string;
+  // Deterministic per-upload id (encrypted hash or mxc) for the download-name suffix.
+  downloadId?: string;
   mimeType?: string;
   sizeBytes?: number;
   width?: number;
@@ -550,7 +464,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     },
     ref
   ) => {
-    const mx = useMatrixClient();
     useModalHistoryClose('image-viewer', requestClose);
     const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
       settingsAtom,
@@ -568,6 +481,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       settingsAtom,
       'imageViewerAutoLoadExtraMetadata'
     );
+    const startDownload = useMediaDownload();
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
@@ -1317,10 +1231,18 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       else if (e.deltaY > 0) zoomOut();
     };
 
-    const handleDownload = async () => {
+    const handleDownload = () => {
       if (!src) return;
-      const fileContent = await downloadMedia(src, mx.getAccessToken());
-      await saveFile(fileContent, getDownloadFileName(alt, src, fileContent.type));
+      // `src` is already the resolved (decrypted) media, so no encInfo is needed.
+      startDownload({
+        src,
+        filename: metadata?.filename,
+        body: alt,
+        mimeType: metadata?.mimeType,
+        nameUrl: src,
+        stableId: metadata?.downloadId ?? metadata?.sourceUrl ?? src,
+        kind: 'image',
+      });
     };
 
     const handleContentMouseMove: React.MouseEventHandler<HTMLDivElement> = (evt) => {
