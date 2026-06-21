@@ -47,7 +47,13 @@ export function EncUrlPreviewPrompt({ room }: EncUrlPreviewPromptProps) {
   if (!open) return null;
 
   return (
-    <DrawerOrModal open requestClose={dismiss} scope="enc-url-preview-prompt" modalSize="400">
+    <DrawerOrModal
+      open
+      requestClose={dismiss}
+      scope="enc-url-preview-prompt"
+      modalSize="400"
+      modalFlexHeight
+    >
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
         <Box gap="200" alignItems="Center">
           <Icon src={Icons.Link} size="400" />
