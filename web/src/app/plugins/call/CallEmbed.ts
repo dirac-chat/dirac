@@ -226,7 +226,7 @@ export class CallEmbed {
     this.disposables.push(
       this.listenAction<IStickyActionRequest>(
         WidgetApiFromWidgetAction.UpdateAlwaysOnScreen,
-        () => ({ success: true })
+        async () => ({ success: true })
       )
     );
 

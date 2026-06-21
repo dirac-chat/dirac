@@ -40,7 +40,6 @@ export function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRo
     origin_server_ts: msg.origin_server_ts,
     type: msg.type,
     content,
-    state_key: undefined,
     unsigned: {},
   };
 }

@@ -285,7 +285,7 @@ export const ImageContent = as<'div', ImageContentProps>(
           bytes: srcState.data.bytes,
         };
       });
-    }, [srcState.status, srcState.data, pendingKey]);
+    }, [srcState, pendingKey]);
 
     useEffect(
       () => () => {

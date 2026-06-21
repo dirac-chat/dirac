@@ -62,6 +62,7 @@ const loadModule = async (): Promise<WebpWasmModule> => {
 
   modulePromise = (async () => {
     const [{ default: createModule }] = await Promise.all([
+      // @ts-expect-error - wasm-webp ships no type declarations
       import('wasm-webp/dist/esm/webp-wasm.js'),
     ]);
 

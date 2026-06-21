@@ -160,7 +160,7 @@ function PinnedRoomRow({
       element: target,
       canDrop: ({ source }) => (source.data as DragData).roomId !== room.roomId,
       getData: ({ input, element }) => {
-        const data = attachClosestEdge<RowDropData>(
+        const data = attachClosestEdge(
           {
             type: 'pinned-row',
             roomId: room.roomId,
@@ -306,7 +306,7 @@ export function PinnedRoomsCategory({
             list: currentSession.visibleOrder,
             startIndex,
             indexOfTarget,
-            closestEdgeOfTarget: closestEdge,
+            closestEdgeOfTarget: closestEdge as 'top' | 'bottom' | null,
           });
 
           if (

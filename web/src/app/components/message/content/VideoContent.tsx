@@ -147,7 +147,7 @@ export const VideoContent = as<'div', VideoContentProps>(
           src: srcState.data,
         };
       });
-    }, [srcState.status, srcState.data, pendingKey]);
+    }, [srcState, pendingKey]);
 
     const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
     const successForCurrent =

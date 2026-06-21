@@ -141,7 +141,7 @@ export function RoomNotificationModeSwitcher({
             <Box direction="Column" gap="100" style={{ padding: config.space.S100, minWidth: 220 }}>
               <Box
                 direction="Column"
-                gap="50"
+                gap="0"
                 alignItems="Center"
                 style={{ padding: `${config.space.S100} 0` }}
               >
@@ -172,7 +172,7 @@ export function RoomNotificationModeSwitcher({
               <Line variant="Surface" size="300" />
               <Box
                 direction="Column"
-                gap="50"
+                gap="0"
                 alignItems="Center"
                 style={{ padding: `${config.space.S100} 0` }}
               >
@@ -203,7 +203,7 @@ export function RoomNotificationModeSwitcher({
               <Line variant="Surface" size="300" />
               <Box
                 direction="Column"
-                gap="50"
+                gap="0"
                 alignItems="Center"
                 style={{ padding: `${config.space.S100} 0` }}
               >

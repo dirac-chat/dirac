@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
 
 manifest="${repo_root}/src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-android_icon_dir="${repo_root}/cinny/public/res/android"
+android_icon_dir="${repo_root}/dirac/public/res/android"
 android_res_dir="${repo_root}/src-tauri/gen/android/app/src/main/res"
 
 if [[ ! -f "${manifest}" ]]; then

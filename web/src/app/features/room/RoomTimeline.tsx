@@ -1137,7 +1137,7 @@ export function RoomTimeline({
       if (imageEvent.encInfo) {
         const fileContent = await downloadEncryptedMedia(
           mediaUrl,
-          (encBuf) => decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo),
+          (encBuf) => decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
           mx.getAccessToken()
         );
         return { src: URL.createObjectURL(fileContent), ownedSrc: true };
@@ -2564,7 +2564,7 @@ export function RoomTimeline({
 
       const info =
         latestContent.info && typeof latestContent.info === 'object'
-          ? (latestContent.info as IImageInfo)
+          ? (latestContent.info as IImageInfo & IThumbnailContent)
           : undefined;
       const hasThumbnail =
         typeof info?.thumbnail_url === 'string' ||

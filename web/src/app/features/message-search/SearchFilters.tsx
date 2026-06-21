@@ -1184,7 +1184,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
         >
           <Menu variant="Surface" style={{ width: toRem(360) }}>
             <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
-              <Box direction="Column" gap="50">
+              <Box direction="Column" gap="0">
                 <Text size="L400">Add reaction filter</Text>
                 <Text size="T200" priority="300">
                   Choose a reaction, a reactor, or both.
@@ -1279,7 +1279,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                             )
                           }
                         >
-                          <Box direction="Column" gap="25" style={{ minWidth: 0 }}>
+                          <Box direction="Column" gap="0" style={{ minWidth: 0 }}>
                             <Text truncate size="T300">
                               {option.reactionKind === 'custom'
                                 ? `:${option.shortcode}:`
@@ -1831,7 +1831,7 @@ export function SearchFilters({
                   radii="Pill"
                   before={
                     (predicate.reactions?.length ?? 0) > 0 ? (
-                      <Box alignItems="Center" gap="50">
+                      <Box alignItems="Center" gap="0">
                         {(predicate.reactions ?? []).slice(0, 4).map((reaction) => (
                           <ReactionGlyph key={reaction.canonicalKey} reaction={reaction} />
                         ))}

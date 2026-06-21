@@ -8,6 +8,7 @@ import {
   Icon,
   IconButton,
   Icons,
+  IconSrc,
   Menu,
   Scroll,
   Spinner,
@@ -35,7 +36,7 @@ type RoomMentionsMenuProps = {
 };
 
 type EmptyStateProps = {
-  icon: string;
+  icon: IconSrc;
   title: string;
   description: string;
 };

@@ -747,7 +747,7 @@ export function MessageSearch({
   }, [encryptedSearchRetryKey]);
 
   const handleSyncStateChange = useCallback(
-    (state: string, prevState?: string) => {
+    (state: string, prevState?: string | null) => {
       const searchActive = !!msgSearchParams.term || hasEncryptedFilters;
       const shouldRetry =
         searchMode === 'encrypted' &&
@@ -1117,7 +1117,9 @@ export function MessageSearch({
                     items={group.items}
                     mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}
-                    onOpen={navigateRoom}
+                    onOpen={(roomId, eventId, threadRootId) =>
+                      navigateRoom(roomId, eventId, undefined, threadRootId)
+                    }
                     legacyUsernameColor={legacyUsernameColor || mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}

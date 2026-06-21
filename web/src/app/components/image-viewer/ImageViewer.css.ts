@@ -1,6 +1,10 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color, config } from 'folds';
 
+// `WebkitUserDrag` is non-standard and absent from csstype; spread to bypass the
+// object-literal excess-property check while still emitting the declaration.
+const noWebkitUserDrag = { WebkitUserDrag: 'none' } as const;
+
 export const ImageViewer = style([
   DefaultReset,
   {
@@ -206,7 +210,7 @@ export const ImageViewerMetaInlineCode = style([
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     fontSize: '0.85em',
     backgroundColor: color.SurfaceVariant.Container,
-    borderRadius: config.radii.R200,
+    borderRadius: config.radii.R300,
     padding: `0 ${config.space.S100}`,
     border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
   },
@@ -271,7 +275,7 @@ export const ImageViewerMetaExpandButton = style([
       '&:focus-visible': {
         outline: `${config.borderWidth.B300} solid ${color.Primary.Main}`,
         outlineOffset: '1px',
-        borderRadius: config.radii.R200,
+        borderRadius: config.radii.R300,
       },
     },
   },
@@ -377,7 +381,7 @@ export const ImageViewerGalleryThumbImage = style([
     display: 'block',
     userSelect: 'none',
     WebkitUserSelect: 'none',
-    WebkitUserDrag: 'none',
+    ...noWebkitUserDrag,
   },
 ]);
 
@@ -409,7 +413,7 @@ export const ImageViewerImg = style([
     transition: 'transform 100ms linear',
     userSelect: 'none',
     WebkitUserSelect: 'none',
-    WebkitUserDrag: 'none',
+    ...noWebkitUserDrag,
   },
 ]);
 

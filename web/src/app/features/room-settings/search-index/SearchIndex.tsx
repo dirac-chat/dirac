@@ -438,10 +438,10 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                       <Box direction="Column" gap="100">
                         <Box
                           direction="Column"
-                          gap="50"
+                          gap="100"
                           style={{
                             padding: config.space.S100,
-                            borderRadius: config.radii.R200,
+                            borderRadius: config.radii.R300,
                             border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
                           }}
                         >
@@ -467,10 +467,10 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                             <Box
                               key={job.jobId}
                               direction="Column"
-                              gap="50"
+                              gap="100"
                               style={{
                                 padding: config.space.S100,
-                                borderRadius: config.radii.R200,
+                                borderRadius: config.radii.R300,
                                 border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
                               }}
                             >

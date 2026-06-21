@@ -73,6 +73,7 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         undefined,
         undefined,
         undefined,
+        undefined,
         afterTs,
         beforeTs
       );

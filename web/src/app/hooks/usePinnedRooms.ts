@@ -41,10 +41,10 @@ export const usePinnedRoomsActions = () => {
         new Set(Array.from(roomIds).filter((roomId) => !!mx.getRoom(roomId)))
       );
 
-      await mx.setAccountData(AccountDataEvent.CinnyPinnedRooms, {
+      await mx.setAccountData(AccountDataEvent.CinnyPinnedRooms as any, {
         ...(event?.getContent<CinnyPinnedRoomsContent>() ?? {}),
         room_ids: pinnedRoomIds,
-      });
+      } as any);
     },
     [mx, event]
   );

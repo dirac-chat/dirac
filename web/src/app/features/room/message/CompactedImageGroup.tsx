@@ -299,7 +299,7 @@ function CompactedImageTile({
         >
           <IconButton
             variant="SurfaceVariant"
-            size="200"
+            size="300"
             radii="300"
             onClick={(evt) => {
               evt.stopPropagation();

@@ -33,7 +33,7 @@ $tempConfigPath = $null
 
 try {
   $installRoot = $Install
-  $installCinny = $Install
+  $installDirac = $Install
 
   if (-not $installRoot) {
     Write-Host "==> Checking root dependencies"
@@ -41,18 +41,18 @@ try {
     $installRoot = $LASTEXITCODE -ne 0
   }
 
-  if (-not $installCinny) {
-    Write-Host "==> Checking cinny dependencies"
+  if (-not $installDirac) {
+    Write-Host "==> Checking dirac dependencies"
     npm ls --prefix web --depth=0 1>$null 2>$null
-    $installCinny = $LASTEXITCODE -ne 0
+    $installDirac = $LASTEXITCODE -ne 0
   }
 
   if ($installRoot) {
     Invoke-Step "Installing root dependencies" { npm ci }
   }
 
-  if ($installCinny) {
-    Invoke-Step "Installing cinny dependencies" { npm --prefix web ci }
+  if ($installDirac) {
+    Invoke-Step "Installing dirac dependencies" { npm --prefix web ci }
   }
 
   $tauriCliArgs = @("build")
