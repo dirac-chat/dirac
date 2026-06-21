@@ -113,10 +113,14 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
       error,
       unavailableReason,
       incomplete,
-      roomIndexStatus,
       scannedMessageCount,
+      fallbackActive,
       loadMore,
     } = useRoomMentions(room);
+    // Encrypted rooms backed by the local index get infinite scroll; unencrypted
+    // rooms and the encrypted live-scan fallback use an explicit "scan more"
+    // button, since each scan is comparatively expensive.
+    const indexMode = room.hasEncryptionStateEvent() && !fallbackActive;
     const {
       renderMatrixEvent,
       getMemberPowerTag,
@@ -145,14 +149,14 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
 
     const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
       (evt) => {
-        if (!room.hasEncryptionStateEvent() || loading || loadingMore || !hasMore) return;
+        if (!indexMode || loading || loadingMore || !hasMore) return;
         const target = evt.currentTarget;
         const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
         if (nearBottom) {
           loadMore().catch(() => undefined);
         }
       },
-      [hasMore, loadMore, loading, loadingMore, room]
+      [hasMore, indexMode, loadMore, loading, loadingMore]
     );
 
     return (
@@ -177,9 +181,9 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
               onScroll={handleScroll}
             >
               <Box className={css.PinMenuContent} direction="Column" gap="100">
-                {room.hasEncryptionStateEvent() && roomIndexStatus && !roomIndexStatus.backfetchEnabled && (
+                {fallbackActive && (
                   <NoticeState
-                    description="Continuous backfetching is disabled for this room. Mentions will be incomplete."
+                    description="Backfetching is off for this room, so mentions are scanned live each time you open this menu — which can be slow. Turn on continuous backfetching in Room Settings for faster results."
                     action={
                       <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleOpenSearchSettings}>
                         <Text size="T200">Room Settings</Text>
@@ -187,7 +191,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                     }
                   />
                 )}
-                {incomplete && (!room.hasEncryptionStateEvent() || roomIndexStatus?.backfetchEnabled) && (
+                {incomplete && (
                   <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
                 )}
                 {loading && mentions.length === 0 && (
@@ -219,7 +223,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                     icon={Icons.MessageUnread}
                     title="No Mentions Yet"
                     description={
-                      room.hasEncryptionStateEvent()
+                      indexMode
                         ? 'Messages that mention you in this room will appear here in reverse chronological order.'
                         : `No mentions were found within the last ${scannedMessageCount} messages scanned.`
                     }
@@ -270,7 +274,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                     <Spinner size="300" />
                   </Box>
                 )}
-                {!room.hasEncryptionStateEvent() && !loading && !unavailableReason && !error && (
+                {!indexMode && !loading && !unavailableReason && !error && (
                   <NoticeState
                     description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
                     action={

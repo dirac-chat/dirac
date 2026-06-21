@@ -1,10 +1,11 @@
+/* eslint-disable no-await-in-loop, no-restricted-syntax */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Direction, MatrixEvent, Room } from 'matrix-js-sdk';
+import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { useMatrixClient } from './useMatrixClient';
 import { extractIndexableEvent } from '../features/message-index/eventExtractor';
 import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
 import type { RoomIndexStatus, StoredMessage } from '../features/message-index/types';
-import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../features/message-index/useEncryptedSearchAvailability';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 
@@ -26,7 +27,26 @@ type RoomMentionsState = {
   incomplete: boolean;
   roomIndexStatus: RoomIndexStatus | null;
   scannedMessageCount: number;
+  /** True when an encrypted room is being scanned live because its index is unavailable. */
+  fallbackActive: boolean;
+  decryptionFailures: number;
 };
+
+/**
+ * In-memory cache for the live-scan path (unencrypted rooms and the encrypted
+ * fallback). It holds only bookkeeping and result pointers — never decrypted
+ * content, which stays owned by the SDK and the render path. Keyed by
+ * `userId|roomId` to avoid cross-account leakage; cleared on logout by the page
+ * reload in `logoutClient`.
+ */
+type LiveScanCacheEntry = {
+  mentions: RoomMentionItem[];
+  scannedIds: Set<string>;
+  nextToken: string | undefined;
+  decryptionFailures: number;
+};
+const liveScanCache = new Map<string, LiveScanCacheEntry>();
+const liveCacheKey = (userId: string, roomId: string) => `${userId}|${roomId}`;
 
 const getMentionFromEvent = (event: MatrixEvent, myUserId: string): RoomMentionItem | null => {
   const indexable = extractIndexableEvent(event, myUserId);
@@ -46,6 +66,8 @@ const mapStoredMentions = (results: StoredMessage[], myUserId: string): RoomMent
       originServerTs: msg.origin_server_ts,
     }));
 
+type ScanMode = 'unknown' | 'index' | 'live';
+
 export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () => Promise<void> } {
   const mx = useMatrixClient();
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
@@ -60,22 +82,31 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     incomplete: false,
     roomIndexStatus: null,
     scannedMessageCount: 0,
+    fallbackActive: false,
+    decryptionFailures: 0,
   });
 
-  const seenEventIdsRef = useRef<Set<string>>(new Set());
-  const pendingEventsRef = useRef<MatrixEvent[]>([]);
+  // Live-scan bookkeeping. `scannedIds` tracks every event we've already looked
+  // at (mention or not) so re-scans and the live-timeline delta merge dedupe
+  // correctly; `mentions` is kept sorted newest-first by origin ts.
+  const scannedIdsRef = useRef<Set<string>>(new Set());
+  const mentionsRef = useRef<RoomMentionItem[]>([]);
   const nextTokenRef = useRef<string | undefined>();
+  const decryptionFailuresRef = useRef(0);
+  // Index-path paging offset into the local SQLite results.
   const localOffsetRef = useRef(0);
+  const modeRef = useRef<ScanMode>('unknown');
+  const hydratedRef = useRef(false);
   const loadingRef = useRef(false);
+
   const resetState = useCallback(() => {
-    seenEventIdsRef.current = new Set();
-    localOffsetRef.current = 0;
+    scannedIdsRef.current = new Set();
+    mentionsRef.current = [];
     nextTokenRef.current = room.getLiveTimeline().getPaginationToken(Direction.Backward) ?? undefined;
-    if (userId && !isEncrypted) {
-      pendingEventsRef.current = room.getLiveTimeline().getEvents().slice().reverse();
-    } else {
-      pendingEventsRef.current = [];
-    }
+    decryptionFailuresRef.current = 0;
+    localOffsetRef.current = 0;
+    modeRef.current = 'unknown';
+    hydratedRef.current = false;
     setState({
       mentions: [],
       loading: true,
@@ -84,23 +115,47 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
       incomplete: false,
       roomIndexStatus: null,
       scannedMessageCount: 0,
+      fallbackActive: false,
+      decryptionFailures: 0,
     });
-  }, [room, userId, isEncrypted]);
+  }, [room]);
 
-  const appendMentions = useCallback((items: RoomMentionItem[]) => {
-    if (items.length === 0) return 0;
-    const unique = items.filter((item) => {
-      if (seenEventIdsRef.current.has(item.eventId)) return false;
-      seenEventIdsRef.current.add(item.eventId);
-      return true;
-    });
-    if (unique.length === 0) return 0;
-    setState((current) => ({
-      ...current,
-      mentions: [...current.mentions, ...unique],
-    }));
-    return unique.length;
+  // Merge freshly found mentions into the running list, dedupe by event id, and
+  // keep it sorted newest-first regardless of the order they were scanned in.
+  const commitMentions = useCallback((found: RoomMentionItem[]) => {
+    if (found.length === 0) return;
+    const byId = new Map(mentionsRef.current.map((m) => [m.eventId, m]));
+    found.forEach((m) => byId.set(m.eventId, m));
+    mentionsRef.current = Array.from(byId.values()).sort(
+      (a, b) => b.originServerTs - a.originServerTs
+    );
   }, []);
+
+  // Decide once per menu session whether to read the local index or scan live.
+  // Encrypted rooms only use the index when indexing is enabled, persistent
+  // storage works, and continuous backfetching is on for this room; otherwise
+  // we fall back to a live scan (also the path for users whose SQLite/OPFS
+  // backend cannot initialize at all).
+  const resolveMode = useCallback(async (): Promise<'index' | 'live'> => {
+    if (modeRef.current !== 'unknown') return modeRef.current;
+
+    let mode: 'index' | 'live' = 'live';
+    if (isEncrypted && encryptedSearchIndex && userId) {
+      try {
+        const client = getMessageIndexClient();
+        await client.init(userId);
+        if (client.isPersistentStorageAvailable()) {
+          const status = await client.getRoomStatus(room.roomId);
+          if (status?.backfetchEnabled) mode = 'index';
+        }
+      } catch {
+        mode = 'live';
+      }
+    }
+
+    modeRef.current = mode;
+    return mode;
+  }, [isEncrypted, encryptedSearchIndex, userId, room.roomId]);
 
   const loadMore = useCallback(async () => {
     if (!userId || loadingRef.current) return;
@@ -112,39 +167,22 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     }));
 
     try {
-      if (isEncrypted) {
-        if (!encryptedSearchIndex) {
-          setState((current) => ({
-            ...current,
-            loading: false,
-            loadingMore: false,
-            hasMore: false,
-            unavailableReason: 'Enable encrypted search indexing to browse mentions in this room.',
-          }));
-          return;
-        }
+      const mode = await resolveMode();
+
+      if (mode === 'index') {
+        // A stale fallback cache from a previous session is never read here, but
+        // drop it so it cannot grow unbounded once the room is indexed.
+        liveScanCache.delete(liveCacheKey(userId, room.roomId));
 
         const client = getMessageIndexClient();
         await client.init(userId);
-
-        if (!client.isPersistentStorageAvailable()) {
-          setState((current) => ({
-            ...current,
-            loading: false,
-            loadingMore: false,
-            hasMore: false,
-            unavailableReason: ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
-          }));
-          return;
-        }
 
         const [status, result] = await Promise.all([
           client.getRoomStatus(room.roomId),
           client.listMentions(room.roomId, PAGE_SIZE, localOffsetRef.current),
         ]);
 
-        const mentions = mapStoredMentions(result.results, userId);
-        appendMentions(mentions);
+        commitMentions(mapStoredMentions(result.results, userId));
         localOffsetRef.current += result.results.length;
 
         setState((current) => ({
@@ -154,52 +192,110 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
           hasMore: localOffsetRef.current < result.total,
           incomplete: !(status?.isBackwardComplete ?? false),
           roomIndexStatus: status,
+          mentions: mentionsRef.current,
+          fallbackActive: false,
         }));
         return;
       }
 
-      let scannedThisLoad = 0;
-      const localEvents = pendingEventsRef.current.splice(0, HISTORY_BATCH_SIZE);
-      scannedThisLoad += localEvents.length;
+      // Live scan: unencrypted rooms, and encrypted rooms with no usable index.
+      const key = liveCacheKey(userId, room.roomId);
+      if (!hydratedRef.current) {
+        hydratedRef.current = true;
+        const cached = liveScanCache.get(key);
+        if (cached) {
+          scannedIdsRef.current = new Set(cached.scannedIds);
+          mentionsRef.current = [...cached.mentions];
+          nextTokenRef.current = cached.nextToken;
+          decryptionFailuresRef.current = cached.decryptionFailures;
+        }
+      }
 
-      const localMentions = localEvents.flatMap((event) => {
-        const mention = getMentionFromEvent(event, userId);
-        return mention ? [mention] : [];
-      });
-      appendMentions(localMentions);
+      const crypto = isEncrypted ? mx.getCrypto() : null;
+      const processEvents = async (events: MatrixEvent[]): Promise<RoomMentionItem[]> => {
+        const found: RoomMentionItem[] = [];
+        for (const event of events) {
+          const id = event.getId();
+          if (id && !scannedIdsRef.current.has(id)) {
+            scannedIdsRef.current.add(id);
 
-      if (scannedThisLoad < HISTORY_BATCH_SIZE && nextTokenRef.current) {
+            // Mentions live inside the ciphertext, so encrypted events must be
+            // decrypted before they can be inspected. Events from the in-memory
+            // live timeline are already decrypted by the SDK; only fetched ones
+            // need this step. Undecryptable events are skipped and not retried.
+            let decryptFailed = false;
+            if (crypto && event.isEncrypted()) {
+              try {
+                await event.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
+              } catch {
+                decryptionFailuresRef.current += 1;
+                decryptFailed = true;
+              }
+            }
+
+            if (!decryptFailed) {
+              const mention = getMentionFromEvent(event, userId);
+              if (mention) found.push(mention);
+            }
+          }
+        }
+        return found;
+      };
+
+      // Scan unseen events from the in-memory live timeline first (cheap, and
+      // already decrypted), then page older history from the server within the
+      // per-load budget. Crossing the whole live timeline before paging means
+      // the backward token never opens a gap.
+      const localUnscanned = room
+        .getLiveTimeline()
+        .getEvents()
+        .slice()
+        .reverse()
+        .filter((event) => {
+          const id = event.getId();
+          return Boolean(id) && !scannedIdsRef.current.has(id as string);
+        });
+
+      const localBatch = localUnscanned.slice(0, HISTORY_BATCH_SIZE);
+      commitMentions(await processEvents(localBatch));
+
+      const budget = HISTORY_BATCH_SIZE - localBatch.length;
+      if (budget > 0 && nextTokenRef.current) {
         const response = (await mx.createMessagesRequest(
           room.roomId,
           nextTokenRef.current,
-          HISTORY_BATCH_SIZE - scannedThisLoad,
+          budget,
           Direction.Backward,
           undefined
         )) as { chunk?: unknown[]; end?: string };
 
         const chunk = response.chunk ?? [];
-        nextTokenRef.current = response.end;
+        nextTokenRef.current = chunk.length === 0 ? undefined : response.end ?? undefined;
         const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent as any));
-        scannedThisLoad += fetchedEvents.length;
-
-        const fetchedMentions = fetchedEvents.flatMap((event) => {
-          const mention = getMentionFromEvent(event, userId);
-          return mention ? [mention] : [];
-        });
-        appendMentions(fetchedMentions);
-
-        if (chunk.length === 0) {
-          nextTokenRef.current = undefined;
-        }
+        commitMentions(await processEvents(fetchedEvents));
       }
+
+      const remainingLocal = localUnscanned.length - localBatch.length;
+      const hasMore = remainingLocal > 0 || nextTokenRef.current !== undefined;
+
+      liveScanCache.set(key, {
+        mentions: mentionsRef.current,
+        scannedIds: scannedIdsRef.current,
+        nextToken: nextTokenRef.current,
+        decryptionFailures: decryptionFailuresRef.current,
+      });
 
       setState((current) => ({
         ...current,
         loading: false,
         loadingMore: false,
-        hasMore: pendingEventsRef.current.length > 0 || nextTokenRef.current !== undefined,
+        hasMore,
+        incomplete: false,
         roomIndexStatus: null,
-        scannedMessageCount: current.scannedMessageCount + scannedThisLoad,
+        mentions: mentionsRef.current,
+        scannedMessageCount: scannedIdsRef.current.size,
+        fallbackActive: isEncrypted,
+        decryptionFailures: decryptionFailuresRef.current,
       }));
     } catch (err) {
       setState((current) => ({
@@ -211,7 +307,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     } finally {
       loadingRef.current = false;
     }
-  }, [appendMentions, encryptedSearchIndex, isEncrypted, mx, room.roomId, userId]);
+  }, [commitMentions, isEncrypted, mx, resolveMode, room, userId]);
 
   useEffect(() => {
     resetState();
@@ -228,6 +324,8 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         unavailableReason: 'You must be signed in to load mentions.',
         roomIndexStatus: null,
         scannedMessageCount: 0,
+        fallbackActive: false,
+        decryptionFailures: 0,
       });
       return;
     }
