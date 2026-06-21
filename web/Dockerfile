@@ -12,10 +12,14 @@ COPY folds /src/folds
 RUN npm ci
 COPY . /src/
 ENV NODE_OPTIONS=--max_old_space_size=4096
-# Displayed app version, passed from CI as "<package version>+<short sha>".
-ARG DIRAC_APP_VERSION=""
-ENV DIRAC_APP_VERSION=$DIRAC_APP_VERSION
-RUN npm run build
+# Displayed app version = package.json version, suffixed with the short commit
+# SHA when CI passes one (e.g. "1.4.6+a1b2c3d"). Computed here so the minimal
+# CI shell never has to parse package.json. vite.config.js reads
+# DIRAC_APP_VERSION for __APP_VERSION__.
+ARG GIT_SHA=""
+RUN VERSION="$(node -p "require('./package.json').version")" && \
+    if [ -n "$GIT_SHA" ]; then VERSION="$VERSION+$GIT_SHA"; fi && \
+    DIRAC_APP_VERSION="$VERSION" npm run build
 
 
 ## App
