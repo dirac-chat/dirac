@@ -12,6 +12,9 @@ COPY folds /src/folds
 RUN npm ci
 COPY . /src/
 ENV NODE_OPTIONS=--max_old_space_size=4096
+# Displayed app version, passed from CI as "<package version>+<short sha>".
+ARG DIRAC_APP_VERSION=""
+ENV DIRAC_APP_VERSION=$DIRAC_APP_VERSION
 RUN npm run build
 
 

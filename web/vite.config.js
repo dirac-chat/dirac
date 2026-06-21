@@ -55,6 +55,10 @@ const copyFiles = {
 
 const webPackageJsonPath = new URL('./package.json', import.meta.url);
 const webPackageVersion = JSON.parse(fs.readFileSync(webPackageJsonPath, 'utf8')).version;
+// Build-time override: desktop releases inject the discrete release version and
+// the web CI deploy injects "<package version>+<short sha>". Falls back to the
+// package.json version for plain local builds.
+const appVersion = process.env.DIRAC_APP_VERSION || webPackageVersion;
 
 function resolveMatrixSdkCryptoWasmPath() {
   const projectRoot = path.resolve();
@@ -120,7 +124,7 @@ export default defineConfig({
   publicDir: false,
   base: buildConfig.base,
   define: {
-    __APP_VERSION__: JSON.stringify(webPackageVersion),
+    __APP_VERSION__: JSON.stringify(appVersion),
   },
   server: {
     port: 8080,
