@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Box, Text, IconButton, Icon, Icons, Scroll } from 'folds';
+import { Box, Text, Scroll } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
+import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { GlobalPacks } from './GlobalPacks';
 import { UserPack } from './UserPack';
 import { ImagePack } from '../../../plugins/custom-emoji';
@@ -31,9 +32,7 @@ export function EmojisStickers({ requestClose }: EmojisStickersProps) {
             </Text>
           </Box>
           <Box shrink="No">
-            <IconButton onClick={requestClose} variant="Surface">
-              <Icon src={Icons.Cross} />
-            </IconButton>
+            <SettingsHeaderClose onClick={requestClose} />
           </Box>
         </Box>
       </PageHeader>

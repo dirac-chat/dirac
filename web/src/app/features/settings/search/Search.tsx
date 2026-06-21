@@ -4,9 +4,6 @@ import {
   Button,
   color,
   config,
-  Icon,
-  IconButton,
-  Icons,
   Scroll,
   Spinner,
   Switch,
@@ -16,6 +13,7 @@ import {
   toRem,
 } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
+import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -105,7 +103,8 @@ function IndexedRoomRow({
             tooltip={
               <Tooltip style={{ maxWidth: toRem(240) }}>
                 <Text size="T200">
-                  First fetches and indexes the room&apos;s full history, then keeps this room&apos;s search index complete by fetching missing messages.
+                  First fetches and indexes the room&apos;s full history, then keeps this
+                  room&apos;s search index complete by fetching missing messages.
                 </Text>
               </Tooltip>
             }
@@ -246,13 +245,21 @@ function IndexedRoomsSection({
   let content;
   if (loading) {
     content = (
-      <Box justifyContent="Center" alignItems="Center" style={{ padding: `${config.space.S400} 0` }}>
+      <Box
+        justifyContent="Center"
+        alignItems="Center"
+        style={{ padding: `${config.space.S400} 0` }}
+      >
         <Spinner size="200" variant="Secondary" />
       </Box>
     );
   } else if (roomItems.length === 0) {
     content = (
-      <Box justifyContent="Center" alignItems="Center" style={{ padding: `${config.space.S400} 0` }}>
+      <Box
+        justifyContent="Center"
+        alignItems="Center"
+        style={{ padding: `${config.space.S400} 0` }}
+      >
         <Text size="T300" priority="300">
           No rooms have indexed encrypted messages yet.
         </Text>
@@ -303,7 +310,8 @@ function IndexedRoomsSection({
               tooltip={
                 <Tooltip style={{ maxWidth: toRem(240) }}>
                   <Text size="T200">
-                    Deletes the entire search database, including all indexed rooms, messages, and backfetch jobs.
+                    Deletes the entire search database, including all indexed rooms, messages, and
+                    backfetch jobs.
                   </Text>
                 </Tooltip>
               }
@@ -331,7 +339,8 @@ function IndexedRoomsSection({
               tooltip={
                 <Tooltip style={{ maxWidth: toRem(240) }}>
                   <Text size="T200">
-                    Deletes the entire search database, then restores backfetch for rooms that had it enabled so reindexing resumes automatically.
+                    Deletes the entire search database, then restores backfetch for rooms that had
+                    it enabled so reindexing resumes automatically.
                   </Text>
                 </Tooltip>
               }
@@ -348,7 +357,9 @@ function IndexedRoomsSection({
                   onClick={onResetIndex}
                 >
                   <Text size="T300">
-                    {databaseAction === 'reset' ? 'Resetting Search Index...' : 'Reset Search Index'}
+                    {databaseAction === 'reset'
+                      ? 'Resetting Search Index...'
+                      : 'Reset Search Index'}
                   </Text>
                 </Button>
               )}
@@ -359,7 +370,8 @@ function IndexedRoomsSection({
               tooltip={
                 <Tooltip style={{ maxWidth: toRem(240) }}>
                   <Text size="T200">
-                    Rebuilds the encrypted search FTS index from the stored event rows without deleting the search database.
+                    Rebuilds the encrypted search FTS index from the stored event rows without
+                    deleting the search database.
                   </Text>
                 </Tooltip>
               }
@@ -424,7 +436,10 @@ type SearchProps = {
 export function Search({ requestClose }: SearchProps) {
   const PAGE_SIZE = 4;
   const mx = useMatrixClient();
-  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
+    settingsAtom,
+    'encryptedSearchIndex'
+  );
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [opfsSupported, setOpfsSupported] = useState<boolean | null>(null);
   const [roomsLoading, setRoomsLoading] = useState(false);
@@ -435,7 +450,9 @@ export function Search({ requestClose }: SearchProps) {
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
   const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
   const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
-  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | 'rebuild-fts' | null>(null);
+  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | 'rebuild-fts' | null>(
+    null
+  );
 
   const waitForLatestEventId = useCallback(
     (roomId: string, timeoutMs: number): Promise<string | undefined> => {
@@ -617,7 +634,8 @@ export function Search({ requestClose }: SearchProps) {
 
   const reinitializeDatabase = useCallback(async () => {
     const userId = mx.getUserId();
-    if (!userId) throw new Error('Cannot reinitialize search index database without a logged in user.');
+    if (!userId)
+      throw new Error('Cannot reinitialize search index database without a logged in user.');
     const client = getMessageIndexClient();
     await client.close();
     await client.init(userId);
@@ -645,7 +663,9 @@ export function Search({ requestClose }: SearchProps) {
     setRoomToggleErrors({});
     try {
       const { rooms } = await client.listIndexedRooms(Math.max(indexedRoomTotal, PAGE_SIZE), 0);
-      const enabledRoomIds = rooms.filter((room) => room.backfetchEnabled).map((room) => room.roomId);
+      const enabledRoomIds = rooms
+        .filter((room) => room.backfetchEnabled)
+        .map((room) => room.roomId);
 
       await client.deleteDatabase();
       await reinitializeDatabase();
@@ -673,7 +693,14 @@ export function Search({ requestClose }: SearchProps) {
     } finally {
       setDatabaseAction(null);
     }
-  }, [PAGE_SIZE, indexedRoomTotal, mx, reinitializeDatabase, refreshIndexedRooms, waitForLatestEventId]);
+  }, [
+    PAGE_SIZE,
+    indexedRoomTotal,
+    mx,
+    reinitializeDatabase,
+    refreshIndexedRooms,
+    waitForLatestEventId,
+  ]);
 
   const handleRebuildEventsFts = useCallback(async () => {
     const client = getMessageIndexClient();
@@ -709,9 +736,7 @@ export function Search({ requestClose }: SearchProps) {
             </Text>
           </Box>
           <Box shrink="No">
-            <IconButton onClick={requestClose} variant="Surface">
-              <Icon src={Icons.Cross} />
-            </IconButton>
+            <SettingsHeaderClose onClick={requestClose} />
           </Box>
         </Box>
       </PageHeader>

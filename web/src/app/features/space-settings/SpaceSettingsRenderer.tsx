@@ -1,6 +1,6 @@
 import React from 'react';
 import { SpaceSettings } from './SpaceSettings';
-import { Modal500 } from '../../components/Modal500';
+import { SettingsModal } from '../../components/SettingsModal';
 import { useCloseSpaceSettings, useSpaceSettingsState } from '../../state/hooks/spaceSettings';
 import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { SpaceSettingsState } from '../../state/spaceSettings';
@@ -21,13 +21,13 @@ function RenderSettings({ state }: RenderSettingsProps) {
   if (!room) return null;
 
   return (
-    <Modal500 requestClose={closeSettings}>
+    <SettingsModal requestClose={closeSettings}>
       <SpaceProvider value={space ?? null}>
         <RoomProvider value={room}>
           <SpaceSettings initialPage={page} requestClose={closeSettings} />
         </RoomProvider>
       </SpaceProvider>
-    </Modal500>
+    </SettingsModal>
   );
 }
 

@@ -6,7 +6,6 @@ import {
   config,
   Header,
   Icon,
-  IconButton,
   Icons,
   Scroll,
   Spinner,
@@ -14,6 +13,7 @@ import {
   Text,
 } from 'folds';
 import { Page, PageContent } from '../../../components/page';
+import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRoom } from '../../../hooks/useRoom';
 import { useSetting } from '../../../state/hooks/settings';
@@ -48,7 +48,9 @@ function getStoredMessagePreview(message: StoredMessage | null): string {
     if (typeof body === 'string' && body.trim()) return body;
 
     const stablePoll = content['m.poll.start'] as Record<string, unknown> | undefined;
-    const unstablePoll = content['org.matrix.msc3381.poll.start'] as Record<string, unknown> | undefined;
+    const unstablePoll = content['org.matrix.msc3381.poll.start'] as
+      | Record<string, unknown>
+      | undefined;
     const poll = stablePoll ?? unstablePoll;
     if (poll && typeof poll === 'object') {
       const question = poll.question as Record<string, unknown> | undefined;
@@ -91,16 +93,17 @@ function getGapRangeText(job: BackfillJob, details: JobDebugMessages | undefined
 
   const startTs = Math.min(fromTs, toTs);
   const endTs = Math.max(fromTs, toTs);
-  return `range: ${formatTimestamp(startTs)} -> ${formatTimestamp(endTs)} (${formatDuration(startTs, endTs)})`;
+  return `range: ${formatTimestamp(startTs)} -> ${formatTimestamp(endTs)} (${formatDuration(
+    startTs,
+    endTs
+  )})`;
 }
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const mx = useMatrixClient();
   const room = useRoom();
-  const {
-    encryptedSearchEnabled,
-    unavailableReason: encryptedSearchUnavailableReason,
-  } = useEncryptedSearchAvailability();
+  const { encryptedSearchEnabled, unavailableReason: encryptedSearchUnavailableReason } =
+    useEncryptedSearchAvailability();
   const { status, loading, refresh } = useRoomIndexStatus(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [jobsLoading, setJobsLoading] = useState(false);
@@ -163,27 +166,33 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     if (!jobsLoaded) {
       setJobsLoading(true);
     }
-    Promise.all([client.listRoomBackfillJobs(room.roomId), syncHeadEventId
-      ? client.getStoredMessage(room.roomId, syncHeadEventId)
-      : Promise.resolve(null)])
+    Promise.all([
+      client.listRoomBackfillJobs(room.roomId),
+      syncHeadEventId
+        ? client.getStoredMessage(room.roomId, syncHeadEventId)
+        : Promise.resolve(null),
+    ])
       .then(async ([nextJobs, nextSyncHeadMessage]) => {
         const uniqueEventIds = Array.from(
           new Set(
-            nextJobs.flatMap((job) => [job.fromEventId, job.toEventId]).filter(
-              (eventId): eventId is string => !!eventId
-            )
+            nextJobs
+              .flatMap((job) => [job.fromEventId, job.toEventId])
+              .filter((eventId): eventId is string => !!eventId)
           )
         );
         const messages = await Promise.all(
-          uniqueEventIds.map(async (eventId) => [eventId, await client.getStoredMessage(room.roomId, eventId)] as const)
+          uniqueEventIds.map(
+            async (eventId) =>
+              [eventId, await client.getStoredMessage(room.roomId, eventId)] as const
+          )
         );
         const messageMap = new Map<string, StoredMessage | null>(messages);
         const nextJobMessages = Object.fromEntries(
           nextJobs.map((job) => [
             job.jobId,
             {
-              fromMessage: job.fromEventId ? (messageMap.get(job.fromEventId) ?? null) : null,
-              toMessage: job.toEventId ? (messageMap.get(job.toEventId) ?? null) : null,
+              fromMessage: job.fromEventId ? messageMap.get(job.fromEventId) ?? null : null,
+              toMessage: job.toEventId ? messageMap.get(job.toEventId) ?? null : null,
             },
           ])
         ) as Record<number, JobDebugMessages>;
@@ -298,11 +307,15 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   }, [jobMessages, jobs, room.name, room.roomId, status, syncHeadEventId, syncHeadMessage]);
 
   const statusText = status
-    ? `${status.eventCount} messages indexed${status.isBackwardComplete ? ' (main backfill complete)' : ''}`
+    ? `${status.eventCount} messages indexed${
+        status.isBackwardComplete ? ' (main backfill complete)' : ''
+      }`
     : 'Not indexed yet';
 
   const jobStatusText = status
-    ? `Jobs: ${status.pendingJobs} pending, ${status.runningJobs} running, ${status.blockedJobs} blocked${status.mainJobStatus ? `, main=${status.mainJobStatus}` : ''}`
+    ? `Jobs: ${status.pendingJobs} pending, ${status.runningJobs} running, ${
+        status.blockedJobs
+      } blocked${status.mainJobStatus ? `, main=${status.mainJobStatus}` : ''}`
     : undefined;
   const searchIndexUnavailableReason = encryptedSearchEnabled
     ? encryptedSearchUnavailableReason
@@ -324,9 +337,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
             Search Index
           </Text>
         </Box>
-        <IconButton size="300" onClick={requestClose} radii="300">
-          <Icon src={Icons.Cross} />
-        </IconButton>
+        <SettingsHeaderClose onClick={requestClose} />
       </Header>
 
       <Box grow="Yes">
@@ -417,7 +428,13 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                     <Text size="T300" priority="300">
                       Developer Tools
                     </Text>
-                    <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleCopyDebugDump}>
+                    <Button
+                      size="300"
+                      variant="Secondary"
+                      fill="Soft"
+                      radii="300"
+                      onClick={handleCopyDebugDump}
+                    >
                       <Text size="T200">{copiedDebugDump ? 'Copied' : 'Copy Debug JSON'}</Text>
                     </Button>
                   </Box>
@@ -451,7 +468,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                           </Text>
                           {syncHeadMessage && (
                             <Text size="T200" priority="300">
-                              sender: {syncHeadMessage.sender} | ts: {syncHeadMessage.origin_server_ts}
+                              sender: {syncHeadMessage.sender} | ts:{' '}
+                              {syncHeadMessage.origin_server_ts}
                             </Text>
                           )}
                         </Box>
@@ -482,7 +500,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                               </Text>
                               {job.fromEventId && (
                                 <Text size="T200" priority="300">
-                                  fromTs: {formatTimestamp(details?.fromMessage?.origin_server_ts ?? null)}
+                                  fromTs:{' '}
+                                  {formatTimestamp(details?.fromMessage?.origin_server_ts ?? null)}
                                 </Text>
                               )}
                               <Text size="T200" priority="300">
@@ -490,7 +509,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                               </Text>
                               {job.toEventId && (
                                 <Text size="T200" priority="300">
-                                  toTs: {formatTimestamp(details?.toMessage?.origin_server_ts ?? null)}
+                                  toTs:{' '}
+                                  {formatTimestamp(details?.toMessage?.origin_server_ts ?? null)}
                                 </Text>
                               )}
                               {gapRangeText && (
@@ -508,7 +528,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                                 scanned: {job.processedEventCount}
                               </Text>
                               <Text size="T200" priority="300">
-                                indexed: {job.indexedEventCount} total | {job.indexedMessageCount} messages | {job.indexedReactionCount} reactions
+                                indexed: {job.indexedEventCount} total | {job.indexedMessageCount}{' '}
+                                messages | {job.indexedReactionCount} reactions
                               </Text>
                               {job.lastError && (
                                 <Text size="T200" priority="300">
