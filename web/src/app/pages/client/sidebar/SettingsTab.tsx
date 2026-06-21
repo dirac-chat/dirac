@@ -8,7 +8,7 @@ import { nameInitials } from '../../../utils/common';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { Settings } from '../../../features/settings';
 import { useUserProfile } from '../../../hooks/useUserProfile';
-import { Modal500 } from '../../../components/Modal500';
+import { SettingsModal } from '../../../components/SettingsModal';
 
 export function SettingsTab() {
   const mx = useMatrixClient();
@@ -42,9 +42,9 @@ export function SettingsTab() {
         </SidebarItemTooltip>
       </SidebarItem>
       {settings && (
-        <Modal500 requestClose={closeSettings}>
+        <SettingsModal requestClose={closeSettings}>
           <Settings requestClose={closeSettings} />
-        </Modal500>
+        </SettingsModal>
       )}
     </>
   );

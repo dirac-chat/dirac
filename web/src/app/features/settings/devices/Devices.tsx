@@ -1,6 +1,7 @@
 import React from 'react';
-import { Box, Text, IconButton, Icon, Icons, Scroll } from 'folds';
+import { Box, Text, Scroll } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
+import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -75,9 +76,7 @@ export function Devices({ requestClose }: DevicesProps) {
             </Text>
           </Box>
           <Box shrink="No">
-            <IconButton onClick={requestClose} variant="Surface">
-              <Icon src={Icons.Cross} />
-            </IconButton>
+            <SettingsHeaderClose onClick={requestClose} />
           </Box>
         </Box>
       </PageHeader>

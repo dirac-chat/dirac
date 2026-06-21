@@ -1,0 +1,50 @@
+import React, { ReactNode } from 'react';
+import FocusTrap from 'focus-trap-react';
+import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
+import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
+import { stopPropagation } from '../utils/keyboard';
+import { ModalFullScreen } from '../styles/Modal.css';
+
+type SettingsModalProps = {
+  requestClose: () => void;
+  children: ReactNode;
+};
+
+/**
+ * Container for the settings surfaces (user / room / space settings).
+ *
+ * Desktop & tablet keep the classic centered `size="500"` modal. On the mobile
+ * viewport it presents edge-to-edge as a full-screen view, so the in-settings
+ * menu and pages fill the screen instead of sitting inside a narrow modal.
+ *
+ * The Android hardware back button is wired by the settings content itself via
+ * `useSettingsBackNav`, which owns the menu/page history levels — this wrapper
+ * is purely presentational.
+ */
+export function SettingsModal({ requestClose, children }: SettingsModalProps) {
+  const screenSize = useScreenSizeContext();
+  const fullScreen = screenSize === ScreenSize.Mobile;
+
+  return (
+    <Overlay open backdrop={<OverlayBackdrop />}>
+      <OverlayCenter>
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            clickOutsideDeactivates: true,
+            onDeactivate: requestClose,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Modal
+            className={fullScreen ? ModalFullScreen : undefined}
+            size="500"
+            variant="Background"
+          >
+            {children}
+          </Modal>
+        </FocusTrap>
+      </OverlayCenter>
+    </Overlay>
+  );
+}
