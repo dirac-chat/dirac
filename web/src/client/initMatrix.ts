@@ -2,6 +2,7 @@ import { createClient, MatrixClient, IndexedDBStore, IndexedDBCryptoStore } from
 
 import { cryptoCallbacks } from './secretStorageKeys';
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
+import { deleteLastActivePath } from '../app/pages/lastActivePath';
 import { syncSessionToSW } from '../sw-session';
 import { getMessageIndexClient } from '../app/features/message-index/MessageIndexClient';
 import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
@@ -52,6 +53,7 @@ export const startClient = async (mx: MatrixClient) => {
 export const clearCacheAndReload = async (mx: MatrixClient) => {
   mx.stopClient();
   clearNavToActivePathStore(mx.getSafeUserId());
+  deleteLastActivePath();
   await mx.store.deleteAllData();
   window.location.reload();
 };
