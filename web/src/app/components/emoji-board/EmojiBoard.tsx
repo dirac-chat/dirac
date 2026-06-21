@@ -54,6 +54,7 @@ import {
   EmojiGroup,
   EmojiBoardLayout,
 } from './components';
+import * as css from './components/styles.css';
 import { EmojiBoardTab, EmojiType } from './types';
 import { VirtualTile } from '../virtualizer';
 
@@ -366,6 +367,13 @@ type EmojiBoardProps = {
   onStickerSelect?: (mxc: string, shortcode: string, label: string) => void;
   allowTextCustomEmoji?: boolean;
   addToRecentEmoji?: boolean;
+  /**
+   * Render to fill an inline host panel (mobile keyboard-swap) rather than the
+   * fixed-size popover/drawer. Disables the focus trap so it never steals focus
+   * from the composer (which would re-raise the soft keyboard) and stretches the
+   * layout to the panel.
+   */
+  inline?: boolean;
 };
 
 export function EmojiBoard({
@@ -379,6 +387,7 @@ export function EmojiBoard({
   onStickerSelect,
   allowTextCustomEmoji,
   addToRecentEmoji = true,
+  inline = false,
 }: EmojiBoardProps) {
   const mx = useMatrixClient();
 
@@ -453,7 +462,11 @@ export function EmojiBoard({
     if (emojiInfo.type === EmojiType.Sticker) {
       onStickerSelect?.(emojiInfo.data, emojiInfo.shortcode, emojiInfo.label);
     }
-    if (!evt.altKey && !evt.shiftKey) requestClose();
+    // Inline (mobile keyboard-swap) keeps the board open after picking an emoji
+    // so you can add several without it collapsing and dropping the composer.
+    // Stickers send immediately, so they still close. Desktop closes on any pick.
+    const keepOpen = inline && emojiInfo.type !== EmojiType.Sticker;
+    if (!evt.altKey && !evt.shiftKey && !keepOpen) requestClose();
   };
 
   const handleTextCustomEmojiSelect = (textEmoji: string) => {
@@ -494,8 +507,17 @@ export function EmojiBoard({
     }
   }, [tab, virtualizer, groups]);
 
+  // Inline keeps the search box mounted across tab switches (so it doesn't drop
+  // the keyboard), so re-run the current query against the new tab's list —
+  // otherwise the results would be stale from the previous tab.
+  useEffect(() => {
+    if (inline && result?.query) search(result.query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   return (
     <FocusTrap
+      active={!inline}
       focusTrapOptions={{
         returnFocusOnDeactivate,
         initialFocus: false,
@@ -510,11 +532,16 @@ export function EmojiBoard({
       }}
     >
       <EmojiBoardLayout
+        className={inline ? css.BaseInline : undefined}
         header={
           <Box direction="Column" gap="200">
             {onTabChange && <EmojiBoardTabs tab={tab} onTabChange={onTabChange} />}
             <SearchInput
-              key={tab}
+              // Remount per tab on desktop to clear the box when switching. On
+              // the inline mobile board, keep it mounted across tab switches so
+              // it doesn't lose focus and dismiss the soft keyboard; the search
+              // is re-run for the new tab by the effect below instead.
+              key={inline ? 'search' : tab}
               query={result?.query}
               onChange={handleOnChange}
               allowTextCustomEmoji={allowTextCustomEmoji}

@@ -77,6 +77,9 @@ export function RoomView({
   const { roomId } = room;
   const editor = useEditor();
   const [editId, setEditId] = useState<string>();
+  // Hide the read-receipt bar while the mobile inline emoji board is up (it
+  // sits below the board there and would flash into view as the board resizes).
+  const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
 
   const mx = useMatrixClient();
 
@@ -232,6 +235,7 @@ export function RoomView({
                   fileDropContainerRef={roomViewRef}
                   editId={editId}
                   setEditId={setEditId}
+                  onInlineEmojiOpenChange={setInlineEmojiOpen}
                   ref={roomInputRef}
                 />
               )}
@@ -247,11 +251,13 @@ export function RoomView({
             </>
           )}
         </div>
-        {hideActivity ? (
-          <RoomViewFollowingPlaceholder />
-        ) : (
-          <RoomViewFollowing room={room} thread={selectedThread} />
-        )}
+        <div style={inlineEmojiOpen ? { display: 'none' } : undefined}>
+          {hideActivity ? (
+            <RoomViewFollowingPlaceholder />
+          ) : (
+            <RoomViewFollowing room={room} thread={selectedThread} />
+          )}
+        </div>
       </Box>
     </Page>
   );

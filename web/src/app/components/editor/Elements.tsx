@@ -1,11 +1,14 @@
 import { Scroll, Text } from 'folds';
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { Editor, Transforms } from 'slate';
 import {
+  ReactEditor,
   RenderElementProps,
   RenderLeafProps,
   useFocused,
   useSelected,
   useSlate,
+  useSlateStatic,
 } from 'slate-react';
 
 import * as css from '../../styles/CustomHtml.css';
@@ -81,10 +84,49 @@ function RenderEmoticonElement({
   const useAuthentication = useMediaAuthentication();
   const selected = useSelected();
   const focused = useFocused();
+  const editor = useSlateStatic();
 
+  // Tapping the emoji (a void) lets Android detach the IME and dismiss the soft
+  // keyboard (collapsing the composer / emoji board) and selects the void (the
+  // "white border"). The fix is to preventDefault the *touchstart*: that's the
+  // event the detach hangs off. It MUST be a native listener with
+  // `{ passive: false }` — React registers touchstart as passive, so a React
+  // onTouchStart/onPointerDown can't cancel it. We then focus the editor and put
+  // the caret after the emoji, so a tap on an emoji behaves like a tap on text.
+  const visualRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = visualRef.current;
+    if (!el) return undefined;
+    const handler = (event: Event) => {
+      event.preventDefault();
+      try {
+        const path = ReactEditor.findPath(editor, element);
+        ReactEditor.focus(editor);
+        const point = Editor.after(editor, path);
+        if (point) Transforms.select(editor, point);
+      } catch {
+        ReactEditor.focus(editor);
+      }
+    };
+    el.addEventListener('touchstart', handler, { passive: false });
+    el.addEventListener('pointerdown', handler);
+    return () => {
+      el.removeEventListener('touchstart', handler);
+      el.removeEventListener('pointerdown', handler);
+    };
+  }, [editor, element]);
+
+  // Slate void pattern: keep `attributes` + the spacer `{children}` on an
+  // EDITABLE wrapper, and put ONLY the visual inside the contentEditable={false}
+  // span. Previously `{children}` lived inside the non-editable span, so there
+  // was no editable position beside the emoji — deleting an adjacent one made
+  // the browser select this emoji's <img> (the "white border") instead of
+  // placing a caret, which blurred the composer and closed the soft keyboard.
   return (
     <span className={css.EmoticonBase} {...attributes}>
+      {children}
       <span
+        ref={visualRef}
         className={css.Emoticon({
           focus: selected && focused,
         })}
@@ -95,11 +137,11 @@ function RenderEmoticonElement({
             className={css.EmoticonImg}
             src={mxcUrlToHttp(mx, element.key, useAuthentication) ?? element.key}
             alt={element.shortcode}
+            draggable={false}
           />
         ) : (
           element.key
         )}
-        {children}
       </span>
     </span>
   );

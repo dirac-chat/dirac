@@ -222,6 +222,13 @@ export const Emoticon = recipe({
       position: 'relative',
       top: '-0.35em',
       borderRadius: config.radii.R300,
+      // The emoji is a void element. Without this, tapping it on mobile selects
+      // the void (the "white border") and blurs the composer — collapsing the
+      // keyboard / emoji board. Making the visual unselectable means a tap falls
+      // through to placing a caret in the editable text instead.
+      userSelect: 'none',
+      WebkitUserSelect: 'none',
+      WebkitTouchCallout: 'none',
     },
   ],
   variants: {

@@ -4,6 +4,7 @@ import React, {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -61,7 +62,8 @@ import {
   getMentions,
 } from '../../components/editor';
 import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
-import { UseStateProvider } from '../../components/UseStateProvider';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import {
   TUploadContent,
@@ -143,10 +145,26 @@ interface RoomInputProps {
   onThreadSent?: (threadRootId: string) => void;
   editId?: string;
   setEditId?: (editId?: string) => void;
+  /**
+   * Notifies when the mobile inline emoji board opens/closes, so the room view
+   * can hide the read-receipt bar that would otherwise sit below the board and
+   * flash into view as the board resizes.
+   */
+  onInlineEmojiOpenChange?: (open: boolean) => void;
 }
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
   (
-    { editor, fileDropContainerRef, roomId, room, threadRootId, onThreadSent, editId, setEditId },
+    {
+      editor,
+      fileDropContainerRef,
+      roomId,
+      room,
+      threadRootId,
+      onThreadSent,
+      editId,
+      setEditId,
+      onInlineEmojiOpenChange,
+    },
     ref
   ) => {
     const mx = useMatrixClient();
@@ -736,6 +754,210 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       });
     };
 
+    // --- Mobile inline emoji board (Discord-style keyboard swap) ---
+    // On touch the emoji/sticker board takes the soft keyboard's place inline in
+    // the composer instead of opening as a popover/drawer over the UI. State is
+    // lifted here so the toggle buttons (in `after`) and the inline panel (in
+    // `bottom`) share it; desktop keeps the `PopOut` popover.
+    const inlineEmoji = composerEdit; // == mobileOrTablet()
+    const [emojiBoardTab, setEmojiBoardTab] = useState<EmojiBoardTab | undefined>();
+    // True while a text field *inside* the board (its search box) is focused, so
+    // the keyboard belongs to the board, not to a close transition.
+    const [emojiSearchFocused, setEmojiSearchFocused] = useState(false);
+    const { keyboardHeight, lastKeyboardHeight, viewportHeight } = useKeyboardHeight();
+    // The composer box (not including the panel below it), measured so the
+    // search-mode panel can be sized to the space above the keyboard.
+    const composerRef = useRef<HTMLDivElement>(null);
+    const [searchPanelHeight, setSearchPanelHeight] = useState(0);
+    // While closing, keep the panel mounted until the keyboard has come up, so
+    // the composer hands its space straight to the keyboard instead of dropping
+    // to the bottom and bouncing back up.
+    const closingEmojiRef = useRef(false);
+    const closeFallbackRef = useRef<number>();
+
+    const unmountEmojiBoard = useCallback(() => {
+      closingEmojiRef.current = false;
+      window.clearTimeout(closeFallbackRef.current);
+      setEmojiSearchFocused(false);
+      setEmojiBoardTab(undefined);
+    }, []);
+
+    // Android hardware back closes the inline panel.
+    useModalHistoryClose('room-input-emoji', unmountEmojiBoard, inlineEmoji && emojiBoardTab !== undefined);
+
+    const closeEmojiBoard = useCallback(() => {
+      if (!inlineEmoji) {
+        setEmojiBoardTab(undefined);
+        ReactEditor.focus(editor);
+        return;
+      }
+      // Raise the keyboard first, but keep the panel up until it actually
+      // arrives (the effect below unmounts on keyboardHeight > 0). Fallback in
+      // case focus can't raise the keyboard (then just collapse the panel).
+      closingEmojiRef.current = true;
+      ReactEditor.focus(editor);
+      window.clearTimeout(closeFallbackRef.current);
+      closeFallbackRef.current = window.setTimeout(unmountEmojiBoard, 500);
+    }, [editor, inlineEmoji, unmountEmojiBoard]);
+
+    // Finish a close once the keyboard has taken over the panel's space.
+    useEffect(() => {
+      if (closingEmojiRef.current && keyboardHeight > 0) unmountEmojiBoard();
+    }, [keyboardHeight, unmountEmojiBoard]);
+
+    // Clear any pending fallback timer on unmount.
+    useEffect(() => () => window.clearTimeout(closeFallbackRef.current), []);
+
+    // Tell the room view whether the inline board is up so it can hide the
+    // read-receipt bar (which otherwise sits below the board and flashes on
+    // resize).
+    const inlineEmojiOpen = inlineEmoji && emojiBoardTab !== undefined;
+    useEffect(() => {
+      onInlineEmojiOpenChange?.(inlineEmojiOpen);
+    }, [inlineEmojiOpen, onInlineEmojiOpenChange]);
+    useEffect(() => () => onInlineEmojiOpenChange?.(false), [onInlineEmojiOpenChange]);
+
+    const toggleInlineEmoji = useCallback(
+      (nextTab: EmojiBoardTab) => {
+        if (emojiBoardTab === nextTab) {
+          closeEmojiBoard();
+        } else {
+          // The button press has already blurred the editor, so the keyboard
+          // drops and the inline panel fills the space it leaves behind.
+          closingEmojiRef.current = false;
+          setEmojiBoardTab(nextTab);
+        }
+      },
+      [emojiBoardTab, closeEmojiBoard]
+    );
+
+    // Tapping back into the input closes the panel — but via the keyboard
+    // hand-off, since that tap is already raising the keyboard.
+    const handleEditorFocus = useCallback(() => {
+      if (inlineEmoji && emojiBoardTab !== undefined && !closingEmojiRef.current) {
+        closingEmojiRef.current = true;
+        window.clearTimeout(closeFallbackRef.current);
+        closeFallbackRef.current = window.setTimeout(unmountEmojiBoard, 500);
+      }
+    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard]);
+
+    // The board's own search box gaining/losing focus: when it's focused the
+    // keyboard should sit *below* the board (both visible), so the panel keeps
+    // its full height instead of collapsing for the keyboard.
+    const handleEmojiPanelFocus = useCallback((evt: React.FocusEvent) => {
+      if ((evt.target as HTMLElement).tagName === 'INPUT') setEmojiSearchFocused(true);
+    }, []);
+    const handleEmojiPanelBlur = useCallback((evt: React.FocusEvent) => {
+      if ((evt.target as HTMLElement).tagName === 'INPUT') setEmojiSearchFocused(false);
+    }, []);
+
+    // While the search box is focused, keep it focused (and the keyboard up)
+    // when tapping anything in the board that isn't itself a text field — the
+    // tab switch, the category sidebar, or an emoji to insert. Cancelling the
+    // default focus shift on those presses stops them stealing the search focus.
+    const handleEmojiPanelMouseDown = useCallback(
+      (evt: React.MouseEvent) => {
+        if (!emojiSearchFocused) return;
+        const target = evt.target as HTMLElement;
+        if (!target.closest('input, textarea, [contenteditable="true"]')) {
+          evt.preventDefault();
+        }
+      },
+      [emojiSearchFocused]
+    );
+
+    // While searching, the keyboard sits below the board, so the board must fit
+    // in the space above it — otherwise the keyboard clips its bottom. Size it to
+    // the visible viewport minus the composer's own (intrinsic) height and a
+    // reserve for the room header + read-receipt bar. We use the composer's
+    // offsetHeight, not its on-screen position: the panel pushes the composer up,
+    // so a position-based measure would feed back on itself and overshoot.
+    const recomputeSearchPanelHeight = useCallback(() => {
+      const composer = composerRef.current;
+      if (!composer || !emojiSearchFocused) return;
+      // 80 ≈ room header + read-receipt bar.
+      const gap = viewportHeight - composer.offsetHeight - 80;
+      setSearchPanelHeight(Math.max(160, Math.round(gap)));
+    }, [emojiSearchFocused, viewportHeight]);
+
+    // Recompute on entering search / viewport change…
+    useLayoutEffect(() => {
+      if (inlineEmoji && emojiSearchFocused && emojiBoardTab !== undefined) {
+        recomputeSearchPanelHeight();
+      }
+    }, [inlineEmoji, emojiSearchFocused, emojiBoardTab, recomputeSearchPanelHeight]);
+
+    // …and whenever the composer itself resizes (e.g. the formatting toolbar is
+    // toggled open after the board is already up — its extra height would
+    // otherwise let the keyboard clip the board again).
+    useElementSizeObserver(
+      useCallback(() => composerRef.current, []),
+      recomputeSearchPanelHeight
+    );
+
+    // Height rules:
+    // - search focused → fit above the keyboard (measured gap), so it isn't clipped;
+    // - keyboard still on screen (open/close hand-off) → 0, so it never overflows up;
+    // - otherwise → the measured keyboard height (board takes the keyboard's place).
+    let emojiPanelHeight = lastKeyboardHeight;
+    if (emojiSearchFocused) emojiPanelHeight = searchPanelHeight || lastKeyboardHeight;
+    else if (keyboardHeight > 0) emojiPanelHeight = 0;
+
+    // While searching, switching tab via these buttons must not blur the search
+    // box (which would drop the keyboard). Cancel the focus shift in that case;
+    // otherwise (opening the board from typing) the blur is wanted.
+    const handleEmojiBtnMouseDown = useCallback(
+      (evt: React.MouseEvent) => {
+        if (emojiSearchFocused) evt.preventDefault();
+      },
+      [emojiSearchFocused]
+    );
+
+    const renderEmojiButtons = (onSelect: (tab: EmojiBoardTab) => void) => (
+      <>
+        {!hideStickerBtn && (
+          <IconButton
+            aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
+            onMouseDown={handleEmojiBtnMouseDown}
+            onClick={() => onSelect(EmojiBoardTab.Sticker)}
+            variant="SurfaceVariant"
+            size="300"
+            radii="300"
+          >
+            <Icon src={Icons.Sticker} filled={emojiBoardTab === EmojiBoardTab.Sticker} />
+          </IconButton>
+        )}
+        <IconButton
+          ref={emojiBtnRef}
+          aria-pressed={hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji}
+          onMouseDown={handleEmojiBtnMouseDown}
+          onClick={() => onSelect(EmojiBoardTab.Emoji)}
+          variant="SurfaceVariant"
+          size="300"
+          radii="300"
+        >
+          <Icon
+            src={Icons.Smile}
+            filled={hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji}
+          />
+        </IconButton>
+      </>
+    );
+
+    const renderEmojiBoard = (boardInline: boolean) => (
+      <EmojiBoard
+        tab={emojiBoardTab}
+        onTabChange={setEmojiBoardTab}
+        imagePackRooms={imagePackRooms}
+        returnFocusOnDeactivate={false}
+        onEmojiSelect={handleEmoticonSelect}
+        onCustomEmojiSelect={handleEmoticonSelect}
+        onStickerSelect={handleStickerSelect}
+        requestClose={closeEmojiBoard}
+        inline={boardInline}
+      />
+    );
+
     return (
       <div ref={ref}>
         {selectedFiles.length > 0 && (
@@ -827,6 +1049,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           />
         )}
         <CustomEditor
+          ref={composerRef}
           editableName="RoomInput"
           editor={editor}
           placeholder="Send a message..."
@@ -926,73 +1149,24 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               >
                 <Icon src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
               </IconButton>
-              <UseStateProvider initial={undefined}>
-                {(emojiBoardTab: EmojiBoardTab | undefined, setEmojiBoardTab) => (
-                  <PopOut
-                    offset={16}
-                    alignOffset={-44}
-                    position="Top"
-                    align="End"
-                    anchor={
-                      emojiBoardTab === undefined
-                        ? undefined
-                        : emojiBtnRef.current?.getBoundingClientRect() ?? undefined
-                    }
-                    content={
-                      <EmojiBoard
-                        tab={emojiBoardTab}
-                        onTabChange={setEmojiBoardTab}
-                        imagePackRooms={imagePackRooms}
-                        returnFocusOnDeactivate={false}
-                        onEmojiSelect={handleEmoticonSelect}
-                        onCustomEmojiSelect={handleEmoticonSelect}
-                        onStickerSelect={handleStickerSelect}
-                        requestClose={() => {
-                          setEmojiBoardTab((t) => {
-                            if (t) {
-                              if (!mobileOrTablet()) ReactEditor.focus(editor);
-                              return undefined;
-                            }
-                            return t;
-                          });
-                        }}
-                      />
-                    }
-                  >
-                    {!hideStickerBtn && (
-                      <IconButton
-                        aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
-                        onClick={() => setEmojiBoardTab(EmojiBoardTab.Sticker)}
-                        variant="SurfaceVariant"
-                        size="300"
-                        radii="300"
-                      >
-                        <Icon
-                          src={Icons.Sticker}
-                          filled={emojiBoardTab === EmojiBoardTab.Sticker}
-                        />
-                      </IconButton>
-                    )}
-                    <IconButton
-                      ref={emojiBtnRef}
-                      aria-pressed={
-                        hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji
-                      }
-                      onClick={() => setEmojiBoardTab(EmojiBoardTab.Emoji)}
-                      variant="SurfaceVariant"
-                      size="300"
-                      radii="300"
-                    >
-                      <Icon
-                        src={Icons.Smile}
-                        filled={
-                          hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji
-                        }
-                      />
-                    </IconButton>
-                  </PopOut>
-                )}
-              </UseStateProvider>
+              {inlineEmoji ? (
+                renderEmojiButtons(toggleInlineEmoji)
+              ) : (
+                <PopOut
+                  offset={16}
+                  alignOffset={-44}
+                  position="Top"
+                  align="End"
+                  anchor={
+                    emojiBoardTab === undefined
+                      ? undefined
+                      : emojiBtnRef.current?.getBoundingClientRect() ?? undefined
+                  }
+                  content={renderEmojiBoard(false)}
+                >
+                  {renderEmojiButtons(setEmojiBoardTab)}
+                </PopOut>
+              )}
               <IconButton
                 onClick={submit}
                 // Keep the soft keyboard up after sending so you can fire off
@@ -1006,6 +1180,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               </IconButton>
             </>
           }
+          onFocus={handleEditorFocus}
           bottom={
             toolbar && (
               <div>
@@ -1015,6 +1190,38 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             )
           }
         />
+        {inlineEmoji && emojiBoardTab !== undefined && (
+          // Focus-management container for the inline board (not an interactive
+          // control itself); the handlers only guard the search box's focus.
+          // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+          <div
+            onFocus={handleEmojiPanelFocus}
+            onBlur={handleEmojiPanelBlur}
+            onMouseDown={handleEmojiPanelMouseDown}
+            // Host panel that takes the soft keyboard's place. Rendered OUTSIDE
+            // the bordered composer box (so it can't clip its border or hide the
+            // read-receipt bar) and full-bleed past the composer's horizontal
+            // padding to match the keyboard.
+            //
+            // Height rules:
+            // - search focused: keep full height so the board rides *above* the
+            //   keyboard (both visible) for typing a query;
+            // - otherwise, 0 while the keyboard is still on screen (a close
+            //   hand-off, or an open while it's still dismissing) so the board
+            //   never overflows up the screen, then the measured keyboard height
+            //   once the keyboard is gone.
+            style={{
+              height: emojiPanelHeight,
+              marginLeft: `-${config.space.S400}`,
+              marginRight: `-${config.space.S400}`,
+              display: 'flex',
+              overflow: 'hidden',
+              transition: 'height 120ms ease-out',
+            }}
+          >
+            {renderEmojiBoard(true)}
+          </div>
+        )}
         {showPollDialog && (
           <PollCreateDialog roomId={roomId} mx={mx} onClose={() => setShowPollDialog(false)} />
         )}

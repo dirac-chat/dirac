@@ -17,6 +17,18 @@ export const Base = style({
   overflow: 'hidden',
 });
 
+// Inline variant: the board fills a panel that takes the soft keyboard's place
+// in the composer (mobile), so it drops the popover's fixed size, border,
+// rounding and shadow and stretches to the host panel instead.
+export const BaseInline = style({
+  maxWidth: 'unset',
+  width: '100%',
+  height: '100%',
+  border: 'none',
+  borderRadius: 0,
+  boxShadow: 'none',
+});
+
 export const Header = style({
   padding: config.space.S300,
   paddingBottom: 0,
