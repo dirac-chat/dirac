@@ -22,8 +22,7 @@
     "commit": "git-cz",
     "semantic-release": "semantic-release",
     "storybook": "cross-env NODE_OPTIONS=--openssl-legacy-provider start-storybook -p 6006",
-    "build-storybook": "cross-env NODE_OPTIONS=--openssl-legacy-provider build-storybook",
-    "prepare": "true"
+    "build-storybook": "cross-env NODE_OPTIONS=--openssl-legacy-provider build-storybook"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx}": "eslint",
