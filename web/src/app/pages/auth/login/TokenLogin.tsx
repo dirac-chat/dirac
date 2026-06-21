@@ -14,7 +14,7 @@ import React, { useCallback, useEffect } from 'react';
 import { MatrixError } from 'matrix-js-sdk';
 import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
+import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { CustomLoginResponse, LoginError, login, useLoginComplete } from './loginUtil';
 
 function LoginTokenError({ message }: { message: string }) {
@@ -45,8 +45,7 @@ type TokenLoginProps = {
   token: string;
 };
 export function TokenLogin({ token }: TokenLoginProps) {
-  const clientConfig = useClientConfig();
-  const displayName = clientDisplayName(clientConfig);
+  const displayName = useDeviceDisplayName();
   const discovery = useAutoDiscoveryInfo();
   const baseUrl = discovery['m.homeserver'].base_url;
 

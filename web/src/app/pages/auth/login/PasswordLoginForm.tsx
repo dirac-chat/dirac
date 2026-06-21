@@ -25,7 +25,8 @@ import { EMAIL_REGEX } from '../../../utils/regex';
 import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../../hooks/useAuthServer';
-import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
+import { useClientConfig } from '../../../hooks/useClientConfig';
+import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import {
   CustomLoginResponse,
   LoginError,
@@ -115,7 +116,7 @@ type PasswordLoginFormProps = {
 export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLoginFormProps) {
   const server = useAuthServer();
   const clientConfig = useClientConfig();
-  const displayName = clientDisplayName(clientConfig);
+  const displayName = useDeviceDisplayName();
 
   const serverDiscovery = useAutoDiscoveryInfo();
   const baseUrl = serverDiscovery['m.homeserver'].base_url;
