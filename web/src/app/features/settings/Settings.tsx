@@ -32,6 +32,7 @@ import { EmojisStickers } from './emojis-stickers';
 import { DeveloperTools } from './developer-tools';
 import { About } from './about';
 import { Messages } from './messages';
+import { MediaUploads } from './media-uploads';
 import { Search } from './search';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
@@ -43,6 +44,7 @@ export enum SettingsPages {
   GeneralPage,
   DesktopPage,
   MessagesPage,
+  MediaUploadsPage,
   SearchPage,
   AccountPage,
   NotificationPage,
@@ -78,6 +80,11 @@ const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
           page: SettingsPages.MessagesPage,
           name: 'Messages',
           icon: Icons.Message,
+        },
+        {
+          page: SettingsPages.MediaUploadsPage,
+          name: 'Media & Uploads',
+          icon: Icons.Photo,
         },
         {
           page: SettingsPages.SearchPage,
@@ -249,6 +256,9 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       )}
       {activePage === SettingsPages.DesktopPage && desktopApp && (
         <Desktop requestClose={handlePageRequestClose} />
+      )}
+      {activePage === SettingsPages.MediaUploadsPage && (
+        <MediaUploads requestClose={handlePageRequestClose} />
       )}
       {activePage === SettingsPages.MessagesPage && (
         <Messages requestClose={handlePageRequestClose} />

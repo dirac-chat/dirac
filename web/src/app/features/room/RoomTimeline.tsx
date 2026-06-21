@@ -875,6 +875,9 @@ export function RoomTimeline({
   const imageViewerLoadingTimeoutRef = useRef<number>();
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
+  // Bumped whenever a local echo resolves to its real event id, to force the
+  // image-compaction model (which is keyed by event id) to rebuild.
+  const [localEchoCompactionTick, setLocalEchoCompactionTick] = useState(0);
   const timelineThumbnailPreference = useMemo(() => {
     if (!timelineImageThumbnails) return undefined;
     const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -2966,6 +2969,7 @@ export function RoomTimeline({
     showHiddenEvents,
     room,
     threadMode,
+    localEchoCompactionTick,
   ]);
 
   useEffect(() => {
@@ -2984,19 +2988,25 @@ export function RoomTimeline({
     ) => {
       if (eventRoom?.roomId !== room.roomId || !oldEventId) return;
       const newEventId = mEvent.getId();
-      if (!newEventId) return;
+      // Only the pending -> real id swap invalidates the compaction model,
+      // which is keyed by event id. Plain status transitions keep the same id.
+      if (!newEventId || newEventId === oldEventId) return;
 
+      // Carry the previous role across the id swap so the resolved image keeps
+      // its place in the group instead of briefly re-rendering as head/single.
       const previousRoleMap = previousImageCompactionRolesRef.current;
-      const oldEventKey = getImageCompactionEventIdKey(oldEventId);
-      const oldRole = previousRoleMap.get(oldEventKey);
-      if (!oldRole) return;
+      const oldRole = previousRoleMap.get(getImageCompactionEventIdKey(oldEventId));
+      if (oldRole) {
+        const nextRoleMap = new Map(previousRoleMap);
+        nextRoleMap.set(getImageCompactionStableId(mEvent, newEventId), oldRole);
+        nextRoleMap.set(getImageCompactionEventIdKey(newEventId), oldRole);
+        previousImageCompactionRolesRef.current = nextRoleMap;
+      }
 
-      const nextRoleMap = new Map(previousRoleMap);
-      nextRoleMap.set(getImageCompactionStableId(mEvent, newEventId), oldRole);
-      nextRoleMap.set(getImageCompactionEventIdKey(newEventId), oldRole);
-      previousImageCompactionRolesRef.current = nextRoleMap;
-
-      setTimeline((current) => ({ ...current }));
+      // Rebuild the model so its event-id keyed member/head sets pick up the
+      // new id; otherwise the renderer fails to recognize the resolved event
+      // and renders it a second time as a standalone message below the group.
+      setLocalEchoCompactionTick((tick) => tick + 1);
     };
 
     room.on(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);

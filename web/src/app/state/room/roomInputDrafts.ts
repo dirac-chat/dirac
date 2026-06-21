@@ -10,9 +10,46 @@ import {
   AnimatedImageInspection,
   AnimatedThumbnailPrepResult,
 } from '../../utils/media/animatedThumbnailTypes';
+import {
+  CompressionAction,
+  CompressionCategory,
+  ImageClassification,
+  TransparentMode,
+} from '../../utils/media/compression/types';
 
 export type TUploadMetadata = {
   markedAsSpoiler: boolean;
+};
+
+export type TUploadCompressionStatus = 'pending' | 'compressing' | 'ready' | 'failed';
+
+// Per-image compression state for flagged uploads (Ask/Auto zones). Skip-zone
+// and non-image uploads carry no `compression` field and use the fast path.
+export type TUploadCompression = {
+  classification: ImageClassification;
+  category: CompressionCategory;
+  zone: 'ask' | 'auto';
+  status: TUploadCompressionStatus;
+  // While held, the upload card must not auto-start the upload (awaiting the
+  // trial result and/or the user's decision).
+  held: boolean;
+  // Which variant is currently staged as `item.file`.
+  variant: 'original' | 'compressed';
+  // Unencrypted source blobs for each variant (the original is geo-stripped).
+  originalBlob: File;
+  compressedBlob?: File;
+  originalSize: number;
+  compressedSize?: number;
+  action?: CompressionAction;
+  // Whether the trial result cleared the gain-gate (compressed variant worth it).
+  gainOk?: boolean;
+  // The compressed variant is available to toggle to/from until the message is
+  // posted (per-image Undo).
+  undoable: boolean;
+  failedReason?: string;
+  // Transparent-only: which shrink lever produced `compressedBlob` (dialog
+  // opt-ins beyond the default downscale-to-PNG).
+  transparentMode?: TransparentMode;
 };
 
 export type TUploadItem = {
@@ -23,13 +60,12 @@ export type TUploadItem = {
   encInfo: EncryptedAttachmentInfo | undefined;
   animatedImage?: AnimatedImageInspection;
   animatedThumbnail: AnimatedThumbnailPrepResult;
+  compression?: TUploadCompression;
 };
 
 export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;
 
-export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(
-  createListAtom
-);
+export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
 
 export const roomUploadAtomFamily = createUploadAtomFamily();
 

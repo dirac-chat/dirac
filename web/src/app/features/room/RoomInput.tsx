@@ -10,13 +10,7 @@ import React, {
 } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
-import {
-  EventType,
-  IContent,
-  MsgType,
-  RelationType,
-  Room,
-} from 'matrix-js-sdk';
+import { EventType, IContent, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant } from 'slate';
@@ -65,13 +59,7 @@ import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
-import {
-  TUploadContent,
-  encryptFile,
-  getImageInfo,
-  getMxIdLocalPart,
-  mxcUrlToHttp,
-} from '../../utils/matrix';
+import { TUploadContent, getImageInfo, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { useTypingStatusUpdater } from '../../hooks/useTypingStatusUpdater';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
@@ -98,8 +86,8 @@ import {
   createUploadFamilyObserverAtom,
 } from '../../state/upload';
 import { getImageUrlBlob, loadImageElement } from '../../utils/dom';
-import { safeFile } from '../../utils/mimeTypes';
 import { fulfilledPromiseSettledResult } from '../../utils/common';
+import { useImageCompression } from './useImageCompression';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import {
@@ -229,58 +217,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const sendTypingStatus = useTypingStatusUpdater(mx, roomId);
 
-    const handleFiles = useCallback(
-      async (files: File[]) => {
-        setUploadBoard(true);
-        const safeFiles = files.map(safeFile);
-        const fileItems: TUploadItem[] = [];
-
-        if (room.hasEncryptionStateEvent()) {
-          const encryptFiles = fulfilledPromiseSettledResult(
-            await Promise.allSettled(safeFiles.map((f) => encryptFile(f)))
-          );
-          encryptFiles.forEach((ef) =>
-            fileItems.push({
-              id: window.crypto.randomUUID(),
-              ...ef,
-              metadata: {
-                markedAsSpoiler: false,
-              },
-              animatedThumbnail: {
-                status: 'idle',
-              },
-            })
-          );
-        } else {
-          safeFiles.forEach((f) =>
-            fileItems.push({
-              id: window.crypto.randomUUID(),
-              file: f,
-              originalFile: f,
-              encInfo: undefined,
-              metadata: {
-                markedAsSpoiler: false,
-              },
-              animatedThumbnail: {
-                status: 'idle',
-              },
-            })
-          );
-        }
-        setSelectedFiles({
-          type: 'PUT',
-          item: fileItems,
-        });
-      },
-      [setSelectedFiles, room]
-    );
-    const pickFile = useFilePicker(handleFiles, true);
-    const handlePaste = useFilePasteHandler(handleFiles);
-    const dropZoneVisible = useFileDropZone(fileDropContainerRef, handleFiles);
-    const [hideStickerBtn, setHideStickerBtn] = useState(document.body.clientWidth < 500);
-
-    const isComposing = useComposingCheck();
-
     const replaceUploadItem = useCallback(
       (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
         const current = selectedFilesRef.current.find((item) => item.id === itemId);
@@ -293,6 +229,36 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [setSelectedFiles]
     );
+
+    const {
+      buildItems: buildUploadItems,
+      toggleVariant: toggleCompressionVariant,
+      rescue: rescueCompression,
+      dialog: compressionDialog,
+    } = useImageCompression({
+      room,
+      selectedFiles,
+      selectedFilesRef,
+      replaceUploadItem,
+    });
+
+    const handleFiles = useCallback(
+      async (files: File[]) => {
+        setUploadBoard(true);
+        const fileItems = await buildUploadItems(files);
+        setSelectedFiles({
+          type: 'PUT',
+          item: fileItems,
+        });
+      },
+      [setSelectedFiles, buildUploadItems]
+    );
+    const pickFile = useFilePicker(handleFiles, true);
+    const handlePaste = useFilePasteHandler(handleFiles);
+    const dropZoneVisible = useFileDropZone(fileDropContainerRef, handleFiles);
+    const [hideStickerBtn, setHideStickerBtn] = useState(document.body.clientWidth < 500);
+
+    const isComposing = useComposingCheck();
 
     if (!animatedThumbnailClientRef.current) {
       animatedThumbnailClientRef.current = new AnimatedThumbnailWorkerClient(
@@ -783,7 +749,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, []);
 
     // Android hardware back closes the inline panel.
-    useModalHistoryClose('room-input-emoji', unmountEmojiBoard, inlineEmoji && emojiBoardTab !== undefined);
+    useModalHistoryClose(
+      'room-input-emoji',
+      unmountEmojiBoard,
+      inlineEmoji && emojiBoardTab !== undefined
+    );
 
     const closeEmojiBoard = useCallback(() => {
       if (!inlineEmoji) {
@@ -986,6 +956,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                         fileItem={fileItem}
                         setMetadata={handleFileMetadata}
                         onRemove={handleRemoveUpload}
+                        onToggleCompression={toggleCompressionVariant}
+                        onRescueCompression={rescueCompression}
                       />
                     ))}
                 </UploadBoardContent>
@@ -1060,28 +1032,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <>
               <DownloadToasts />
               {editing ? (
-              <div>
-                <Box
-                  alignItems="Center"
-                  gap="300"
-                  style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
-                >
-                  <IconButton
-                    onClick={cancelEdit}
-                    variant="SurfaceVariant"
-                    size="300"
-                    radii="300"
-                  >
-                    <Icon src={Icons.Cross} size="50" />
-                  </IconButton>
-                  <Box direction="Row" gap="200" alignItems="Center">
-                    <Icon src={Icons.Pencil} size="50" />
-                    <Text size="T300">Editing Message</Text>
-                  </Box>
-                </Box>
-              </div>
-            ) : (
-              replyDraft && (
                 <div>
                   <Box
                     alignItems="Center"
@@ -1089,7 +1039,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
                   >
                     <IconButton
-                      onClick={() => setReplyDraft(undefined)}
+                      onClick={cancelEdit}
                       variant="SurfaceVariant"
                       size="300"
                       radii="300"
@@ -1097,28 +1047,52 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                       <Icon src={Icons.Cross} size="50" />
                     </IconButton>
                     <Box direction="Row" gap="200" alignItems="Center">
-                      {replyDraft.relation?.rel_type === RelationType.Thread && <ThreadIndicator />}
-                      <ReplyLayout
-                        userColor={replyUsernameColor}
-                        username={
-                          <Text size="T300" truncate>
-                            <b>
-                              {getMemberDisplayName(room, replyDraft.userId) ??
-                                getMxIdLocalPart(replyDraft.userId) ??
-                                replyDraft.userId}
-                            </b>
-                          </Text>
-                        }
-                      >
-                        <Text size="T300" truncate>
-                          {trimReplyFromBody(replyDraft.body)}
-                        </Text>
-                      </ReplyLayout>
+                      <Icon src={Icons.Pencil} size="50" />
+                      <Text size="T300">Editing Message</Text>
                     </Box>
                   </Box>
                 </div>
-              )
-            )}
+              ) : (
+                replyDraft && (
+                  <div>
+                    <Box
+                      alignItems="Center"
+                      gap="300"
+                      style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                    >
+                      <IconButton
+                        onClick={() => setReplyDraft(undefined)}
+                        variant="SurfaceVariant"
+                        size="300"
+                        radii="300"
+                      >
+                        <Icon src={Icons.Cross} size="50" />
+                      </IconButton>
+                      <Box direction="Row" gap="200" alignItems="Center">
+                        {replyDraft.relation?.rel_type === RelationType.Thread && (
+                          <ThreadIndicator />
+                        )}
+                        <ReplyLayout
+                          userColor={replyUsernameColor}
+                          username={
+                            <Text size="T300" truncate>
+                              <b>
+                                {getMemberDisplayName(room, replyDraft.userId) ??
+                                  getMxIdLocalPart(replyDraft.userId) ??
+                                  replyDraft.userId}
+                              </b>
+                            </Text>
+                          }
+                        >
+                          <Text size="T300" truncate>
+                            {trimReplyFromBody(replyDraft.body)}
+                          </Text>
+                        </ReplyLayout>
+                      </Box>
+                    </Box>
+                  </div>
+                )
+              )}
             </>
           }
           before={
@@ -1225,6 +1199,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         {showPollDialog && (
           <PollCreateDialog roomId={roomId} mx={mx} onClose={() => setShowPollDialog(false)} />
         )}
+        {compressionDialog}
       </div>
     );
   }

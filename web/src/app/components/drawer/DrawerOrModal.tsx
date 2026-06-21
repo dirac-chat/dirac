@@ -15,6 +15,12 @@ type DrawerOrModalProps = {
   children: ReactNode;
   modalSize?: ComponentProps<typeof Modal>['size'];
   modalVariant?: ComponentProps<typeof Modal>['variant'];
+  /**
+   * Size the desktop modal to its content instead of stretching to the size
+   * variant's max height. Use for short, fixed-content prompts; leave off for
+   * surfaces with scrollable lists that should fill the available height.
+   */
+  modalFlexHeight?: boolean;
 };
 
 /**
@@ -30,6 +36,7 @@ export function DrawerOrModal({
   children,
   modalSize = '300',
   modalVariant = 'Surface',
+  modalFlexHeight = false,
 }: DrawerOrModalProps) {
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
@@ -54,7 +61,7 @@ export function DrawerOrModal({
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Modal variant={modalVariant} size={modalSize}>
+          <Modal variant={modalVariant} size={modalSize} flexHeight={modalFlexHeight}>
             {children}
           </Modal>
         </FocusTrap>

@@ -30,12 +30,14 @@ export class AnimatedThumbnailWorkerClient {
 
   constructor(onUpdate: WorkerUpdateHandler) {
     this.onUpdate = onUpdate;
-    this.worker = new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
+    this.worker = this.createWorker();
+  }
+
+  private createWorker(): Worker {
+    const worker = new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
       type: 'module',
     });
-    this.worker.onmessage = (
-      event: MessageEvent<AnimatedThumbnailWorkerResponse>
-    ): void => {
+    worker.onmessage = (event: MessageEvent<AnimatedThumbnailWorkerResponse>): void => {
       const payload = event.data;
       const job = this.jobs.get(payload.jobId);
       if (job) {
@@ -52,6 +54,7 @@ export class AnimatedThumbnailWorkerClient {
         this.jobs.delete(payload.jobId);
       }
     };
+    return worker;
   }
 
   has(jobId: string): boolean {
@@ -59,6 +62,21 @@ export class AnimatedThumbnailWorkerClient {
   }
 
   start(jobId: string, file: Blob): Promise<AnimatedThumbnailPrepResult> {
+    return this.enqueue(jobId, { type: 'start', jobId, file });
+  }
+
+  compress(
+    jobId: string,
+    file: Blob,
+    options: { maxLongEdge: number; quality: number }
+  ): Promise<AnimatedThumbnailPrepResult> {
+    return this.enqueue(jobId, { type: 'start', jobId, file, mode: 'compress', compress: options });
+  }
+
+  private enqueue(
+    jobId: string,
+    message: AnimatedThumbnailWorkerRequest
+  ): Promise<AnimatedThumbnailPrepResult> {
     const existingJob = this.jobs.get(jobId);
     if (existingJob) {
       return existingJob.promise;
@@ -70,11 +88,6 @@ export class AnimatedThumbnailWorkerClient {
     });
     this.jobs.set(jobId, { promise, resolve });
 
-    const message: AnimatedThumbnailWorkerRequest = {
-      type: 'start',
-      jobId,
-      file,
-    };
     this.worker.postMessage(message);
     return promise;
   }
