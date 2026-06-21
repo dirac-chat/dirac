@@ -12,7 +12,7 @@ import type {
 } from './types';
 
 type PendingRequest = {
-  resolve: (value: unknown) => void;
+  resolve: (value: WorkerResponse) => void;
   reject: (error: Error) => void;
 };
 
@@ -64,7 +64,7 @@ export class MessageIndexClient {
 
     const id = this.nextId;
     this.nextId += 1;
-    return new Promise((resolve, reject) => {
+    return new Promise<WorkerResponse>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
         worker.postMessage({ ...msg, id });

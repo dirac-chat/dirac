@@ -179,7 +179,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
 
         const chunk = response.chunk ?? [];
         nextTokenRef.current = response.end;
-        const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent));
+        const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent as any));
         scannedThisLoad += fetchedEvents.length;
 
         const fetchedMentions = fetchedEvents.flatMap((event) => {
@@ -227,6 +227,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         incomplete: false,
         unavailableReason: 'You must be signed in to load mentions.',
         roomIndexStatus: null,
+        scannedMessageCount: 0,
       });
       return;
     }

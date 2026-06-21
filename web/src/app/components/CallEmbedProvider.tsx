@@ -50,9 +50,9 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     if (!callEmbed) return undefined;
 
     let startupTimer: number | null = null;
-    let removeReadyListener = noop;
-    let removeCapabilitiesListener = noop;
-    let removePreparingErrorListener = noop;
+    let removeReadyListener: () => void = noop;
+    let removeCapabilitiesListener: () => void = noop;
+    let removePreparingErrorListener: () => void = noop;
     let settled = false;
     const clearStartup = () => {
       if (settled) return;

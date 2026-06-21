@@ -184,7 +184,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
 
     if (mEvent.getType() === StateEvent.RoomName) {
       const content = mEvent.getContent<{ name?: string }>();
-      const prevContent = mEvent.getPrevContent<{ name?: string }>();
+      const prevContent = mEvent.getPrevContent() as { name?: string };
       const name = typeof content.name === 'string' ? content.name.trim() : '';
       const prevName = typeof prevContent.name === 'string' ? prevContent.name.trim() : '';
       let action = ' removed the room name';
@@ -204,7 +204,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
 
     if (mEvent.getType() === StateEvent.RoomTopic) {
       const content = mEvent.getContent<{ topic?: string }>();
-      const prevContent = mEvent.getPrevContent<{ topic?: string }>();
+      const prevContent = mEvent.getPrevContent() as { topic?: string };
       const topic = typeof content.topic === 'string' ? content.topic.trim() : '';
       const prevTopic = typeof prevContent.topic === 'string' ? prevContent.topic.trim() : '';
       let action = ' removed the room topic';
@@ -224,7 +224,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
 
     if (mEvent.getType() === StateEvent.RoomAvatar) {
       const content = mEvent.getContent<{ url?: string }>();
-      const prevContent = mEvent.getPrevContent<{ url?: string }>();
+      const prevContent = mEvent.getPrevContent() as { url?: string };
       const hasAvatar = typeof content.url === 'string';
       const hadAvatar = typeof prevContent.url === 'string';
       let action = ' removed the room avatar';
@@ -243,7 +243,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
 
     if (mEvent.getType() === StateEvent.RoomPowerLevels) {
       const content = mEvent.getContent<IPowerLevelsContent>();
-      const prevContent = mEvent.getPrevContent<IPowerLevelsContent>();
+      const prevContent = mEvent.getPrevContent() as IPowerLevelsContent;
       const changedEntries = countPowerLevelChanges(content, prevContent);
 
       return {
@@ -332,7 +332,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
       if (!stateKey) return null;
 
       const parentRoom = mx.getRoom(stateKey);
-      const parentName = getRoomName(parentRoom, stateKey);
+      const parentName = getRoomName(parentRoom ?? undefined, stateKey);
 
       return {
         icon: Icons.Link,
@@ -368,7 +368,7 @@ export const useStateEventParser = (room: Room): StateEventParser => {
 
     if (mEvent.getType() === StateEvent.GroupCallMemberPrefix) {
       const content = mEvent.getContent<SessionMembershipContent>();
-      const prevContent = mEvent.getPrevContent<SessionMembershipContent>();
+      const prevContent = mEvent.getPrevContent() as SessionMembershipContent;
       const hasContent = getContentKeys(content).length > 0;
       const hadPrevContent = getContentKeys(prevContent).length > 0;
       const details = getCallMembershipDetails(hasContent ? content : prevContent);

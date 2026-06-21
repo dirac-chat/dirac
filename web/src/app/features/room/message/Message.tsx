@@ -346,6 +346,7 @@ const getMessageTextForCopy = (room: Room, mEvent: MatrixEvent): string | undefi
   const evtTimeline = evtId ? room.getTimelineForEvent(evtId) : undefined;
   const edits =
     evtTimeline &&
+    evtId &&
     getEventEdits(evtTimeline.getTimelineSet(), evtId, mEvent.getType())?.getRelations();
 
   if (edits) {

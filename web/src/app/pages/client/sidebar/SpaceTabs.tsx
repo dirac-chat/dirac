@@ -423,7 +423,7 @@ function SpaceTab({
 }: SpaceTabProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const targetRef = useRef<HTMLButtonElement>(null);
+  const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -590,7 +590,7 @@ function ClosedSpaceFolder({
 }: ClosedSpaceFolderProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
-  const handlerRef = useRef<HTMLButtonElement>(null);
+  const handlerRef = useRef<HTMLButtonElement | null>(null);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
   const unread = aggregateNotificationUnread(notificationPreferences, folder.content, roomToUnread);
@@ -793,7 +793,7 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
 
         const newSpacesContent = makeCinnySpacesContent(mx, newItems);
         localEchoSidebarItem(parseSidebar(mx, orphanSpaces, newSpacesContent));
-        mx.setAccountData(AccountDataEvent.CinnySpaces, newSpacesContent);
+        mx.setAccountData(AccountDataEvent.CinnySpaces as any, newSpacesContent as any);
       },
       [mx, sidebarItems, setOpenedFolder, localEchoSidebarItem, orphanSpaces]
     )
@@ -839,7 +839,7 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
 
       const newSpacesContent = makeCinnySpacesContent(mx, newItems);
       localEchoSidebarItem(parseSidebar(mx, orphanSpaces, newSpacesContent));
-      mx.setAccountData(AccountDataEvent.CinnySpaces, newSpacesContent);
+      mx.setAccountData(AccountDataEvent.CinnySpaces as any, newSpacesContent as any);
     },
     [mx, sidebarItems, orphanSpaces, localEchoSidebarItem]
   );

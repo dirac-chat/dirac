@@ -64,7 +64,7 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
         src: thumbSrcState.data,
       };
     });
-  }, [thumbSrcState.status, thumbSrcState.data, requestKey]);
+  }, [thumbSrcState, requestKey]);
 
   const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
   if (resolvedForCurrent) return renderImage(resolvedForCurrent);

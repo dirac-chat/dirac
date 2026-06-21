@@ -180,7 +180,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
               },
               include_state: false,
               order_by: order as SearchOrderBy.Recent,
-              search_term: term,
+              search_term: term ?? '',
             },
           },
         };
@@ -273,7 +273,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       let nextToken: string | undefined;
       if (localHasMore && lastResult) {
         if (order === SearchOrderBy.Rank) {
-          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + searchResult.results.length);
+          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + (searchResult?.results.length ?? 0));
         } else {
           nextToken = JSON.stringify({
             ts: lastResult.origin_server_ts,

@@ -152,12 +152,12 @@ export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promis
   if (data.parent) {
     await mx.sendStateEvent(
       data.parent.roomId,
-      StateEvent.SpaceChild,
+      StateEvent.SpaceChild as any,
       {
         auto_join: false,
         suggested: false,
         via: [getMxIdServer(mx.getUserId() ?? '') ?? ''],
-      },
+      } as any,
       result.room_id
     );
   }

@@ -216,14 +216,14 @@ const decodeWithGifuct = (
   targetWidth: number,
   targetHeight: number
 ): PreparedAnimation => {
-  const parsed = parseGIF(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  const parsed = parseGIF(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
   const loopCount = extractGifLoopCount(parsed.frames as any);
   const scaler = createFrameScaler(targetWidth, targetHeight);
 
-  let pixels = new Uint8ClampedArray(width * height * 4);
+  let pixels: Uint8ClampedArray = new Uint8ClampedArray(width * height * 4);
   let previousFrame: ParsedFrame | undefined;
   let restoreSnapshot: Uint8ClampedArray | undefined;
   const frames: AnimatedWebpFrame[] = [];
@@ -262,7 +262,7 @@ const decodeWithUpng = (
   targetWidth: number,
   targetHeight: number
 ): PreparedAnimation => {
-  const decoded = UPNG.decode(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  const decoded = UPNG.decode(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
   const scaler = createFrameScaler(targetWidth, targetHeight);
   const decodedFrames = UPNG.toRGBA8(decoded);
   const frames = decodedFrames.map((frame, index) => {
@@ -654,7 +654,7 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
     const encoded = await encodeBestEffortAnimatedThumbnail(jobId, decoded, startedAt);
     throwIfCancelled(jobId);
 
-    const blob = new Blob([encoded.bytes], { type: ANIMATED_THUMBNAIL_MIME_TYPE });
+    const blob = new Blob([encoded.bytes as BlobPart], { type: ANIMATED_THUMBNAIL_MIME_TYPE });
     const result = createPrepResult('success', {
       startedAt,
       attempted: true,

@@ -551,7 +551,8 @@ export function SearchResultGroup({
 
           const relation = event.content['m.relates_to'];
           const mainEventId =
-            relation?.rel_type === RelationType.Replace ? relation.event_id : event.event_id;
+            (relation?.rel_type === RelationType.Replace ? relation.event_id : event.event_id) ??
+            '';
           const openThreadRootId =
             (relation?.rel_type === RelationType.Thread ? relation.event_id : undefined) ??
             room.findEventById(mainEventId)?.threadRootId ??

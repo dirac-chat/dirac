@@ -32,7 +32,7 @@ const getStoredRecentEmoji = (mx: MatrixClient): RecentEmojiEntry[] => {
 
 function saveRecentEmojis(mx: MatrixClient, recentEmoji: RecentEmojiEntry[]) {
   const content = { recent_emoji: recentEmoji };
-  mx.setAccountData(AccountDataEvent.ElementRecentEmoji, content);
+  mx.setAccountData(AccountDataEvent.ElementRecentEmoji as any, content as any);
   const userId = mx.getUserId();
   const baseUrl = mx.getHomeserverUrl();
   const accessToken = mx.getAccessToken();

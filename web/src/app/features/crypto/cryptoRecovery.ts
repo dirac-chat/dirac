@@ -1,4 +1,5 @@
-import { ImportRoomKeyProgressData, KeyBackupInfo, MatrixClient } from 'matrix-js-sdk';
+import { MatrixClient } from 'matrix-js-sdk';
+import { ImportRoomKeyProgressData, KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
 import { CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { storePrivateKey } from '../../../client/secretStorageKeys';
@@ -13,8 +14,8 @@ export const backupInfoTrusted = (
 
 export const getCrossSigningPublicKeysPresent = (mx: MatrixClient): boolean =>
   !!mx.getAccountData(AccountDataEvent.CrossSigningMaster) &&
-  !!mx.getAccountData(AccountDataEvent.CrossSigningSelf) &&
-  !!mx.getAccountData(AccountDataEvent.CrossSigningUser);
+  !!mx.getAccountData(AccountDataEvent.CrossSigningSelf as any) &&
+  !!mx.getAccountData(AccountDataEvent.CrossSigningUser as any);
 
 export const getSecretStorageDefaultKeyPresent = (mx: MatrixClient): boolean =>
   !!mx.getAccountData(AccountDataEvent.SecretStorageDefaultKey)?.getContent<{ key?: string }>().key;

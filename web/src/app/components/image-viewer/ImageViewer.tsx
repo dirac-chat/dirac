@@ -511,8 +511,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       [galleryCurrentId, galleryList]
     );
     const metadataPanelVisible = showMetadataPanel;
-    const characterCardCacheKey = metadata?.eventId ?? src;
-    const generationMetadataCacheKey = metadata?.eventId ?? src;
+    const characterCardCacheKey = metadata?.eventId ?? src ?? '';
+    const generationMetadataCacheKey = metadata?.eventId ?? src ?? '';
     const [characterCardState, setCharacterCardState] = useState<CharacterCardState>({
       status: 'idle',
     });
@@ -1167,6 +1167,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         return;
       }
 
+      if (gesture.mode !== 'swipe') return;
       const deltaX = point.x - gesture.start.x;
       const deltaY = point.y - gesture.start.y;
       if (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8) {

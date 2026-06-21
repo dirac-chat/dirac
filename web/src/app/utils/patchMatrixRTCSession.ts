@@ -19,7 +19,23 @@ type PatchedMatrixRTCSessionProto = {
   __diracPatchedSendCallNotify?: boolean;
 };
 
-const sessionProto = MatrixRTCSession.prototype as PatchedMatrixRTCSessionProto;
+// Members the patch reaches at runtime that the SDK marks private/protected.
+type MatrixRTCSessionInternals = Pick<MatrixRTCSession, 'emit'> & {
+  client: {
+    sendEvent: (
+      roomId: string,
+      eventType: EventType,
+      content: IRTCNotificationContent
+    ) => Promise<ISendEventResponse>;
+  };
+  roomSubset: { roomId: string };
+  logger: { error: (...args: unknown[]) => void };
+};
+
+const asInternals = (session: unknown): MatrixRTCSessionInternals =>
+  session as MatrixRTCSessionInternals;
+
+const sessionProto = MatrixRTCSession.prototype as unknown as PatchedMatrixRTCSessionProto;
 
 if (!sessionProto.__diracPatchedSendCallNotify && typeof sessionProto.sendCallNotify === 'function') {
   sessionProto.sendCallNotify = function patchedSendCallNotify(
@@ -44,8 +60,8 @@ if (!sessionProto.__diracPatchedSendCallNotify && typeof sessionProto.sendCallNo
       if (callIntent) {
         content['m.call.intent'] = callIntent;
       }
-      const response = await (this as MatrixRTCSession).client.sendEvent(
-        (this as MatrixRTCSession).roomSubset.roomId,
+      const response = await asInternals(this).client.sendEvent(
+        asInternals(this).roomSubset.roomId,
         EventType.RTCNotification,
         content
       );
@@ -55,7 +71,7 @@ if (!sessionProto.__diracPatchedSendCallNotify && typeof sessionProto.sendCallNo
     sendNotificationEvent()
       .then((notification) => {
         const newResult = { ...notification.response, ...notification.content };
-        (this as MatrixRTCSession).emit(
+        asInternals(this).emit(
           MatrixRTCSessionEvent.DidSendCallNotification,
           newResult
         );
@@ -63,13 +79,13 @@ if (!sessionProto.__diracPatchedSendCallNotify && typeof sessionProto.sendCallNo
       .catch((err: unknown) => {
         if (Array.isArray(err)) {
           const [legacyError, errorNew] = err;
-          (this as MatrixRTCSession).logger.error(
+          asInternals(this).logger.error(
             'Failed to send call notification',
             legacyError,
             errorNew
           );
         } else {
-          (this as MatrixRTCSession).logger.error(
+          asInternals(this).logger.error(
             'Failed to send call notification',
             err
           );

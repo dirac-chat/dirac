@@ -21,6 +21,7 @@ import {
 import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { MatrixEvent, Room } from 'matrix-js-sdk';
+import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { isKeyHotkey } from 'is-hotkey';
 import {
   AUTOCOMPLETE_PREFIXES,
@@ -72,7 +73,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       useCallback(async () => {
         const content = getMessageEditContent(mx, room, roomId, mEvent, editor, isMarkdown);
         if (!content) return undefined;
-        return mx.sendMessage(roomId, content);
+        return mx.sendMessage(roomId, content as RoomMessageEventContent);
       }, [mx, editor, room, roomId, mEvent, isMarkdown])
     );
 

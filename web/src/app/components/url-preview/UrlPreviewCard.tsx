@@ -1374,7 +1374,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
         previewStatus.status === AsyncStatus.Success
           ? getGalleryImageInfo(previewStatus.data)
           : null,
-      [previewStatus.status, previewStatus.data, getGalleryImageInfo]
+      [previewStatus, getGalleryImageInfo]
     );
 
     const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(
@@ -1747,7 +1747,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
   }
 );
 
-type UrlPreviewHolderProps = React.ComponentProps<typeof Box> & {
+type UrlPreviewHolderProps = Omit<React.ComponentProps<typeof Box>, 'wrap'> & {
   wrap?: boolean;
 };
 

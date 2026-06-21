@@ -72,7 +72,7 @@ export const makeMentionCustomProps = (
   onKeyDown: handleMentionClick ? onEnterOrSpace(handleMentionClick) : undefined,
   onClick: handleMentionClick,
   children: content,
-});
+} as ComponentPropsWithoutRef<'a'>);
 
 export const renderMatrixMention = (
   mx: MatrixClient,

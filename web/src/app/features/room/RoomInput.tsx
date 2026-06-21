@@ -16,8 +16,8 @@ import {
   MsgType,
   RelationType,
   Room,
-  RoomMessageEventContent,
 } from 'matrix-js-sdk';
+import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant } from 'slate';
 import {

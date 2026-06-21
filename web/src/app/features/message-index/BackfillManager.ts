@@ -190,7 +190,7 @@ export class BackfillManager {
         const events = [];
 
         for (const rawEvent of chunk) {
-          const mEvent = new MatrixEvent(rawEvent);
+          const mEvent = new MatrixEvent(rawEvent as any);
           if (job.toEventId && mEvent.getId() === job.toEventId) {
             reachedStopEvent = true;
             break;

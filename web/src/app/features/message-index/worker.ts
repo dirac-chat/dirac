@@ -54,9 +54,9 @@ async function loadSqlite3(): Promise<any> {
 
     sqlite3ModulePromise = import('@sqlite.org/sqlite-wasm')
       .then(({ default: sqlite3InitModule }) =>
-        sqlite3InitModule({
+        (sqlite3InitModule as any)({
           // Use Vite-managed asset URLs so dev and prod resolve the wasm identically.
-          locateFile: (path) => (path === 'sqlite3.wasm' ? sqlite3WasmUrl : path),
+          locateFile: (path: string) => (path === 'sqlite3.wasm' ? sqlite3WasmUrl : path),
         })
       )
       .finally(() => {
@@ -241,7 +241,7 @@ function migrateSchema(existingVersion: number): void {
           originServerTs: row[3] as number,
           type: row[4] as string,
           content: parseJsonRecord(row[5]),
-          myUserId: currentUserId,
+          myUserId: currentUserId ?? '',
         });
 
         if (!reindexed) return;
