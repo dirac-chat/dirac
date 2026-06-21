@@ -53,7 +53,9 @@ export type ImageClassification = {
   animated: boolean;
   frameCount?: number;
   hasAlpha: boolean;
-  hasTextChunks: boolean;
+  // True when a PNG carries a recognized character-card / AI-generation payload
+  // text chunk (keyword-matched), which makes it non-recompressible.
+  hasPayloadChunk: boolean;
 };
 
 // How a transparent image should be shrunk (dialog opt-ins beyond the default).

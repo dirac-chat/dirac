@@ -310,7 +310,7 @@ export const useImageCompression = ({
               size: file.size,
               animated: false,
               hasAlpha: false,
-              hasTextChunks: false,
+              hasPayloadChunk: false,
             };
           }
 
@@ -318,6 +318,25 @@ export const useImageCompression = ({
           const stripped = await stripGeoMetadata(file, classification.format);
 
           const decision = evaluateCompression(classification, settingsRef.current);
+
+          const catSetting =
+            classification.category && settingsRef.current.categories[classification.category];
+          // eslint-disable-next-line no-console
+          console.info('[image-compression] decision', {
+            name: file.name,
+            format: classification.format,
+            category: classification.category,
+            excluded: classification.excluded,
+            excludedReason: classification.excludedReason,
+            hasAlpha: classification.hasAlpha,
+            sizeMiB: +(classification.size / (1024 * 1024)).toFixed(2),
+            zone: decision.zone,
+            redFlag: decision.redFlag,
+            enabled: settingsRef.current.enabled,
+            categoryEnabled: catSetting ? catSetting.enabled : null,
+            askAboveMiB: catSetting ? catSetting.askAboveMib : null,
+            autoAboveMiB: catSetting ? catSetting.autoAboveMib : null,
+          });
 
           // Skip-zone / excluded / non-category: stage the geo-stripped original
           // through the normal fast path.
