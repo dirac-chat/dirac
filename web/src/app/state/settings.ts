@@ -4,6 +4,15 @@ import { NotificationSettings } from '../notifications/types';
 import { isAndroid } from '../utils/user-agent';
 import type { DownloadSuffixMode } from '../utils/downloadName';
 import type { DownloadSaveMode } from './downloads';
+import type {
+  CategoryThresholdSetting,
+  CompressionCategory,
+  ImageCompressionSettings,
+} from '../utils/media/compression/types';
+import {
+  COMPRESSION_CATEGORIES,
+  DEFAULT_IMAGE_COMPRESSION_SETTINGS,
+} from '../utils/media/compression/constants';
 
 const STORAGE_KEY = 'settings';
 export type DateFormat =
@@ -83,6 +92,9 @@ export interface Settings {
   hour24Clock: boolean;
   dateFormatString: string;
 
+  // Opt-in original-image compression + unconditional geo-strip. Per-device.
+  imageCompression: ImageCompressionSettings;
+
   developerTools: boolean;
 }
 
@@ -137,6 +149,8 @@ const defaultSettings: Settings = {
   hour24Clock: false,
   dateFormatString: 'D MMM YYYY',
 
+  imageCompression: DEFAULT_IMAGE_COMPRESSION_SETTINGS,
+
   developerTools: false,
 };
 
@@ -149,12 +163,31 @@ export const getSettings = () => {
   // encrypted previews turned on, that's an explicit choice — mark it decided so
   // the first-run prompt doesn't appear. (Explicit-off is indistinguishable from
   // never-set, so those users get prompted once, which is harmless.)
-  const encUrlPreviewDecided =
-    parsed.encUrlPreviewDecided ?? parsed.encUrlPreview === true;
+  const encUrlPreviewDecided = parsed.encUrlPreviewDecided ?? parsed.encUrlPreview === true;
+  // Backfill the compression block so installs predating it (or predating any
+  // individual category) get the full default shape without clobbering choices.
+  const storedCompression = parsed.imageCompression;
+  const imageCompression: ImageCompressionSettings = {
+    ...DEFAULT_IMAGE_COMPRESSION_SETTINGS,
+    ...storedCompression,
+    categories: COMPRESSION_CATEGORIES.reduce<
+      Record<CompressionCategory, CategoryThresholdSetting>
+    >(
+      (acc, category) => {
+        acc[category] = {
+          ...DEFAULT_IMAGE_COMPRESSION_SETTINGS.categories[category],
+          ...storedCompression?.categories?.[category],
+        };
+        return acc;
+      },
+      { ...DEFAULT_IMAGE_COMPRESSION_SETTINGS.categories }
+    ),
+  };
   return {
     ...defaultSettings,
     ...parsed,
     encUrlPreviewDecided,
+    imageCompression,
     notificationSettings: {
       ...DEFAULT_NOTIFICATION_SETTINGS,
       ...parsed.notificationSettings,
@@ -166,7 +199,9 @@ export const getSettings = () => {
         ...DEFAULT_NOTIFICATION_SETTINGS.specials,
         ...parsed.notificationSettings?.specials,
       },
-      keywords: [...(parsed.notificationSettings?.keywords ?? DEFAULT_NOTIFICATION_SETTINGS.keywords)],
+      keywords: [
+        ...(parsed.notificationSettings?.keywords ?? DEFAULT_NOTIFICATION_SETTINGS.keywords),
+      ],
       roomOverrides: {
         ...parsed.notificationSettings?.roomOverrides,
       },

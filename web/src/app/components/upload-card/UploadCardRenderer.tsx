@@ -1,5 +1,5 @@
 import React, { ReactNode, useEffect } from 'react';
-import { Box, Chip, Icon, IconButton, Icons, Text, color, config, toRem } from 'folds';
+import { Box, Chip, Icon, IconButton, Icons, Spinner, Text, color, config, toRem } from 'folds';
 import { UploadCard, UploadCardError, UploadCardProgress } from './UploadCard';
 import { UploadStatus, UploadSuccess, useBindUploadAtom } from '../../state/upload';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -104,6 +104,8 @@ type UploadCardRendererProps = {
   setMetadata: (fileItem: TUploadItem, metadata: TUploadMetadata) => void;
   onRemove: (file: TUploadContent) => void;
   onComplete?: (upload: UploadSuccess) => void;
+  onToggleCompression?: (id: string) => void;
+  onRescueCompression?: (id: string) => void;
 };
 export function UploadCardRenderer({
   isEncrypted,
@@ -111,18 +113,27 @@ export function UploadCardRenderer({
   setMetadata,
   onRemove,
   onComplete,
+  onToggleCompression,
+  onRescueCompression,
 }: UploadCardRendererProps) {
   const mx = useMatrixClient();
   const mediaConfig = useMediaConfig();
   const allowSize = mediaConfig['m.upload.size'] || Infinity;
 
   const uploadAtom = roomUploadAtomFamily(fileItem.file);
-  const { metadata } = fileItem;
+  const { metadata, compression } = fileItem;
   const { upload, startUpload, cancelUpload } = useBindUploadAtom(mx, uploadAtom, isEncrypted);
   const { file } = upload;
   const fileSizeExceeded = file.size >= allowSize;
+  const held = compression?.held === true;
+  let heldStatusText = 'Preparing image…';
+  if (compression?.status === 'compressing') {
+    heldStatusText = 'Compressing…';
+  } else if (compression?.zone === 'ask') {
+    heldStatusText = 'Waiting for your choice…';
+  }
 
-  if (upload.status === UploadStatus.Idle && !fileSizeExceeded) {
+  if (upload.status === UploadStatus.Idle && !fileSizeExceeded && !held) {
     startUpload();
   }
 
@@ -182,8 +193,57 @@ export function UploadCardRenderer({
               <PreviewVideo fileItem={fileItem} />
             </MediaPreview>
           )}
-          {upload.status === UploadStatus.Idle && !fileSizeExceeded && (
+          {upload.status === UploadStatus.Idle && !fileSizeExceeded && !held && (
             <UploadCardProgress sentBytes={0} totalBytes={file.size} />
+          )}
+          {held && (
+            <Box alignItems="Center" gap="200">
+              <Spinner size="100" variant="Secondary" />
+              <Text size="T200" priority="300">
+                {heldStatusText}
+              </Text>
+            </Box>
+          )}
+          {!held && compression?.undoable && (
+            <Box alignItems="Center" gap="200">
+              <Chip
+                as="button"
+                variant="Secondary"
+                fill="Soft"
+                radii="Pill"
+                onClick={() => onToggleCompression?.(fileItem.id)}
+                before={<Icon size="50" src={Icons.ArrowRight} />}
+              >
+                <Text size="B300">
+                  {compression.variant === 'compressed' ? 'Undo compression' : 'Compress'}
+                </Text>
+              </Chip>
+              {compression.variant === 'compressed' && compression.compressedSize ? (
+                <Text size="T200" priority="300">
+                  {`Compressed · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
+                    compression.compressedSize
+                  )}`}
+                </Text>
+              ) : (
+                <Text size="T200" priority="300">
+                  {compression.compressedSize
+                    ? `Original · ${bytesToSize(compression.originalSize)} (→ ${bytesToSize(
+                        compression.compressedSize
+                      )} if compressed)`
+                    : `Original · ${bytesToSize(compression.originalSize)}`}
+                </Text>
+              )}
+            </Box>
+          )}
+          {upload.status === UploadStatus.Idle && fileSizeExceeded && compression && !held && (
+            <Chip
+              as="button"
+              variant="Primary"
+              radii="Pill"
+              onClick={() => onRescueCompression?.(fileItem.id)}
+            >
+              <Text size="B300">Compress to send</Text>
+            </Chip>
           )}
           {upload.status === UploadStatus.Loading && (
             <UploadCardProgress sentBytes={upload.progress.loaded} totalBytes={file.size} />

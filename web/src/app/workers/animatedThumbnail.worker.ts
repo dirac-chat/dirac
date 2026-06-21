@@ -216,7 +216,9 @@ const decodeWithGifuct = (
   targetWidth: number,
   targetHeight: number
 ): PreparedAnimation => {
-  const parsed = parseGIF(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+  const parsed = parseGIF(
+    data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+  );
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
@@ -262,7 +264,9 @@ const decodeWithUpng = (
   targetWidth: number,
   targetHeight: number
 ): PreparedAnimation => {
-  const decoded = UPNG.decode(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+  const decoded = UPNG.decode(
+    data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+  );
   const scaler = createFrameScaler(targetWidth, targetHeight);
   const decodedFrames = UPNG.toRGBA8(decoded);
   const frames = decodedFrames.map((frame, index) => {
@@ -385,8 +389,7 @@ const decodeWithImageDecoder = async (
       height: targetHeight,
       sourceWidth: sourceWidth ?? targetWidth,
       sourceHeight: sourceHeight ?? targetHeight,
-      loopCount:
-        typeof track?.repetitionCount === 'number' ? track.repetitionCount : undefined,
+      loopCount: typeof track?.repetitionCount === 'number' ? track.repetitionCount : undefined,
       decoder: 'image-decoder',
     };
   } catch {
@@ -421,10 +424,7 @@ const decodeAnimation = async (
   throw new Error(`Unsupported animated image format: ${format}`);
 };
 
-const resampleFramesForFps = (
-  frames: AnimatedWebpFrame[],
-  fps: number
-): AnimatedWebpFrame[] => {
+const resampleFramesForFps = (frames: AnimatedWebpFrame[], fps: number): AnimatedWebpFrame[] => {
   const totalDuration = frames.reduce((total, frame) => total + frame.durationMs, 0);
   if (totalDuration <= 0 || frames.length <= 1) return frames;
 
@@ -708,10 +708,131 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
   }
 };
 
+const handleCompress = async (
+  jobId: string,
+  file: Blob,
+  options: { maxLongEdge: number; quality: number }
+): Promise<void> => {
+  const startedAt = now();
+  try {
+    cancelledJobs.delete(jobId);
+    postUpdate(
+      jobId,
+      createPrepResult('detecting', {
+        startedAt,
+        attempted: true,
+        progress: 0.05,
+        reason: 'Inspecting animated upload bytes',
+      })
+    );
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const inspection = inspectAnimatedImageBytes(bytes);
+    throwIfCancelled(jobId);
+
+    if (!inspection.animated || !inspection.mimeType) {
+      postComplete(
+        jobId,
+        createPrepResult('failed', {
+          startedAt,
+          attempted: true,
+          progress: 1,
+          reason: 'Selected file is not a supported animated image',
+        }),
+        inspection
+      );
+      return;
+    }
+
+    // Full frame rate always; only cap the longest side so the raw frames fit
+    // the encoder's 2 GiB wasm heap. Per-job worker termination reclaims it.
+    const sourceWidth = inspection.width ?? 1;
+    const sourceHeight = inspection.height ?? 1;
+    const longEdge = Math.max(sourceWidth, sourceHeight);
+    const scale = longEdge > options.maxLongEdge ? options.maxLongEdge / longEdge : 1;
+    const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+    const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+
+    const decoded = await decodeAnimation(
+      jobId,
+      bytes,
+      inspection.mimeType,
+      inspection.format,
+      targetWidth,
+      targetHeight
+    );
+    throwIfCancelled(jobId);
+
+    postUpdate(
+      jobId,
+      createPrepResult('generating', {
+        startedAt,
+        attempted: true,
+        decoder: decoded.decoder,
+        progress: 0.4,
+        reason: `Encoding animated WebP at q${options.quality}, ${decoded.width}x${decoded.height}`,
+      }),
+      inspection
+    );
+
+    const encodedBytes = await animatedWebpCodec.encodeAnimation(
+      decoded.frames,
+      decoded.width,
+      decoded.height,
+      { quality: options.quality, loopCount: decoded.loopCount }
+    );
+    throwIfCancelled(jobId);
+
+    const blob = new Blob([encodedBytes as BlobPart], { type: ANIMATED_THUMBNAIL_MIME_TYPE });
+    postComplete(
+      jobId,
+      createPrepResult('success', {
+        startedAt,
+        attempted: true,
+        decoder: decoded.decoder,
+        progress: 1,
+        blob,
+        mimeType: 'image/webp',
+        width: decoded.width,
+        height: decoded.height,
+        size: encodedBytes.byteLength,
+        loopCount: decoded.loopCount,
+        reason: `Compressed animated WebP at q${options.quality}, ${decoded.width}x${decoded.height}`,
+      }),
+      inspection
+    );
+  } catch (error) {
+    const cancelled =
+      error instanceof Error && (error.message === CANCELLED_ERROR || cancelledJobs.has(jobId));
+    let reason = 'Animated compression failed';
+    if (cancelled) {
+      reason = 'Animated compression was cancelled';
+    } else if (error instanceof Error) {
+      reason = error.message;
+    }
+    postComplete(
+      jobId,
+      createPrepResult(cancelled ? 'cancelled' : 'failed', {
+        startedAt,
+        attempted: true,
+        progress: 1,
+        reason,
+      })
+    );
+  } finally {
+    cancelledJobs.delete(jobId);
+  }
+};
+
 worker.onmessage = (event: MessageEvent<AnimatedThumbnailWorkerRequest>) => {
   const payload = event.data;
   if (payload.type === 'cancel') {
     cancelledJobs.add(payload.jobId);
+    return;
+  }
+
+  if (payload.mode === 'compress' && payload.compress) {
+    handleCompress(payload.jobId, payload.file, payload.compress).catch(() => undefined);
     return;
   }
 

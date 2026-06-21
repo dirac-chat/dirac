@@ -1,0 +1,383 @@
+import React, { useMemo, useState } from 'react';
+import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, config } from 'folds';
+
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import { useObjectURL } from '../../hooks/useObjectURL';
+import { bytesToSize } from '../../utils/common';
+import { TUploadItem } from '../../state/room/roomInputDrafts';
+import { autoLimitSeedMib } from '../../utils/media/compression/heuristic';
+import {
+  ANIMATED_COMPRESS_MAX_LONG_EDGE,
+  JPEG_DOWNSCALE_LONG_EDGE,
+  MIB,
+  QUALITY_PRESETS,
+  TRANSPARENT_TARGET_LONG_EDGE,
+} from '../../utils/media/compression/constants';
+import {
+  CATEGORY_DISPLAY_NAME,
+  CompressionAction,
+  CompressionCategory,
+  CompressionQualityPreset,
+  ImageClassification,
+  ImageCompressionSettings,
+  TransparentMode,
+} from '../../utils/media/compression/types';
+
+// What WILL be done, derived from classification + settings, so the breakdown
+// can show immediately — before the trial finishes. The actual result
+// (comp.action) replaces it once ready.
+const derivePlannedAction = (
+  classification: ImageClassification,
+  category: CompressionCategory,
+  preset: CompressionQualityPreset,
+  transparentMode: TransparentMode
+): CompressionAction => {
+  let longCap = JPEG_DOWNSCALE_LONG_EDGE;
+  if (category === 'animated') longCap = ANIMATED_COMPRESS_MAX_LONG_EDGE;
+  else if (category === 'transparent') longCap = TRANSPARENT_TARGET_LONG_EDGE;
+
+  const { width, height } = classification;
+  let resizedFrom: CompressionAction['resizedFrom'];
+  let resizedTo: CompressionAction['resizedTo'];
+  if (width && height && Math.max(width, height) > longCap) {
+    const scale = longCap / Math.max(width, height);
+    resizedFrom = { width, height };
+    resizedTo = { width: Math.round(width * scale), height: Math.round(height * scale) };
+  }
+
+  const action: CompressionAction = {
+    category,
+    formatFrom: classification.format,
+    formatTo: 'jpeg',
+    resizedFrom,
+    resizedTo,
+  };
+  if (category === 'animated') {
+    action.formatTo = 'webp';
+    action.webpQuality = QUALITY_PRESETS[preset].animatedWebp;
+  } else if (category === 'transparent') {
+    action.formatTo = transparentMode === 'webp' ? 'webp' : 'png';
+  } else if (category === 'lossy') {
+    action.jpegQuality = QUALITY_PRESETS[preset].lossyJpeg;
+  } else {
+    action.jpegQuality = QUALITY_PRESETS[preset].losslessJpeg;
+  }
+  return action;
+};
+
+type ImageCompressionDialogProps = {
+  item: TUploadItem;
+  settings: ImageCompressionSettings;
+  queueIndex: number;
+  queueTotal: number;
+  onDisableCategory: () => void;
+  onDeclineOnce: () => void;
+  onCompressOnce: () => void;
+  onAlways: (limitMib: number) => void;
+  onSetAskThreshold: (mib: number) => void;
+  onSetAutoThreshold: (mib: number) => void;
+  onChangeTransparentMode: (mode: TransparentMode) => void;
+  onRequestClose: () => void;
+};
+
+const TRANSPARENT_MODE_LABEL: Record<TransparentMode, string> = {
+  png: 'Downscale (lossless PNG)',
+  quantize: 'Shrink more (reduce colors)',
+  webp: 'Smallest (lossy WebP)',
+};
+
+const formatDimensions = (w?: number, h?: number) => (w && h ? `${w}×${h}` : '?');
+
+export function ImageCompressionDialog({
+  item,
+  settings,
+  queueIndex,
+  queueTotal,
+  onDisableCategory,
+  onDeclineOnce,
+  onCompressOnce,
+  onAlways,
+  onSetAskThreshold,
+  onSetAutoThreshold,
+  onChangeTransparentMode,
+  onRequestClose,
+}: ImageCompressionDialogProps) {
+  const comp = item.compression!;
+  const { category } = comp;
+  const typeLabel = CATEGORY_DISPLAY_NAME[category].toLowerCase();
+  const previewUrl = useObjectURL(comp.originalBlob);
+
+  const sizeMib = comp.originalSize / MIB;
+  const seedMib = useMemo(() => autoLimitSeedMib(category, comp.originalSize), [category, comp]);
+  const catSetting = settings.categories[category];
+
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [autoLimit, setAutoLimit] = useState<number>(seedMib);
+  const [autoEdited, setAutoEdited] = useState(false);
+  const [askThreshold, setAskThreshold] = useState<number>(catSetting.askAboveMib);
+  const [transparentMode, setTransparentMode] = useState<TransparentMode>(
+    comp.transparentMode ?? 'png'
+  );
+
+  const working = comp.status === 'pending' || comp.status === 'compressing';
+  const ready = comp.status === 'ready';
+  const failed = comp.status === 'failed';
+  const optimized = ready && !comp.gainOk;
+
+  // Show the planned transformation right away; swap in the real result (which
+  // may differ slightly, e.g. exact resized dims) once the trial finishes.
+  const plannedAction = useMemo(
+    () => derivePlannedAction(comp.classification, category, settings.quality, transparentMode),
+    [comp.classification, category, settings.quality, transparentMode]
+  );
+  const displayAction = comp.action ?? plannedAction;
+  const breakdownRows = [
+    Boolean(displayAction.resizedFrom && displayAction.resizedTo),
+    true, // format is always shown
+    typeof displayAction.jpegQuality === 'number',
+    typeof displayAction.webpQuality === 'number',
+    typeof displayAction.quantizedColors === 'number',
+    Boolean(displayAction.orientationBaked),
+  ].filter(Boolean).length;
+  const [breakdownOpen, setBreakdownOpen] = useState(breakdownRows < 5);
+
+  const savedPct =
+    ready && comp.compressedSize
+      ? Math.max(0, Math.round((1 - comp.compressedSize / comp.originalSize) * 100))
+      : 0;
+
+  // Option 3 contradicts a freshly-set auto rule when Auto ≤ this image.
+  const askAgainDisabled = autoEdited && autoLimit <= sizeMib;
+
+  const handleCompressOnce = () => {
+    if (working) setSubmitting(true);
+    onCompressOnce();
+  };
+  const handleAlways = () => {
+    if (working) setSubmitting(true);
+    onAlways(autoLimit);
+  };
+  const handleTransparentMode = (mode: TransparentMode) => {
+    setTransparentMode(mode);
+    onChangeTransparentMode(mode);
+  };
+
+  return (
+    <DrawerOrModal
+      open
+      requestClose={onRequestClose}
+      scope="image-compression"
+      modalSize="400"
+      modalFlexHeight
+    >
+      <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+        <Box direction="Column" gap="100">
+          <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
+            <Text size="H4">Compress this image?</Text>
+            {queueTotal > 1 && (
+              <Chip variant="Secondary" radii="Pill" as="span">
+                <Text size="B300">{`Image ${queueIndex + 1} of ${queueTotal}`}</Text>
+              </Chip>
+            )}
+          </Box>
+          <Text size="T200" priority="300">
+            You can change this in Settings.
+          </Text>
+        </Box>
+
+        <Box gap="300" alignItems="Center">
+          {previewUrl && (
+            <img
+              src={previewUrl}
+              alt={item.originalFile.name}
+              style={{
+                width: 72,
+                height: 72,
+                objectFit: 'cover',
+                borderRadius: config.radii.R300,
+                background: color.SurfaceVariant.Container,
+              }}
+            />
+          )}
+          <Box grow="Yes" direction="Column" gap="100">
+            <Text size="T300" truncate>
+              <b>{item.originalFile.name}</b>
+            </Text>
+            <Box alignItems="Center" gap="200">
+              <Text size="T200" priority="300">
+                {bytesToSize(comp.originalSize)}
+              </Text>
+              <Icon size="50" src={Icons.ArrowRight} />
+              {working && (
+                <Box alignItems="Center" gap="100">
+                  <Spinner size="100" variant="Secondary" />
+                  <Text size="T200" priority="300">
+                    Compressing…
+                  </Text>
+                </Box>
+              )}
+              {ready && !optimized && comp.compressedSize && (
+                <Text size="T200" style={{ color: color.Success.Main }}>
+                  {bytesToSize(comp.compressedSize)} · −{savedPct}%
+                </Text>
+              )}
+              {optimized && (
+                <Text size="T200" priority="300">
+                  Already well-optimized — sending original.
+                </Text>
+              )}
+              {failed && (
+                <Text size="T200" style={{ color: color.Critical.Main }}>
+                  Couldn’t compress — sending original.
+                </Text>
+              )}
+            </Box>
+          </Box>
+        </Box>
+
+        <details open={breakdownOpen} onToggle={(e) => setBreakdownOpen(e.currentTarget.open)}>
+          <summary style={{ cursor: 'pointer' }}>
+            <Text as="span" size="T200" priority="300">
+              {ready ? 'What was done' : 'What will be done'}
+            </Text>
+          </summary>
+          <Box direction="Column" gap="100" style={{ marginTop: config.space.S200 }}>
+            {displayAction.resizedFrom && displayAction.resizedTo && (
+              <Text size="T200" priority="300">
+                {`Resolution: ${formatDimensions(
+                  displayAction.resizedFrom.width,
+                  displayAction.resizedFrom.height
+                )} → ${formatDimensions(
+                  displayAction.resizedTo.width,
+                  displayAction.resizedTo.height
+                )}`}
+              </Text>
+            )}
+            <Text size="T200" priority="300">
+              {`Format: ${displayAction.formatFrom.toUpperCase()} → ${displayAction.formatTo.toUpperCase()}`}
+            </Text>
+            {typeof displayAction.jpegQuality === 'number' && (
+              <Text size="T200" priority="300">{`JPEG quality: ${displayAction.jpegQuality}`}</Text>
+            )}
+            {typeof displayAction.webpQuality === 'number' && (
+              <Text size="T200" priority="300">{`WebP quality: ${displayAction.webpQuality}`}</Text>
+            )}
+            {typeof displayAction.quantizedColors === 'number' && (
+              <Text size="T200" priority="300">{`Colors: ${displayAction.quantizedColors}`}</Text>
+            )}
+            {displayAction.orientationBaked && (
+              <Text size="T200" priority="300">
+                Orientation baked into pixels
+              </Text>
+            )}
+          </Box>
+        </details>
+
+        <Box direction="Column" gap="200">
+          <Button
+            variant="Primary"
+            radii="300"
+            onClick={handleCompressOnce}
+            before={submitting && working ? <Spinner size="100" variant="Primary" /> : undefined}
+          >
+            <Text size="B400">Compress — ask again next time</Text>
+          </Button>
+          <Button variant="Primary" fill="Soft" radii="300" onClick={handleAlways}>
+            <Text size="B400">{`Always compress ${typeLabel} over ${autoLimit} MiB — don’t ask`}</Text>
+          </Button>
+          <Button variant="Secondary" fill="Soft" radii="300" onClick={onDeclineOnce}>
+            <Text size="B400">Not now — ask me next time</Text>
+          </Button>
+          <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
+            <Text size="B400">{`Don’t ask again for ${typeLabel} images`}</Text>
+          </Button>
+          {askAgainDisabled && (
+            <Text size="T200" priority="300">
+              {`“Compress — ask again” is off: your auto rule (over ${autoLimit} MiB) already covers this image.`}
+            </Text>
+          )}
+        </Box>
+
+        <Box direction="Column" gap="200">
+          <Chip
+            variant="SurfaceVariant"
+            radii="Pill"
+            onClick={() => setShowAdvanced((v) => !v)}
+            before={<Icon size="100" src={showAdvanced ? Icons.ChevronTop : Icons.ChevronBottom} />}
+          >
+            <Text size="B300">Advanced</Text>
+          </Chip>
+          {showAdvanced && (
+            <Box direction="Column" gap="300">
+              <Box direction="Column" gap="100">
+                <Text size="T200" priority="300">
+                  Ask above (MiB)
+                </Text>
+                <Input
+                  type="number"
+                  variant="Secondary"
+                  radii="300"
+                  defaultValue={String(askThreshold)}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isNaN(v) && v > 0) {
+                      setAskThreshold(v);
+                      onSetAskThreshold(v);
+                    }
+                  }}
+                />
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="T200" priority="300">
+                  Always compress above (MiB)
+                </Text>
+                <Input
+                  type="number"
+                  variant="Secondary"
+                  radii="300"
+                  defaultValue={String(autoLimit)}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isNaN(v) && v > 0) {
+                      setAutoLimit(v);
+                      setAutoEdited(true);
+                      onSetAutoThreshold(v);
+                    }
+                  }}
+                />
+              </Box>
+              {category === 'transparent' && (
+                <Box direction="Column" gap="100">
+                  <Text size="T200" priority="300">
+                    Transparent strategy
+                  </Text>
+                  <Box gap="100" wrap="Wrap">
+                    {(['png', 'quantize', 'webp'] as TransparentMode[]).map((mode) => (
+                      <Chip
+                        key={mode}
+                        variant={transparentMode === mode ? 'Primary' : 'SurfaceVariant'}
+                        radii="Pill"
+                        onClick={() => handleTransparentMode(mode)}
+                      >
+                        <Text size="B300">{TRANSPARENT_MODE_LABEL[mode]}</Text>
+                      </Chip>
+                    ))}
+                  </Box>
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
+
+        <Line variant="SurfaceVariant" size="300" />
+        <Box alignItems="Center" gap="200">
+          <Icon size="100" src={Icons.Pin} />
+          <Text size="T200" priority="300">
+            Location data is always removed from images you send.
+          </Text>
+        </Box>
+      </Box>
+    </DrawerOrModal>
+  );
+}
