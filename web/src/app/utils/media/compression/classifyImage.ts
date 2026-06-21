@@ -6,6 +6,7 @@
 // text-chunk scan is exhaustive and we never destroy a character card.
 
 import { inspectAnimatedImageBytes } from '../animatedImage';
+import { PNG_PAYLOAD_KEYWORDS, readPngKeyword } from './pngChunks';
 import { CompressionCategory, ImageClassification } from './types';
 
 const textDecoder = new TextDecoder('ascii');
@@ -51,44 +52,18 @@ const sniffFormat = (bytes: Uint8Array): RawFormat => {
   return 'unknown';
 };
 
-// Keywords used by character-card / AI-generation tools to embed their payload
-// in a PNG text chunk. Only these mark a PNG as non-recompressible — ordinary
-// metadata (Software, Creation Time, XMP, ICC, Comment …) must NOT block
-// compression, or virtually every screenshot/editor export gets excluded.
-const PNG_PAYLOAD_KEYWORDS = new Set([
-  'chara', // SillyTavern / TavernAI character cards
-  'ccv3', // character card v3
-  'parameters', // Automatic1111 / Stable Diffusion WebUI
-  'prompt', // ComfyUI
-  'workflow', // ComfyUI
-  'comfyui',
-  'sd-metadata', // various SD tools
-  'dream', // older SD
-  'invokeai_metadata',
-  'invokeai_graph',
-]);
-
-// The keyword is the Latin-1 text before the first NUL within the chunk data;
-// it precedes the payload in every text-chunk variant (tEXt/zTXt/iTXt).
-const readPngKeyword = (bytes: Uint8Array, dataStart: number, length: number): string => {
-  const end = Math.min(dataStart + length, bytes.length);
-  let i = dataStart;
-  while (i < end && bytes[i] !== 0) i += 1;
-  return readAscii(bytes, dataStart, i - dataStart).toLowerCase();
-};
-
 type PngFacts = {
   hasAlpha: boolean;
-  // The first recognized payload keyword found, if any. Also records every text
-  // chunk keyword seen, so the console log can show what was inspected.
-  payloadKeyword: string | null;
+  // Distinct payload keywords (character card / AI-gen) found, in file order.
+  // Also records every text-chunk keyword seen, for the console log.
+  payloadKeywords: string[];
   textKeywords: string[];
 };
 
 const inspectPngChunks = (bytes: Uint8Array): PngFacts => {
   let offset = 8;
   let hasAlpha = false;
-  let payloadKeyword: string | null = null;
+  const payloadKeywords: string[] = [];
   const textKeywords: string[] = [];
   while (offset + 8 <= bytes.length) {
     const length = readUint32BE(bytes, offset);
@@ -102,14 +77,14 @@ const inspectPngChunks = (bytes: Uint8Array): PngFacts => {
     } else if (type === 'tEXt' || type === 'zTXt' || type === 'iTXt') {
       const keyword = readPngKeyword(bytes, dataStart, length);
       textKeywords.push(keyword);
-      if (!payloadKeyword && PNG_PAYLOAD_KEYWORDS.has(keyword)) {
-        payloadKeyword = keyword;
+      if (PNG_PAYLOAD_KEYWORDS.has(keyword) && !payloadKeywords.includes(keyword)) {
+        payloadKeywords.push(keyword);
       }
     }
     if (type === 'IEND') break;
     offset = dataStart + length + 4; // skip data + CRC
   }
-  return { hasAlpha, payloadKeyword, textKeywords };
+  return { hasAlpha, payloadKeywords, textKeywords };
 };
 
 const webpHasAlpha = (bytes: Uint8Array): boolean => {
@@ -217,19 +192,33 @@ export const classifyImageBytes = (
     hasAlpha = gifHasTransparency(bytes);
   }
 
+  const payloadKeywords = pngFacts?.payloadKeywords ?? [];
   base.hasAlpha = hasAlpha;
-  base.hasPayloadChunk = pngFacts?.payloadKeyword != null;
+  base.hasPayloadChunk = payloadKeywords.length > 0;
 
-  // PNGs carrying a recognized character-card / AI-gen payload chunk are never
-  // recompressible. Excluded from compression (still geo-stripped).
-  if (format === 'png' && pngFacts?.payloadKeyword) {
-    base.excluded = true;
-    base.excludedReason = `Contains a "${pngFacts.payloadKeyword}" payload chunk (character card / generation metadata)`;
+  // PNGs carrying a character-card / AI-gen payload chunk: rather than refuse to
+  // compress, route through the transparent (PNG-out) path and copy the chunks
+  // onto the result (see compressStillImage), so the embedded data survives. An
+  // animated PNG can't keep its format through the WebP encoder, so for that one
+  // case we still exclude to avoid silently dropping the payload.
+  if (format === 'png' && payloadKeywords.length > 0) {
+    base.payloadKeywords = payloadKeywords;
+    if (inspection.animated) {
+      base.excluded = true;
+      base.excludedReason = `Animated PNG carrying ${payloadKeywords.join(', ')} data (kept as-is to preserve it)`;
+      // eslint-disable-next-line no-console
+      console.info(
+        `[image-compression] animated PNG excluded to preserve payload: ${payloadKeywords.join(', ')}`
+      );
+      return base;
+    }
+    base.category = 'transparent';
+    base.preserveMetadata = true;
     // eslint-disable-next-line no-console
     console.info(
-      `[image-compression] PNG excluded from compression: matched payload keyword "${pngFacts.payloadKeyword}" (text chunks present: ${
-        pngFacts.textKeywords.join(', ') || 'none'
-      })`
+      `[image-compression] PNG routed to metadata-preserving compression: ${payloadKeywords.join(
+        ', '
+      )} (all text chunks present: ${pngFacts?.textKeywords.join(', ') || 'none'})`
     );
     return base;
   }
@@ -314,8 +303,10 @@ export const classifyImage = async (
   const classification = classifyImageBytes(bytes, mimeType ?? file.type, file.size);
 
   // Confirm the alpha channel is actually used before committing to the
-  // transparent path; otherwise re-route to the recompressible category.
-  if (classification.category === 'transparent') {
+  // transparent path; otherwise re-route to the recompressible category. Skip
+  // for payload PNGs — they're forced onto the PNG-out path to keep their format
+  // regardless of whether the alpha channel is used.
+  if (classification.category === 'transparent' && !classification.preserveMetadata) {
     const transparent = await hasTransparentPixels(file);
     if (!transparent) {
       classification.hasAlpha = false;

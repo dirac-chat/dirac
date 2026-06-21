@@ -14,6 +14,11 @@ import {
   TRANSPARENT_TARGET_LONG_EDGE,
 } from './constants';
 import {
+  PNG_PAYLOAD_KEYWORDS,
+  extractPngChunksByKeyword,
+  splicePngChunksBeforeIend,
+} from './pngChunks';
+import {
   CompressionAction,
   CompressionOptions,
   CompressionResult,
@@ -109,7 +114,11 @@ export const compressStillImage = async (
 
   try {
     if (category === 'transparent') {
-      const mode = options.transparentMode ?? 'png';
+      // Payload PNGs (character cards / generation metadata) must stay PNG so we
+      // can copy their text chunks onto the result; WebP would drop them.
+      const preserve = classification.preserveMetadata === true;
+      const requestedMode = options.transparentMode ?? 'png';
+      const mode = preserve && requestedMode === 'webp' ? 'png' : requestedMode;
       const fit = fitWithin(sourceWidth, sourceHeight, TRANSPARENT_TARGET_LONG_EDGE);
       const canvas = drawToCanvas(bitmap, fit.width, fit.height);
       const action: CompressionAction = {
@@ -136,6 +145,19 @@ export const compressStillImage = async (
         action.webpQuality = Math.round(quality * 100);
       } else {
         blob = await canvasToBlob(canvas, 'image/png');
+      }
+
+      // Re-encoding via canvas drops all ancillary chunks; copy the payload text
+      // chunks from the source PNG back onto the (always-PNG) result verbatim.
+      if (preserve && blob.type === 'image/png') {
+        const srcBytes = new Uint8Array(await file.arrayBuffer());
+        const chunks = extractPngChunksByKeyword(srcBytes, PNG_PAYLOAD_KEYWORDS);
+        if (chunks.length) {
+          const outBytes = new Uint8Array(await blob.arrayBuffer());
+          const spliced = splicePngChunksBeforeIend(outBytes, chunks);
+          blob = new Blob([spliced as unknown as BlobPart], { type: 'image/png' });
+          action.preservedMetadata = classification.payloadKeywords ?? [];
+        }
       }
 
       return {

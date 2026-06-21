@@ -6,6 +6,7 @@ import { useObjectURL } from '../../hooks/useObjectURL';
 import { bytesToSize } from '../../utils/common';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { autoLimitSeedMib } from '../../utils/media/compression/heuristic';
+import { PAYLOAD_KEYWORD_LABEL } from '../../utils/media/compression/pngChunks';
 import {
   ANIMATED_COMPRESS_MAX_LONG_EDGE,
   JPEG_DOWNSCALE_LONG_EDGE,
@@ -62,6 +63,11 @@ const derivePlannedAction = (
   } else {
     action.jpegQuality = QUALITY_PRESETS[preset].losslessJpeg;
   }
+  // Payload PNGs always stay PNG so their text chunks can be carried over.
+  if (classification.preserveMetadata) {
+    action.formatTo = 'png';
+    action.preservedMetadata = classification.payloadKeywords ?? [];
+  }
   return action;
 };
 
@@ -106,6 +112,14 @@ export function ImageCompressionDialog({
   const { category } = comp;
   const typeLabel = CATEGORY_DISPLAY_NAME[category].toLowerCase();
   const previewUrl = useObjectURL(comp.originalBlob);
+
+  // Payload PNGs keep their format and carry their text chunks across.
+  const preserve = comp.classification.preserveMetadata === true;
+  const preservedLabels = useMemo(() => {
+    if (!preserve) return [] as string[];
+    const kws = comp.classification.payloadKeywords ?? [];
+    return Array.from(new Set(kws.map((k) => PAYLOAD_KEYWORD_LABEL[k] ?? 'embedded data')));
+  }, [preserve, comp.classification]);
 
   const sizeMib = comp.originalSize / MIB;
   const seedMib = useMemo(() => autoLimitSeedMib(category, comp.originalSize), [category, comp]);
@@ -236,6 +250,30 @@ export function ImageCompressionDialog({
           </Box>
         </Box>
 
+        {preservedLabels.length > 0 && (
+          <Box
+            direction="Column"
+            gap="100"
+            style={{
+              padding: config.space.S200,
+              borderRadius: config.radii.R300,
+              background: color.SurfaceVariant.Container,
+            }}
+          >
+            <Box alignItems="Center" gap="200">
+              <Icon size="100" src={Icons.Shield} />
+              <Text size="T200">
+                <b>Embedded data is preserved</b>
+              </Text>
+            </Box>
+            <Text size="T200" priority="300">
+              {`Keeps the ${preservedLabels.join(
+                ', '
+              )} embedded in this PNG — it stays a PNG and the data is copied onto the compressed file, so nothing is lost.`}
+            </Text>
+          </Box>
+        )}
+
         <details open={breakdownOpen} onToggle={(e) => setBreakdownOpen(e.currentTarget.open)}>
           <summary style={{ cursor: 'pointer' }}>
             <Text as="span" size="T200" priority="300">
@@ -353,7 +391,9 @@ export function ImageCompressionDialog({
                     Transparent strategy
                   </Text>
                   <Box gap="100" wrap="Wrap">
-                    {(['png', 'quantize', 'webp'] as TransparentMode[]).map((mode) => (
+                    {((preserve
+                      ? ['png', 'quantize']
+                      : ['png', 'quantize', 'webp']) as TransparentMode[]).map((mode) => (
                       <Chip
                         key={mode}
                         variant={transparentMode === mode ? 'Primary' : 'SurfaceVariant'}

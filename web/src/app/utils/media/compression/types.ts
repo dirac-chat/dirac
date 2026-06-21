@@ -54,8 +54,14 @@ export type ImageClassification = {
   frameCount?: number;
   hasAlpha: boolean;
   // True when a PNG carries a recognized character-card / AI-generation payload
-  // text chunk (keyword-matched), which makes it non-recompressible.
+  // text chunk (keyword-matched).
   hasPayloadChunk: boolean;
+  // The distinct matched payload keywords (e.g. 'chara', 'parameters'), present
+  // when hasPayloadChunk is true. Used for the dialog's "preserved" labels.
+  payloadKeywords?: string[];
+  // When true, compression must keep the PNG format and copy the payload text
+  // chunks onto the result so the embedded data is not lost.
+  preserveMetadata?: boolean;
 };
 
 // How a transparent image should be shrunk (dialog opt-ins beyond the default).
@@ -80,6 +86,8 @@ export type CompressionAction = {
   webpQuality?: number;
   quantizedColors?: number;
   orientationBaked?: boolean;
+  // Payload keywords copied onto the result (character card / generation data).
+  preservedMetadata?: string[];
 };
 
 export type CompressionResult = {
