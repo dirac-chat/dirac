@@ -6,6 +6,7 @@ import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { ReactionViewer } from '../reaction-viewer';
 import { EventReaders } from '../../../components/event-readers';
 import { TextViewer } from '../../../components/text-viewer';
+import { MessageDeleteViewer } from './MessageDeleteViewer';
 
 /**
  * Single host for the message reactions / read-receipts viewers. Mounted once
@@ -42,6 +43,14 @@ export function MessageViewerRenderer() {
           langName="text"
           requestClose={close}
         />
+      </DrawerOrModal>
+    );
+  }
+
+  if (viewer.kind === 'delete') {
+    return (
+      <DrawerOrModal open requestClose={close} scope="message-delete" modalFlexHeight>
+        <MessageDeleteViewer room={viewer.room} mEvent={viewer.mEvent} requestClose={close} />
       </DrawerOrModal>
     );
   }

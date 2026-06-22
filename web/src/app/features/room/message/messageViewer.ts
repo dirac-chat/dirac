@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { Room } from 'matrix-js-sdk';
+import { MatrixEvent, Room } from 'matrix-js-sdk';
 import { Thread } from 'matrix-js-sdk/lib/models/thread';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 
@@ -15,6 +15,10 @@ export type MessageViewerState =
   // opens the menu), so snippet copying happens here: the message body in a
   // selectable, scrollable box opened from the menu.
   | { kind: 'selectText'; text: string }
+  // Delete (redact) confirmation. Routed through here — instead of an inline
+  // Overlay in the menu — so on mobile it replaces the menu drawer rather than
+  // opening a modal stuck behind it.
+  | { kind: 'delete'; room: Room; mEvent: MatrixEvent }
   | null;
 
 export const messageViewerAtom = atom<MessageViewerState>(null);
