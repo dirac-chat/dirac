@@ -403,6 +403,11 @@ export type ImageViewerProps = {
   galleryItems?: ImageViewerGalleryItem[];
   galleryCurrentId?: string;
   onGalleryItemSelect?: (itemId: string) => void;
+  // When the displayed image is a composite (e.g. an X/Twitter multi-photo
+  // mosaic), these are the individual source images to actually download —
+  // saving the composite itself is impossible (its host sends no CORS headers).
+  // Each is downloaded separately. Falls back to `src` when absent.
+  downloadUrls?: string[];
 };
 
 const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
@@ -460,6 +465,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       galleryItems,
       galleryCurrentId,
       onGalleryItemSelect,
+      downloadUrls,
       ...props
     },
     ref
@@ -1264,6 +1270,20 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     };
 
     const handleDownload = () => {
+      // Composite images (e.g. an X/Twitter mosaic) can't be downloaded as shown —
+      // save each underlying photo instead, so the whole set is captured.
+      if (downloadUrls && downloadUrls.length > 0) {
+        downloadUrls.forEach((downloadUrl, index) => {
+          startDownload({
+            src: downloadUrl,
+            body: downloadUrls.length > 1 ? `${alt} ${index + 1}` : alt,
+            nameUrl: downloadUrl,
+            stableId: downloadUrl,
+            kind: 'image',
+          });
+        });
+        return;
+      }
       if (!src) return;
       // `src` is already the resolved (decrypted) media, so no encInfo is needed.
       startDownload({
