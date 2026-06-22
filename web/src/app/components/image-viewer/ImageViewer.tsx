@@ -1078,6 +1078,37 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       });
     }, [galleryVisible, galleryCurrentIndex, galleryVirtualizer, galleryCurrentId]);
 
+    useEffect(() => {
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        // Leave arrow keys alone when a modifier is held or the user is typing
+        // (e.g. into the gallery, a copy field, or any focused control).
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.isContentEditable ||
+            target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT')
+        ) {
+          return;
+        }
+        if (navigationBusy) return;
+        if (event.key === 'ArrowLeft' && canNavigatePrev && onNavigatePrev) {
+          event.preventDefault();
+          setBusyNavEdge('left');
+          onNavigatePrev();
+        } else if (event.key === 'ArrowRight' && canNavigateNext && onNavigateNext) {
+          event.preventDefault();
+          setBusyNavEdge('right');
+          onNavigateNext();
+        }
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [canNavigatePrev, canNavigateNext, navigationBusy, onNavigatePrev, onNavigateNext]);
+
     const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
       onMouseDown(e);
     };
