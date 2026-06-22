@@ -11,13 +11,48 @@ import {
 } from '../state/downloads';
 import { settingsAtom } from '../state/settings';
 import { useSetting } from '../state/hooks/settings';
-import { decryptFile, downloadMedia, downloadMediaWithProgress } from '../utils/matrix';
+import {
+  DownloadProgress,
+  decryptFile,
+  downloadMedia,
+  downloadMediaWithProgress,
+} from '../utils/matrix';
 import { isTauriApp, saveFile } from '../utils/desktop';
 import { resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/cancelled bar lingers before removing itself.
 const AUTO_DISMISS_MS = 4000;
+
+// Native download fetch. Tries the webview fetch first (works for same-origin
+// homeserver media, which sends permissive CORS, and for blob: URLs), then
+// retries cross-origin http(s) URLs through the Tauri HTTP client, which runs in
+// the native layer and isn't bound by the webview's CORS policy. This is what
+// makes link-preview / linked gallery images downloadable on desktop & Android.
+const fetchNativeMedia = async (
+  src: string,
+  accessToken: string | null | undefined,
+  signal: AbortSignal,
+  onProgress: (progress: DownloadProgress) => void
+): Promise<Blob> => {
+  try {
+    return await downloadMediaWithProgress(src, { accessToken, signal, onProgress });
+  } catch (err) {
+    // A fetch-level failure (CORS, mixed-content) surfaces as a TypeError; HTTP
+    // status errors throw a plain Error and shouldn't be retried. Only http(s)
+    // URLs can go through the native client (not blob:/data:).
+    if (signal.aborted || !(err instanceof TypeError) || !/^https?:/i.test(src)) {
+      throw err;
+    }
+    const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+    return downloadMediaWithProgress(src, {
+      accessToken,
+      signal,
+      onProgress,
+      fetchImpl: tauriFetch as unknown as typeof fetch,
+    });
+  }
+};
 
 export type StartDownloadParams = {
   // A fetchable URL — an authenticated http(s) media URL or a blob: URL. Callers
@@ -126,11 +161,12 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
       const run = async () => {
         try {
-          const downloaded = await downloadMediaWithProgress(params.src, {
-            accessToken: mx.getAccessToken(),
-            signal: controller.signal,
-            onProgress: ({ received, total }) => updateTask(id, { received, total }),
-          });
+          const downloaded = await fetchNativeMedia(
+            params.src,
+            mx.getAccessToken(),
+            controller.signal,
+            ({ received, total }) => updateTask(id, { received, total })
+          );
 
           const blob = params.encInfo
             ? await decryptFile(
