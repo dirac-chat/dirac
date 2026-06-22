@@ -54,3 +54,9 @@ bash "$SCRIPT_DIR/inject-share-intent.sh" "$MANIFEST"
 
 # IME inset handling so adjustResize actually resizes the edge-to-edge WebView.
 bash "$SCRIPT_DIR/patch-android-activity.sh" "$GEN_DIR"
+
+# NOTE: the dev/test applicationId (chat.dirac.dev "Dirac Dev") is NOT set here.
+# It comes from the `identifier` in src-tauri/tauri.dev.conf.json, which the
+# .dev-local wrappers pass via `--config` to every `tauri android` command so
+# the build, install, AND launch all target chat.dirac.dev consistently.
+# Production CI passes no overlay, so it stays chat.dirac.
