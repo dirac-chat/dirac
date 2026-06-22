@@ -28,7 +28,10 @@ pub fn run() {
 
     let builder = builder
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        // Native HTTP client so the webview can download cross-origin media
+        // (link-preview / linked images) without hitting the CORS wall.
+        .plugin(tauri_plugin_http::init());
 
     // Android share-to-chat: the sharetarget plugin queues incoming share
     // intents; plugin-fs lets the webview read the shared content:// bytes.

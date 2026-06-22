@@ -65,7 +65,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         // fs lets the webview write a chosen Save As destination to disk; paired
         // with dialog.save this gives desktop downloads a real location picker.
-        .plugin(tauri_plugin_fs::init());
+        .plugin(tauri_plugin_fs::init())
+        // Native HTTP client so the webview can download cross-origin media
+        // (link-preview / linked images) without hitting the CORS wall.
+        .plugin(tauri_plugin_http::init());
 
     #[cfg(desktop)]
     let builder = builder.plugin(

@@ -329,6 +329,9 @@ export type DownloadMediaOptions = {
   accessToken?: string | null;
   signal?: AbortSignal;
   onProgress?: (progress: DownloadProgress) => void;
+  // Drop-in replacement for the global fetch. Native builds pass the Tauri HTTP
+  // client here to download cross-origin URLs the webview's CORS policy blocks.
+  fetchImpl?: typeof fetch;
 };
 
 // Like downloadMedia, but streams the response body so callers can report
@@ -336,13 +339,13 @@ export type DownloadMediaOptions = {
 // runtime can't stream (no ReadableStream body).
 export const downloadMediaWithProgress = async (
   src: string,
-  { accessToken, signal, onProgress }: DownloadMediaOptions = {}
+  { accessToken, signal, onProgress, fetchImpl }: DownloadMediaOptions = {}
 ): Promise<Blob> => {
   const headers: Record<string, string> = {};
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const res = await fetch(src, { method: 'GET', headers, signal });
+  const res = await (fetchImpl ?? fetch)(src, { method: 'GET', headers, signal });
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
 
   const lengthHeader = res.headers.get('Content-Length');
