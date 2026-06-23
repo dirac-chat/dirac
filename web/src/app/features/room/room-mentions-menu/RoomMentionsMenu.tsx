@@ -25,6 +25,8 @@ import { useRoomMentions } from '../../../hooks/useRoomMentions';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceOptionally } from '../../../hooks/useSpace';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { mobileOrTablet } from '../../../utils/user-agent';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
 import {
   RoomEventSummaryCard,
@@ -130,6 +132,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     const { navigateRoom } = useRoomNavigate();
     const openRoomSettings = useOpenRoomSettings();
     const space = useSpaceOptionally();
+    // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
+    // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
+    // footer controls below the visible area — so fill the drawer instead.
+    const screenSize = useScreenSizeContext();
+    const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
     const {
       mentions,
       loading,
@@ -188,7 +195,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     );
 
     return (
-      <Menu ref={ref} className={css.PinMenu}>
+      <Menu
+        ref={ref}
+        className={css.PinMenu}
+        style={mobile ? { height: '100%', maxHeight: '100%' } : undefined}
+      >
         <Box grow="Yes" direction="Column">
           <Header className={css.PinMenuHeader} size="500">
             <Box grow="Yes">
@@ -302,70 +313,71 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                     <Spinner size="300" />
                   </Box>
                 )}
-                {!indexMode && !loading && !unavailableReason && !error && (
-                  <NoticeState
-                    stack
-                    description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
-                    action={
-                      hasMore ? (
-                        <>
-                          <Box gap="200">
-                            <Button
-                              size="300"
-                              variant="Secondary"
-                              fill="Soft"
-                              radii="300"
-                              onClick={() => loadMore(100).catch(() => undefined)}
-                              disabled={loadingMore || autoScanning}
-                            >
-                              <Text size="T200">
-                                {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 100 more'}
-                              </Text>
-                            </Button>
-                            <Button
-                              size="300"
-                              variant="Secondary"
-                              fill="Soft"
-                              radii="300"
-                              onClick={() => loadMore(1000).catch(() => undefined)}
-                              disabled={loadingMore || autoScanning}
-                            >
-                              <Text size="T200">
-                                {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 1000 more'}
-                              </Text>
-                            </Button>
-                          </Box>
-                          <Box
-                            alignItems="Center"
-                            gap="200"
-                            role="checkbox"
-                            aria-checked={autoScanning}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => {
-                              if (autoScanning) stopAutoScan();
-                              else startAutoScan().catch(() => undefined);
-                            }}
-                          >
-                            <Checkbox
-                              size="300"
-                              variant="Primary"
-                              checked={autoScanning}
-                              readOnly
-                            />
-                            <Text size="T200">
-                              {autoScanning
-                                ? 'Scanning until a new mention is found…'
-                                : 'Scan until a new mention is found'}
-                            </Text>
-                          </Box>
-                        </>
-                      ) : undefined
-                    }
-                  />
-                )}
               </Box>
             </Scroll>
           </Box>
+          {!indexMode && !loading && !unavailableReason && !error && (
+            <Box
+              shrink="No"
+              direction="Column"
+              style={{ paddingLeft: config.space.S200, paddingRight: config.space.S200 }}
+            >
+              <NoticeState
+                stack
+                description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
+                action={
+                  hasMore ? (
+                    <>
+                      <Box gap="200">
+                        <Button
+                          size="300"
+                          variant="Secondary"
+                          fill="Soft"
+                          radii="300"
+                          onClick={() => loadMore(100).catch(() => undefined)}
+                          disabled={loadingMore || autoScanning}
+                        >
+                          <Text size="T200">
+                            {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 100 more'}
+                          </Text>
+                        </Button>
+                        <Button
+                          size="300"
+                          variant="Secondary"
+                          fill="Soft"
+                          radii="300"
+                          onClick={() => loadMore(1000).catch(() => undefined)}
+                          disabled={loadingMore || autoScanning}
+                        >
+                          <Text size="T200">
+                            {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 1000 more'}
+                          </Text>
+                        </Button>
+                      </Box>
+                      <Box
+                        alignItems="Center"
+                        gap="200"
+                        role="checkbox"
+                        aria-checked={autoScanning}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          if (autoScanning) stopAutoScan();
+                          else startAutoScan().catch(() => undefined);
+                        }}
+                      >
+                        <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
+                        <Text size="T200">
+                          {autoScanning
+                            ? 'Scanning until a new mention is found…'
+                            : 'Scan until a new mention is found'}
+                        </Text>
+                      </Box>
+                    </>
+                  ) : undefined
+                }
+              />
+            </Box>
+          )}
         </Box>
       </Menu>
     );
