@@ -110,7 +110,7 @@ const defaultSettings: Settings = {
   roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
-  followingConversationAvatarStack: false,
+  followingConversationAvatarStack: true,
 
   isPeopleDrawer: true,
   memberSortFilterIndex: 0,
