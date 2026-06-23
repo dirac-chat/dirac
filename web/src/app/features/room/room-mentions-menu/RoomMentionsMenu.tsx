@@ -3,6 +3,7 @@ import { Room } from 'matrix-js-sdk';
 import {
   Button,
   Box,
+  Checkbox,
   config,
   Header,
   Icon,
@@ -24,6 +25,9 @@ import { useRoomMentions } from '../../../hooks/useRoomMentions';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceOptionally } from '../../../hooks/useSpace';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { mobileOrTablet } from '../../../utils/user-agent';
+import { formatDurationShort } from '../../../utils/time';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
 import {
   RoomEventSummaryCard,
@@ -72,9 +76,33 @@ function EmptyState({ icon, title, description }: EmptyStateProps) {
 type NoticeStateProps = {
   description: string;
   action?: React.ReactNode;
+  /** Place the action on its own row below the description instead of inline. */
+  stack?: boolean;
 };
 
-function NoticeState({ description, action }: NoticeStateProps) {
+function NoticeState({ description, action, stack }: NoticeStateProps) {
+  if (stack) {
+    return (
+      <Box
+        className={ContainerColor({ variant: 'SurfaceVariant' })}
+        style={{
+          marginBottom: config.space.S100,
+          padding: config.space.S300,
+          borderRadius: config.radii.R300,
+        }}
+        direction="Column"
+        gap="300"
+      >
+        <Text size="T300">{description}</Text>
+        {action && (
+          <Box direction="Column" gap="200">
+            {action}
+          </Box>
+        )}
+      </Box>
+    );
+  }
+
   return (
     <Box
       className={ContainerColor({ variant: 'SurfaceVariant' })}
@@ -105,6 +133,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     const { navigateRoom } = useRoomNavigate();
     const openRoomSettings = useOpenRoomSettings();
     const space = useSpaceOptionally();
+    // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
+    // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
+    // footer controls below the visible area — so fill the drawer instead.
+    const screenSize = useScreenSizeContext();
+    const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
     const {
       mentions,
       loading,
@@ -114,8 +147,12 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
       unavailableReason,
       incomplete,
       scannedMessageCount,
+      oldestScannedTs,
       fallbackActive,
       loadMore,
+      autoScanning,
+      startAutoScan,
+      stopAutoScan,
     } = useRoomMentions(room);
     // Encrypted rooms backed by the local index get infinite scroll; unencrypted
     // rooms and the encrypted live-scan fallback use an explicit "scan more"
@@ -160,7 +197,11 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     );
 
     return (
-      <Menu ref={ref} className={css.PinMenu}>
+      <Menu
+        ref={ref}
+        className={css.PinMenu}
+        style={mobile ? { height: '100%', maxHeight: '100%' } : undefined}
+      >
         <Box grow="Yes" direction="Column">
           <Header className={css.PinMenuHeader} size="500">
             <Box grow="Yes">
@@ -274,32 +315,49 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                     <Spinner size="300" />
                   </Box>
                 )}
-                {!indexMode && !loading && !unavailableReason && !error && (
-                  <NoticeState
-                    description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
-                    action={
-                      hasMore ? (
-                        <Button
-                          size="300"
-                          variant="Secondary"
-                          fill="Soft"
-                          radii="300"
-                          onClick={() => loadMore().catch(() => undefined)}
-                          disabled={loadingMore}
-                        >
-                          <Text size="T200">
-                            {loadingMore
-                              ? 'Scanning...'
-                              : 'Scan 100 more messages'}
-                          </Text>
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                )}
               </Box>
             </Scroll>
           </Box>
+          {!indexMode && !loading && !unavailableReason && !error && (
+            <Box
+              shrink="No"
+              direction="Column"
+              style={{ paddingLeft: config.space.S200, paddingRight: config.space.S200 }}
+            >
+              <NoticeState
+                stack
+                description={`${scannedMessageCount} messages scanned${
+                  oldestScannedTs !== undefined
+                    ? ` · back to ${formatDurationShort(Date.now() - oldestScannedTs)} ago`
+                    : ''
+                } · ${mentions.length} mention${mentions.length === 1 ? '' : 's'} found${
+                  hasMore ? '' : ' · reached the start'
+                }`}
+                action={
+                  hasMore ? (
+                    <Box
+                      alignItems="Center"
+                      gap="200"
+                      role="checkbox"
+                      aria-checked={autoScanning}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => {
+                        if (autoScanning) stopAutoScan();
+                        else startAutoScan().catch(() => undefined);
+                      }}
+                    >
+                      <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
+                      <Text size="T200">
+                        {autoScanning
+                          ? 'Scanning until a new mention is found…'
+                          : 'Scan until a new mention is found'}
+                      </Text>
+                    </Box>
+                  ) : undefined
+                }
+              />
+            </Box>
+          )}
         </Box>
       </Menu>
     );

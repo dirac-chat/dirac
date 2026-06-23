@@ -84,3 +84,17 @@ export const getYesterday = () => {
   const date = dayjs(nowTs);
   return dateFor(date.year(), date.month() + 1, date.date());
 };
+
+// Compact, coarse duration used by the mentions scanner depth readout, e.g.
+// "4h 15m", "3d 2h", "45s". Shows at most the two largest non-zero units.
+export const formatDurationShort = (ms: number): string => {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const sec = total % 60;
+  const min = Math.floor(total / 60) % 60;
+  const hr = Math.floor(total / 3600) % 24;
+  const day = Math.floor(total / 86400);
+  if (day > 0) return hr ? `${day}d ${hr}h` : `${day}d`;
+  if (hr > 0) return min ? `${hr}h ${min}m` : `${hr}h`;
+  if (min > 0) return sec ? `${min}m ${sec}s` : `${min}m`;
+  return `${sec}s`;
+};
