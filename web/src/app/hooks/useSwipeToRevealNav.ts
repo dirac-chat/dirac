@@ -55,8 +55,36 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
   const getNavWidth = useCallback(() => window.innerWidth, []);
 
+  // Settle the panel back to its committed open/closed position (no state change).
+  const settleToCommitted = useCallback(() => {
+    if (!elementRef.current) return;
+    const navWidth = getNavWidth();
+    elementRef.current.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
+    elementRef.current.style.transform = isNavOpenRef.current
+      ? `translateX(${navWidth}px)`
+      : 'translateX(0)';
+  }, [getNavWidth]);
+
+  // Abort an in-flight gesture: snap back to the committed position and clear
+  // all transient drag state so stray touchmove/touchend events are ignored.
+  const cancelGesture = useCallback(() => {
+    settleToCommitted();
+    touchActiveRef.current = false;
+    isDraggingRef.current = false;
+    directionLockedRef.current = null;
+  }, [settleToCommitted]);
+
   const handleTouchStart = useCallback(
     (e: TouchEvent) => {
+      // A nav swipe is a single-finger gesture. If a second finger is down
+      // (two-finger tap, pinch, etc.) this is not a swipe — bail and cancel any
+      // in-flight drag. Otherwise touches[0] jumps between finger positions when
+      // one lifts and fakes a large horizontal delta, sliding the timeline shut.
+      if (e.touches.length !== 1) {
+        cancelGesture();
+        return;
+      }
+
       // Don't start swipe on elements that have their own horizontal interaction
       const target = e.target as HTMLElement;
       if (target.closest('[data-no-swipe]')) {
@@ -73,13 +101,19 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
       directionLockedRef.current = null;
       startTimeRef.current = Date.now();
     },
-    []
+    [cancelGesture]
   );
 
   const handleTouchMove = useCallback(
     (e: TouchEvent) => {
       // Skip if touchstart was rejected (e.g. data-no-swipe) or vertical scroll
       if (!touchActiveRef.current) return;
+      // A second finger landed mid-gesture: abort so touches[0] can't jump to
+      // the other finger and register a phantom swipe.
+      if (e.touches.length !== 1) {
+        cancelGesture();
+        return;
+      }
       if (directionLockedRef.current === 'vertical') return;
 
       const touch = e.touches[0];
@@ -133,16 +167,16 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
       currentXRef.current = touch.clientX;
     },
-    [minSwipeDistance, verticalDeadZoneRatio, getNavWidth]
+    [minSwipeDistance, verticalDeadZoneRatio, getNavWidth, cancelGesture]
   );
 
   const handleTouchEnd = useCallback(() => {
     if (!touchActiveRef.current || !isDraggingRef.current) {
-      // Restore any state even if no drag happened
-      if (elementRef.current) {
-        elementRef.current.style.transition = '';
-        elementRef.current.style.transform = '';
-      }
+      // No drag committed — settle back to the committed position (clearing the
+      // transform would assume "closed" and could snap an open panel shut) and
+      // release the gesture so the next touch starts clean.
+      settleToCommitted();
+      touchActiveRef.current = false;
       return;
     }
 
@@ -172,9 +206,10 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     }
 
     setNavOpen(shouldOpen);
+    touchActiveRef.current = false;
     isDraggingRef.current = false;
     directionLockedRef.current = null;
-  }, [getNavWidth, threshold, setNavOpen]);
+  }, [getNavWidth, threshold, setNavOpen, settleToCommitted]);
 
   // Attach/detach touch listeners via ref callback
   const listenersRef = useRef({
