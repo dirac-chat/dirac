@@ -758,7 +758,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const closeEmojiBoard = useCallback(() => {
       if (!inlineEmoji) {
         setEmojiBoardTab(undefined);
-        ReactEditor.focus(editor);
+        // Refocus the composer only after React/Slate have committed the just-
+        // picked emoji. Focusing synchronously here throws "Cannot resolve a
+        // DOM node from Slate node: {"text":""}" because the empty text node
+        // wrapping the freshly inserted void emoticon isn't in the DOM yet.
+        // (Desktop closes the board on every pick, so this path runs each time.)
+        requestAnimationFrame(() => ReactEditor.focus(editor));
         return;
       }
       // Raise the keyboard first, but keep the panel up until it actually
