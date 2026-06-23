@@ -11,6 +11,11 @@ import { settingsAtom } from '../state/settings';
 
 const PAGE_SIZE = 20;
 const HISTORY_BATCH_SIZE = 100;
+// Adaptive auto-scan bounds: the batch grows through empty stretches but never
+// exceeds SCAN_MAX_BATCH (large pages get slow/flaky server-side), and backs off
+// — halving, floored at HISTORY_BATCH_SIZE — after any page slower than SCAN_SLOW_MS.
+const SCAN_MAX_BATCH = 1500;
+const SCAN_SLOW_MS = 4000;
 
 export type RoomMentionItem = {
   eventId: string;
@@ -30,6 +35,8 @@ type RoomMentionsState = {
   /** True when an encrypted room is being scanned live because its index is unavailable. */
   fallbackActive: boolean;
   decryptionFailures: number;
+  /** origin_server_ts of the oldest event scanned so far (live path); how far back we've reached. */
+  oldestScannedTs?: number;
 };
 
 /**
@@ -51,6 +58,8 @@ type LiveScanCacheEntry = {
   /** Top edge to claim once the in-progress heal reconnects (live edge at heal start). */
   pendingTopEventId: string | undefined;
   decryptionFailures: number;
+  /** Oldest origin_server_ts scanned, for the time-depth readout. */
+  oldestScannedTs: number | undefined;
 };
 const liveScanCache = new Map<string, LiveScanCacheEntry>();
 const liveCacheKey = (userId: string, roomId: string) => `${userId}|${roomId}`;
@@ -114,6 +123,8 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
   const healTokenRef = useRef<string | undefined>();
   const pendingTopRef = useRef<string | undefined>();
   const decryptionFailuresRef = useRef(0);
+  // Oldest origin_server_ts seen across all scanned events; how far back we reached.
+  const oldestScannedTsRef = useRef<number | undefined>();
   // Index-path paging offset into the local SQLite results.
   const localOffsetRef = useRef(0);
   const modeRef = useRef<ScanMode>('unknown');
@@ -134,6 +145,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
     healTokenRef.current = undefined;
     pendingTopRef.current = undefined;
     decryptionFailuresRef.current = 0;
+    oldestScannedTsRef.current = undefined;
     localOffsetRef.current = 0;
     modeRef.current = 'unknown';
     hydratedRef.current = false;
@@ -255,6 +267,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
           healTokenRef.current = cached.healToken;
           pendingTopRef.current = cached.pendingTopEventId;
           decryptionFailuresRef.current = cached.decryptionFailures;
+          oldestScannedTsRef.current = cached.oldestScannedTs;
         }
       }
 
@@ -273,6 +286,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
           healToken: healTokenRef.current,
           pendingTopEventId: pendingTopRef.current,
           decryptionFailures: decryptionFailuresRef.current,
+          oldestScannedTs: oldestScannedTsRef.current,
         });
       };
 
@@ -283,6 +297,13 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
           const id = event.getId();
           if (!id || scannedIdsRef.current.has(id)) continue;
           scannedIdsRef.current.add(id);
+
+          // Track how far back we've reached, across every scanned event (mention
+          // or not, decryptable or not), for the time-depth readout.
+          const ts = event.getTs();
+          if (ts && (oldestScannedTsRef.current === undefined || ts < oldestScannedTsRef.current)) {
+            oldestScannedTsRef.current = ts;
+          }
 
           // Mentions live inside the ciphertext, so encrypted events must be
           // decrypted before they can be inspected. Only attempt this for events
@@ -423,6 +444,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
         scannedMessageCount: scannedIdsRef.current.size,
         fallbackActive: isEncrypted,
         decryptionFailures: decryptionFailuresRef.current,
+        oldestScannedTs: oldestScannedTsRef.current,
       }));
     } catch (err) {
       setState((current) => ({
@@ -445,17 +467,29 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
   // or the user stops it. Progress is tracked via the scanned-id count so the
   // loop bails out (instead of spinning) if a `loadMore` makes no headway —
   // e.g. it short-circuited because another scan was already running.
+  //
+  // The batch size adapts: since every iteration here is a miss (we break on the
+  // first new mention), it grows through empty stretches to cut round-trips, but
+  // halves after any slow page so a struggling server doesn't stall the scan. It
+  // never drops below HISTORY_BATCH_SIZE or exceeds SCAN_MAX_BATCH.
   const startAutoScan = useCallback(async () => {
     if (autoScanRef.current) return;
     autoScanRef.current = true;
     setAutoScanning(true);
+    let batch = HISTORY_BATCH_SIZE;
     try {
       while (autoScanRef.current && hasMoreRef.current) {
         const beforeMentions = mentionsRef.current.length;
         const beforeScanned = scannedIdsRef.current.size;
-        await loadMore(HISTORY_BATCH_SIZE);
+        const startedAt = Date.now();
+        await loadMore(batch);
+        const elapsed = Date.now() - startedAt;
         if (mentionsRef.current.length > beforeMentions) break;
         if (scannedIdsRef.current.size === beforeScanned) break;
+        batch =
+          elapsed > SCAN_SLOW_MS
+            ? Math.max(HISTORY_BATCH_SIZE, Math.floor(batch / 2))
+            : Math.min(SCAN_MAX_BATCH, batch * 2);
       }
     } finally {
       autoScanRef.current = false;
