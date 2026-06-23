@@ -14,6 +14,7 @@ import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
 import { PWAInstallRenderer } from '../components/pwa-install';
+import { mobileOrTablet } from '../utils/user-agent';
 
 const queryClient = new QueryClient();
 
@@ -54,7 +55,9 @@ function App() {
                         <PWAInstallRenderer />
                         <RouterProvider router={createRouter(clientConfig, screenSize)} />
                       </JotaiProvider>
-                      <ReactQueryDevtools initialIsOpen={false} />
+                      {/* Devtools self-disable in prod; also hide the floating
+                          panel on phones/tablets where it just covers the UI. */}
+                      {!mobileOrTablet() && <ReactQueryDevtools initialIsOpen={false} />}
                     </QueryClientProvider>
                   </ClientConfigProvider>
                 )}
