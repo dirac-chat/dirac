@@ -1,6 +1,6 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Direction, MatrixEvent, Room } from 'matrix-js-sdk';
+import { Direction, EventType, MatrixEvent, Room } from 'matrix-js-sdk';
 import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { useMatrixClient } from './useMatrixClient';
 import { extractIndexableEvent } from '../features/message-index/eventExtractor';
@@ -68,7 +68,15 @@ const mapStoredMentions = (results: StoredMessage[], myUserId: string): RoomMent
 
 type ScanMode = 'unknown' | 'index' | 'live';
 
-export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () => Promise<void> } {
+type RoomMentionsControls = {
+  loadMore: (count?: number, fetchHistory?: boolean) => Promise<void>;
+  /** True while "scan until a new mention is found" is running. */
+  autoScanning: boolean;
+  startAutoScan: () => Promise<void>;
+  stopAutoScan: () => void;
+};
+
+export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsControls {
   const mx = useMatrixClient();
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const userId = mx.getUserId();
@@ -98,6 +106,12 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
   const modeRef = useRef<ScanMode>('unknown');
   const hydratedRef = useRef(false);
   const loadingRef = useRef(false);
+  // Mirrors `state.hasMore` so the auto-scan loop can read it synchronously
+  // between iterations without depending on a re-render.
+  const hasMoreRef = useRef(true);
+  // Set while "scan until a new mention is found" is running.
+  const autoScanRef = useRef(false);
+  const [autoScanning, setAutoScanning] = useState(false);
 
   const resetState = useCallback(() => {
     scannedIdsRef.current = new Set();
@@ -107,6 +121,9 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     localOffsetRef.current = 0;
     modeRef.current = 'unknown';
     hydratedRef.current = false;
+    hasMoreRef.current = true;
+    autoScanRef.current = false;
+    setAutoScanning(false);
     setState({
       mentions: [],
       loading: true,
@@ -157,7 +174,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     return mode;
   }, [isEncrypted, encryptedSearchIndex, userId, room.roomId]);
 
-  const loadMore = useCallback(async () => {
+  const loadMore = useCallback(async (count: number = HISTORY_BATCH_SIZE, fetchHistory = true) => {
     if (!userId || loadingRef.current) return;
     loadingRef.current = true;
     setState((current) => ({
@@ -185,6 +202,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         commitMentions(mapStoredMentions(result.results, userId));
         localOffsetRef.current += result.results.length;
 
+        hasMoreRef.current = localOffsetRef.current < result.total;
         setState((current) => ({
           ...current,
           loading: false,
@@ -211,33 +229,53 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         }
       }
 
+      // Persist a consistent snapshot. `scannedIds` must be copied: it is mutated
+      // in place while scanning, so storing the live reference would let the
+      // cache's scanned set race ahead of its mentions whenever a scan is
+      // interrupted (e.g. a rate-limited fetch) before this point — leaving event
+      // ids marked "seen" with their mentions never saved, so they are skipped
+      // and lost on the next open. Called after every commit so partial progress
+      // survives a closed menu instead of being dropped.
+      const persist = () => {
+        liveScanCache.set(key, {
+          mentions: mentionsRef.current,
+          scannedIds: new Set(scannedIdsRef.current),
+          nextToken: nextTokenRef.current,
+          decryptionFailures: decryptionFailuresRef.current,
+        });
+      };
+
       const crypto = isEncrypted ? mx.getCrypto() : null;
       const processEvents = async (events: MatrixEvent[]): Promise<RoomMentionItem[]> => {
         const found: RoomMentionItem[] = [];
         for (const event of events) {
           const id = event.getId();
-          if (id && !scannedIdsRef.current.has(id)) {
-            scannedIdsRef.current.add(id);
+          if (!id || scannedIdsRef.current.has(id)) continue;
+          scannedIdsRef.current.add(id);
 
-            // Mentions live inside the ciphertext, so encrypted events must be
-            // decrypted before they can be inspected. Events from the in-memory
-            // live timeline are already decrypted by the SDK; only fetched ones
-            // need this step. Undecryptable events are skipped and not retried.
-            let decryptFailed = false;
-            if (crypto && event.isEncrypted()) {
-              try {
-                await event.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
-              } catch {
-                decryptionFailuresRef.current += 1;
-                decryptFailed = true;
-              }
-            }
-
-            if (!decryptFailed) {
-              const mention = getMentionFromEvent(event, userId);
-              if (mention) found.push(mention);
+          // Mentions live inside the ciphertext, so encrypted events must be
+          // decrypted before they can be inspected. Only attempt this for events
+          // that are STILL encrypted: live-timeline events are already decrypted
+          // by the SDK, and re-running attemptDecryption on them can throw —
+          // which silently dropped the most recent mentions. Freshly fetched
+          // history events arrive as `m.room.encrypted` and do need this step.
+          if (crypto && event.getType() === EventType.RoomMessageEncrypted) {
+            try {
+              await event.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
+            } catch {
+              // Outcome is handled by the type check below.
             }
           }
+
+          // Still encrypted after the attempt means the keys are unavailable;
+          // skip it (it is already marked scanned, so it is not retried).
+          if (event.getType() === EventType.RoomMessageEncrypted) {
+            decryptionFailuresRef.current += 1;
+            continue;
+          }
+
+          const mention = getMentionFromEvent(event, userId);
+          if (mention) found.push(mention);
         }
         return found;
       };
@@ -256,11 +294,18 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
           return Boolean(id) && !scannedIdsRef.current.has(id as string);
         });
 
-      const localBatch = localUnscanned.slice(0, HISTORY_BATCH_SIZE);
+      const localBatch = localUnscanned.slice(0, count);
       commitMentions(await processEvents(localBatch));
+      persist();
 
-      const budget = HISTORY_BATCH_SIZE - localBatch.length;
-      if (budget > 0 && nextTokenRef.current) {
+      // Page older history until the budget is spent or there is nothing left.
+      // The server caps how many events a single request returns, so a large
+      // budget (e.g. the 1000-message scan) is filled across several requests
+      // rather than assuming one request yields the full amount. Skipped when
+      // fetchHistory is false (menu reopen) so opens stay instant — only the
+      // explicit scan controls and the first open page the network.
+      let budget = fetchHistory ? count - localBatch.length : 0;
+      while (budget > 0 && nextTokenRef.current) {
         const response = (await mx.createMessagesRequest(
           room.roomId,
           nextTokenRef.current,
@@ -273,17 +318,15 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
         nextTokenRef.current = chunk.length === 0 ? undefined : response.end ?? undefined;
         const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent as any));
         commitMentions(await processEvents(fetchedEvents));
+        persist();
+        budget -= chunk.length;
       }
 
       const remainingLocal = localUnscanned.length - localBatch.length;
       const hasMore = remainingLocal > 0 || nextTokenRef.current !== undefined;
+      hasMoreRef.current = hasMore;
 
-      liveScanCache.set(key, {
-        mentions: mentionsRef.current,
-        scannedIds: scannedIdsRef.current,
-        nextToken: nextTokenRef.current,
-        decryptionFailures: decryptionFailuresRef.current,
-      });
+      persist();
 
       setState((current) => ({
         ...current,
@@ -309,6 +352,38 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
     }
   }, [commitMentions, isEncrypted, mx, resolveMode, room, userId]);
 
+  const stopAutoScan = useCallback(() => {
+    autoScanRef.current = false;
+    setAutoScanning(false);
+  }, []);
+
+  // Scan batch after batch until a new mention turns up, history is exhausted,
+  // or the user stops it. Progress is tracked via the scanned-id count so the
+  // loop bails out (instead of spinning) if a `loadMore` makes no headway —
+  // e.g. it short-circuited because another scan was already running.
+  const startAutoScan = useCallback(async () => {
+    if (autoScanRef.current) return;
+    autoScanRef.current = true;
+    setAutoScanning(true);
+    try {
+      while (autoScanRef.current && hasMoreRef.current) {
+        const beforeMentions = mentionsRef.current.length;
+        const beforeScanned = scannedIdsRef.current.size;
+        await loadMore(HISTORY_BATCH_SIZE);
+        if (mentionsRef.current.length > beforeMentions) break;
+        if (scannedIdsRef.current.size === beforeScanned) break;
+      }
+    } finally {
+      autoScanRef.current = false;
+      setAutoScanning(false);
+    }
+  }, [loadMore]);
+
+  // Halt any in-flight auto-scan when the menu unmounts.
+  useEffect(() => () => {
+    autoScanRef.current = false;
+  }, []);
+
   useEffect(() => {
     resetState();
   }, [resetState]);
@@ -330,14 +405,22 @@ export function useRoomMentions(room: Room): RoomMentionsState & { loadMore: () 
       return;
     }
 
-    loadMore().catch(() => undefined);
-  }, [loadMore, userId]);
+    // Page history only the first time this room's menu is opened (no cache
+    // yet). On reopens the cached results plus a quick rescan of the loaded
+    // live timeline are enough, so the open stays instant and the scanned
+    // count does not creep up by a batch every time.
+    const seeded = liveScanCache.has(liveCacheKey(userId, room.roomId));
+    loadMore(HISTORY_BATCH_SIZE, !seeded).catch(() => undefined);
+  }, [loadMore, room.roomId, userId]);
 
   return useMemo(
     () => ({
       ...state,
       loadMore,
+      autoScanning,
+      startAutoScan,
+      stopAutoScan,
     }),
-    [state, loadMore]
+    [state, loadMore, autoScanning, startAutoScan, stopAutoScan]
   );
 }

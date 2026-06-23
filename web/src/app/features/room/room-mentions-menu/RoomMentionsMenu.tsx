@@ -3,6 +3,7 @@ import { Room } from 'matrix-js-sdk';
 import {
   Button,
   Box,
+  Checkbox,
   config,
   Header,
   Icon,
@@ -72,9 +73,33 @@ function EmptyState({ icon, title, description }: EmptyStateProps) {
 type NoticeStateProps = {
   description: string;
   action?: React.ReactNode;
+  /** Place the action on its own row below the description instead of inline. */
+  stack?: boolean;
 };
 
-function NoticeState({ description, action }: NoticeStateProps) {
+function NoticeState({ description, action, stack }: NoticeStateProps) {
+  if (stack) {
+    return (
+      <Box
+        className={ContainerColor({ variant: 'SurfaceVariant' })}
+        style={{
+          marginBottom: config.space.S100,
+          padding: config.space.S300,
+          borderRadius: config.radii.R300,
+        }}
+        direction="Column"
+        gap="300"
+      >
+        <Text size="T300">{description}</Text>
+        {action && (
+          <Box direction="Column" gap="200">
+            {action}
+          </Box>
+        )}
+      </Box>
+    );
+  }
+
   return (
     <Box
       className={ContainerColor({ variant: 'SurfaceVariant' })}
@@ -116,6 +141,9 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
       scannedMessageCount,
       fallbackActive,
       loadMore,
+      autoScanning,
+      startAutoScan,
+      stopAutoScan,
     } = useRoomMentions(room);
     // Encrypted rooms backed by the local index get infinite scroll; unencrypted
     // rooms and the encrypted live-scan fallback use an explicit "scan more"
@@ -276,23 +304,61 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
                 )}
                 {!indexMode && !loading && !unavailableReason && !error && (
                   <NoticeState
+                    stack
                     description={`${scannedMessageCount} total messages scanned, ${mentions.length} mentions found.`}
                     action={
                       hasMore ? (
-                        <Button
-                          size="300"
-                          variant="Secondary"
-                          fill="Soft"
-                          radii="300"
-                          onClick={() => loadMore().catch(() => undefined)}
-                          disabled={loadingMore}
-                        >
-                          <Text size="T200">
-                            {loadingMore
-                              ? 'Scanning...'
-                              : 'Scan 100 more messages'}
-                          </Text>
-                        </Button>
+                        <>
+                          <Box gap="200">
+                            <Button
+                              size="300"
+                              variant="Secondary"
+                              fill="Soft"
+                              radii="300"
+                              onClick={() => loadMore(100).catch(() => undefined)}
+                              disabled={loadingMore || autoScanning}
+                            >
+                              <Text size="T200">
+                                {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 100 more'}
+                              </Text>
+                            </Button>
+                            <Button
+                              size="300"
+                              variant="Secondary"
+                              fill="Soft"
+                              radii="300"
+                              onClick={() => loadMore(1000).catch(() => undefined)}
+                              disabled={loadingMore || autoScanning}
+                            >
+                              <Text size="T200">
+                                {loadingMore && !autoScanning ? 'Scanning...' : 'Scan 1000 more'}
+                              </Text>
+                            </Button>
+                          </Box>
+                          <Box
+                            alignItems="Center"
+                            gap="200"
+                            role="checkbox"
+                            aria-checked={autoScanning}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              if (autoScanning) stopAutoScan();
+                              else startAutoScan().catch(() => undefined);
+                            }}
+                          >
+                            <Checkbox
+                              size="300"
+                              variant="Primary"
+                              checked={autoScanning}
+                              readOnly
+                            />
+                            <Text size="T200">
+                              {autoScanning
+                                ? 'Scanning until a new mention is found…'
+                                : 'Scan until a new mention is found'}
+                            </Text>
+                          </Box>
+                        </>
                       ) : undefined
                     }
                   />
