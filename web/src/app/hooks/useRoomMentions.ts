@@ -42,7 +42,14 @@ type RoomMentionsState = {
 type LiveScanCacheEntry = {
   mentions: RoomMentionItem[];
   scannedIds: Set<string>;
-  nextToken: string | undefined;
+  /** Backward pagination token at the bottom of the contiguous scanned region. */
+  tailToken: string | undefined;
+  /** Newest event id of the contiguous scanned region (its top edge). */
+  topEventId: string | undefined;
+  /** Backward token of an in-progress gap heal; undefined when fully bridged. */
+  healToken: string | undefined;
+  /** Top edge to claim once the in-progress heal reconnects (live edge at heal start). */
+  pendingTopEventId: string | undefined;
   decryptionFailures: number;
 };
 const liveScanCache = new Map<string, LiveScanCacheEntry>();
@@ -69,7 +76,7 @@ const mapStoredMentions = (results: StoredMessage[], myUserId: string): RoomMent
 type ScanMode = 'unknown' | 'index' | 'live';
 
 type RoomMentionsControls = {
-  loadMore: (count?: number, fetchHistory?: boolean) => Promise<void>;
+  loadMore: (count?: number, extend?: boolean) => Promise<void>;
   /** True while "scan until a new mention is found" is running. */
   autoScanning: boolean;
   startAutoScan: () => Promise<void>;
@@ -99,7 +106,13 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
   // correctly; `mentions` is kept sorted newest-first by origin ts.
   const scannedIdsRef = useRef<Set<string>>(new Set());
   const mentionsRef = useRef<RoomMentionItem[]>([]);
-  const nextTokenRef = useRef<string | undefined>();
+  // Bottom of the single contiguous scanned interval; the deep-extend frontier.
+  const tailTokenRef = useRef<string | undefined>();
+  // Top of the contiguous interval (newest scanned event id), and the heal state
+  // used to bridge a gap that opens above it when the live timeline is reset.
+  const topEventIdRef = useRef<string | undefined>();
+  const healTokenRef = useRef<string | undefined>();
+  const pendingTopRef = useRef<string | undefined>();
   const decryptionFailuresRef = useRef(0);
   // Index-path paging offset into the local SQLite results.
   const localOffsetRef = useRef(0);
@@ -116,7 +129,10 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
   const resetState = useCallback(() => {
     scannedIdsRef.current = new Set();
     mentionsRef.current = [];
-    nextTokenRef.current = room.getLiveTimeline().getPaginationToken(Direction.Backward) ?? undefined;
+    tailTokenRef.current = undefined;
+    topEventIdRef.current = undefined;
+    healTokenRef.current = undefined;
+    pendingTopRef.current = undefined;
     decryptionFailuresRef.current = 0;
     localOffsetRef.current = 0;
     modeRef.current = 'unknown';
@@ -135,7 +151,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       fallbackActive: false,
       decryptionFailures: 0,
     });
-  }, [room]);
+  }, []);
 
   // Merge freshly found mentions into the running list, dedupe by event id, and
   // keep it sorted newest-first regardless of the order they were scanned in.
@@ -174,7 +190,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
     return mode;
   }, [isEncrypted, encryptedSearchIndex, userId, room.roomId]);
 
-  const loadMore = useCallback(async (count: number = HISTORY_BATCH_SIZE, fetchHistory = true) => {
+  const loadMore = useCallback(async (count: number = HISTORY_BATCH_SIZE, extend = true) => {
     if (!userId || loadingRef.current) return;
     loadingRef.current = true;
     setState((current) => ({
@@ -217,6 +233,16 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       }
 
       // Live scan: unencrypted rooms, and encrypted rooms with no usable index.
+      //
+      // The scanned history is modeled as ONE contiguous interval: `topEventId`
+      // is its newest event and `tailToken` is the backward pagination token at
+      // its bottom. New messages extend the top; explicit scans extend the
+      // bottom. When the SDK drops/resets the live timeline (e.g. a `limited`
+      // sync after a long absence) a gap can open above the interval — so every
+      // scan first HEALS that gap (pages down from the live edge until it
+      // reconnects with the old top) before extending deeper. This guarantees the
+      // scanned range becomes continuous again through scanning alone; a refresh
+      // is never required.
       const key = liveCacheKey(userId, room.roomId);
       if (!hydratedRef.current) {
         hydratedRef.current = true;
@@ -224,23 +250,28 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
         if (cached) {
           scannedIdsRef.current = new Set(cached.scannedIds);
           mentionsRef.current = [...cached.mentions];
-          nextTokenRef.current = cached.nextToken;
+          tailTokenRef.current = cached.tailToken;
+          topEventIdRef.current = cached.topEventId;
+          healTokenRef.current = cached.healToken;
+          pendingTopRef.current = cached.pendingTopEventId;
           decryptionFailuresRef.current = cached.decryptionFailures;
         }
       }
 
-      // Persist a consistent snapshot. `scannedIds` must be copied: it is mutated
-      // in place while scanning, so storing the live reference would let the
-      // cache's scanned set race ahead of its mentions whenever a scan is
-      // interrupted (e.g. a rate-limited fetch) before this point — leaving event
-      // ids marked "seen" with their mentions never saved, so they are skipped
-      // and lost on the next open. Called after every commit so partial progress
-      // survives a closed menu instead of being dropped.
+      // Persist a consistent snapshot after every commit. `scannedIds` is copied
+      // because it is mutated in place while scanning — storing the live
+      // reference would let the cache's scanned set race ahead of its mentions if
+      // a scan is interrupted, marking events "seen" with their mentions never
+      // saved. Persisting after each commit keeps partial progress on a closed
+      // menu instead of dropping it.
       const persist = () => {
         liveScanCache.set(key, {
           mentions: mentionsRef.current,
           scannedIds: new Set(scannedIdsRef.current),
-          nextToken: nextTokenRef.current,
+          tailToken: tailTokenRef.current,
+          topEventId: topEventIdRef.current,
+          healToken: healTokenRef.current,
+          pendingTopEventId: pendingTopRef.current,
           decryptionFailures: decryptionFailuresRef.current,
         });
       };
@@ -280,52 +311,105 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
         return found;
       };
 
-      // Scan unseen events from the in-memory live timeline first (cheap, and
-      // already decrypted), then page older history from the server within the
-      // per-load budget. Crossing the whole live timeline before paging means
-      // the backward token never opens a gap.
-      const localUnscanned = room
-        .getLiveTimeline()
-        .getEvents()
+      // Fetch one backward page from `token`, scan it, and return the raw chunk
+      // (kept raw so the heal phase can detect a specific event id) plus the
+      // token to continue from (undefined once history is exhausted).
+      const pageBackward = async (token: string, limit: number) => {
+        const response = (await mx.createMessagesRequest(
+          room.roomId,
+          token,
+          limit,
+          Direction.Backward,
+          undefined
+        )) as { chunk?: unknown[]; end?: string };
+        const chunk = response.chunk ?? [];
+        commitMentions(await processEvents(chunk.map((raw) => new MatrixEvent(raw as any))));
+        return { chunk, end: chunk.length === 0 ? undefined : response.end ?? undefined };
+      };
+
+      // 1) Scan the in-memory live window (cheap; already decrypted). This always
+      //    surfaces the most recent mentions, even on a fast reopen.
+      const liveTimeline = room.getLiveTimeline();
+      const liveEvents = liveTimeline.getEvents();
+      const liveIds = liveEvents
+        .map((event) => event.getId())
+        .filter((id): id is string => Boolean(id));
+      const liveNewestId = liveIds.length > 0 ? liveIds[liveIds.length - 1] : undefined;
+      const liveBackToken = liveTimeline.getPaginationToken(Direction.Backward) ?? undefined;
+
+      const liveUnscanned = liveEvents
         .slice()
         .reverse()
         .filter((event) => {
           const id = event.getId();
           return Boolean(id) && !scannedIdsRef.current.has(id as string);
         });
+      commitMentions(await processEvents(liveUnscanned));
 
-      const localBatch = localUnscanned.slice(0, count);
-      commitMentions(await processEvents(localBatch));
+      // 2) Reconcile the interval's top edge with the live edge.
+      const prevTopId = topEventIdRef.current;
+      if (prevTopId === undefined) {
+        // First scan ever: the interval is exactly the live window; the deep
+        // frontier begins just below it.
+        topEventIdRef.current = liveNewestId;
+        tailTokenRef.current = liveBackToken;
+        healTokenRef.current = undefined;
+        pendingTopRef.current = undefined;
+      } else if (liveNewestId !== undefined && liveIds.includes(prevTopId)) {
+        // The live window still contains our top → still contiguous; just move
+        // the top up to the newest live event.
+        topEventIdRef.current = liveNewestId;
+        healTokenRef.current = undefined;
+        pendingTopRef.current = undefined;
+      } else if (healTokenRef.current === undefined && liveBackToken && liveNewestId !== undefined) {
+        // The live window is disconnected from the interval: unscanned messages
+        // sit between them (the live timeline was reset after a long absence).
+        // Begin bridging from just below the current live window; `pendingTop` is
+        // the edge we will claim once the bridge reaches the old top.
+        healTokenRef.current = liveBackToken;
+        pendingTopRef.current = liveNewestId;
+      }
       persist();
 
-      // Page older history until the budget is spent or there is nothing left.
-      // The server caps how many events a single request returns, so a large
-      // budget (e.g. the 1000-message scan) is filled across several requests
-      // rather than assuming one request yields the full amount. Skipped when
-      // fetchHistory is false (menu reopen) so opens stay instant — only the
-      // explicit scan controls and the first open page the network.
-      let budget = fetchHistory ? count - localBatch.length : 0;
-      while (budget > 0 && nextTokenRef.current) {
-        const response = (await mx.createMessagesRequest(
-          room.roomId,
-          nextTokenRef.current,
-          budget,
-          Direction.Backward,
-          undefined
-        )) as { chunk?: unknown[]; end?: string };
+      // Budget governs only network paging; the live-window scan above is free.
+      let budget = count;
 
-        const chunk = response.chunk ?? [];
-        nextTokenRef.current = chunk.length === 0 ? undefined : response.end ?? undefined;
-        const fetchedEvents = chunk.map((rawEvent) => new MatrixEvent(rawEvent as any));
-        commitMentions(await processEvents(fetchedEvents));
-        persist();
+      // 3) Heal: bridge any gap between the live edge and the old top BEFORE
+      //    going deeper, so a scan always makes the range continuous first.
+      //    Resumes across scans via `healToken`, and runs even on a reopen (so a
+      //    gap can never strand previous mentions behind a refresh) — bounded by
+      //    the budget, so a huge gap heals over several scans.
+      while (budget > 0 && healTokenRef.current) {
+        const { chunk, end } = await pageBackward(healTokenRef.current, budget);
         budget -= chunk.length;
+        const reconnected =
+          chunk.length === 0 ||
+          (prevTopId !== undefined &&
+            chunk.some((raw) => (raw as { event_id?: string }).event_id === prevTopId));
+        if (reconnected) {
+          // Bridged: the gap is now part of the interval, whose top becomes the
+          // live edge captured when this heal began.
+          topEventIdRef.current = pendingTopRef.current ?? topEventIdRef.current;
+          healTokenRef.current = undefined;
+          pendingTopRef.current = undefined;
+        } else {
+          healTokenRef.current = end;
+        }
+        persist();
       }
 
-      const remainingLocal = localUnscanned.length - localBatch.length;
-      const hasMore = remainingLocal > 0 || nextTokenRef.current !== undefined;
-      hasMoreRef.current = hasMore;
+      // 4) Extend deeper history from the tail frontier — only on an explicit
+      //    scan (`extend`) and only once the range is continuous (no pending
+      //    heal), so reopens stay fast and the scanned count does not creep up.
+      while (extend && budget > 0 && !healTokenRef.current && tailTokenRef.current) {
+        const { chunk, end } = await pageBackward(tailTokenRef.current, budget);
+        budget -= chunk.length;
+        tailTokenRef.current = end;
+        persist();
+      }
 
+      const hasMore = healTokenRef.current !== undefined || tailTokenRef.current !== undefined;
+      hasMoreRef.current = hasMore;
       persist();
 
       setState((current) => ({
@@ -386,7 +470,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
 
   useEffect(() => {
     resetState();
-  }, [resetState]);
+  }, [resetState, room.roomId]);
 
   useEffect(() => {
     if (!userId) {
@@ -405,10 +489,10 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       return;
     }
 
-    // Page history only the first time this room's menu is opened (no cache
-    // yet). On reopens the cached results plus a quick rescan of the loaded
-    // live timeline are enough, so the open stays instant and the scanned
-    // count does not creep up by a batch every time.
+    // Extend deeper history only on the first open of this room (no cache yet).
+    // Reopens still scan the live window and heal any gap, but skip the deep
+    // extend — so a normal reopen stays instant and the scanned count does not
+    // creep up, while a gap opened during an absence is still bridged on open.
     const seeded = liveScanCache.has(liveCacheKey(userId, room.roomId));
     loadMore(HISTORY_BATCH_SIZE, !seeded).catch(() => undefined);
   }, [loadMore, room.roomId, userId]);
