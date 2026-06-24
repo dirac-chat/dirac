@@ -23,6 +23,7 @@ import {
   removeRoomIdFromMDirect,
 } from '../utils/matrix';
 import { useRoomNavigate } from './useRoomNavigate';
+import { usePushNotice } from './useNotice';
 import { Membership, StateEvent } from '../../types/matrix/room';
 import { getStateEvent } from '../utils/room';
 import { splitWithSpace } from '../utils/common';
@@ -172,6 +173,7 @@ export type CommandRecord = Record<Command, CommandContent>;
 
 export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
   const { navigateRoom } = useRoomNavigate();
+  const pushNotice = usePushNotice();
 
   const commands: CommandRecord = useMemo(
     () => ({
@@ -378,23 +380,58 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
       },
       [Command.MyRoomAvatar]: {
         name: Command.MyRoomAvatar,
-        description: 'Change profile picture in current room. Example /myroomavatar mxc://xyzabc',
+        description:
+          'Change your avatar in this room. /myroomavatar mxc://xyzabc to set, /myroomavatar (or reset) to revert to your account avatar.',
         exe: async (payload) => {
-          if (payload.match(/^mxc:\/\/\S+$/)) {
-            const mEvent = room
-              .getLiveTimeline()
-              .getState(EventTimeline.FORWARDS)
-              ?.getStateEvents(StateEvent.RoomMember, mx.getSafeUserId());
-            const content = mEvent?.getContent();
-            if (!content) return;
+          const arg = payload.trim();
+          const isReset = arg === '' || arg === 'reset' || arg === 'remove';
+          if (!isReset && !arg.match(/^mxc:\/\/\S+$/)) {
+            pushNotice(
+              'Usage: /myroomavatar mxc://… to set, or /myroomavatar to revert to your account avatar.',
+              'error'
+            );
+            return;
+          }
+
+          const mEvent = room
+            .getLiveTimeline()
+            .getState(EventTimeline.FORWARDS)
+            ?.getStateEvents(StateEvent.RoomMember, mx.getSafeUserId());
+          const content = mEvent?.getContent();
+          if (!content) {
+            pushNotice('Could not read your membership in this room.', 'error');
+            return;
+          }
+
+          try {
+            let avatarUrl = arg;
+            if (isReset) {
+              const profile = await mx.getProfileInfo(mx.getSafeUserId()).catch(() => undefined);
+              avatarUrl = profile?.avatar_url ?? '';
+            }
+
             await mx.sendStateEvent(
               room.roomId,
               StateEvent.RoomMember as any,
               {
                 ...content,
-                avatar_url: payload,
+                avatar_url: avatarUrl,
               },
               mx.getSafeUserId()
+            );
+
+            pushNotice(
+              isReset
+                ? 'Reverted your avatar in this room to your account avatar.'
+                : 'Updated your avatar in this room.',
+              'success'
+            );
+          } catch (err) {
+            pushNotice(
+              `Couldn't update your room avatar: ${
+                err instanceof Error ? err.message : 'unknown error'
+              }`,
+              'error'
             );
           }
         },
@@ -538,7 +575,7 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async () => undefined,
       },
     }),
-    [mx, room, navigateRoom]
+    [mx, room, navigateRoom, pushNotice]
   );
 
   return commands;

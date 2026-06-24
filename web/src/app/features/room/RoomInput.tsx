@@ -59,6 +59,7 @@ import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
+import { NoticeToasts } from './NoticeToasts';
 import { TUploadContent, getImageInfo, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { useTypingStatusUpdater } from '../../hooks/useTypingStatusUpdater';
 import { useFilePicker } from '../../hooks/useFilePicker';
@@ -1036,6 +1037,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           top={
             <>
               <DownloadToasts />
+              <NoticeToasts />
               {editing ? (
                 <div>
                   <Box
