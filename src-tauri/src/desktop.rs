@@ -445,10 +445,34 @@ fn setup_tray(
     app_handle: &AppHandle,
     close_to_tray_enabled: bool,
 ) -> Option<TrayState> {
-    match build_tray(app, app_handle, close_to_tray_enabled) {
-        Ok(tray) => Some(tray),
-        Err(err) => {
+    // `build_tray` can fail in two ways. The benign one is a returned `Err`.
+    // The other is a *panic*: on Linux the app-indicator backend
+    // (libappindicator-sys) calls `panic!` if it cannot `dlopen`
+    // libayatana-appindicator3 or its GLib dependencies. This happens in the
+    // wild when an AppImage bundles a GLib older than the system appindicator
+    // libs were built against — the bundled GLib loads first and is missing
+    // symbols like `g_once_init_leave_pointer`, so the indicator init aborts.
+    // A panic unwinds straight past the `?`-based handling below, taking the
+    // whole app down on launch (exit code 101). Catch it so a missing or
+    // incompatible tray degrades to "run without a tray icon" instead of
+    // crashing. `tray` being `None` is already a fully supported state.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_tray(app, app_handle, close_to_tray_enabled)
+    }));
+
+    match outcome {
+        Ok(Ok(tray)) => Some(tray),
+        Ok(Err(err)) => {
             eprintln!("failed to initialize tray support, continuing without tray: {err}");
+            None
+        }
+        Err(panic) => {
+            let reason = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            eprintln!("tray initialization panicked, continuing without tray: {reason}");
             None
         }
     }
