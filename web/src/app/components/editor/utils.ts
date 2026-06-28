@@ -219,9 +219,20 @@ export const getPointUntilChar = (
   let prevPoint: BasePoint | undefined;
   let char: string | undefined;
 
+  // Bound the scan to the cursor's current line block. Editor.string emits no
+  // separator between blocks, so anchoring at the document start lets the scan
+  // leak across line boundaries — which broke autocomplete (`:`, `@`, `#`, `/`)
+  // detection on every line but the first.
+  const blockEntry = Editor.above(editor, {
+    at: cursorPoint,
+    match: (node) => Element.isElement(node) && Editor.isBlock(editor, node),
+    mode: 'lowest',
+  });
+  const blockStart = blockEntry ? Editor.start(editor, blockEntry[1]) : Editor.start(editor, []);
+
   const pointItr = Editor.positions(editor, {
     at: {
-      anchor: Editor.start(editor, []),
+      anchor: blockStart,
       focus: Editor.point(editor, cursorPoint, { edge: 'start' }),
     },
     unit: 'character',
