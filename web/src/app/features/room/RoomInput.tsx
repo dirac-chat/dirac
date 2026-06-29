@@ -98,6 +98,7 @@ import {
   getVideoMsgContent,
 } from './msgContent';
 import { getMemberDisplayName, getMentionContent, trimReplyFromBody } from '../../utils/room';
+import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { CommandAutocomplete } from './CommandAutocomplete';
 import { getMessageEditContent, getMessageEditInitialValue } from './message/messageEdit';
 import { Command, SHRUG, TABLEFLIP, UNFLIP, useCommands } from '../../hooks/useCommands';
@@ -1092,7 +1093,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           }
                         >
                           <Text size="T300" truncate>
-                            {trimReplyFromBody(replyDraft.body)}
+                            {replyDraft.formattedBody?.includes('data-mx-spoiler')
+                              ? scaleSystemEmojiWithSpoilers(replyDraft.formattedBody)
+                              : trimReplyFromBody(replyDraft.body)}
                           </Text>
                         </ReplyLayout>
                       </Box>
