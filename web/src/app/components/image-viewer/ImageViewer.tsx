@@ -610,9 +610,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (!metadataPanelVisible) return [];
 
       const rows: ImageViewerMetadataRow[] = [];
-      const nameValue = getMetadataRowValue(alt);
+      // `alt` is the event body, which for a captioned media event (MSC2530) is
+      // the caption — not a file name. Prefer the real filename for "Name" and
+      // surface the caption as its own row so the two are never conflated.
+      const filenameValue = getMetadataRowValue(metadata?.filename);
+      const captionValue = getMetadataRowValue(alt);
+      const nameValue = filenameValue ?? captionValue;
       if (nameValue) {
         rows.push({ key: 'name', label: 'Name', value: nameValue });
+      }
+      if (captionValue && filenameValue && captionValue !== filenameValue) {
+        rows.push({ key: 'caption', label: 'Caption', value: captionValue });
       }
       const sourceValue = getMetadataRowValue(metadata?.sourceUrl ?? src);
       if (sourceValue) {
