@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
-import { EventType, Room, RoomEvent, ThreadEvent } from 'matrix-js-sdk';
+import { EventType, Room, RoomEvent, RoomEventHandlerMap, ThreadEvent } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useStateEvent } from '../../hooks/useStateEvent';
@@ -178,6 +178,31 @@ export function RoomView({
       room.removeListener(RoomEvent.Timeline, handleTimeline);
     };
   }, [room, selectedThread, selectedThreadId]);
+
+  // Keep an in-progress edit attached across the local echo -> real event swap.
+  // Editing a message right after sending is the common case: while the edit UI
+  // is open the just-sent message can resolve its pending id to the real one,
+  // re-keying the timeline row. Without remapping, `editId` would point at the
+  // dead pending id and the edit silently closes (desktop remount / mobile
+  // findEventById miss). Use the functional setter so we never need `editId` in
+  // deps and avoid stale closures.
+  useEffect(() => {
+    const handleLocalEchoUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
+      mEvent,
+      eventRoom,
+      oldEventId
+    ) => {
+      if (eventRoom?.roomId !== room.roomId || !oldEventId) return;
+      const newEventId = mEvent.getId();
+      if (!newEventId || newEventId === oldEventId) return;
+      setEditId((current) => (current === oldEventId ? newEventId : current));
+    };
+
+    room.on(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
+    return () => {
+      room.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
+    };
+  }, [room]);
 
   useKeyDown(
     window,
