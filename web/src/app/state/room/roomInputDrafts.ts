@@ -2,7 +2,7 @@ import { atom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
 import { Descendant } from 'slate';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { IEventRelation } from 'matrix-js-sdk';
+import { IEventRelation, IMentions } from 'matrix-js-sdk';
 import { createUploadAtomFamily } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
@@ -52,6 +52,17 @@ export type TUploadCompression = {
   transparentMode?: TransparentMode;
 };
 
+// The composer text that travels with an attachment. When set, this becomes the
+// media event's `body`/`formatted_body` caption (MSC2530), and any reply/mention
+// metadata for the message rides on the same event — so "a message with an image
+// attached" is a single event, not a separate text + image pair. Bound to an item
+// (not a transient ref) so it survives upload retries and stays with its file.
+export type TUploadCaption = {
+  body: string;
+  formattedBody?: string;
+  mentions?: IMentions;
+};
+
 export type TUploadItem = {
   id: string;
   file: TUploadContent;
@@ -61,6 +72,7 @@ export type TUploadItem = {
   animatedImage?: AnimatedImageInspection;
   animatedThumbnail: AnimatedThumbnailPrepResult;
   compression?: TUploadCompression;
+  caption?: TUploadCaption;
 };
 
 export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;

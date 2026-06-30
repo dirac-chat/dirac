@@ -33,6 +33,10 @@ type UploadBoardHeaderProps = {
   onCancel: (uploads: Upload[]) => void;
   onSend: (uploads: UploadSuccess[]) => Promise<void>;
   imperativeHandlerRef: MutableRefObject<UploadBoardImperativeHandlers | undefined>;
+  // When set, the Send button routes through the composer instead of sending the
+  // files directly, so the typed message folds onto the first attachment as a
+  // caption (same as pressing Enter). Falls back to a plain send when omitted.
+  onClickSend?: () => void;
 };
 
 export function UploadBoardHeader({
@@ -42,6 +46,7 @@ export function UploadBoardHeader({
   onCancel,
   onSend,
   imperativeHandlerRef,
+  onClickSend,
 }: UploadBoardHeaderProps) {
   const sendingRef = useRef(false);
   const uploads = useAtomValue(uploadFamilyObserverAtom);
@@ -94,7 +99,7 @@ export function UploadBoardHeader({
         {isSuccess && (
           <Chip
             as="button"
-            onClick={handleSend}
+            onClick={onClickSend ?? handleSend}
             variant="Primary"
             radii="Pill"
             outlined

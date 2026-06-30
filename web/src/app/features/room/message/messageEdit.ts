@@ -1,5 +1,13 @@
 import { Descendant, Editor } from 'slate';
-import { IContent, IMentions, MatrixClient, MatrixEvent, RelationType, Room } from 'matrix-js-sdk';
+import {
+  IContent,
+  IMentions,
+  MatrixClient,
+  MatrixEvent,
+  MsgType,
+  RelationType,
+  Room,
+} from 'matrix-js-sdk';
 import {
   customHtmlEqualsPlainText,
   getMentions,
@@ -11,27 +19,58 @@ import {
 } from '../../../components/editor';
 import { getEditedEvent, getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
 
+const MEDIA_MSGTYPES: ReadonlySet<string> = new Set([
+  MsgType.Image,
+  MsgType.Video,
+  MsgType.Audio,
+  MsgType.File,
+]);
+
+const isMediaMsgType = (msgtype: unknown): boolean =>
+  typeof msgtype === 'string' && MEDIA_MSGTYPES.has(msgtype);
+
 /**
- * Resolve the most recent body / formatted body / mentions for an editable
- * message, following any prior edit (`m.new_content`).
+ * The editable text of a message. For text messages that's the body. For media
+ * messages (MSC2530) it's the caption, which only exists when `filename` is
+ * present and differs from `body`; a bare attachment has no caption, so editing
+ * starts from an empty editor (letting the user add one).
+ */
+const getEditableText = (content: IContent): [string | undefined, string | undefined] => {
+  const { body, formatted_body: customHtml, filename }: Record<string, unknown> = content;
+  if (isMediaMsgType(content.msgtype)) {
+    const hasCaption = typeof filename === 'string' && filename !== body;
+    if (!hasCaption) return [undefined, undefined];
+  }
+  return [
+    typeof body === 'string' ? body : undefined,
+    typeof customHtml === 'string' ? customHtml : undefined,
+  ];
+};
+
+/**
+ * The most recent content for an editable message, following any prior edit
+ * (`m.new_content`).
+ */
+const getLatestContent = (room: Room, mEvent: MatrixEvent): IContent => {
+  const evtId = mEvent.getId()!;
+  const evtTimeline = room.getTimelineForEvent(evtId);
+  const editedEvent = evtTimeline && getEditedEvent(evtId, mEvent, evtTimeline.getTimelineSet());
+  return editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent();
+};
+
+/**
+ * Resolve the most recent editable text / formatted text / mentions for an
+ * editable message, following any prior edit (`m.new_content`).
  */
 const getPrevBodyAndFormattedBody = (
   room: Room,
   mEvent: MatrixEvent
 ): [string | undefined, string | undefined, IMentions | undefined] => {
-  const evtId = mEvent.getId()!;
-  const evtTimeline = room.getTimelineForEvent(evtId);
-  const editedEvent = evtTimeline && getEditedEvent(evtId, mEvent, evtTimeline.getTimelineSet());
-
-  const content: IContent = editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent();
-  const { body, formatted_body: customHtml }: Record<string, unknown> = content;
+  const content = getLatestContent(room, mEvent);
+  const [body, customHtml] = getEditableText(content);
   const mMentions: IMentions | undefined = content['m.mentions'];
 
-  return [
-    typeof body === 'string' ? body : undefined,
-    typeof customHtml === 'string' ? customHtml : undefined,
-    mMentions,
-  ];
+  return [body, customHtml, mMentions];
 };
 
 /**
@@ -72,10 +111,14 @@ export const getMessageEditContent = (
     })
   );
 
+  const latestContent = getLatestContent(room, mEvent);
+  const isMedia = isMediaMsgType(latestContent.msgtype);
+
   const [prevBody, prevCustomHtml, prevMentions] = getPrevBodyAndFormattedBody(room, mEvent);
 
-  if (plainText === '') return undefined;
-  if (prevBody) {
+  // A text message can't be emptied; a media caption can (revert to bare media).
+  if (plainText === '' && !isMedia) return undefined;
+  if (prevBody !== undefined) {
     if (prevCustomHtml && trimReplyFromFormattedBody(prevCustomHtml) === customHtml) {
       return undefined;
     }
@@ -86,28 +129,57 @@ export const getMessageEditContent = (
     ) {
       return undefined;
     }
+  } else if (plainText === '') {
+    // Bare media with an empty editor — nothing to change.
+    return undefined;
   }
-
-  const newContent: IContent = {
-    msgtype: mEvent.getContent().msgtype,
-    body: plainText,
-  };
 
   const mentionData = getMentions(mx, roomId, editor);
   prevMentions?.user_ids?.forEach((prevMentionId) => {
     mentionData.users.add(prevMentionId);
   });
+  const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
 
-  newContent['m.mentions'] = getMentionContent(Array.from(mentionData.users), mentionData.room);
-
-  if (!customHtmlEqualsPlainText(customHtml, plainText)) {
-    newContent.format = 'org.matrix.custom.html';
-    newContent.formatted_body = customHtml;
+  let newContent: IContent;
+  if (isMedia) {
+    // Preserve the attachment (url/file/info/filename/spoiler…) and replace only
+    // the caption — the edit must not drop the media or it would corrupt the event.
+    const base: IContent = { ...latestContent };
+    delete base['m.relates_to'];
+    delete (base as Record<string, unknown>)['m.new_content'];
+    delete base.format;
+    delete base.formatted_body;
+    delete base['m.mentions'];
+    newContent = base;
+    if (plainText === '') {
+      // Cleared caption: body falls back to the filename so it renders bare again.
+      newContent.body =
+        typeof latestContent.filename === 'string'
+          ? latestContent.filename
+          : (latestContent.body as string);
+    } else {
+      newContent.body = plainText;
+      if (!customHtmlEqualsPlainText(customHtml, plainText)) {
+        newContent.format = 'org.matrix.custom.html';
+        newContent.formatted_body = customHtml;
+      }
+    }
+    newContent['m.mentions'] = mMentions;
+  } else {
+    newContent = {
+      msgtype: latestContent.msgtype,
+      body: plainText,
+    };
+    newContent['m.mentions'] = mMentions;
+    if (!customHtmlEqualsPlainText(customHtml, plainText)) {
+      newContent.format = 'org.matrix.custom.html';
+      newContent.formatted_body = customHtml;
+    }
   }
 
   return {
     ...newContent,
-    body: `* ${plainText}`,
+    body: `* ${newContent.body}`,
     'm.new_content': newContent,
     'm.relates_to': {
       event_id: mEvent.getId(),
