@@ -27,7 +27,10 @@ export const UrlPreviewCollapsedBar = style([
   },
 ]);
 
-// Small collapse (×) button anchored to the top-right corner of a preview card.
+// Small, subtle collapse (×) button anchored to the top-right corner of a
+// preview card. Deliberately understated — a faint icon with no resting
+// background — so it doesn't compete with the card content. The card content
+// reserves right padding (see UrlPreviewContent) so this never overlaps text.
 export const UrlPreviewClose = style([
   DefaultReset,
   {
@@ -35,6 +38,29 @@ export const UrlPreviewClose = style([
     top: toRem(4),
     right: toRem(4),
     zIndex: 1,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: toRem(18),
+    height: toRem(18),
+    padding: 0,
+    border: 'none',
+    borderRadius: config.radii.R300,
+    backgroundColor: 'transparent',
+    color: color.SurfaceVariant.OnContainer,
+    opacity: 0.4,
+    cursor: 'pointer',
+    transition: 'opacity 120ms ease, background-color 120ms ease',
+    selectors: {
+      '&:hover': {
+        opacity: 1,
+        backgroundColor: color.SurfaceVariant.ContainerHover,
+      },
+      '&:focus-visible': {
+        opacity: 1,
+        backgroundColor: color.SurfaceVariant.ContainerHover,
+      },
+    },
   },
 ]);
 
@@ -92,6 +118,9 @@ export const UrlPreviewContent = style([
   DefaultReset,
   {
     padding: config.space.S200,
+    // Reserve top-right clearance for the absolute collapse (×) button so it
+    // never overlaps the link text / title (both single-line truncated).
+    paddingRight: config.space.S600,
   },
 ]);
 

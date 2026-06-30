@@ -1841,16 +1841,14 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
           </Box>
         ) : (
           <UrlPreview {...props} ref={ref}>
-            <IconButton
+            <button
+              type="button"
               className={urlPreviewCss.UrlPreviewClose}
-              size="300"
-              radii="Pill"
-              variant="Secondary"
               onClick={collapse}
               aria-label="Collapse preview"
             >
-              <Icon size="100" src={Icons.Cross} />
-            </IconButton>
+              <Icon size="50" src={Icons.Cross} />
+            </button>
             {!loading ? (
               previewContent?.node
             ) : (
