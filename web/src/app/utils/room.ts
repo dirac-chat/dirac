@@ -565,9 +565,15 @@ export const canEditEvent = (mx: MatrixClient, mEvent: MatrixEvent) => {
     mEvent.getSender() === mx.getUserId() &&
     (!relationType || relationType === RelationType.Thread) &&
     mEvent.getType() === MessageEvent.RoomMessage &&
+    // Media is editable too: the edit targets its caption, so "a message with an
+    // image" behaves like any other message (edit the text, add or clear a caption).
     (content.msgtype === MsgType.Text ||
       content.msgtype === MsgType.Emote ||
-      content.msgtype === MsgType.Notice)
+      content.msgtype === MsgType.Notice ||
+      content.msgtype === MsgType.Image ||
+      content.msgtype === MsgType.Video ||
+      content.msgtype === MsgType.Audio ||
+      content.msgtype === MsgType.File)
   );
 };
 

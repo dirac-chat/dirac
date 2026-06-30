@@ -66,6 +66,7 @@ import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { useFileDropZone } from '../../hooks/useFileDrop';
 import {
+  TUploadCaption,
   TUploadItem,
   TUploadMetadata,
   roomIdToMsgDraftAtomFamily,
@@ -483,33 +484,56 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const fileItem = selectedFilesRef.current.find((f) => f.file === upload.file);
         if (!fileItem) throw new Error('Broken upload');
 
+        let content: IContent;
         if (fileItem.file.type.startsWith('image')) {
-          return getImageMsgContent(mx, fileItem, upload.mxc, animatedThumbnailClientRef.current);
+          content = await getImageMsgContent(
+            mx,
+            fileItem,
+            upload.mxc,
+            animatedThumbnailClientRef.current
+          );
+        } else if (fileItem.file.type.startsWith('video')) {
+          content = await getVideoMsgContent(mx, fileItem, upload.mxc);
+        } else if (fileItem.file.type.startsWith('audio')) {
+          content = getAudioMsgContent(fileItem, upload.mxc);
+        } else {
+          content = getFileMsgContent(fileItem, upload.mxc);
         }
-        if (fileItem.file.type.startsWith('video')) {
-          return getVideoMsgContent(mx, fileItem, upload.mxc);
-        }
-        if (fileItem.file.type.startsWith('audio')) {
-          return getAudioMsgContent(fileItem, upload.mxc);
-        }
-        return getFileMsgContent(fileItem, upload.mxc);
+        return { content, caption: fileItem.caption };
       });
-      const contents = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
+      const results = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
       handleRemoveUpload(uploads.map((upload) => upload.file));
       const threadId =
         replyDraft?.relation?.rel_type === RelationType.Thread
           ? replyDraft.relation.event_id
           : threadRootId;
-      contents.forEach((baseContent, index) => {
-        const content = { ...baseContent };
-        // Attach reply relation to the first file only
-        if (index === 0 && replyDraft) {
+      // The composer text rides on the captioned attachment, and the reply
+      // relation goes on that same event — so a reply + image is a single
+      // message, not two events (which would fire reply-triggered bots twice).
+      // No caption (image-only) keeps the legacy "reply on the first file".
+      const captionIndex = results.findIndex((r) => r.caption);
+      const replyIndex = captionIndex >= 0 ? captionIndex : 0;
+      results.forEach(({ content: baseContent, caption }, index) => {
+        const content: IContent = { ...baseContent };
+        if (caption) {
+          // `filename` (set by the content builders) stays the file name, so a
+          // differing `body` renders as a caption on spec-compliant clients.
+          content.body = caption.body;
+          if (caption.formattedBody !== undefined) {
+            content.format = 'org.matrix.custom.html';
+            content.formatted_body = caption.formattedBody;
+          }
+          if (caption.mentions) {
+            content['m.mentions'] = caption.mentions;
+          }
+        }
+        if (index === replyIndex && replyDraft) {
           content['m.relates_to'] = {
             'm.in_reply_to': {
               event_id: replyDraft.eventId,
             },
           };
-          if (replyDraft.userId !== mx.getUserId()) {
+          if (!caption && replyDraft.userId !== mx.getUserId()) {
             content['m.mentions'] = getMentionContent([replyDraft.userId], false);
           }
         }
@@ -539,8 +563,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
-      uploadBoardHandlers.current?.handleSend();
-
       const commandName = getBeginCommand(editor);
       let plainText = toPlainText(editor.children, isMarkdown).trim();
       let customHtml = trimCustomHtml(
@@ -551,6 +573,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         })
       );
       let msgType = MsgType.Text;
+      const hasFiles = selectedFilesRef.current.length > 0;
+
+      // A slash-command is text-shaped and never folds into an attachment: send
+      // any attached files as bare media and let the command run on its own.
+      if (commandName && hasFiles) {
+        uploadBoardHandlers.current?.handleSend();
+      }
 
       if (commandName) {
         plainText = trimCommand(commandName, plainText);
@@ -582,6 +611,40 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         resetEditor(editor);
         resetEditorHistory(editor);
+        sendTypingStatus(false);
+        return;
+      }
+
+      // No command: a message with attachments folds its text onto the first
+      // attachment as a caption (one event); any further files send bare. The
+      // caption is bound to the upload item (and the ref is updated synchronously
+      // so the in-flight send sees it) which keeps it with its image across
+      // retries and lets it die with the image on failure — you never get the
+      // message text without the image it belongs to.
+      if (!commandName && hasFiles) {
+        if (plainText !== '') {
+          const mentionData = getMentions(mx, roomId, editor);
+          if (replyDraft && replyDraft.userId !== mx.getUserId()) {
+            mentionData.users.add(replyDraft.userId);
+          }
+          const firstItem = selectedFilesRef.current[0];
+          const caption: TUploadCaption = {
+            body: plainText,
+            formattedBody: customHtmlEqualsPlainText(customHtml, plainText)
+              ? undefined
+              : customHtml,
+            mentions: getMentionContent(Array.from(mentionData.users), mentionData.room),
+          };
+          const replacement: TUploadItem = { ...firstItem, caption };
+          selectedFilesRef.current = selectedFilesRef.current.map((item) =>
+            item === firstItem ? replacement : item
+          );
+          setSelectedFiles({ type: 'REPLACE', item: firstItem, replacement });
+        }
+        uploadBoardHandlers.current?.handleSend();
+        resetEditor(editor);
+        resetEditorHistory(editor);
+        setReplyDraft(undefined);
         sendTypingStatus(false);
         return;
       }
@@ -649,6 +712,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editMEvent,
       room,
       setEditId,
+      setSelectedFiles,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -947,6 +1011,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 onSend={handleSendUpload}
                 imperativeHandlerRef={uploadBoardHandlers}
                 onCancel={handleCancelUpload}
+                onClickSend={submit}
               />
             }
           >
