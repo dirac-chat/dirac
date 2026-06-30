@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
-import { MatrixClient } from 'matrix-js-sdk';
-import { M_POLL_START, M_POLL_KIND_DISCLOSED } from 'matrix-js-sdk/lib/@types/polls';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { MatrixClient, MatrixEvent, RelationType } from 'matrix-js-sdk';
+import {
+  M_POLL_START,
+  M_POLL_KIND_DISCLOSED,
+  M_POLL_KIND_UNDISCLOSED,
+  PollStartSubtype,
+} from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import {
   Box,
@@ -8,71 +13,272 @@ import {
   Icon,
   IconButton,
   Icons,
-  Dialog,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
+  Button,
+  Input,
+  Switch,
+  Scroll,
+  Spinner,
+  Line,
   config,
   color,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
-import { stopPropagation } from '../../utils/keyboard';
+import {
+  draggable,
+  dropTargetForElements,
+  monitorForElements,
+} from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
+import {
+  attachClosestEdge,
+  extractClosestEdge,
+  type Edge,
+} from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
+import { SettingsModal } from '../SettingsModal';
+import { SettingsHeaderClose } from '../SettingsHeaderClose';
+import { Page, PageContent, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+
+const MIN_OPTIONS = 2;
+const MAX_OPTIONS = 20;
+
+type PollOption = { id: string; text: string };
+
+type DragData = { optionId: string; index: number };
+
+function reorder(list: PollOption[], from: number, to: number, edge: Edge | null): PollOption[] {
+  if (from === to) return list;
+  const desired = edge === 'bottom' ? to + 1 : to;
+  const result = [...list];
+  const [moved] = result.splice(from, 1);
+  const insertIndex = Math.max(0, Math.min(result.length, from < desired ? desired - 1 : desired));
+  result.splice(insertIndex, 0, moved);
+  return result;
+}
+
+function getTextFromContent(content: Record<string, unknown> | undefined): string {
+  if (!content) return '';
+  return (
+    (content[M_TEXT.name] as string) ||
+    (content[M_TEXT.altName] as string) ||
+    (content.body as string) ||
+    ''
+  );
+}
+
+type OptionRowProps = {
+  option: PollOption;
+  index: number;
+  canRemove: boolean;
+  disabled: boolean;
+  onChange: (id: string, value: string) => void;
+  onRemove: (id: string) => void;
+  onEnter: () => void;
+};
+
+function OptionRow({
+  option,
+  index,
+  canRemove,
+  disabled,
+  onChange,
+  onRemove,
+  onEnter,
+}: OptionRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [dropEdge, setDropEdge] = useState<Edge | null>(null);
+
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return undefined;
+    const data: DragData = { optionId: option.id, index };
+    return combine(
+      draggable({
+        element: el,
+        dragHandle: handleRef.current ?? undefined,
+        getInitialData: () => ({ ...data }),
+        onDragStart: () => setDragging(true),
+        onDrop: () => setDragging(false),
+      }),
+      dropTargetForElements({
+        element: el,
+        getData: ({ input, element }) =>
+          attachClosestEdge({ ...data }, { input, element, allowedEdges: ['top', 'bottom'] }),
+        canDrop: ({ source }) => 'optionId' in source.data,
+        onDrag: ({ self }) => setDropEdge(extractClosestEdge(self.data)),
+        onDragLeave: () => setDropEdge(null),
+        onDrop: () => setDropEdge(null),
+      })
+    );
+  }, [option.id, index]);
+
+  return (
+    <Box
+      ref={rowRef}
+      direction="Row"
+      gap="100"
+      alignItems="Center"
+      style={{
+        opacity: dragging ? 0.4 : 1,
+        borderTop: dropEdge === 'top' ? `2px solid ${color.Primary.Main}` : '2px solid transparent',
+        borderBottom:
+          dropEdge === 'bottom' ? `2px solid ${color.Primary.Main}` : '2px solid transparent',
+      }}
+    >
+      <Box
+        ref={handleRef}
+        alignItems="Center"
+        justifyContent="Center"
+        style={{ cursor: 'grab', flexShrink: 0, color: color.SurfaceVariant.OnContainer }}
+        title="Drag to reorder"
+      >
+        <Icon size="50" src={Icons.VerticalDots} />
+      </Box>
+      <Box grow="Yes" style={{ minWidth: 0 }}>
+        <Input
+          variant="SurfaceVariant"
+          size="400"
+          radii="300"
+          placeholder={`Option ${index + 1}`}
+          value={option.text}
+          disabled={disabled}
+          autoComplete="off"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(option.id, e.target.value)}
+          onKeyDown={(e: React.KeyboardEvent) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onEnter();
+            }
+          }}
+        />
+      </Box>
+      {canRemove && (
+        <IconButton
+          size="300"
+          radii="300"
+          disabled={disabled}
+          onClick={() => onRemove(option.id)}
+          aria-label={`Remove option ${index + 1}`}
+        >
+          <Icon src={Icons.Cross} size="100" />
+        </IconButton>
+      )}
+    </Box>
+  );
+}
 
 type PollCreateDialogProps = {
   roomId: string;
   mx: MatrixClient;
   onClose: () => void;
+  /** When set, the dialog edits this poll-start event instead of creating one. */
+  editEvent?: MatrixEvent;
 };
 
-export function PollCreateDialog({ roomId, mx, onClose }: PollCreateDialogProps) {
-  const [question, setQuestion] = useState('');
-  const [options, setOptions] = useState(['', '']);
-  const [multiAnswer, setMultiAnswer] = useState(false);
+export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateDialogProps) {
+  const editing = !!editEvent;
+  const idRef = useRef(0);
+  const makeOption = (text = ''): PollOption => {
+    idRef.current += 1;
+    return { id: `o${idRef.current}`, text };
+  };
+
+  const initial = useMemo(() => {
+    if (!editEvent) {
+      return {
+        question: '',
+        options: [makeOption(), makeOption()],
+        multiAnswer: false,
+        maxSelections: MIN_OPTIONS,
+        undisclosed: false,
+      };
+    }
+    const content = editEvent.getContent();
+    const pollData =
+      (content[M_POLL_START.name] as PollStartSubtype) ||
+      (content[M_POLL_START.altName] as PollStartSubtype);
+    const answers = pollData?.answers ?? [];
+    const max = pollData?.max_selections ?? 1;
+    return {
+      question: getTextFromContent(pollData?.question as Record<string, unknown> | undefined),
+      options:
+        answers.length >= MIN_OPTIONS
+          ? answers.map((a) =>
+              makeOption(getTextFromContent(a as unknown as Record<string, unknown>))
+            )
+          : [makeOption(), makeOption()],
+      multiAnswer: max > 1,
+      maxSelections: Math.max(MIN_OPTIONS, max),
+      undisclosed: !!(pollData?.kind && M_POLL_KIND_UNDISCLOSED.matches(pollData.kind)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editEvent]);
+
+  const [question, setQuestion] = useState(initial.question);
+  const [options, setOptions] = useState<PollOption[]>(initial.options);
+  const [multiAnswer, setMultiAnswer] = useState(initial.multiAnswer);
+  const [maxSelections, setMaxSelections] = useState(initial.maxSelections);
+  const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
+
   useModalHistoryClose('poll-create', onClose);
 
+  useEffect(
+    () =>
+      monitorForElements({
+        canMonitor: ({ source }) => 'optionId' in source.data,
+        onDrop: ({ source, location }) => {
+          const target = location.current.dropTargets[0];
+          if (!target) return;
+          const from = (source.data as unknown as DragData).index;
+          const to = (target.data as unknown as DragData).index;
+          const edge = extractClosestEdge(target.data);
+          setOptions((prev) => reorder(prev, from, to, edge));
+        },
+      }),
+    []
+  );
+
+  const filledCount = options.filter((o) => o.text.trim() !== '').length;
+  const effectiveMax = Math.min(
+    Math.max(MIN_OPTIONS, maxSelections),
+    Math.max(MIN_OPTIONS, filledCount)
+  );
+
   const addOption = () => {
-    if (options.length >= 20) return;
-    setOptions([...options, '']);
+    setOptions((prev) => (prev.length >= MAX_OPTIONS ? prev : [...prev, makeOption()]));
+  };
+  const removeOption = (id: string) => {
+    setOptions((prev) => (prev.length <= MIN_OPTIONS ? prev : prev.filter((o) => o.id !== id)));
+  };
+  const updateOption = (id: string, value: string) => {
+    setOptions((prev) => prev.map((o) => (o.id === id ? { ...o, text: value } : o)));
   };
 
-  const removeOption = (index: number) => {
-    if (options.length <= 2) return;
-    setOptions(options.filter((_, i) => i !== index));
-  };
-
-  const updateOption = (index: number, value: string) => {
-    const newOptions = [...options];
-    newOptions[index] = value;
-    setOptions(newOptions);
-  };
-
-  const canSubmit =
-    question.trim() !== '' &&
-    options.filter((o) => o.trim() !== '').length >= 2 &&
-    !sending;
+  const canSubmit = question.trim() !== '' && filledCount >= MIN_OPTIONS && !sending;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
 
-    const filledOptions = options.filter((o) => o.trim() !== '');
+    const filledOptions = options.map((o) => o.text.trim()).filter((t) => t !== '');
     const answers = filledOptions.map((text, i) => ({
       id: `${i + 1}`,
-      [M_TEXT.name]: text.trim(),
+      [M_TEXT.name]: text,
     }));
+    const fallbackText = `${question.trim()}\n${filledOptions
+      .map((o, i) => `${i + 1}. ${o}`)
+      .join('\n')}`;
 
-    const fallbackText = `${question.trim()}\n${filledOptions.map((o, i) => `${i}. ${o.trim()}`).join('\n')}`;
-
-    const content = {
+    const pollStart = {
       [M_POLL_START.name]: {
         question: {
           [M_TEXT.name]: question.trim(),
           body: question.trim(),
           msgtype: 'm.text',
         },
-        kind: M_POLL_KIND_DISCLOSED.name,
-        max_selections: multiAnswer ? filledOptions.length : 1,
+        kind: undisclosed ? M_POLL_KIND_UNDISCLOSED.name : M_POLL_KIND_DISCLOSED.name,
+        max_selections: multiAnswer ? Math.min(effectiveMax, filledOptions.length) : 1,
         answers,
       },
       [M_TEXT.name]: fallbackText,
@@ -82,180 +288,177 @@ export function PollCreateDialog({ roomId, mx, onClose }: PollCreateDialogProps)
 
     setSending(true);
     try {
-      await mx.sendEvent(roomId, M_POLL_START.name as any, content);
+      if (editEvent) {
+        await mx.sendEvent(roomId, M_POLL_START.name as any, {
+          ...pollStart,
+          'm.new_content': pollStart,
+          'm.relates_to': {
+            rel_type: RelationType.Replace,
+            event_id: editEvent.getId(),
+          },
+        });
+      } else {
+        await mx.sendEvent(roomId, M_POLL_START.name as any, pollStart);
+      }
       onClose();
     } catch {
       setSending(false);
     }
   };
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: `${config.space.S200} ${config.space.S300}`,
-    borderRadius: config.radii.R300,
-    border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
-    backgroundColor: color.SurfaceVariant.Container,
-    color: 'inherit',
-    fontSize: '0.875rem',
-    fontFamily: 'inherit',
-    outline: 'none',
-    boxSizing: 'border-box',
-  };
+  const sectionLabelStyle: React.CSSProperties = { marginBottom: config.space.S100 };
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onClose,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          <Dialog style={{ width: '420px', maxHeight: '80vh', overflow: 'auto' }}>
-            <Box direction="Column" gap="300" style={{ padding: config.space.S400 }}>
-              <Box direction="Row" justifyContent="SpaceBetween" alignItems="Center">
-                <Text size="H4">
-                  <b>Create Poll</b>
-                </Text>
-                <IconButton size="300" radii="300" onClick={onClose}>
-                  <Icon src={Icons.Cross} />
-                </IconButton>
-              </Box>
+    <SettingsModal requestClose={onClose}>
+      <Page>
+        <PageHeader outlined={false}>
+          <Box grow="Yes" gap="200" alignItems="Center">
+            <Box grow="Yes" alignItems="Center" gap="200">
+              <Text size="H3" truncate>
+                {editing ? 'Edit poll' : 'Create poll'}
+              </Text>
+            </Box>
+            <Box shrink="No">
+              <SettingsHeaderClose onClick={onClose} />
+            </Box>
+          </Box>
+        </PageHeader>
 
-              <Box direction="Column" gap="100">
-                <Text size="T200" priority="300">
-                  Question
-                </Text>
-                <input
-                  type="text"
-                  placeholder="Ask a question..."
-                  value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  style={inputStyle}
-                  autoFocus
-                />
-              </Box>
+        <Box grow="Yes">
+          <Scroll hideTrack visibility="Hover">
+            <PageContent>
+              <Box direction="Column" gap="400" style={{ maxWidth: 520, margin: '0 auto' }}>
+                <Box direction="Column">
+                  <Text size="L400" style={sectionLabelStyle}>
+                    Question
+                  </Text>
+                  <Input
+                    variant="SurfaceVariant"
+                    size="500"
+                    radii="300"
+                    placeholder="Ask a question…"
+                    value={question}
+                    disabled={sending}
+                    autoFocus
+                    autoComplete="off"
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      setQuestion(e.target.value)
+                    }
+                  />
+                </Box>
 
-              <Box direction="Column" gap="100">
-                <Text size="T200" priority="300">
-                  Options
-                </Text>
-                {options.map((option, index) => (
-                  <Box key={index} direction="Row" gap="100" alignItems="Center">
-                    <input
-                      type="text"
-                      placeholder={`Option ${index + 1}`}
-                      value={option}
-                      onChange={(e) => updateOption(index, e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (index === options.length - 1) {
-                            addOption();
-                          }
-                        }
-                      }}
-                      style={{ ...inputStyle, flexGrow: 1 }}
+                <Box direction="Column" gap="100">
+                  <Text size="L400" style={sectionLabelStyle}>
+                    Options
+                  </Text>
+                  {options.map((option, index) => (
+                    <OptionRow
+                      key={option.id}
+                      option={option}
+                      index={index}
+                      canRemove={options.length > MIN_OPTIONS}
+                      disabled={sending}
+                      onChange={updateOption}
+                      onRemove={removeOption}
+                      onEnter={addOption}
                     />
-                    {options.length > 2 && (
-                      <IconButton
+                  ))}
+                  {options.length < MAX_OPTIONS && (
+                    <Box>
+                      <Button
+                        variant="Secondary"
+                        fill="None"
                         size="300"
                         radii="300"
-                        onClick={() => removeOption(index)}
+                        disabled={sending}
+                        onClick={addOption}
+                        before={<Icon size="100" src={Icons.Plus} />}
                       >
-                        <Icon src={Icons.Cross} size="50" />
-                      </IconButton>
-                    )}
-                  </Box>
-                ))}
-                {options.length < 20 && (
-                  <Box
-                    onClick={addOption}
-                    style={{
-                      cursor: 'pointer',
-                      padding: `${config.space.S100} ${config.space.S300}`,
-                    }}
-                  >
-                    <Text size="T200" style={{ color: color.Primary.Main }}>
-                      + Add option
-                    </Text>
-                  </Box>
-                )}
-              </Box>
-
-              <Box
-                direction="Row"
-                gap="200"
-                alignItems="Center"
-                onClick={() => setMultiAnswer(!multiAnswer)}
-                style={{ cursor: 'pointer', userSelect: 'none' }}
-              >
-                <Box
-                  alignItems="Center"
-                  justifyContent="Center"
-                  style={{
-                    width: '16px',
-                    height: '16px',
-                    borderRadius: config.radii.R300,
-                    border: `2px solid ${multiAnswer ? color.Primary.Main : color.SurfaceVariant.ContainerLine}`,
-                    backgroundColor: multiAnswer ? color.Primary.Main : 'transparent',
-                    flexShrink: 0,
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  {multiAnswer && (
-                    <Text size="T200" style={{ color: color.Primary.OnContainer, lineHeight: 1, fontSize: '11px' }}>
-                      &#10003;
-                    </Text>
+                        <Text size="B300">Add option</Text>
+                      </Button>
+                    </Box>
                   )}
                 </Box>
-                <Text size="T300" priority="400">
-                  Allow multiple answers
-                </Text>
-              </Box>
 
-              <Box direction="Row" justifyContent="End" gap="200">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  style={{
-                    padding: `${config.space.S200} ${config.space.S400}`,
-                    borderRadius: config.radii.R300,
-                    border: `1px solid ${color.SurfaceVariant.ContainerLine}`,
-                    backgroundColor: 'transparent',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                    fontSize: '0.875rem',
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={!canSubmit}
-                  style={{
-                    padding: `${config.space.S200} ${config.space.S400}`,
-                    borderRadius: config.radii.R300,
-                    border: 'none',
-                    backgroundColor: canSubmit ? color.Primary.Main : color.SurfaceVariant.ContainerActive,
-                    color: canSubmit ? color.Primary.OnContainer : 'inherit',
-                    cursor: canSubmit ? 'pointer' : 'default',
-                    fontFamily: 'inherit',
-                    fontSize: '0.875rem',
-                    fontWeight: 600,
-                  }}
-                >
-                  {sending ? 'Sending...' : 'Create Poll'}
-                </button>
+                <Box direction="Column" gap="300">
+                  <Box direction="Row" alignItems="Center" gap="200">
+                    <Box grow="Yes" direction="Column">
+                      <Text size="T300">Allow multiple answers</Text>
+                      <Text size="T200" priority="300">
+                        Let voters pick more than one option
+                      </Text>
+                    </Box>
+                    <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
+                  </Box>
+
+                  {multiAnswer && (
+                    <Box direction="Row" alignItems="Center" gap="200">
+                      <Box grow="Yes">
+                        <Text size="T300">Select up to</Text>
+                      </Box>
+                      <Box alignItems="Center" gap="200">
+                        <IconButton
+                          size="300"
+                          radii="Pill"
+                          variant="SurfaceVariant"
+                          disabled={sending || effectiveMax <= MIN_OPTIONS}
+                          onClick={() => setMaxSelections((n) => Math.max(MIN_OPTIONS, n - 1))}
+                          aria-label="Decrease"
+                        >
+                          <Icon src={Icons.Minus} size="100" />
+                        </IconButton>
+                        <Text size="T400" style={{ minWidth: 16, textAlign: 'center' }}>
+                          {effectiveMax}
+                        </Text>
+                        <IconButton
+                          size="300"
+                          radii="Pill"
+                          variant="SurfaceVariant"
+                          disabled={sending || effectiveMax >= Math.max(MIN_OPTIONS, filledCount)}
+                          onClick={() =>
+                            setMaxSelections((n) =>
+                              Math.min(Math.max(MIN_OPTIONS, filledCount), n + 1)
+                            )
+                          }
+                          aria-label="Increase"
+                        >
+                          <Icon src={Icons.Plus} size="100" />
+                        </IconButton>
+                      </Box>
+                    </Box>
+                  )}
+
+                  <Box direction="Row" alignItems="Center" gap="200">
+                    <Box grow="Yes" direction="Column">
+                      <Text size="T300">Hide results until poll closes</Text>
+                      <Text size="T200" priority="300">
+                        Voters won&apos;t see the tally until you end the poll
+                      </Text>
+                    </Box>
+                    <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
+                  </Box>
+                </Box>
               </Box>
-            </Box>
-          </Dialog>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+            </PageContent>
+          </Scroll>
+        </Box>
+
+        <Line variant="Surface" size="300" />
+        <Box shrink="No" justifyContent="End" gap="200" style={{ padding: config.space.S400 }}>
+          <Button variant="Secondary" fill="Soft" radii="300" onClick={onClose} disabled={sending}>
+            <Text size="B400">Cancel</Text>
+          </Button>
+          <Button
+            variant="Primary"
+            radii="300"
+            onClick={handleSubmit}
+            disabled={!canSubmit}
+            before={sending ? <Spinner size="200" variant="Primary" fill="Solid" /> : undefined}
+          >
+            <Text size="B400">{editing ? 'Save' : 'Create poll'}</Text>
+          </Button>
+        </Box>
+      </Page>
+    </SettingsModal>
   );
 }

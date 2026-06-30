@@ -104,6 +104,7 @@ import { CommandAutocomplete } from './CommandAutocomplete';
 import { getMessageEditContent, getMessageEditInitialValue } from './message/messageEdit';
 import { Command, SHRUG, TABLEFLIP, UNFLIP, useCommands } from '../../hooks/useCommands';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
+import { RoomInputAddButton } from './RoomInputAddButton';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
@@ -1171,18 +1172,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             </>
           }
           before={
-            <IconButton
-              onClick={() => pickFile('*')}
+            <RoomInputAddButton
               disabled={editing}
-              variant="SurfaceVariant"
-              size="300"
-              radii="300"
-              // Keep the soft keyboard / editor focus when opening the file
-              // picker, so it returns after picking instead of staying gone.
-              onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-            >
-              <Icon src={Icons.PlusCircle} />
-            </IconButton>
+              onPickFile={() => pickFile('*')}
+              onCreatePoll={() => setShowPollDialog(true)}
+            />
           }
           after={
             <>

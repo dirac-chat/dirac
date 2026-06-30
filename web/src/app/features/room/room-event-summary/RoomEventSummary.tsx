@@ -1,6 +1,8 @@
 /* eslint-disable react/destructuring-assignment */
 import React, { MouseEventHandler, ReactNode, useMemo } from 'react';
 import { MatrixEvent, Room } from 'matrix-js-sdk';
+import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
+import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import { Avatar, Box, Chip, Icon, Icons, Text, color } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { HTMLReactParserOptions } from 'html-react-parser';
@@ -19,7 +21,7 @@ import {
   UsernameBold,
 } from '../../../components/message';
 import { UserAvatar } from '../../../components/user-avatar';
-import { GetContentCallback, MessageEvent } from '../../../../types/matrix/room';
+import { GetContentCallback, MessageEvent, StablePollStart } from '../../../../types/matrix/room';
 import { useRoomEvent } from '../../../hooks/useRoomEvent';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
@@ -62,6 +64,47 @@ import {
 } from '../../../hooks/useMemberPowerTag';
 import { useRoomCreatorsTag } from '../../../hooks/useRoomCreatorsTag';
 
+function getPollSummary(event: MatrixEvent): { question: string; answers: string[] } | null {
+  const content = event.getContent<Record<string, unknown>>();
+  const pollData = (content[M_POLL_START.name] ?? content[M_POLL_START.altName]) as
+    | Record<string, unknown>
+    | undefined;
+  if (!pollData) return null;
+  const q = pollData.question as Record<string, unknown> | undefined;
+  const question =
+    (q && ((q[M_TEXT.name] ?? q[M_TEXT.altName] ?? q.body) as string | undefined)) || '';
+  const answers = Array.isArray(pollData.answers)
+    ? (pollData.answers as Array<Record<string, unknown>>)
+        .map((a) => ((a[M_TEXT.name] ?? a[M_TEXT.altName] ?? a.body) as string | undefined) ?? '')
+        .filter((t) => t.length > 0)
+    : [];
+  return { question, answers };
+}
+
+function PollSummary({ event }: { event: MatrixEvent }) {
+  const poll = getPollSummary(event);
+  if (!poll) {
+    return (
+      <Text size="T400" priority="300">
+        Poll
+      </Text>
+    );
+  }
+  return (
+    <Box grow="Yes" direction="Column" gap="100">
+      <Text size="T400">
+        <b>{`📊 ${poll.question || 'Poll'}`}</b>
+      </Text>
+      {poll.answers.slice(0, 5).map((answer, i) => (
+        // eslint-disable-next-line react/no-array-index-key
+        <Text key={`${i}-${answer}`} size="T300" priority="300">
+          {answer}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
 type UseRoomEventSummaryRendererResult = {
   renderMatrixEvent: RenderMatrixEvent<[MatrixEvent, string, GetContentCallback]>;
   getMemberPowerTag: GetMemberPowerTag;
@@ -81,11 +124,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
   const getMemberPowerTag = useGetMemberPowerTag(room, creators, powerLevels);
 
   const theme = useTheme();
-  const accessibleTagColors = useAccessiblePowerTagColors(
-    theme.kind,
-    creatorsTag,
-    powerLevelTags
-  );
+  const accessibleTagColors = useAccessiblePowerTagColors(theme.kind, creatorsTag, powerLevelTags);
 
   const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
@@ -206,6 +245,11 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
                   />
                 );
               }
+              if (
+                mEvent.getType() === MessageEvent.PollStart ||
+                mEvent.getType() === StablePollStart
+              )
+                return <PollSummary event={mEvent} />;
               if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
                 return (
                   <Text>
@@ -239,6 +283,18 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
           />
         );
       },
+      [MessageEvent.PollStart]: (event) =>
+        event.isRedacted() ? (
+          <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />
+        ) : (
+          <PollSummary event={event} />
+        ),
+      [StablePollStart]: (event) =>
+        event.isRedacted() ? (
+          <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />
+        ) : (
+          <PollSummary event={event} />
+        ),
     },
     undefined,
     (event) => {

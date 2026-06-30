@@ -35,7 +35,16 @@ const getEventTextSnippet = (mEvent?: MatrixEvent, max = 80): string | undefined
 
   if (eType === 'm.room.encrypted') return undefined;
   if (eType === 'm.sticker') return 'Sticker';
-  if (eType === 'm.poll.start' || eType === 'org.matrix.msc3381.poll.start') return 'Poll';
+  if (eType === 'm.poll.start' || eType === 'org.matrix.msc3381.poll.start') {
+    const pollData = (content['m.poll.start'] ?? content['org.matrix.msc3381.poll.start']) as
+      | Record<string, unknown>
+      | undefined;
+    const q = pollData?.question as Record<string, unknown> | undefined;
+    const qText = q
+      ? ((q['org.matrix.msc1767.text'] ?? q['m.text'] ?? q.body) as string | undefined)
+      : undefined;
+    return qText ? trimSnippet(`Poll: ${qText}`, max) : 'Poll';
+  }
 
   return undefined;
 };
