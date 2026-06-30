@@ -18,7 +18,7 @@ import {
   RoomMember,
 } from 'matrix-js-sdk';
 import { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
-import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
+import { M_POLL_START, M_POLL_END } from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import {
@@ -164,7 +164,8 @@ export const getOrphanParents = (roomToParents: RoomToParents, roomId: string): 
 
 export const isMutedRule = (rule: IPushRule) =>
   // Check for empty actions (new spec) or dont_notify (deprecated)
-  (rule.actions.length === 0 || rule.actions[0] === 'dont_notify') && rule.conditions?.[0]?.kind === 'event_match';
+  (rule.actions.length === 0 || rule.actions[0] === 'dont_notify') &&
+  rule.conditions?.[0]?.kind === 'event_match';
 
 export const findMutedRule = (overrideRules: IPushRule[], roomId: string) =>
   overrideRules.find((rule) => rule.rule_id === roomId && isMutedRule(rule));
@@ -195,6 +196,8 @@ const NOTIFICATION_EVENT_TYPES = [
   'm.room.encrypted',
   'm.room.member',
   'm.sticker',
+  MessageEvent.PollStart,
+  StablePollStart,
 ];
 
 type EventWireRelation = {
@@ -295,10 +298,7 @@ export const getUnreadInfo = (room: Room): UnreadInfo => {
   };
 };
 
-export const getEffectiveUnreadInfo = (
-  mx: MatrixClient,
-  room: Room
-): UnreadInfo | undefined => {
+export const getEffectiveUnreadInfo = (mx: MatrixClient, room: Room): UnreadInfo | undefined => {
   const unreadInfo = getUnreadInfo(room);
   const hasCounts = unreadInfo.total > 0 || unreadInfo.highlight > 0;
   const latestEventId = getLatestNotificationEventId(room);
@@ -594,6 +594,23 @@ export const reactionOrEditEvent = (mEvent: MatrixEvent) =>
   mEvent.getRelation()?.rel_type === RelationType.Annotation ||
   mEvent.getRelation()?.rel_type === RelationType.Replace ||
   mEvent.getRelation()?.rel_type === RelationType.Reference;
+
+/**
+ * Like {@link reactionOrEditEvent}, but treats a poll-end event as *renderable*
+ * rather than hidden. Poll responses, reactions and edits stay hidden; a poll
+ * end (also a reference relation) is promoted to a visible "final results" card.
+ * Encrypted events have no clear relation until decrypted, so they fall through
+ * as renderable and are re-evaluated after decryption.
+ */
+export const isHiddenRelation = (mEvent: MatrixEvent): boolean => {
+  if (M_POLL_END.matches(mEvent.getType())) return false;
+  const relType = mEvent.getRelation()?.rel_type;
+  return (
+    relType === RelationType.Annotation ||
+    relType === RelationType.Replace ||
+    relType === RelationType.Reference
+  );
+};
 
 export const getMentionContent = (userIds: string[], room: boolean): IMentions => {
   const mMentions: IMentions = {};

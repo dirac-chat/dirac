@@ -3,7 +3,8 @@ import { useCallback, useRef } from 'react';
 const LONG_PRESS_DURATION = 500;
 const LONG_PRESS_MOVE_THRESHOLD = 10;
 
-const INTERACTIVE_SELECTORS = 'a, button, [role="button"], input, textarea, select, [contenteditable]';
+const INTERACTIVE_SELECTORS =
+  'a, button, [role="button"], input, textarea, select, [contenteditable]';
 
 type LongPressPoint = {
   x: number;
@@ -19,7 +20,21 @@ type LongPressHandlers = {
   onTouchCancel: React.TouchEventHandler;
 };
 
-export const useLongPress = (onLongPress: LongPressHandler): LongPressHandlers => {
+type LongPressOptions = {
+  /**
+   * By default long-press does not fire when the press starts on an interactive
+   * element (button, link, input, …) so those keep their own touch behavior.
+   * Set to `false` to long-press an interactive element itself (e.g. a button
+   * whose long-press opens a menu).
+   */
+  ignoreInteractive?: boolean;
+};
+
+export const useLongPress = (
+  onLongPress: LongPressHandler,
+  options: LongPressOptions = {}
+): LongPressHandlers => {
+  const { ignoreInteractive = true } = options;
   const timerRef = useRef<number>();
   const startRef = useRef<LongPressPoint | null>(null);
   const firedRef = useRef(false);
@@ -40,7 +55,7 @@ export const useLongPress = (onLongPress: LongPressHandler): LongPressHandlers =
       // Don't intercept long-press on interactive elements (buttons, links, etc.)
       // so they can handle their own touch behaviors
       const target = evt.target as Element;
-      if (target.closest(INTERACTIVE_SELECTORS)) return;
+      if (ignoreInteractive && target.closest(INTERACTIVE_SELECTORS)) return;
 
       const point: LongPressPoint = { x: touch.clientX, y: touch.clientY };
       startRef.current = point;
@@ -56,7 +71,7 @@ export const useLongPress = (onLongPress: LongPressHandler): LongPressHandlers =
         onLongPress(point);
       }, LONG_PRESS_DURATION);
     },
-    [onLongPress]
+    [onLongPress, ignoreInteractive]
   );
 
   const onTouchMove: React.TouchEventHandler = useCallback(
@@ -75,7 +90,10 @@ export const useLongPress = (onLongPress: LongPressHandler): LongPressHandlers =
 
       const deltaX = touch.clientX - startRef.current.x;
       const deltaY = touch.clientY - startRef.current.y;
-      if (Math.abs(deltaX) > LONG_PRESS_MOVE_THRESHOLD || Math.abs(deltaY) > LONG_PRESS_MOVE_THRESHOLD) {
+      if (
+        Math.abs(deltaX) > LONG_PRESS_MOVE_THRESHOLD ||
+        Math.abs(deltaY) > LONG_PRESS_MOVE_THRESHOLD
+      ) {
         clear();
       }
     },

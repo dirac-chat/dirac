@@ -10,8 +10,8 @@ import {
 import { useEffect, useState } from 'react';
 import { settingsAtom } from '../state/settings';
 import { useSetting } from '../state/hooks/settings';
-import { MessageEvent, StateEvent, StablePollStart } from '../../types/matrix/room';
-import { isMembershipChanged, reactionOrEditEvent } from '../utils/room';
+import { MessageEvent, StateEvent, StablePollStart, StablePollEnd } from '../../types/matrix/room';
+import { isMembershipChanged, isHiddenRelation } from '../utils/room';
 
 export const useRoomLatestRenderedEvent = (room: Room, thread?: Thread | null) => {
   const [hideMembershipEvents] = useSetting(settingsAtom, 'hideMembershipEvents');
@@ -28,7 +28,7 @@ export const useRoomLatestRenderedEvent = (room: Room, thread?: Thread | null) =
         const evt = liveEvents[i];
 
         if (!evt) continue;
-        if (reactionOrEditEvent(evt)) continue;
+        if (isHiddenRelation(evt)) continue;
         if (evt.getType() === StateEvent.RoomMember) {
           const membershipChanged = isMembershipChanged(evt);
           if (membershipChanged && hideMembershipEvents) continue;
@@ -42,6 +42,8 @@ export const useRoomLatestRenderedEvent = (room: Room, thread?: Thread | null) =
           evt.getType() === MessageEvent.Sticker ||
           evt.getType() === MessageEvent.PollStart ||
           evt.getType() === StablePollStart ||
+          evt.getType() === MessageEvent.PollEnd ||
+          evt.getType() === StablePollEnd ||
           evt.getType() === StateEvent.RoomName ||
           evt.getType() === StateEvent.RoomTopic ||
           evt.getType() === StateEvent.RoomAvatar
