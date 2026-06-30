@@ -1,9 +1,24 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
-import { Box, Icon, IconButton, Icons, Scroll, Spinner, Text, as, color, config } from 'folds';
+import {
+  Box,
+  Chip,
+  Icon,
+  IconButton,
+  Icons,
+  Scroll,
+  Spinner,
+  Text,
+  as,
+  color,
+  config,
+} from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
+import * as urlPreviewCss from './UrlPreview.css';
+import { hiddenUrlKey } from '../../state/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import {
   getIntersectionObserverEntry,
   useIntersectionObserver,
@@ -1264,6 +1279,24 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       downloadUrls?: string[];
     } | null>(null);
     const [isExpanded, setIsExpanded] = useState(false);
+    // Locally collapsed (the × button) is persistent and keyed by the URL, so
+    // collapsing a link collapses every preview of that URL, everywhere.
+    const collapseKey = hiddenUrlKey(url);
+    const collapsed = useIsMediaHidden(collapseKey);
+    const setMediaHidden = useSetMediaHidden();
+    const collapse = useCallback(
+      () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
+      [setMediaHidden, collapseKey]
+    );
+    const expand = useCallback(
+      () => setMediaHidden({ type: 'SHOW', key: collapseKey }),
+      [setMediaHidden, collapseKey]
+    );
+    // Direct image links collapse to a compact restore chip rather than a URL bar.
+    const isImageLink = useMemo(
+      () => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url),
+      [url]
+    );
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
@@ -1279,8 +1312,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
 
     useEffect(() => {
+      // Skip the preview fetch entirely while collapsed — nothing to render.
+      if (collapsed) return;
       if (needsSynapsePreview) loadPreview();
-    }, [needsSynapsePreview, loadPreview]);
+    }, [collapsed, needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
       if (!profileHandle) {
@@ -1706,6 +1741,51 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       };
     };
 
+    if (collapsed) {
+      if (isImageLink) {
+        return (
+          <Chip
+            variant="Secondary"
+            radii="Pill"
+            outlined
+            onClick={expand}
+            before={<Icon size="100" src={Icons.Eye} />}
+          >
+            <Text size="B300">Show image</Text>
+          </Chip>
+        );
+      }
+      return (
+        <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
+          <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
+            <Box grow="Yes" style={{ minWidth: 0 }}>
+              <Text
+                style={linkStyles}
+                truncate
+                as="a"
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                size="T200"
+                priority="300"
+              >
+                {tryDecodeURIComponent(url)}
+              </Text>
+            </Box>
+            <IconButton
+              size="300"
+              radii="Pill"
+              variant="Secondary"
+              onClick={expand}
+              aria-label="Show preview"
+            >
+              <Icon size="100" src={Icons.ChevronBottom} />
+            </IconButton>
+          </Box>
+        </UrlPreview>
+      );
+    }
+
     const previewData = previewStatus.status === AsyncStatus.Success ? previewStatus.data : null;
 
     let loading: boolean;
@@ -1746,9 +1826,29 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
           </AttachmentViewerOverlay>
         )}
         {!loading && previewContent?.withoutContainer ? (
-          previewContent.node
+          <Box className={urlPreviewCss.ImageEmbedWrap}>
+            {previewContent.node}
+            <IconButton
+              className={urlPreviewCss.ImageEmbedClose}
+              size="300"
+              radii="Pill"
+              variant="Secondary"
+              onClick={collapse}
+              aria-label="Hide image"
+            >
+              <Icon size="100" src={Icons.Cross} />
+            </IconButton>
+          </Box>
         ) : (
           <UrlPreview {...props} ref={ref}>
+            <button
+              type="button"
+              className={urlPreviewCss.UrlPreviewClose}
+              onClick={collapse}
+              aria-label="Collapse preview"
+            >
+              <Icon size="50" src={Icons.Cross} />
+            </button>
             {!loading ? (
               previewContent?.node
             ) : (

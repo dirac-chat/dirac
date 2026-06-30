@@ -84,6 +84,9 @@ export type ImageViewerGalleryItem = {
   alt: string;
   thumbnailSrc?: string;
   resolveThumbnail?: () => Promise<ImageViewerResolvedImage | null>;
+  // Locally hidden or Matrix-spoilered at viewer-open time. Such images stay
+  // blurred (big image + thumbnail) until revealed within this viewer session.
+  spoiler?: boolean;
 };
 
 export type ImageViewerMetadata = {
@@ -516,6 +519,26 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       () => (galleryCurrentId ? galleryList.findIndex((item) => item.id === galleryCurrentId) : -1),
       [galleryCurrentId, galleryList]
     );
+    // The image the viewer was opened on is revealed by definition (you reveal a
+    // spoiler in the timeline before you can click through to it). Images reached
+    // afterward via navigation/gallery stay gated until explicitly revealed.
+    const [revealedIds, setRevealedIds] = useState<Set<string>>(
+      () => new Set(galleryCurrentId ? [galleryCurrentId] : [])
+    );
+    const currentGalleryItem =
+      galleryCurrentIndex >= 0 ? galleryList[galleryCurrentIndex] : undefined;
+    const currentSpoilered =
+      !!currentGalleryItem?.spoiler && !revealedIds.has(currentGalleryItem.id);
+    const revealCurrentSpoiler = useCallback(() => {
+      const id = galleryCurrentId;
+      if (!id) return;
+      setRevealedIds((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+    }, [galleryCurrentId]);
     const metadataPanelVisible = showMetadataPanel;
     const characterCardCacheKey = metadata?.eventId ?? src ?? '';
     const generationMetadataCacheKey = metadata?.eventId ?? src ?? '';
@@ -1538,7 +1561,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             )}
             {src && (
               <img
-                className={css.ImageViewerImg}
+                className={classNames(
+                  css.ImageViewerImg,
+                  currentSpoilered && css.ImageViewerImgSpoiler
+                )}
                 style={{
                   cursor,
                   transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
@@ -1546,9 +1572,24 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 src={src}
                 alt={alt}
                 draggable={false}
-                onMouseDown={handleImageMouseDown}
-                onDoubleClick={handleImageDoubleClick}
+                onMouseDown={currentSpoilered ? undefined : handleImageMouseDown}
+                onDoubleClick={currentSpoilered ? undefined : handleImageDoubleClick}
               />
+            )}
+            {src && currentSpoilered && (
+              <Box className={css.ImageViewerSpoilerOverlay}>
+                <Chip
+                  variant="Secondary"
+                  radii="Pill"
+                  size="500"
+                  outlined
+                  style={{ pointerEvents: 'auto' }}
+                  onClick={revealCurrentSpoiler}
+                  before={<Icon size="100" src={Icons.Eye} />}
+                >
+                  <Text size="B300">Reveal</Text>
+                </Chip>
+              </Box>
             )}
             {imageLoading && (
               <Box
@@ -1816,6 +1857,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   const thumbnailState = thumbnailStateMap[item.id];
                   const thumbnailSrc = thumbnailState?.src ?? item.thumbnailSrc;
                   const active = item.id === galleryCurrentId;
+                  const thumbSpoilered = !!item.spoiler && !revealedIds.has(item.id);
                   return (
                     <button
                       key={item.id}
@@ -1835,7 +1877,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     >
                       {thumbnailSrc ? (
                         <img
-                          className={css.ImageViewerGalleryThumbImage}
+                          className={classNames(
+                            css.ImageViewerGalleryThumbImage,
+                            thumbSpoilered && css.ImageViewerGalleryThumbSpoiler
+                          )}
                           src={thumbnailSrc}
                           alt={item.alt}
                           draggable={false}

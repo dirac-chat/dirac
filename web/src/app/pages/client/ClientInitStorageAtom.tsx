@@ -10,6 +10,8 @@ import { makeOpenedSidebarFolderAtom } from '../../state/openedSidebarFolder';
 import { OpenedSidebarFolderProvider } from '../../state/hooks/openedSidebarFolder';
 import { makeCallPreferencesAtom } from '../../state/callPreferences';
 import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
+import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
+import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 
 type ClientInitStorageAtomProps = {
   children: ReactNode;
@@ -26,13 +28,16 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
 
   const openedSidebarFolderAtom = useMemo(() => makeOpenedSidebarFolderAtom(userId), [userId]);
   const callPreferencesAtom = useMemo(() => makeCallPreferencesAtom(userId), [userId]);
+  const hiddenMediaAtom = useMemo(() => makeHiddenMediaAtom(userId), [userId]);
 
   return (
     <ClosedNavCategoriesProvider value={closedNavCategoriesAtom}>
       <ClosedLobbyCategoriesProvider value={closedLobbyCategoriesAtom}>
         <NavToActivePathProvider value={navToActivePathAtom}>
           <OpenedSidebarFolderProvider value={openedSidebarFolderAtom}>
-            <CallPreferencesProvider value={callPreferencesAtom}>{children}</CallPreferencesProvider>
+            <CallPreferencesProvider value={callPreferencesAtom}>
+              <HiddenMediaProvider value={hiddenMediaAtom}>{children}</HiddenMediaProvider>
+            </CallPreferencesProvider>
           </OpenedSidebarFolderProvider>
         </NavToActivePathProvider>
       </ClosedLobbyCategoriesProvider>

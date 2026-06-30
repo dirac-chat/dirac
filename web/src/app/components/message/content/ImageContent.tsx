@@ -39,6 +39,8 @@ import {
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { validBlurHash } from '../../../utils/blurHash';
+import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 
 type RenderViewerProps = {
   src: string;
@@ -195,7 +197,14 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     const [viewer, setViewer] = useState(false);
-    const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
+    // Locally hidden (the user-initiated "Hide image" action) is persistent and
+    // keyed by the mxc content-URI. The Matrix spoiler flag is server-set and
+    // only revealed for the session. An image is blurred if it is locally
+    // hidden, or it is a Matrix spoiler that has not been revealed this session.
+    const localHidden = useIsMediaHidden(hiddenMediaKey(url));
+    const setMediaHidden = useSetMediaHidden();
+    const [sessionRevealed, setSessionRevealed] = useState(false);
+    const blurred = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<
@@ -359,7 +368,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             punch={1}
           />
         )}
-        {!autoPlay && !markedAsSpoiler && !srcForCurrent && !requestInFlight && !requestFailed && (
+        {!autoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <Button
               variant="Secondary"
@@ -418,7 +427,13 @@ export const ImageContent = as<'div', ImageContentProps>(
                   size="500"
                   outlined
                   onClick={() => {
-                    setBlurred(false);
+                    // Revealing via the chip clears the persistent local hide
+                    // (treated as the same undo as the menu action) and reveals
+                    // any Matrix spoiler for this session.
+                    setSessionRevealed(true);
+                    if (localHidden) {
+                      setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
+                    }
                     if (!srcForCurrent && !requestInFlight) {
                       loadCurrentSrc();
                     }

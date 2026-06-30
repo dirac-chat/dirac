@@ -4,6 +4,7 @@ import { DefaultReset, color, config, toRem } from 'folds';
 export const UrlPreview = style([
   DefaultReset,
   {
+    position: 'relative',
     width: toRem(400),
     minHeight: toRem(102),
     backgroundColor: color.SurfaceVariant.Container,
@@ -11,6 +12,89 @@ export const UrlPreview = style([
     border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
     borderRadius: config.radii.R300,
     overflow: 'hidden',
+  },
+]);
+
+// Defined after UrlPreview so it wins the min-height tie when both classes apply.
+export const UrlPreviewCollapsed = style({
+  minHeight: 'unset',
+});
+
+export const UrlPreviewCollapsedBar = style([
+  DefaultReset,
+  {
+    padding: `${toRem(4)} ${toRem(8)}`,
+  },
+]);
+
+// Small, subtle collapse (×) button anchored to the top-right corner of a
+// preview card. Deliberately understated — a faint icon with no resting
+// background — so it doesn't compete with the card content. The card content
+// reserves right padding (see UrlPreviewContent) so this never overlaps text.
+export const UrlPreviewClose = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    top: toRem(4),
+    right: toRem(4),
+    zIndex: 1,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: toRem(18),
+    height: toRem(18),
+    padding: 0,
+    border: 'none',
+    borderRadius: config.radii.R300,
+    backgroundColor: 'transparent',
+    color: color.SurfaceVariant.OnContainer,
+    opacity: 0.4,
+    cursor: 'pointer',
+    transition: 'opacity 120ms ease, background-color 120ms ease',
+    selectors: {
+      '&:hover': {
+        opacity: 1,
+        backgroundColor: color.SurfaceVariant.ContainerHover,
+      },
+      '&:focus-visible': {
+        opacity: 1,
+        backgroundColor: color.SurfaceVariant.ContainerHover,
+      },
+    },
+  },
+]);
+
+export const ImageEmbedWrap = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    display: 'inline-flex',
+    maxWidth: '100%',
+  },
+]);
+
+// The × overlay on a directly-embedded image link. Hover-only on devices that
+// can hover (desktop): hidden until the image is hovered or the button focused.
+// Touch/mobile devices can't hover, so it stays always-visible there.
+export const ImageEmbedClose = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    top: toRem(4),
+    right: toRem(4),
+    zIndex: 1,
+    opacity: 1,
+    transition: 'opacity 120ms ease',
+    '@media': {
+      '(hover: hover)': {
+        opacity: 0,
+      },
+    },
+    selectors: {
+      [`${ImageEmbedWrap}:hover &`]: { opacity: 1 },
+      '&:hover': { opacity: 1 },
+      '&:focus-visible': { opacity: 1 },
+    },
   },
 ]);
 
@@ -34,6 +118,9 @@ export const UrlPreviewContent = style([
   DefaultReset,
   {
     padding: config.space.S200,
+    // Reserve top-right clearance for the absolute collapse (×) button so it
+    // never overlaps the link text / title (both single-line truncated).
+    paddingRight: config.space.S600,
   },
 ]);
 

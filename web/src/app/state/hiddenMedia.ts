@@ -1,0 +1,78 @@
+import { WritableAtom, atom } from 'jotai';
+import {
+  atomWithLocalStorage,
+  getLocalStorageItem,
+  setLocalStorageItem,
+} from './utils/atomWithLocalStorage';
+
+const HIDDEN_MEDIA = 'hiddenMedia';
+
+/**
+ * Upper bound on the number of locally hidden media keys we retain. This is a
+ * deliberately high ceiling — when it is exceeded the oldest-inserted keys are
+ * evicted first (FIFO), so the oldest hides silently "reset".
+ */
+export const MAX_HIDDEN_MEDIA = 4000;
+
+export type HiddenMediaAction =
+  | { type: 'HIDE'; key: string }
+  | { type: 'SHOW'; key: string }
+  | { type: 'TOGGLE'; key: string };
+
+export type HiddenMediaAtom = WritableAtom<Set<string>, [HiddenMediaAction], undefined>;
+
+/**
+ * Build the storage key for an uploaded image/video attachment. Keyed by the
+ * mxc content-URI (not the event id) so the same media stays hidden even when
+ * it is reposted as a different event, with zero extra fetching/decoding.
+ */
+export const hiddenMediaKey = (mxcUrl: string): string => `media:${mxcUrl}`;
+
+/**
+ * Build the storage key for a link preview / embedded image-link. Keyed by the
+ * URL string so collapsing a link collapses every preview of that same URL,
+ * everywhere, including future reposts.
+ */
+export const hiddenUrlKey = (url: string): string => `url:${url}`;
+
+export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
+  const storeKey = `${HIDDEN_MEDIA}${userId}`;
+
+  const baseHiddenMediaAtom = atomWithLocalStorage<Set<string>>(
+    storeKey,
+    (key) => new Set(getLocalStorageItem<string[]>(key, [])),
+    (key, value) => setLocalStorageItem(key, Array.from(value))
+  );
+
+  const hiddenMediaAtom = atom<Set<string>, [HiddenMediaAction], undefined>(
+    (get) => get(baseHiddenMediaAtom),
+    (get, set, action) => {
+      const current = get(baseHiddenMediaAtom);
+      const has = current.has(action.key);
+
+      const shouldHide = action.type === 'HIDE' || (action.type === 'TOGGLE' && !has);
+      const shouldShow = action.type === 'SHOW' || (action.type === 'TOGGLE' && has);
+
+      // No-op early-out keeps the Set (and its subscribers) referentially
+      // stable when nothing actually changes.
+      if (shouldHide && has) return;
+      if (shouldShow && !has) return;
+
+      const next = new Set(current);
+      if (shouldShow) {
+        next.delete(action.key);
+      } else {
+        next.add(action.key);
+        // FIFO eviction: drop oldest-inserted keys past the ceiling.
+        while (next.size > MAX_HIDDEN_MEDIA) {
+          const oldest = next.values().next().value as string | undefined;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+      }
+      set(baseHiddenMediaAtom, next);
+    }
+  );
+
+  return hiddenMediaAtom;
+};

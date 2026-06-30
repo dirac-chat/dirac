@@ -134,7 +134,10 @@ import {
   IImageContent,
   IImageInfo,
   IThumbnailContent,
+  MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
+import { hiddenMediaKey } from '../../state/hiddenMedia';
+import { useHiddenMediaSnapshot } from '../../state/hooks/hiddenMedia';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -344,6 +347,7 @@ type TimelineImageEvent = {
   thumbnailMimeType?: string;
   thumbnailSize?: number;
   thumbnailEncInfo?: IEncryptedFile;
+  markedAsSpoiler?: boolean;
 };
 
 type TimelineImageViewerState = {
@@ -397,6 +401,7 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
     thumbnailMimeType: content.info?.thumbnail_info?.mimetype,
     thumbnailSize: content.info?.thumbnail_info?.size,
     thumbnailEncInfo: content.info?.thumbnail_file,
+    markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
   };
 };
 
@@ -1414,28 +1419,41 @@ export function RoomTimeline({
     });
   }, []);
 
+  const getHiddenMediaSnapshot = useHiddenMediaSnapshot();
   const timelineImageGalleryEntries = useMemo<
     { index: number; item: ImageViewerGalleryItem; eventId: string }[]
   >(() => {
     if (!imageViewer) return [];
 
+    // Read the hidden-media set once, here, at viewer-open time — never
+    // subscribed reactively, so the timeline isn't re-rendered on toggles.
+    const hidden = getHiddenMediaSnapshot();
     const entries: { index: number; item: ImageViewerGalleryItem; eventId: string }[] = [];
     for (let index = 0; index < eventsLength; index += 1) {
       const imageEvent = getTimelineImageEventByIndex(index);
       if (imageEvent) {
+        const spoiler =
+          imageEvent.markedAsSpoiler === true || hidden.has(hiddenMediaKey(imageEvent.url));
         entries.push({
           index,
           eventId: imageEvent.eventId,
           item: {
             id: imageEvent.eventId,
             alt: imageEvent.alt,
+            spoiler,
             resolveThumbnail: () => resolveTimelineImageThumbnail(imageEvent),
           },
         });
       }
     }
     return entries;
-  }, [imageViewer, eventsLength, getTimelineImageEventByIndex, resolveTimelineImageThumbnail]);
+  }, [
+    imageViewer,
+    eventsLength,
+    getTimelineImageEventByIndex,
+    resolveTimelineImageThumbnail,
+    getHiddenMediaSnapshot,
+  ]);
 
   const timelineImageGalleryItems = useMemo(
     () => timelineImageGalleryEntries.map((entry) => entry.item),
