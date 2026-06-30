@@ -417,6 +417,29 @@ export const ImageViewerImg = style([
   },
 ]);
 
+// Spoiler gating: a not-yet-revealed spoilered image (or thumbnail) is blurred
+// until the viewer-session reveal. Matches the timeline's 44px blur.
+export const ImageViewerImgSpoiler = style({
+  filter: 'blur(44px)',
+});
+
+export const ImageViewerGalleryThumbSpoiler = style({
+  filter: 'blur(16px)',
+});
+
+export const ImageViewerSpoilerOverlay = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    inset: 0,
+    zIndex: 2,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    pointerEvents: 'none',
+  },
+]);
+
 export const ImageViewerNavIcon = style([
   DefaultReset,
   {

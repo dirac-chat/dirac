@@ -77,6 +77,8 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
 import { useSetting } from '../../../state/hooks/settings';
 import { IImageContent } from '../../../../types/matrix/common';
+import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
@@ -387,6 +389,51 @@ const getMessageImageAttachment = (mEvent: MatrixEvent): MessageImageAttachment 
     encInfo: content.file,
   };
 };
+
+// The mxc content-URI of an image/video attachment, used as the key for the
+// local "Hide" state. Returns undefined for non-media or redacted events.
+const getMessageHidableMediaUrl = (mEvent: MatrixEvent): string | undefined => {
+  if (mEvent.isRedacted()) return undefined;
+  const content = mEvent.getContent<{
+    msgtype?: string;
+    url?: string;
+    file?: { url?: string };
+  }>();
+  if (content.msgtype !== MsgType.Image && content.msgtype !== MsgType.Video) return undefined;
+  const url = content.file?.url ?? content.url;
+  return typeof url === 'string' ? url : undefined;
+};
+
+type MessageHideMediaItemProps = {
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+export function MessageHideMediaItem({ mEvent, onClose }: MessageHideMediaItemProps) {
+  const url = getMessageHidableMediaUrl(mEvent);
+  const key = url ? hiddenMediaKey(url) : '';
+  const hidden = useIsMediaHidden(key);
+  const setMediaHidden = useSetMediaHidden();
+
+  if (!url) return null;
+
+  const handleToggle = () => {
+    setMediaHidden({ type: hidden ? 'SHOW' : 'HIDE', key });
+    onClose?.();
+  };
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={hidden ? Icons.Eye : Icons.EyeBlind} />}
+      radii="300"
+      onClick={handleToggle}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        {hidden ? 'Unhide' : 'Hide'}
+      </Text>
+    </MenuItem>
+  );
+}
 
 type MessageCopyTextItemProps = {
   room: Room;
@@ -1324,6 +1371,7 @@ export const Message = as<'div', MessageProps>(
                             />
                           )}
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
+                          <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />

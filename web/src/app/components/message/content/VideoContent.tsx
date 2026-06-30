@@ -32,6 +32,8 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { validBlurHash } from '../../../utils/blurHash';
+import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 
 type RenderVideoProps = {
   title: string;
@@ -83,7 +85,12 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
-    const [blurred, setBlurred] = useState(markedAsSpoiler ?? false);
+    // See ImageContent: locally hidden is persistent (keyed by mxc), the Matrix
+    // spoiler flag is revealed for the session only.
+    const localHidden = useIsMediaHidden(hiddenMediaKey(url));
+    const setMediaHidden = useSetMediaHidden();
+    const [sessionRevealed, setSessionRevealed] = useState(false);
+    const blurred = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
     const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
@@ -239,7 +246,10 @@ export const VideoContent = as<'div', VideoContentProps>(
                   size="500"
                   outlined
                   onClick={() => {
-                    setBlurred(false);
+                    setSessionRevealed(true);
+                    if (localHidden) {
+                      setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
+                    }
                   }}
                 >
                   <Text size="B300">Spoiler</Text>
