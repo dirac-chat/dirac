@@ -16,7 +16,6 @@ import {
   Button,
   Input,
   Switch,
-  Scroll,
   Spinner,
   Line,
   Modal,
@@ -333,6 +332,7 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
             size="400"
             flexHeight={!fullScreen}
             className={fullScreen ? ModalFullScreen : undefined}
+            style={fullScreen ? undefined : { maxHeight: '90vh' }}
           >
             <Page>
               <PageHeader outlined={false}>
@@ -348,136 +348,132 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
                 </Box>
               </PageHeader>
 
-              <Box grow="Yes" style={fullScreen ? undefined : { maxHeight: '60vh' }}>
-                <Scroll hideTrack visibility="Hover">
-                  <PageContent>
-                    <Box direction="Column" gap="400">
-                      <Box direction="Column">
-                        <Text size="L400" style={sectionLabelStyle}>
-                          Question
-                        </Text>
-                        <Input
-                          variant="SurfaceVariant"
-                          size="500"
-                          radii="300"
-                          placeholder="Ask a question…"
-                          value={question}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: '60vh' }),
+                }}
+              >
+                <PageContent>
+                  <Box direction="Column" gap="400">
+                    <Box direction="Column">
+                      <Text size="L400" style={sectionLabelStyle}>
+                        Question
+                      </Text>
+                      <Input
+                        variant="SurfaceVariant"
+                        size="500"
+                        radii="300"
+                        placeholder="Ask a question…"
+                        value={question}
+                        disabled={sending}
+                        autoFocus
+                        autoComplete="off"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setQuestion(e.target.value)
+                        }
+                      />
+                    </Box>
+
+                    <Box direction="Column" gap="100">
+                      <Text size="L400" style={sectionLabelStyle}>
+                        Options
+                      </Text>
+                      {options.map((option, index) => (
+                        <OptionRow
+                          key={option.id}
+                          option={option}
+                          index={index}
+                          canRemove={options.length > MIN_OPTIONS}
                           disabled={sending}
-                          autoFocus
-                          autoComplete="off"
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                            setQuestion(e.target.value)
-                          }
+                          onChange={updateOption}
+                          onRemove={removeOption}
+                          onEnter={addOption}
                         />
+                      ))}
+                      {options.length < MAX_OPTIONS && (
+                        <Box>
+                          <Button
+                            variant="Secondary"
+                            fill="None"
+                            size="300"
+                            radii="300"
+                            disabled={sending}
+                            onClick={addOption}
+                            before={<Icon size="100" src={Icons.Plus} />}
+                          >
+                            <Text size="B300">Add option</Text>
+                          </Button>
+                        </Box>
+                      )}
+                    </Box>
+
+                    <Box direction="Column" gap="300">
+                      <Box direction="Row" alignItems="Center" gap="200">
+                        <Box grow="Yes" direction="Column">
+                          <Text size="T300">Allow multiple answers</Text>
+                          <Text size="T200" priority="300">
+                            Let voters pick more than one option
+                          </Text>
+                        </Box>
+                        <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
                       </Box>
 
-                      <Box direction="Column" gap="100">
-                        <Text size="L400" style={sectionLabelStyle}>
-                          Options
-                        </Text>
-                        {options.map((option, index) => (
-                          <OptionRow
-                            key={option.id}
-                            option={option}
-                            index={index}
-                            canRemove={options.length > MIN_OPTIONS}
-                            disabled={sending}
-                            onChange={updateOption}
-                            onRemove={removeOption}
-                            onEnter={addOption}
-                          />
-                        ))}
-                        {options.length < MAX_OPTIONS && (
-                          <Box>
-                            <Button
-                              variant="Secondary"
-                              fill="None"
+                      {multiAnswer && (
+                        <Box direction="Row" alignItems="Center" gap="200">
+                          <Box grow="Yes">
+                            <Text size="T300">Select up to</Text>
+                          </Box>
+                          <Box alignItems="Center" gap="200">
+                            <IconButton
                               size="300"
-                              radii="300"
-                              disabled={sending}
-                              onClick={addOption}
-                              before={<Icon size="100" src={Icons.Plus} />}
+                              radii="Pill"
+                              variant="SurfaceVariant"
+                              disabled={sending || effectiveMax <= MIN_OPTIONS}
+                              onClick={() => setMaxSelections((n) => Math.max(MIN_OPTIONS, n - 1))}
+                              aria-label="Decrease"
                             >
-                              <Text size="B300">Add option</Text>
-                            </Button>
-                          </Box>
-                        )}
-                      </Box>
-
-                      <Box direction="Column" gap="300">
-                        <Box direction="Row" alignItems="Center" gap="200">
-                          <Box grow="Yes" direction="Column">
-                            <Text size="T300">Allow multiple answers</Text>
-                            <Text size="T200" priority="300">
-                              Let voters pick more than one option
+                              <Icon src={Icons.Minus} size="100" />
+                            </IconButton>
+                            <Text size="T400" style={{ minWidth: 16, textAlign: 'center' }}>
+                              {effectiveMax}
                             </Text>
+                            <IconButton
+                              size="300"
+                              radii="Pill"
+                              variant="SurfaceVariant"
+                              disabled={
+                                sending || effectiveMax >= Math.max(MIN_OPTIONS, filledCount)
+                              }
+                              onClick={() =>
+                                setMaxSelections((n) =>
+                                  Math.min(Math.max(MIN_OPTIONS, filledCount), n + 1)
+                                )
+                              }
+                              aria-label="Increase"
+                            >
+                              <Icon src={Icons.Plus} size="100" />
+                            </IconButton>
                           </Box>
-                          <Switch
-                            value={multiAnswer}
-                            onChange={setMultiAnswer}
-                            disabled={sending}
-                          />
                         </Box>
+                      )}
 
-                        {multiAnswer && (
-                          <Box direction="Row" alignItems="Center" gap="200">
-                            <Box grow="Yes">
-                              <Text size="T300">Select up to</Text>
-                            </Box>
-                            <Box alignItems="Center" gap="200">
-                              <IconButton
-                                size="300"
-                                radii="Pill"
-                                variant="SurfaceVariant"
-                                disabled={sending || effectiveMax <= MIN_OPTIONS}
-                                onClick={() =>
-                                  setMaxSelections((n) => Math.max(MIN_OPTIONS, n - 1))
-                                }
-                                aria-label="Decrease"
-                              >
-                                <Icon src={Icons.Minus} size="100" />
-                              </IconButton>
-                              <Text size="T400" style={{ minWidth: 16, textAlign: 'center' }}>
-                                {effectiveMax}
-                              </Text>
-                              <IconButton
-                                size="300"
-                                radii="Pill"
-                                variant="SurfaceVariant"
-                                disabled={
-                                  sending || effectiveMax >= Math.max(MIN_OPTIONS, filledCount)
-                                }
-                                onClick={() =>
-                                  setMaxSelections((n) =>
-                                    Math.min(Math.max(MIN_OPTIONS, filledCount), n + 1)
-                                  )
-                                }
-                                aria-label="Increase"
-                              >
-                                <Icon src={Icons.Plus} size="100" />
-                              </IconButton>
-                            </Box>
-                          </Box>
-                        )}
-
-                        <Box direction="Row" alignItems="Center" gap="200">
-                          <Box grow="Yes" direction="Column">
-                            <Text size="T300">Hide results until poll closes</Text>
-                            <Text size="T200" priority="300">
-                              Voters won&apos;t see the tally until you end the poll
-                            </Text>
-                          </Box>
-                          <Switch
-                            value={undisclosed}
-                            onChange={setUndisclosed}
-                            disabled={sending}
-                          />
+                      <Box direction="Row" alignItems="Center" gap="200">
+                        <Box grow="Yes" direction="Column">
+                          <Text size="T300">Hide results until poll closes</Text>
+                          <Text size="T200" priority="300">
+                            Voters won&apos;t see the tally until you end the poll
+                          </Text>
                         </Box>
+                        <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
                       </Box>
                     </Box>
-                  </PageContent>
-                </Scroll>
-              </Box>
+                  </Box>
+                </PageContent>
+              </div>
 
               <Line variant="Surface" size="300" />
               <Box
