@@ -41,6 +41,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
+            desktop::set_unread_badge,
         ])
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)

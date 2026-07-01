@@ -166,6 +166,19 @@ export const openExternalUrl = async (url: string | URL): Promise<void> => {
   await performExternalUrlOpen(normalizedUrl);
 };
 
+// Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop
+// counterpart of the favicon dot the browser build shows in the tab. No-op in a
+// plain browser and on Android, which have no taskbar badge to drive. Best
+// effort: a badge failure must never disrupt the app, so errors are swallowed.
+export const setUnreadBadge = async (unread: boolean, ping: number): Promise<void> => {
+  if (!isDesktopApp()) return;
+  try {
+    await invoke('set_unread_badge', { unread, ping });
+  } catch {
+    // Badge support is platform-dependent; ignore when unavailable.
+  }
+};
+
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('get_desktop_settings');
 

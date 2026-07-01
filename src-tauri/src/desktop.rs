@@ -98,6 +98,11 @@ pub fn set_close_to_tray_enabled(
     set_close_to_tray_enabled_inner(&app, &state, enabled).map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+pub fn set_unread_badge(app: AppHandle, unread: bool, ping: u32) -> Result<(), String> {
+    apply_unread_badge(&app, unread, ping).map_err(|err| err.to_string())
+}
+
 pub fn setup(app: &mut App) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let settings = load_settings(&app_handle)?;
@@ -438,6 +443,71 @@ fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     app.get_webview_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "main window not found").into()
     })
+}
+
+/// Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop
+/// counterpart of the browser favicon dot. `ping` is the mention/highlight
+/// count; `unread` is true when any non-muted room has unread messages. Each
+/// platform uses its native affordance: macOS a dock badge (a count for pings,
+/// a dot for plain unreads), Windows a taskbar overlay icon, Linux a tray-icon
+/// variant plus a Unity launcher count where the launcher supports it. Muted
+/// rooms are already filtered out on the web side, so this honors the user's
+/// notification settings.
+fn apply_unread_badge(app: &AppHandle, unread: bool, ping: u32) -> tauri::Result<()> {
+    if let Ok(window) = main_window(app) {
+        #[cfg(target_os = "macos")]
+        {
+            if ping > 0 {
+                window.set_badge_label(None)?;
+                window.set_badge_count(Some(i64::from(ping)))?;
+            } else if unread {
+                window.set_badge_count(None)?;
+                window.set_badge_label(Some("●".to_string()))?;
+            } else {
+                window.set_badge_count(None)?;
+                window.set_badge_label(None)?;
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let overlay = if ping > 0 {
+                Some(tauri::include_image!("icons/overlay-ping.png"))
+            } else if unread {
+                Some(tauri::include_image!("icons/overlay-unread.png"))
+            } else {
+                None
+            };
+            window.set_overlay_icon(overlay)?;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // Unity-style launchers render a numeric badge; only pings carry a count.
+            window.set_badge_count(if ping > 0 { Some(i64::from(ping)) } else { None })?;
+        }
+    }
+
+    // Tray-icon variant: the one indicator every platform can show. Windows and
+    // Linux render the dot in full color. macOS menu-bar icons are template
+    // images (recolored to match the light/dark menu bar), so the dot shows
+    // there as a monochrome badge while the colored dock badge above carries the
+    // red/count distinction — hence the explicit set_icon_as_template below,
+    // which keeps the swapped-in variants legible on both menu-bar themes.
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let icon = if ping > 0 {
+            Some(tauri::include_image!("icons/tray-ping.png"))
+        } else if unread {
+            Some(tauri::include_image!("icons/tray-unread.png"))
+        } else {
+            app.default_window_icon().cloned()
+        };
+        tray.set_icon(icon)?;
+        #[cfg(target_os = "macos")]
+        tray.set_icon_as_template(true)?;
+    }
+
+    Ok(())
 }
 
 fn setup_tray(
