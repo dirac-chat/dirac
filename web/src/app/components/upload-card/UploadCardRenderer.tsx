@@ -206,26 +206,28 @@ export function UploadCardRenderer({
             </Box>
           )}
           {!held && compression?.undoable && (
-            <Box alignItems="Center" gap="200">
-              <Chip
-                as="button"
-                variant="Secondary"
-                fill="Soft"
-                radii="Pill"
-                onClick={() => onToggleCompression?.(fileItem.id)}
-                before={<Icon size="50" src={Icons.ArrowRight} />}
-              >
-                <Text size="B300">
-                  {/* eslint-disable-next-line no-nested-ternary */}
-                  {isHeicConvert
-                    ? compression.variant === 'compressed'
-                      ? 'Send original as file'
-                      : 'Convert to JPEG'
-                    : compression.variant === 'compressed'
-                    ? 'Undo compression'
-                    : 'Compress'}
-                </Text>
-              </Chip>
+            <Box alignItems="Center" gap="200" wrap="Wrap">
+              <Box shrink="No">
+                <Chip
+                  as="button"
+                  variant="Secondary"
+                  fill="Soft"
+                  radii="Pill"
+                  onClick={() => onToggleCompression?.(fileItem.id)}
+                  before={<Icon size="50" src={Icons.ArrowRight} />}
+                >
+                  <Text size="B300" truncate>
+                    {/* eslint-disable-next-line no-nested-ternary */}
+                    {isHeicConvert
+                      ? compression.variant === 'compressed'
+                        ? 'Send as file'
+                        : 'Convert to JPEG'
+                      : compression.variant === 'compressed'
+                      ? 'Undo compression'
+                      : 'Compress'}
+                  </Text>
+                </Chip>
+              </Box>
               {compression.variant === 'compressed' && compression.compressedSize ? (
                 <Text size="T200" priority="300">
                   {isHeicConvert
