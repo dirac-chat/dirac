@@ -7,6 +7,7 @@
 // canvas drops all metadata, and createImageBitmap applies orientation first.
 
 import * as UPNG from 'upng-js';
+import { decodeHeicToImageBitmap } from '../codecs/heicCodec';
 import {
   JPEG_DOWNSCALE_LONG_EDGE,
   QUALITY_PRESETS,
@@ -108,7 +109,13 @@ export const compressStillImage = async (
     throw new Error('compressStillImage called for a non-still category');
   }
 
-  const bitmap = await loadBitmap(file);
+  // HEIC/HEIF can't be decoded by createImageBitmap in Chromium/WebKitGTK, so
+  // route it through the libheif worker; every downstream step (downscale, JPEG
+  // encode, canvas metadata drop) is identical to any other lossy image.
+  const bitmap =
+    classification.format === 'heic'
+      ? await decodeHeicToImageBitmap(file)
+      : await loadBitmap(file);
   const { width: sourceWidth, height: sourceHeight } = bitmap;
   const { preset } = options;
 

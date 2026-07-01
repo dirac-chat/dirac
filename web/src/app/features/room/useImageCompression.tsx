@@ -14,6 +14,7 @@ import {
 } from '../../state/room/roomInputDrafts';
 import { UploadStatus } from '../../state/upload';
 import { classifyImage } from '../../utils/media/compression/classifyImage';
+import { sniffIsHeicFile } from '../../utils/media/codecs/heicCodec';
 import { stripGeoMetadata } from '../../utils/media/compression/stripMetadata';
 import { evaluateCompression, passesGainGate } from '../../utils/media/compression/heuristic';
 import { runCompressionTrial } from '../../utils/media/compression/trial';
@@ -182,6 +183,9 @@ export const useImageCompression = ({
           `${id}:compress`
         );
         const gainOk = passesGainGate(comp.originalSize, trial.file.size);
+        // HEIC is always toggleable (convert ⇄ send-original-as-file), even when
+        // the JPEG isn't smaller than the source.
+        const isHeic = comp.classification.format === 'heic';
         replaceUploadItem(id, (it) =>
           it.compression
             ? {
@@ -193,7 +197,7 @@ export const useImageCompression = ({
                   compressedSize: trial.file.size,
                   action: trial.action,
                   gainOk,
-                  undoable: gainOk,
+                  undoable: gainOk || isHeic,
                   transparentMode,
                 },
               }
@@ -237,6 +241,14 @@ export const useImageCompression = ({
           if (outcome?.gainOk) activateVariant(id, 'compressed', outcome.blob);
           else activateVariant(id, 'original');
           closeDialog(id);
+          return;
+        }
+        // HEIC conversion: always take the JPEG on success (compatibility, not
+        // size — so no gain-gate). On decode failure fall back to sending the
+        // geo-stripped original as a file.
+        if (comp.classification.format === 'heic') {
+          if (outcome) activateVariant(id, 'compressed', outcome.blob);
+          else activateVariant(id, 'original');
           return;
         }
         const decision = evaluateCompression(comp.classification, settingsRef.current);
@@ -284,6 +296,55 @@ export const useImageCompression = ({
         files.map(async (raw): Promise<TUploadItem> => {
           const file = safeFile(raw);
           const baseId = window.crypto.randomUUID();
+
+          // HEIC/HEIF must be caught before the image-type gate: safeFile has
+          // rewritten its MIME to application/octet-stream (it's not a
+          // browser-safe type), so `startsWith('image')` is false. Detect by
+          // bytes and always convert it to JPEG — the webview can't display
+          // HEIC on most platforms. This runs regardless of the compression
+          // master toggle: conversion is a compatibility fix, not compression.
+          if (await sniffIsHeicFile(file)) {
+            let classification: ImageClassification;
+            try {
+              classification = await classifyImage(file);
+            } catch {
+              classification = {
+                category: 'lossy',
+                excluded: false,
+                mimeType: file.type,
+                format: 'heic',
+                size: file.size,
+                animated: false,
+                hasAlpha: false,
+                hasPayloadChunk: false,
+              };
+            }
+            // Geo-strip the original HEIC in place (reusing the EXIF scrubber),
+            // so even the "send original as file" escape hatch honors the
+            // unconditional location-strip rule. The conversion path drops all
+            // metadata anyway via the canvas re-encode.
+            const strippedOriginal = await stripGeoMetadata(file, 'heic');
+            const compression: TUploadCompression = {
+              classification: { ...classification, format: 'heic', category: 'lossy' },
+              category: 'lossy',
+              zone: 'auto',
+              status: 'pending',
+              held: true,
+              variant: 'original',
+              originalBlob: strippedOriginal,
+              originalSize: strippedOriginal.size,
+              undoable: false,
+            };
+            return {
+              id: baseId,
+              file: strippedOriginal,
+              originalFile: strippedOriginal,
+              encInfo: undefined,
+              metadata: { markedAsSpoiler: false },
+              animatedThumbnail: idleAnimatedThumbnail(),
+              compression,
+            };
+          }
 
           // Non-image files: unchanged fast path.
           if (!file.type.startsWith('image')) {

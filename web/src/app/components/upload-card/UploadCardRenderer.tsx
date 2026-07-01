@@ -126,9 +126,10 @@ export function UploadCardRenderer({
   const { file } = upload;
   const fileSizeExceeded = file.size >= allowSize;
   const held = compression?.held === true;
+  const isHeicConvert = compression?.classification.format === 'heic';
   let heldStatusText = 'Preparing image…';
   if (compression?.status === 'compressing') {
-    heldStatusText = 'Compressing…';
+    heldStatusText = isHeicConvert ? 'Converting HEIC…' : 'Compressing…';
   } else if (compression?.zone === 'ask') {
     heldStatusText = 'Waiting for your choice…';
   }
@@ -215,18 +216,32 @@ export function UploadCardRenderer({
                 before={<Icon size="50" src={Icons.ArrowRight} />}
               >
                 <Text size="B300">
-                  {compression.variant === 'compressed' ? 'Undo compression' : 'Compress'}
+                  {/* eslint-disable-next-line no-nested-ternary */}
+                  {isHeicConvert
+                    ? compression.variant === 'compressed'
+                      ? 'Send original as file'
+                      : 'Convert to JPEG'
+                    : compression.variant === 'compressed'
+                    ? 'Undo compression'
+                    : 'Compress'}
                 </Text>
               </Chip>
               {compression.variant === 'compressed' && compression.compressedSize ? (
                 <Text size="T200" priority="300">
-                  {`Compressed · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
-                    compression.compressedSize
-                  )}`}
+                  {isHeicConvert
+                    ? `Converted HEIC → JPEG · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
+                        compression.compressedSize
+                      )}`
+                    : `Compressed · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
+                        compression.compressedSize
+                      )}`}
                 </Text>
               ) : (
                 <Text size="T200" priority="300">
-                  {compression.compressedSize
+                  {/* eslint-disable-next-line no-nested-ternary */}
+                  {isHeicConvert
+                    ? `Original HEIC · ${bytesToSize(compression.originalSize)} · sends as file`
+                    : compression.compressedSize
                     ? `Original · ${bytesToSize(compression.originalSize)} (→ ${bytesToSize(
                         compression.compressedSize
                       )} if compressed)`

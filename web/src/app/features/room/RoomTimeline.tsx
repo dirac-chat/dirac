@@ -179,6 +179,11 @@ import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThumbnailContent } from '../../components/message/content/ThumbnailContent';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
+import {
+  decodeHeicToDisplayBlob,
+  isHeicMimeType,
+  maybeDecodeHeicForDisplay,
+} from '../../utils/media/codecs/heicCodec';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -1163,12 +1168,20 @@ export function RoomTimeline({
             decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
           mx.getAccessToken()
         );
-        return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+        const display = await maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+        return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       if (useAuthentication) {
         const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+        const display = await maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+        return { src: URL.createObjectURL(display), ownedSrc: true };
+      }
+
+      if (isHeicMimeType(imageEvent.mimeType)) {
+        const response = await fetch(mediaUrl);
+        const display = await decodeHeicToDisplayBlob(await response.blob());
+        return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       return { src: mediaUrl, ownedSrc: false };
@@ -1194,12 +1207,20 @@ export function RoomTimeline({
             (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, encInfo),
             mx.getAccessToken()
           );
-          return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+          const display = await maybeDecodeHeicForDisplay(fileContent, mimeType);
+          return { src: URL.createObjectURL(display), ownedSrc: true };
         }
 
         if (useAuthentication) {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return { src: URL.createObjectURL(fileContent), ownedSrc: true };
+          const display = await maybeDecodeHeicForDisplay(fileContent, mimeType);
+          return { src: URL.createObjectURL(display), ownedSrc: true };
+        }
+
+        if (isHeicMimeType(mimeType)) {
+          const response = await fetch(mediaUrl);
+          const display = await decodeHeicToDisplayBlob(await response.blob());
+          return { src: URL.createObjectURL(display), ownedSrc: true };
         }
 
         return { src: mediaUrl, ownedSrc: false };

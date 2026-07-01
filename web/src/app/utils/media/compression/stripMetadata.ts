@@ -475,6 +475,169 @@ const buildRiffChunk = (type: string, data: Uint8Array): Uint8Array => {
 };
 
 // ---------------------------------------------------------------------------
+// HEIC / HEIF (ISOBMFF) — locate the `Exif` metadata item and rewrite its TIFF
+// payload in place, dropping the GPS IFD. The rewrite is kept to the *exact*
+// same byte length (the shorter rebuilt TIFF is zero-padded), so every `iloc`
+// extent and downstream box offset stays valid without rebuilding the container.
+// Camera/lens EXIF, the image data, and every other box are untouched.
+// ---------------------------------------------------------------------------
+
+// Read a big-endian unsigned integer of 0/1/2/4/8 bytes. 8-byte values are
+// clamped through Number (offsets never approach 2^53 in practice).
+const readUintBE = (bytes: Uint8Array, offset: number, size: number): number => {
+  let value = 0;
+  for (let i = 0; i < size; i += 1) value = value * 256 + bytes[offset + i];
+  return value;
+};
+
+type IsoBox = { type: string; dataStart: number; dataEnd: number; end: number };
+
+const readIsoBox = (bytes: Uint8Array, offset: number, limit: number): IsoBox | null => {
+  if (offset + 8 > limit) return null;
+  let size = readUintBE(bytes, offset, 4);
+  const type = readAscii(bytes, offset + 4, 4);
+  let headerSize = 8;
+  if (size === 1) {
+    if (offset + 16 > limit) return null;
+    size = readUintBE(bytes, offset + 8, 8);
+    headerSize = 16;
+  } else if (size === 0) {
+    size = limit - offset; // extends to the end of the container
+  }
+  const end = offset + size;
+  if (size < headerSize || end > limit) return null;
+  return { type, dataStart: offset + headerSize, dataEnd: end, end };
+};
+
+const findChildBox = (
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  wanted: string
+): IsoBox | null => {
+  let offset = start;
+  while (offset + 8 <= end) {
+    const box = readIsoBox(bytes, offset, end);
+    if (!box) return null;
+    if (box.type === wanted) return box;
+    offset = box.end;
+  }
+  return null;
+};
+
+// Map the `Exif` item's item_ID from the item-info box (`iinf` → `infe`).
+const findExifItemId = (bytes: Uint8Array, iinf: IsoBox): number | null => {
+  // iinf FullBox: version(1) flags(3) then entry_count (u16 v0, else u32).
+  const version = bytes[iinf.dataStart];
+  let offset = iinf.dataStart + 4;
+  if (version === 0) offset += 2;
+  else offset += 4;
+  while (offset + 8 <= iinf.dataEnd) {
+    const box = readIsoBox(bytes, offset, iinf.dataEnd);
+    if (!box) return null;
+    if (box.type === 'infe') {
+      const infeVersion = bytes[box.dataStart];
+      if (infeVersion >= 2) {
+        let p = box.dataStart + 4;
+        const itemId = infeVersion === 2 ? readUintBE(bytes, p, 2) : readUintBE(bytes, p, 4);
+        p += infeVersion === 2 ? 2 : 4;
+        p += 2; // item_protection_index
+        const itemType = readAscii(bytes, p, 4);
+        if (itemType === 'Exif') return itemId;
+      }
+    }
+    offset = box.end;
+  }
+  return null;
+};
+
+// Resolve an item's single contiguous file extent from the item-location box
+// (`iloc`). Returns null unless it is a plain file offset (construction_method 0)
+// with exactly one extent — the shape iPhone HEICs use for their Exif item.
+const findItemExtent = (
+  bytes: Uint8Array,
+  iloc: IsoBox,
+  targetItemId: number
+): { offset: number; length: number } | null => {
+  const version = bytes[iloc.dataStart];
+  let p = iloc.dataStart + 4;
+  const offsetSize = bytes[p] >> 4;
+  const lengthSize = bytes[p] & 0x0f;
+  const baseOffsetSize = bytes[p + 1] >> 4;
+  const indexSize = bytes[p + 1] & 0x0f; // v1/v2 only
+  p += 2;
+  const itemCount = version < 2 ? readUintBE(bytes, p, 2) : readUintBE(bytes, p, 4);
+  p += version < 2 ? 2 : 4;
+
+  for (let i = 0; i < itemCount; i += 1) {
+    const itemId = version < 2 ? readUintBE(bytes, p, 2) : readUintBE(bytes, p, 4);
+    p += version < 2 ? 2 : 4;
+    let constructionMethod = 0;
+    if (version === 1 || version === 2) {
+      constructionMethod = readUintBE(bytes, p, 2) & 0x0f;
+      p += 2;
+    }
+    p += 2; // data_reference_index
+    const baseOffset = readUintBE(bytes, p, baseOffsetSize);
+    p += baseOffsetSize;
+    const extentCount = readUintBE(bytes, p, 2);
+    p += 2;
+
+    let firstExtent: { offset: number; length: number } | null = null;
+    for (let e = 0; e < extentCount; e += 1) {
+      if ((version === 1 || version === 2) && indexSize > 0) p += indexSize;
+      const extentOffset = readUintBE(bytes, p, offsetSize);
+      p += offsetSize;
+      const extentLength = readUintBE(bytes, p, lengthSize);
+      p += lengthSize;
+      if (e === 0) firstExtent = { offset: baseOffset + extentOffset, length: extentLength };
+    }
+
+    if (itemId === targetItemId) {
+      if (constructionMethod !== 0 || extentCount !== 1 || !firstExtent) return null;
+      return firstExtent;
+    }
+  }
+  return null;
+};
+
+const stripHeicGeo = (bytes: Uint8Array): Uint8Array | null => {
+  const meta = findChildBox(bytes, 0, bytes.length, 'meta');
+  if (!meta) return null;
+  // `meta` is a FullBox: skip its version/flags before iterating children.
+  const metaChildStart = meta.dataStart + 4;
+  const iinf = findChildBox(bytes, metaChildStart, meta.dataEnd, 'iinf');
+  const iloc = findChildBox(bytes, metaChildStart, meta.dataEnd, 'iloc');
+  if (!iinf || !iloc) return null;
+
+  const exifItemId = findExifItemId(bytes, iinf);
+  if (exifItemId === null) return null;
+  const extent = findItemExtent(bytes, iloc, exifItemId);
+  if (!extent) return null;
+
+  const { offset, length } = extent;
+  if (offset < 0 || length < 4 || offset + length > bytes.length) return null;
+
+  // Exif item payload: uint32 exif_tiff_header_offset, then the TIFF block.
+  const payload = bytes.subarray(offset, offset + length);
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const tiffHeaderOffset = view.getUint32(0, false);
+  const tiffStart = 4 + tiffHeaderOffset;
+  if (tiffStart >= payload.length) return null;
+
+  const rebuilt = stripExifTiff(payload.subarray(tiffStart));
+  if (!rebuilt) return null; // no GPS / thumbnail → nothing to strip
+  if (rebuilt.length > payload.length - tiffStart) return null; // safety: never grow
+
+  const out = bytes.slice();
+  // Overwrite the TIFF in place and zero-fill the freed tail (unreferenced by
+  // the IFD chain, so ignored by any EXIF reader) to keep the item byte-length.
+  out.fill(0, offset + tiffStart, offset + length);
+  out.set(rebuilt, offset + tiffStart);
+  return out;
+};
+
+// ---------------------------------------------------------------------------
 
 const concat = (parts: Uint8Array[]): Uint8Array => {
   const total = parts.reduce((sum, p) => sum + p.length, 0);
@@ -492,6 +655,7 @@ export const stripGeoMetadataBytes = (bytes: Uint8Array, format: string): Uint8A
     if (format === 'jpeg') return stripJpegGeo(bytes);
     if (format === 'png') return stripPngGeo(bytes);
     if (format === 'webp') return stripWebpGeo(bytes);
+    if (format === 'heic') return stripHeicGeo(bytes);
     return null;
   } catch {
     return null;

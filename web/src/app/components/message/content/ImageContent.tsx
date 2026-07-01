@@ -37,6 +37,11 @@ import {
   mxcUrlToHttp,
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import {
+  decodeHeicToDisplayBlob,
+  isHeicMimeType,
+  maybeDecodeHeicForDisplay,
+} from '../../../utils/media/codecs/heicCodec';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { validBlurHash } from '../../../utils/blurHash';
 import { hiddenMediaKey } from '../../../state/hiddenMedia';
@@ -233,11 +238,21 @@ export const ImageContent = as<'div', ImageContentProps>(
               decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
             mx.getAccessToken()
           );
-          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
+          // The webview can't render image/heic; transcode to JPEG for display.
+          const display = await maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         if (useAuthentication) {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return { src: URL.createObjectURL(fileContent), owned: true, bytes: fileContent.size };
+          const display = await maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
+        }
+        // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
+        // otherwise hand the plain URL straight to the <img>.
+        if (isHeicMimeType(preferredSource.mimeType)) {
+          const response = await fetch(mediaUrl);
+          const display = await decodeHeicToDisplayBlob(await response.blob());
+          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         return { src: mediaUrl, owned: false };
       }, [mx, preferredSource, useAuthentication, encInfoKey])
