@@ -9,6 +9,7 @@ import LogoHighlightSVG from '../../../../public/res/svg/cinny-highlight.svg';
 import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
+import { setUnreadBadge } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
@@ -69,26 +70,46 @@ function ImageHoverFitFeature() {
 }
 
 function FaviconUpdater() {
+  const mx = useMatrixClient();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
   useEffect(() => {
-    let notification = false;
-    let highlight = false;
-    roomToUnread.forEach((unread) => {
-      if (unread.total > 0) {
-        notification = true;
-      }
-      if (unread.highlight > 0) {
-        highlight = true;
-      }
+    let hasUnread = false;
+    let ping = 0;
+    roomToUnread.forEach((unread, roomId) => {
+      // roomToUnread also aggregates counts onto parent spaces; skip those so a
+      // single unread room is not counted once per ancestor space. Any remaining
+      // (non-space) entry means a genuinely unread room — including "mentions
+      // only" rooms whose notification count is 0 but still hold unread messages.
+      if (mx.getRoom(roomId)?.isSpaceRoom()) return;
+      hasUnread = true;
+      ping += unread.highlight;
     });
 
-    if (notification) {
-      setFavicon(highlight ? LogoHighlightSVG : LogoUnreadSVG);
+    // Favicon (browser tab / PWA): red dot for pings, neutral dot for any other
+    // unread, plain logo when caught up. Muted rooms are already excluded from
+    // roomToUnread, so this follows the user's notification settings.
+    if (ping > 0) {
+      setFavicon(LogoHighlightSVG);
+    } else if (hasUnread) {
+      setFavicon(LogoUnreadSVG);
     } else {
       setFavicon(LogoSVG);
     }
-  }, [roomToUnread]);
+
+    // Desktop shell: drive the OS taskbar/dock/tray badge with the same state.
+    setUnreadBadge(hasUnread, ping);
+  }, [mx, roomToUnread]);
+
+  // Clear both indicators on unmount (logout / client swap) so a stale dot does
+  // not linger on the tab or the taskbar.
+  useEffect(
+    () => () => {
+      setFavicon(LogoSVG);
+      setUnreadBadge(false, 0);
+    },
+    []
+  );
 
   return null;
 }
