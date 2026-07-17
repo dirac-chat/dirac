@@ -131,7 +131,7 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   },
 };
 
-type SearchProps = {
+type SearchContentProps = {
   requestClose: () => void;
   /**
    * When provided, picking a room invokes this instead of navigating to it
@@ -141,12 +141,26 @@ type SearchProps = {
   /** Optional content rendered above the search input (e.g. a share preview). */
   header?: React.ReactNode;
   placeholder?: string;
+  /** Ref for the search input, e.g. so a container can set its initial focus. */
+  inputRef?: React.RefObject<HTMLInputElement>;
 };
-export function Search({ requestClose, onSelectRoom, header, placeholder }: SearchProps) {
+
+/**
+ * The room-search surface itself (input + result list), presentation-agnostic:
+ * the quick-search modal (`Search`) and the mobile full-screen share picker
+ * (`SharePicker`) wrap it in their own containers. Expects a flex column
+ * parent — the results box grows to fill it.
+ */
+export function SearchContent({
+  requestClose,
+  onSelectRoom,
+  header,
+  placeholder,
+  inputRef,
+}: SearchContentProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
@@ -256,6 +270,171 @@ export function Search({ requestClose, onSelectRoom, header, placeholder }: Sear
   }, [listFocus.index]);
 
   return (
+    <>
+      {header && (
+        <Box shrink="No" direction="Column">
+          {header}
+          <Line size="300" />
+        </Box>
+      )}
+      <Box shrink="No" style={{ padding: config.space.S400, paddingBottom: 0 }} direction="Column">
+        <Input
+          ref={inputRef}
+          size="500"
+          variant="Background"
+          radii="400"
+          outlined
+          placeholder={placeholder ?? 'Search in Room, DM, and Space names'}
+          before={<Icon size="200" src={Icons.Search} />}
+          onChange={handleInputChange}
+          onKeyDown={handleInputKeyDown}
+        />
+      </Box>
+      <Box grow="Yes">
+        {roomsToRender.length === 0 && (
+          <Box
+            style={{ paddingTop: config.space.S700 }}
+            grow="Yes"
+            alignItems="Center"
+            justifyContent="Center"
+            direction="Column"
+            gap="100"
+          >
+            <Text size="H6" align="Center">
+              {result ? 'No Rooms Found' : 'No Rooms Yet'}
+            </Text>
+            <Text size="T200" align="Center">
+              {result
+                ? `No rooms matched "${result.query}".`
+                : 'You do not have any rooms to show yet.'}
+            </Text>
+          </Box>
+        )}
+        {roomsToRender.length > 0 && (
+          <Scroll ref={scrollRef} size="300" hideTrack>
+            <div style={{ padding: config.space.S400, paddingRight: config.space.S200 }}>
+              {roomsToRender.map((roomId, index) => {
+                const room = getRoom(roomId);
+                if (!room) return null;
+
+                const dm = mDirects.has(roomId);
+                const dmUserId = dm && getDmUserId(roomId, getRoom, mx.getSafeUserId());
+                const dmUsername = dmUserId && getMxIdLocalPart(dmUserId);
+                const dmUserServer = dmUserId && getMxIdServer(dmUserId);
+
+                const allParents = getAllParents(roomToParents, roomId);
+                const orphanParents =
+                  allParents && orphanSpaces.filter((o) => allParents.has(o));
+                const perfectOrphanParent =
+                  orphanParents && guessPerfectParent(mx, roomId, orphanParents);
+
+                const exactParents = roomToParents.get(roomId);
+                const perfectParent =
+                  exactParents && guessPerfectParent(mx, roomId, Array.from(exactParents));
+
+                const unread = roomToUnread.get(roomId);
+
+                return (
+                  <MenuItem
+                    key={roomId}
+                    as="button"
+                    data-focus-index={index}
+                    data-room-id={roomId}
+                    data-space={room.isSpaceRoom()}
+                    onClick={handleRoomClick}
+                    variant={listFocus.index === index ? 'Primary' : 'Surface'}
+                    aria-pressed={listFocus.index === index}
+                    radii="400"
+                    after={
+                      <Box gap="100">
+                        {dmUserServer && (
+                          <Text size="T200" priority="300" truncate>
+                            <b>{dmUserServer}</b>
+                          </Text>
+                        )}
+                        {!dm && perfectOrphanParent && (
+                          <Text size="T200" priority="300" truncate>
+                            <b>{getRoom(perfectOrphanParent)?.name ?? perfectOrphanParent}</b>
+                          </Text>
+                        )}
+                        {unread && (
+                          <UnreadBadgeCenter>
+                            <UnreadBadge
+                              highlight={unread.highlight > 0}
+                              count={unread.total}
+                            />
+                          </UnreadBadgeCenter>
+                        )}
+                      </Box>
+                    }
+                    before={
+                      <Avatar size="200" radii={dm ? '400' : '300'}>
+                        {dm || room.isSpaceRoom() ? (
+                          <RoomAvatar
+                            roomId={room.roomId}
+                            src={
+                              dm
+                                ? getDirectRoomAvatarUrl(mx, room, 32, useAuthentication)
+                                : getRoomAvatarUrl(mx, room, 32, useAuthentication)
+                            }
+                            alt={room.name}
+                            renderFallback={() => (
+                              <Text as="span" size="H6">
+                                {nameInitials(room.name)}
+                              </Text>
+                            )}
+                          />
+                        ) : (
+                          <RoomIcon
+                            size="100"
+                            joinRule={room.getJoinRule()}
+                            roomType={room.getType()}
+                          />
+                        )}
+                      </Avatar>
+                    }
+                  >
+                    <Box grow="Yes" alignItems="Center" gap="100">
+                      <Text size="T400" truncate>
+                        {queryHighlighRegex
+                          ? highlightText(queryHighlighRegex, [room.name])
+                          : room.name}
+                      </Text>
+                      {dmUsername && (
+                        <Text as="span" size="T200" priority="300" truncate>
+                          @
+                          {queryHighlighRegex
+                            ? highlightText(queryHighlighRegex, [dmUsername])
+                            : dmUsername}
+                        </Text>
+                      )}
+                      {!dm && perfectParent && perfectParent !== perfectOrphanParent && (
+                        <Text size="T200" priority="300" truncate>
+                          — {getRoom(perfectParent)?.name ?? perfectParent}
+                        </Text>
+                      )}
+                    </Box>
+                  </MenuItem>
+                );
+              })}
+            </div>
+          </Scroll>
+        )}
+      </Box>
+    </>
+  );
+}
+
+type SearchProps = {
+  requestClose: () => void;
+  onSelectRoom?: (roomId: string, isSpace: boolean) => void;
+  header?: React.ReactNode;
+  placeholder?: string;
+};
+export function Search({ requestClose, onSelectRoom, header, placeholder }: SearchProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
     <Overlay open>
       <OverlayCenter>
         <FocusTrap
@@ -272,160 +451,13 @@ export function Search({ requestClose, onSelectRoom, header, placeholder }: Sear
           }}
         >
           <Modal size="400" style={{ maxHeight: toRem(400), borderRadius: config.radii.R500 }}>
-            {header && (
-              <Box shrink="No" direction="Column">
-                {header}
-                <Line size="300" />
-              </Box>
-            )}
-            <Box
-              shrink="No"
-              style={{ padding: config.space.S400, paddingBottom: 0 }}
-              direction="Column"
-            >
-              <Input
-                ref={inputRef}
-                size="500"
-                variant="Background"
-                radii="400"
-                outlined
-                placeholder={placeholder ?? 'Search in Room, DM, and Space names'}
-                before={<Icon size="200" src={Icons.Search} />}
-                onChange={handleInputChange}
-                onKeyDown={handleInputKeyDown}
-              />
-            </Box>
-            <Box grow="Yes">
-              {roomsToRender.length === 0 && (
-                <Box
-                  style={{ paddingTop: config.space.S700 }}
-                  grow="Yes"
-                  alignItems="Center"
-                  justifyContent="Center"
-                  direction="Column"
-                  gap="100"
-                >
-                  <Text size="H6" align="Center">
-                    {result ? 'No Rooms Found' : 'No Rooms Yet'}
-                  </Text>
-                  <Text size="T200" align="Center">
-                    {result
-                      ? `No rooms matched "${result.query}".`
-                      : 'You do not have any rooms to show yet.'}
-                  </Text>
-                </Box>
-              )}
-              {roomsToRender.length > 0 && (
-                <Scroll ref={scrollRef} size="300" hideTrack>
-                  <div style={{ padding: config.space.S400, paddingRight: config.space.S200 }}>
-                    {roomsToRender.map((roomId, index) => {
-                      const room = getRoom(roomId);
-                      if (!room) return null;
-
-                      const dm = mDirects.has(roomId);
-                      const dmUserId = dm && getDmUserId(roomId, getRoom, mx.getSafeUserId());
-                      const dmUsername = dmUserId && getMxIdLocalPart(dmUserId);
-                      const dmUserServer = dmUserId && getMxIdServer(dmUserId);
-
-                      const allParents = getAllParents(roomToParents, roomId);
-                      const orphanParents =
-                        allParents && orphanSpaces.filter((o) => allParents.has(o));
-                      const perfectOrphanParent =
-                        orphanParents && guessPerfectParent(mx, roomId, orphanParents);
-
-                      const exactParents = roomToParents.get(roomId);
-                      const perfectParent =
-                        exactParents && guessPerfectParent(mx, roomId, Array.from(exactParents));
-
-                      const unread = roomToUnread.get(roomId);
-
-                      return (
-                        <MenuItem
-                          key={roomId}
-                          as="button"
-                          data-focus-index={index}
-                          data-room-id={roomId}
-                          data-space={room.isSpaceRoom()}
-                          onClick={handleRoomClick}
-                          variant={listFocus.index === index ? 'Primary' : 'Surface'}
-                          aria-pressed={listFocus.index === index}
-                          radii="400"
-                          after={
-                            <Box gap="100">
-                              {dmUserServer && (
-                                <Text size="T200" priority="300" truncate>
-                                  <b>{dmUserServer}</b>
-                                </Text>
-                              )}
-                              {!dm && perfectOrphanParent && (
-                                <Text size="T200" priority="300" truncate>
-                                  <b>{getRoom(perfectOrphanParent)?.name ?? perfectOrphanParent}</b>
-                                </Text>
-                              )}
-                              {unread && (
-                                <UnreadBadgeCenter>
-                                  <UnreadBadge
-                                    highlight={unread.highlight > 0}
-                                    count={unread.total}
-                                  />
-                                </UnreadBadgeCenter>
-                              )}
-                            </Box>
-                          }
-                          before={
-                            <Avatar size="200" radii={dm ? '400' : '300'}>
-                              {dm || room.isSpaceRoom() ? (
-                                <RoomAvatar
-                                  roomId={room.roomId}
-                                  src={
-                                    dm
-                                      ? getDirectRoomAvatarUrl(mx, room, 32, useAuthentication)
-                                      : getRoomAvatarUrl(mx, room, 32, useAuthentication)
-                                  }
-                                  alt={room.name}
-                                  renderFallback={() => (
-                                    <Text as="span" size="H6">
-                                      {nameInitials(room.name)}
-                                    </Text>
-                                  )}
-                                />
-                              ) : (
-                                <RoomIcon
-                                  size="100"
-                                  joinRule={room.getJoinRule()}
-                                  roomType={room.getType()}
-                                />
-                              )}
-                            </Avatar>
-                          }
-                        >
-                          <Box grow="Yes" alignItems="Center" gap="100">
-                            <Text size="T400" truncate>
-                              {queryHighlighRegex
-                                ? highlightText(queryHighlighRegex, [room.name])
-                                : room.name}
-                            </Text>
-                            {dmUsername && (
-                              <Text as="span" size="T200" priority="300" truncate>
-                                @
-                                {queryHighlighRegex
-                                  ? highlightText(queryHighlighRegex, [dmUsername])
-                                  : dmUsername}
-                              </Text>
-                            )}
-                            {!dm && perfectParent && perfectParent !== perfectOrphanParent && (
-                              <Text size="T200" priority="300" truncate>
-                                — {getRoom(perfectParent)?.name ?? perfectParent}
-                              </Text>
-                            )}
-                          </Box>
-                        </MenuItem>
-                      );
-                    })}
-                  </div>
-                </Scroll>
-              )}
-            </Box>
+            <SearchContent
+              requestClose={requestClose}
+              onSelectRoom={onSelectRoom}
+              header={header}
+              placeholder={placeholder}
+              inputRef={inputRef}
+            />
             <Line size="300" />
             <Box shrink="No" justifyContent="Center" style={{ padding: config.space.S200 }}>
               <Text size="T200" priority="300">
