@@ -52,6 +52,20 @@ export const listenShareAvailable = async (
   return () => listener.unregister();
 };
 
+// Reading a content:// stream goes through another app's ContentProvider,
+// which can stall indefinitely (dead/slow provider). Bound each read so one
+// bad stream degrades to a dropped attachment instead of a share that never
+// surfaces.
+const READ_TIMEOUT_MS = 30_000;
+
+const withTimeout = <T>(promise: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      window.setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+
 const fallbackNameForMime = (mime?: string | null): string => {
   if (mime?.startsWith('image/')) return `image.${mime.split('/')[1] || 'bin'}`;
   if (mime?.startsWith('video/')) return `video.${mime.split('/')[1] || 'bin'}`;
@@ -65,7 +79,7 @@ const fallbackNameForMime = (mime?: string | null): string => {
  */
 export const readSharedFile = async (item: ShareItem): Promise<File> => {
   const { readFile } = await import('@tauri-apps/plugin-fs');
-  const bytes = await readFile(item.uri);
+  const bytes = await withTimeout(readFile(item.uri), READ_TIMEOUT_MS, `read ${item.uri}`);
   const type = item.mime ?? 'application/octet-stream';
   const name = item.name || fallbackNameForMime(item.mime);
   // Copy into a fresh ArrayBuffer so the File owns its bytes.

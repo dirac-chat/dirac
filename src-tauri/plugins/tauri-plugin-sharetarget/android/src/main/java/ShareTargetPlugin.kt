@@ -39,6 +39,10 @@ class PingArgs {
  *
  * JS drains via the `popShareQueue` command, which is the single source of
  * truth, so there is no event/queue duplication to reconcile.
+ *
+ * The warm nudge is fire-and-forget and can get lost in the Kotlin → JNI →
+ * webview chain, so [onResume] re-fires it while the queue is non-empty (the
+ * JS side additionally drains on `visibilitychange` as its own fallback).
  */
 @TauriPlugin
 class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
@@ -68,6 +72,21 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Warm-path safety net: a share always foregrounds the activity, so if the
+     * queue still holds anything by the time we resume, re-fire the nudge. A
+     * single [onNewIntent] trigger can get lost between Kotlin and the webview
+     * (e.g. fired while the renderer was paused/frozen in the background).
+     */
+    override fun onResume() {
+        super.onResume()
+        val pending = synchronized(shareQueue) { shareQueue.isNotEmpty() }
+        if (pending) {
+            Log.i(TAG, "onResume: queue non-empty, re-firing share-available")
+            trigger("share-available", JSObject())
+        }
+    }
+
     /** Drain the queue: returns everything received since the last call. */
     @Command
     fun popShareQueue(invoke: Invoke) {
@@ -79,7 +98,16 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                 launchIntentConsumed = true
                 val launch = activity.intent
                 val action = launch?.action
-                if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+                // Skip relaunches from recents: Android re-delivers the
+                // original launch intent there, which would ghost-repeat an
+                // old share after the process was restarted from history.
+                val fromHistory =
+                    launch != null && (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+                if (
+                    launch != null &&
+                    !fromHistory &&
+                    (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE)
+                ) {
                     enqueueShareIntent(launch)
                 }
             }

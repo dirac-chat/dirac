@@ -1,73 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useReducer } from 'react';
-import { Box, Icon, Icons, Text, config } from 'folds';
+import React, { useCallback, useEffect, useReducer } from 'react';
 import { useStore } from 'jotai';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { Search } from '../search/Search';
 import {
   isShareTargetAvailable,
   listenShareAvailable,
   popShareQueue,
   readSharedFiles,
+  SharePayload,
 } from '../../utils/shareTarget';
 import { PendingShare, stageShareToRoom } from './stageShare';
-
-function SharePreview({ share }: { share: PendingShare }) {
-  const imageUrls = useMemo(
-    () =>
-      share.files
-        .filter((f) => f.type.startsWith('image/'))
-        .slice(0, 4)
-        .map((f) => URL.createObjectURL(f)),
-    [share]
-  );
-  useEffect(() => () => imageUrls.forEach((url) => URL.revokeObjectURL(url)), [imageUrls]);
-
-  const { files, text } = share;
-  const headIcon = files.length > 0 ? Icons.File : Icons.Link;
-  const summary =
-    files.length > 0
-      ? `Share ${files.length} ${files.length > 1 ? 'files' : 'file'}`
-      : 'Share text';
-
-  const nonImageNames = files.filter((f) => !f.type.startsWith('image/')).map((f) => f.name);
-
-  return (
-    <Box direction="Column" gap="200" style={{ padding: config.space.S400 }}>
-      <Box alignItems="Center" gap="200">
-        <Icon size="100" src={headIcon} />
-        <Text size="L400">{summary}</Text>
-      </Box>
-      {imageUrls.length > 0 && (
-        <Box gap="200" wrap="Wrap">
-          {imageUrls.map((url) => (
-            <img
-              key={url}
-              src={url}
-              alt=""
-              style={{
-                width: 56,
-                height: 56,
-                objectFit: 'cover',
-                borderRadius: config.radii.R300,
-              }}
-            />
-          ))}
-        </Box>
-      )}
-      {nonImageNames.length > 0 && (
-        <Text size="T200" priority="300" truncate>
-          {nonImageNames.join(', ')}
-        </Text>
-      )}
-      {text && (
-        <Text size="T200" priority="300" truncate>
-          {text}
-        </Text>
-      )}
-    </Box>
-  );
-}
+import { SharePicker } from './SharePicker';
 
 /**
  * Android share-target handler. Drains the native share queue (cold-start +
@@ -93,29 +36,57 @@ const shiftPending = () => {
 };
 
 let draining = false;
+let drainAgain = false;
+
+/**
+ * Turn drained payloads into pending shares (reading the shared bytes) and
+ * surface them. Runs outside the drain latch: a slow or hung ContentProvider
+ * read must not block later drains — a wedged latch used to silently kill
+ * every subsequent warm share until the app was restarted.
+ */
+const stagePayloads = async (payloads: SharePayload[]) => {
+  const pendings: PendingShare[] = [];
+  for (let i = 0; i < payloads.length; i += 1) {
+    const payload = payloads[i];
+    // eslint-disable-next-line no-await-in-loop
+    const files = await readSharedFiles(payload);
+    const text = payload.text ?? undefined;
+    if (files.length > 0 || text) pendings.push({ files, text });
+  }
+  // eslint-disable-next-line no-console
+  console.log('[sharetarget] staged', payloads.length, 'payload(s) ->', pendings.length, 'pending');
+  enqueuePending(pendings);
+};
+
+/**
+ * Drain the native share queue. Re-entrant: a call landing while a drain is in
+ * flight schedules a follow-up drain instead of being dropped (a dropped nudge
+ * left its share invisible in the native queue). Only the queue pop itself is
+ * serialized; file reads happen per-batch outside the latch.
+ */
 const drainShares = async () => {
-  if (draining) return;
+  if (draining) {
+    drainAgain = true;
+    return;
+  }
   draining = true;
+  let payloads: SharePayload[] = [];
   try {
-    const payloads = await popShareQueue();
-    const pendings: PendingShare[] = [];
-    for (let i = 0; i < payloads.length; i += 1) {
-      const payload = payloads[i];
-      // eslint-disable-next-line no-await-in-loop
-      const files = await readSharedFiles(payload);
-      const text = payload.text ?? undefined;
-      if (files.length > 0 || text) pendings.push({ files, text });
-    }
-    // eslint-disable-next-line no-console
-    console.log('[sharetarget] drained', payloads.length, 'payload(s) ->', pendings.length, 'pending');
-    enqueuePending(pendings);
+    payloads = await popShareQueue();
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[sharetarget] drain failed', err);
   } finally {
     draining = false;
+    if (drainAgain) {
+      drainAgain = false;
+      drainShares();
+    }
   }
+  if (payloads.length > 0) await stagePayloads(payloads);
 };
+
+const LISTEN_MAX_ATTEMPTS = 5;
 
 export function ShareTargetManager() {
   const mx = useMatrixClient();
@@ -132,15 +103,42 @@ export function ShareTargetManager() {
     shareListeners.add(forceRender);
     // Cold start: read the launch intent now that we (and the client) are ready.
     drainShares();
-    // Warm path: nudged whenever a new share arrives.
-    listenShareAvailable(() => drainShares()).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
+
+    // Warm path: nudged whenever a new share arrives. Registration can fail
+    // transiently (e.g. an IPC hiccup during boot); without a retry the session
+    // would silently never receive warm shares again.
+    const attachListener = (attempt: number) => {
+      listenShareAvailable(() => drainShares()).then(
+        (fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        },
+        (err) => {
+          // eslint-disable-next-line no-console
+          console.warn('[sharetarget] listen failed (attempt', attempt, ')', err);
+          if (!disposed && attempt < LISTEN_MAX_ATTEMPTS) {
+            window.setTimeout(() => {
+              if (!disposed) attachListener(attempt + 1);
+            }, 2 ** attempt * 1000);
+          }
+        }
+      );
+    };
+    attachListener(0);
+
+    // Fallback: a share always foregrounds the app, so drain whenever we become
+    // visible again. The native queue is the source of truth, which makes this
+    // self-healing even when the warm `share-available` nudge got lost anywhere
+    // along the Kotlin → JNI → webview chain.
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') drainShares();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       disposed = true;
       shareListeners.delete(forceRender);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unlisten();
     };
   }, []);
@@ -165,12 +163,5 @@ export function ShareTargetManager() {
 
   if (!current) return null;
 
-  return (
-    <Search
-      requestClose={dropCurrent}
-      onSelectRoom={handleSelectRoom}
-      placeholder="Share to room or DM…"
-      header={<SharePreview share={current} />}
-    />
-  );
+  return <SharePicker share={current} requestClose={dropCurrent} onSelectRoom={handleSelectRoom} />;
 }
