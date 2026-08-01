@@ -409,6 +409,30 @@ function AuthImg({
   );
 }
 
+// The embed player ignores `t=` — it only accepts `start=<whole seconds>` — so the
+// shared link's timestamp (`t=90`, `t=1m30s`, legacy `#t=`, `start=`) must be parsed
+// and converted before being passed to the iframe.
+function getYouTubeStartSeconds(url: string): number | null {
+  let raw = '';
+  try {
+    const u = new URL(url);
+    raw =
+      u.searchParams.get('t') ||
+      u.searchParams.get('start') ||
+      u.searchParams.get('time_continue') ||
+      u.hash.match(/^#t=([^&]+)/)?.[1] ||
+      '';
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  const match = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
+  if (!match || (!match[1] && !match[2] && !match[3])) return null;
+  const seconds =
+    Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+  return seconds > 0 ? seconds : null;
+}
+
 function isTwitterUrl(url: string): boolean {
   return /^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i.test(url);
 }
@@ -1539,6 +1563,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
       );
       if (ytMatch) {
         const videoId = ytMatch[1];
+        const startSeconds = getYouTubeStartSeconds(url);
         return {
           withoutContainer: false,
           node: (
@@ -1561,7 +1586,9 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
                 </Text>
               )}
               <iframe
-                src={`https://www.youtube-nocookie.com/embed/${videoId}`}
+                src={`https://www.youtube-nocookie.com/embed/${videoId}${
+                  startSeconds !== null ? `?start=${startSeconds}` : ''
+                }`}
                 title={previewTitle || 'YouTube video'}
                 style={{
                   width: '100%',
