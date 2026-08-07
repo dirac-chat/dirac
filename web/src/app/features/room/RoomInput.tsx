@@ -125,6 +125,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
 import { PopOut } from '../../components/popout';
 
@@ -175,6 +176,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(roomId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
     const [showPollDialog, setShowPollDialog] = useState(false);
+    const mobileScreen = useScreenSizeContext() === ScreenSize.Mobile;
     const replyUserID = replyDraft?.userId;
 
     // On touch the message is edited in-place in this composer (Discord-style),
@@ -1175,11 +1177,26 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <RoomInputAddButton
               disabled={editing}
               onPickFile={() => pickFile('*')}
+              onPickPhoto={() => pickFile('image/*,video/*')}
               onCreatePoll={() => setShowPollDialog(true)}
             />
           }
           after={
             <>
+              {!mobileScreen && (
+                <IconButton
+                  variant="SurfaceVariant"
+                  size="300"
+                  radii="300"
+                  disabled={editing}
+                  // Same keyboard/focus preservation as the other composer
+                  // buttons: don't let the trigger blur the Slate input.
+                  onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
+                  onClick={() => setShowPollDialog(true)}
+                >
+                  <Icon src={Icons.OrderList} />
+                </IconButton>
+              )}
               <IconButton
                 variant="SurfaceVariant"
                 size="300"
