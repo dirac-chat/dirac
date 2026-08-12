@@ -298,7 +298,10 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
     let window = main_window(app)?;
 
     #[cfg(target_os = "macos")]
-    app.show()?;
+    {
+        app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
+        app.show()?;
+    }
 
     window.show()?;
     let _ = window.unminimize();
@@ -309,6 +312,10 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
 fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
     let window = main_window(app)?;
     window.hide()?;
+
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;
+
     update_tray_toggle_visibility_label(app, false)?;
     maybe_show_close_to_tray_notification(app, state)
 }
@@ -492,15 +499,36 @@ fn apply_unread_badge(app: &AppHandle, unread: bool, ping: u32) -> tauri::Result
     // Linux render the dot in full color. macOS menu-bar icons are template
     // images (recolored to match the light/dark menu bar), so the dot shows
     // there as a monochrome badge while the colored dock badge above carries the
-    // red/count distinction — hence the explicit set_icon_as_template below,
-    // which keeps the swapped-in variants legible on both menu-bar themes.
+    // red/count distinction. The macOS assets use clean alpha-only silhouettes
+    // and detached status marks so template rendering stays legible at 18pt.
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let icon = if ping > 0 {
-            Some(tauri::include_image!("icons/tray-ping.png"))
+            #[cfg(target_os = "macos")]
+            {
+                Some(tauri::include_image!("icons/tray-macos-ping.png"))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Some(tauri::include_image!("icons/tray-ping.png"))
+            }
         } else if unread {
-            Some(tauri::include_image!("icons/tray-unread.png"))
+            #[cfg(target_os = "macos")]
+            {
+                Some(tauri::include_image!("icons/tray-macos-unread.png"))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Some(tauri::include_image!("icons/tray-unread.png"))
+            }
         } else {
-            app.default_window_icon().cloned()
+            #[cfg(target_os = "macos")]
+            {
+                Some(tauri::include_image!("icons/tray-macos.png"))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                app.default_window_icon().cloned()
+            }
         };
         tray.set_icon(icon)?;
         #[cfg(target_os = "macos")]
@@ -578,13 +606,16 @@ fn build_tray(
         .show_menu_on_left_click(false)
         .tooltip("Dirac");
 
-    if let Some(icon) = app.default_window_icon().cloned() {
-        tray_builder = tray_builder.icon(icon);
-    }
-
     #[cfg(target_os = "macos")]
     {
-        tray_builder = tray_builder.icon_as_template(true);
+        tray_builder = tray_builder
+            .icon(tauri::include_image!("icons/tray-macos.png"))
+            .icon_as_template(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
     }
 
     tray_builder.build(app_handle)?;

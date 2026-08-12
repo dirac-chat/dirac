@@ -12,7 +12,7 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 "Dirac",
                 true,
                 &[
-                    &PredefinedMenuItem::about(app, None, Some(AboutMetadata::new()))?,
+                    &PredefinedMenuItem::about(app, None, Some(AboutMetadata::default()))?,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::hide(app, None)?,
                     &PredefinedMenuItem::hide_others(app, None)?,
