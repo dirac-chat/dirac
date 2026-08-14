@@ -14,6 +14,32 @@ import { CallMemberRenderer } from './CallMemberCard';
 import * as css from './styles.css';
 import { CallControls } from './CallControls';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
+import { useDesktopSettings } from '../../hooks/useDesktopSettings';
+import { areCallsDisabled } from '../../utils/desktop';
+
+// Warning, not a block: joining stays the user's choice, but the proxy setting
+// promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
+// proxy — the call servers (and possibly peers) see the real address. Users
+// who want a hard guarantee instead have the Disable Calls desktop setting.
+function ProxyCallWarning() {
+  const proxyUrl = useDesktopSettings()?.activeProxyUrl;
+  if (!proxyUrl) return null;
+
+  return (
+    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+      You are using a proxy, but calls use WebRTC, which connects directly and may reveal your IP
+      address to call servers and participants.
+    </Text>
+  );
+}
+
+function CallsDisabledMessage() {
+  return (
+    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+      Calls are disabled in Desktop settings to prevent WebRTC from revealing your IP address.
+    </Text>
+  );
+}
 
 function LivekitServerMissingMessage() {
   return (
@@ -77,7 +103,13 @@ function CallPrescreen() {
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== room.roomId;
 
-  const canJoin = hasPermission && (livekitSupported || hasParticipant);
+  const desktopSettings = useDesktopSettings();
+  // Fail closed while the settings are still loading (areCallsDisabled treats
+  // "unknown" as disabled in the desktop shell) so the Join button is never
+  // briefly enabled on a calls-disabled build.
+  const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
+
+  const canJoin = !callsDisabled && hasPermission && (livekitSupported || hasParticipant);
 
   return (
     <Scroll variant="Surface" hideTrack>
@@ -97,6 +129,7 @@ function CallPrescreen() {
           )}
           <CallMemberRenderer members={callMembers} />
           <PrescreenControls canJoin={canJoin} />
+          {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
             {!inOtherCall &&
               (hasPermission ? (

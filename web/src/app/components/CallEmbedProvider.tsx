@@ -12,6 +12,7 @@ import { callChatAtom, callEmbedAtom } from '../state/callEmbed';
 import { CallEmbed } from '../plugins/call';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
+import { useDesktopSettings } from '../hooks/useDesktopSettings';
 
 const CALL_STARTUP_TIMEOUT_MS = 15_000;
 const noop = () => undefined;
@@ -45,6 +46,16 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const screenSize = useScreenSizeContext();
 
   const chatOnlyView = chat && screenSize !== ScreenSize.Desktop;
+
+  // The Disable Calls kill switch must end a call that is already running,
+  // not just block new ones — WebRTC keeps streaming from the real IP until
+  // the embed is torn down. The atom write disposes the embed.
+  const callsDisabled = useDesktopSettings()?.callsDisabled;
+  useEffect(() => {
+    if (callEmbed && callsDisabled) {
+      setCallEmbed(undefined);
+    }
+  }, [callEmbed, callsDisabled, setCallEmbed]);
 
   useEffect(() => {
     if (!callEmbed) return undefined;

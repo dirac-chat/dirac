@@ -1,11 +1,25 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import { isAndroid, mobileOrTablet } from './user-agent';
 import type { DownloadSaveMode } from '../state/downloads';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
   traySupported: boolean;
+  // HTTP/SOCKS5 proxy for all homeserver traffic (webview-level). Applied when
+  // the webview is created, so proxyRestartRequired flips true after an edit
+  // until the app restarts. proxySupported is false where the OS webview can't
+  // proxy (macOS < 14).
+  proxyUrl: string | null;
+  // The proxy the webview was actually created with (launch-fixed). Native
+  // plugin-http requests must use this one so all traffic rides the same proxy.
+  activeProxyUrl: string | null;
+  proxySupported: boolean;
+  proxyRestartRequired: boolean;
+  // Element Call kill switch: WebRTC connects directly and can reveal the real
+  // IP even when the proxy is active, so proxy users can turn calls off
+  // entirely. Enforced in createCallEmbed via areCallsDisabled().
+  callsDisabled: boolean;
 };
 
 type TauriWindow = Window & {
@@ -185,9 +199,142 @@ export const getDesktopSettings = async (): Promise<DesktopSettings> =>
 export const setCloseToTrayEnabled = async (enabled: boolean): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('set_close_to_tray_enabled', { enabled });
 
-export const listenDesktopSettings = (
-  callback: (settings: DesktopSettings) => void
-): Promise<UnlistenFn> =>
-  listen<DesktopSettings>(desktopSettingsChangedEvent, (event) => {
-    callback(event.payload);
+export const setProxyUrl = async (url: string | null): Promise<DesktopSettings> =>
+  invoke<DesktopSettings>('set_proxy_url', { url });
+
+export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettings> =>
+  invoke<DesktopSettings>('set_calls_disabled', { disabled });
+
+export const restartApp = async (): Promise<void> => invoke('restart_app');
+
+// --- Desktop settings store --------------------------------------------------
+// Single source of truth for the desktop settings on the web side: one fetch
+// (retried — it guards privacy enforcement) plus one process-lifetime event
+// subscription feed a module-level snapshot. React reads it through
+// useDesktopSettings (useSyncExternalStore); non-React code uses the
+// synchronous helpers below. Command responses are deliberately NOT pushed in
+// here: the Rust side emits desktop-settings-changed before every set_*
+// command returns, so the event stream alone keeps updates ordered — applying
+// responses too would let a stale in-flight response overwrite a newer event.
+
+let desktopSettings: DesktopSettings | undefined;
+const desktopSettingsListeners = new Set<() => void>();
+
+const applyDesktopSettingsSnapshot = (settings: DesktopSettings): void => {
+  desktopSettings = settings;
+  desktopSettingsListeners.forEach((listener) => listener());
+};
+
+const SETTINGS_FETCH_RETRIES = 5;
+const SETTINGS_FETCH_RETRY_DELAY_MS = 500;
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
   });
+
+const fetchDesktopSettingsWithRetry = async (): Promise<DesktopSettings> => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < SETTINGS_FETCH_RETRIES; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await getDesktopSettings();
+    } catch (err) {
+      lastError = err;
+      // eslint-disable-next-line no-await-in-loop
+      await delay(SETTINGS_FETCH_RETRY_DELAY_MS * 2 ** attempt);
+    }
+  }
+  throw lastError;
+};
+
+let desktopSettingsPromise: Promise<DesktopSettings> | undefined;
+
+// Resolves with the settings the app was launched with. Rejects only after
+// all retries fail; the failure is not cached, so a later caller retries
+// instead of pinning the error for the process lifetime.
+const whenDesktopSettings = (): Promise<DesktopSettings> => {
+  if (!desktopSettingsPromise) {
+    desktopSettingsPromise = fetchDesktopSettingsWithRetry().then((settings) => {
+      // An event may have delivered fresher settings while the fetch ran.
+      if (desktopSettings === undefined) applyDesktopSettingsSnapshot(settings);
+      return settings;
+    });
+    desktopSettingsPromise.catch(() => {
+      desktopSettingsPromise = undefined;
+    });
+  }
+  return desktopSettingsPromise;
+};
+
+// The desktop commands are only registered in the desktop shell (main.rs) —
+// Android is a Tauri app without them, so warming there would just retry into
+// a wall. Guards that fail closed below must use the same gate.
+const inDesktopShell = typeof window !== 'undefined' && isDesktopApp();
+
+if (inDesktopShell) {
+  whenDesktopSettings().catch((err) => {
+    console.error('failed to load desktop settings:', err);
+  });
+  // Process-lifetime subscription, intentionally never unlistened: the
+  // snapshot must stay fresh for as long as the app runs so the synchronous
+  // guards below answer correctly.
+  listen<DesktopSettings>(desktopSettingsChangedEvent, (event) => {
+    applyDesktopSettingsSnapshot(event.payload);
+  }).catch((err) => {
+    console.error('failed to subscribe to desktop settings changes:', err);
+  });
+}
+
+export const subscribeDesktopSettings = (listener: () => void): (() => void) => {
+  desktopSettingsListeners.add(listener);
+  return () => {
+    desktopSettingsListeners.delete(listener);
+  };
+};
+
+export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => desktopSettings;
+
+// Fail closed: in the desktop shell, "settings not loaded yet (or failed to
+// load)" must count as disabled — this is the kill switch that keeps WebRTC
+// from leaking the real IP, and an unresolved fetch is not proof that calls
+// are allowed. Outside the desktop shell there is no such setting.
+export const areCallsDisabled = (): boolean => {
+  if (!inDesktopShell) return false;
+  return desktopSettings === undefined || desktopSettings.callsDisabled;
+};
+
+// The proxy the app was launched with, or null when none is configured.
+// Launch-fixed (proxy edits only apply after a restart). REJECTS when the
+// settings cannot be loaded — callers doing native HTTP must fail closed and
+// surface the error, never assume "no proxy".
+export const getActiveProxyUrl = (): Promise<string | null> => {
+  if (!inDesktopShell) return Promise.resolve(null);
+  if (desktopSettings) return Promise.resolve(desktopSettings.activeProxyUrl ?? null);
+  return whenDesktopSettings().then((settings) => settings.activeProxyUrl ?? null);
+};
+
+let tauriFetchPromise: Promise<typeof fetch> | undefined;
+
+// plugin-http's fetch with the launch proxy baked in. Every native (non-webview)
+// HTTP request must go through this instead of importing plugin-http directly —
+// the webview-level proxy does not cover the native client, so a direct import
+// would silently bypass a configured proxy and leak the user's IP.
+export const getTauriFetch = (): Promise<typeof fetch> => {
+  if (!tauriFetchPromise) {
+    tauriFetchPromise = Promise.all([import('@tauri-apps/plugin-http'), getActiveProxyUrl()]).then(
+      ([{ fetch: tauriFetch }, proxyUrl]) => {
+        if (!proxyUrl) return tauriFetch as unknown as typeof fetch;
+        const proxiedFetch: typeof tauriFetch = (input, init) =>
+          tauriFetch(input, { ...init, proxy: { all: proxyUrl } });
+        return proxiedFetch as unknown as typeof fetch;
+      }
+    );
+    tauriFetchPromise.catch(() => {
+      // Fail closed but not forever: the request that hit the failure errors
+      // out (it is never sent unproxied), and the next caller retries.
+      tauriFetchPromise = undefined;
+    });
+  }
+  return tauriFetchPromise;
+};

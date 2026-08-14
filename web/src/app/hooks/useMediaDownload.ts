@@ -17,7 +17,7 @@ import {
   downloadMedia,
   downloadMediaWithProgress,
 } from '../utils/matrix';
-import { isTauriApp, saveFile } from '../utils/desktop';
+import { getTauriFetch, isTauriApp, saveFile } from '../utils/desktop';
 import { resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
@@ -60,12 +60,12 @@ const fetchNativeMedia = async (
     if (signal.aborted || !(err instanceof TypeError) || !/^https?:/i.test(src)) {
       throw err;
     }
-    const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+    const tauriFetch = await getTauriFetch();
     return downloadMediaWithProgress(src, {
       accessToken,
       signal,
       onProgress,
-      fetchImpl: tauriFetch as unknown as typeof fetch,
+      fetchImpl: tauriFetch,
     });
   }
 };

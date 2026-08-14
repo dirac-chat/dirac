@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Box, Scroll, Spinner, Switch, Text } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
@@ -7,70 +7,51 @@ import { SettingTile } from '../../../components/setting-tile';
 import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import {
-  DesktopSettings,
-  getDesktopSettings,
-  listenDesktopSettings,
-  setCloseToTrayEnabled,
-} from '../../../utils/desktop';
+import { DesktopSettings, setCloseToTrayEnabled } from '../../../utils/desktop';
+import { ProxyUrlForm, PROXY_UNSUPPORTED_MESSAGE } from '../../../components/ProxyUrlForm';
+import { DisableCallsSetting } from '../../../components/DisableCallsSetting';
+import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
+
+type ProxySettingProps = {
+  settings: DesktopSettings;
+};
+
+function ProxySetting({ settings }: ProxySettingProps) {
+  if (!settings.proxySupported) {
+    return <SettingTile title="HTTP Proxy" description={PROXY_UNSUPPORTED_MESSAGE} />;
+  }
+
+  return (
+    <SettingTile
+      title="HTTP Proxy"
+      description="Route all Matrix traffic through an HTTP or SOCKS5 proxy to hide your IP address from your homeserver. The proxy operator can see your IP and which homeserver you connect to. Calls use WebRTC and may still reveal your IP."
+    >
+      <ProxyUrlForm settings={settings} />
+    </SettingTile>
+  );
+}
 
 type DesktopProps = {
   requestClose: () => void;
 };
 
 export function Desktop({ requestClose }: DesktopProps) {
-  const [settings, setSettings] = useState<DesktopSettings>();
+  const settings = useDesktopSettings();
   const [updating, setUpdating] = useState(false);
   const [confirmExternalLinks, setConfirmExternalLinks] = useSetting(
     settingsAtom,
     'confirmExternalLinks'
   );
   const [downloadSaveMode, setDownloadSaveMode] = useSetting(settingsAtom, 'downloadSaveMode');
-  const requestVersionRef = useRef(0);
-
-  useEffect(() => {
-    let mounted = true;
-    const fetchVersion = requestVersionRef.current + 1;
-    requestVersionRef.current = fetchVersion;
-
-    getDesktopSettings()
-      .then((nextSettings) => {
-        if (mounted && requestVersionRef.current === fetchVersion) {
-          setSettings(nextSettings);
-        }
-      })
-      .catch(() => undefined);
-
-    let unlisten: (() => void) | undefined;
-    listenDesktopSettings((nextSettings) => {
-      requestVersionRef.current += 1;
-      if (mounted) setSettings(nextSettings);
-    })
-      .then((dispose) => {
-        if (mounted) {
-          unlisten = dispose;
-          return;
-        }
-        dispose();
-      })
-      .catch(() => undefined);
-
-    return () => {
-      mounted = false;
-      unlisten?.();
-    };
-  }, []);
 
   const handleCloseToTrayChange = async (enabled: boolean) => {
-    const updateVersion = requestVersionRef.current + 1;
-    requestVersionRef.current = updateVersion;
     setUpdating(true);
 
     try {
-      const nextSettings = await setCloseToTrayEnabled(enabled);
-      if (requestVersionRef.current === updateVersion) {
-        setSettings(nextSettings);
-      }
+      // The UI updates via the settings-changed event the command emits.
+      await setCloseToTrayEnabled(enabled);
+    } catch (err) {
+      console.error('failed to update the close-to-tray setting:', err);
     } finally {
       setUpdating(false);
     }
@@ -153,6 +134,33 @@ export function Desktop({ requestClose }: DesktopProps) {
                       />
                     }
                   />
+                </SequenceCard>
+              </Box>
+              <Box direction="Column" gap="100">
+                <Text size="L400">Network</Text>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  {settings ? (
+                    <ProxySetting settings={settings} />
+                  ) : (
+                    <SettingTile title="HTTP Proxy" after={<Spinner variant="Secondary" />} />
+                  )}
+                </SequenceCard>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  {settings ? (
+                    <DisableCallsSetting settings={settings} />
+                  ) : (
+                    <SettingTile title="Disable Calls" after={<Spinner variant="Secondary" />} />
+                  )}
                 </SequenceCard>
               </Box>
               <Box direction="Column" gap="100">
