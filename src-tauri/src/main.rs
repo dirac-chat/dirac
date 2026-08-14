@@ -19,10 +19,20 @@ fn main() {
     #[cfg(all(desktop, not(debug_assertions)))]
     let port = 44548;
 
-    #[cfg(all(desktop, not(debug_assertions)))]
+    // `mut` is only needed on desktop (proxy + localhost URL rewrites below).
+    #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut context = tauri::generate_context!();
-    #[cfg(any(not(desktop), debug_assertions))]
-    let context = tauri::generate_context!();
+
+    // The webview must be created with the proxy already configured — windows
+    // defined in tauri.conf.json are built before the setup hook runs — so the
+    // saved proxy setting is resolved here, without an AppHandle.
+    #[cfg(desktop)]
+    {
+        let proxy_url = desktop::launch_proxy_url(context.config());
+        if let Some(proxy_url) = proxy_url {
+            context.config_mut().app.windows[0].proxy_url = Some(proxy_url);
+        }
+    }
 
     let builder = tauri::Builder::default();
 
@@ -42,6 +52,9 @@ fn main() {
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
+            desktop::set_proxy_url,
+            desktop::set_calls_disabled,
+            desktop::restart_app,
         ])
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)
@@ -121,7 +134,15 @@ fn main() {
 
 #[cfg(all(desktop, not(debug_assertions)))]
 async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Result<()> {
-    let Some(update) = app.updater()?.check().await? else {
+    // The updater has its own reqwest client, covered by neither the webview
+    // proxy nor plugin-http — without this, every launch would beacon the
+    // user's real IP to the release host even with a proxy configured.
+    let mut updater_builder = app.updater_builder();
+    if let Some(proxy) = desktop::launch_proxy_for_native() {
+        updater_builder = updater_builder.proxy(proxy);
+    }
+
+    let Some(update) = updater_builder.build()?.check().await? else {
         return Ok(());
     };
 

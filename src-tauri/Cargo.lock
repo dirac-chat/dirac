@@ -787,6 +787,7 @@ dependencies = [
 name = "dirac"
 version = "1.6.0"
 dependencies = [
+ "dirs",
  "notify-rust",
  "serde",
  "serde_json",

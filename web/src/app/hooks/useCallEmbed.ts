@@ -14,6 +14,7 @@ import { useResizeObserver } from './useResizeObserver';
 import { CallControlState } from '../plugins/call/CallControlState';
 import { getCallMembershipsForRoom, useCallMembersChange, useCallSession } from './useCall';
 import { CallPreferences } from '../state/callPreferences';
+import { areCallsDisabled } from '../utils/desktop';
 
 const CallEmbedContext = createContext<CallEmbed | undefined>(undefined);
 
@@ -43,6 +44,15 @@ export const createCallEmbed = (
   container: HTMLElement,
   pref?: CallPreferences
 ): CallEmbed => {
+  // Hard stop, not just hidden UI: with calls disabled the Element Call widget
+  // must never load, since its WebRTC traffic can reveal the real IP no matter
+  // what proxy is configured. Fail-closed: this also fires while the desktop
+  // settings are still loading, but the call UI gates on the same check, so
+  // reaching it then means something bypassed the UI.
+  if (areCallsDisabled()) {
+    throw new Error('Calls are disabled in Desktop settings.');
+  }
+
   const rtcSession = mx.matrixRTC.getRoomSession(room);
   const ongoing = getCallMembershipsForRoom(room, rtcSession).length > 0;
 

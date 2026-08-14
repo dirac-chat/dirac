@@ -89,6 +89,7 @@ import { callChatAtom } from '../../state/callEmbed';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
 import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
 import { livekitSupport } from '../../hooks/useLivekitSupport';
+import { areCallsDisabled } from '../../utils/desktop';
 import { UserAvatar } from '../../components/user-avatar';
 import * as css from './styles.css';
 import { PopOut } from '../../components/popout';
@@ -422,6 +423,11 @@ export function RoomNavItem({
   const callParticipantCount = callParticipants.length;
 
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
+    // Falls through to plain navigation; the call view then explains that
+    // calls are disabled instead of silently doing nothing.
+    if (areCallsDisabled()) {
+      return;
+    }
     if (!livekitSupport(autoDiscoveryInfo) && callMembers.length === 0) {
       return;
     }

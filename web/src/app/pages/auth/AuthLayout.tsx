@@ -31,6 +31,7 @@ import { AuthFlowsLoader } from '../../components/AuthFlowsLoader';
 import { AuthFlowsProvider } from '../../hooks/useAuthFlows';
 import { AuthServerProvider } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
+import { AuthProxySetting } from './AuthProxySetting';
 
 const currentAuthPath = (pathname: string): string => {
   if (matchPath(LOGIN_PATH, pathname)) {
@@ -202,6 +203,7 @@ export function AuthLayout() {
                 </AutoDiscoveryInfoProvider>
               </AuthServerProvider>
             )}
+            <AuthProxySetting />
           </Box>
         </Box>
         <AuthFooter />

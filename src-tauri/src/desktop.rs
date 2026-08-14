@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, OnceLock,
     },
 };
 use tauri::{
@@ -14,7 +14,7 @@ use tauri::{
         CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem,
     },
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Emitter, Manager, State, Window, WindowEvent,
+    App, AppHandle, Emitter, Manager, State, Url, Window, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
@@ -24,6 +24,7 @@ const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main";
 const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
+const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_QUIT_ID: &str = "tray-quit";
 const TRAY_SHOW_LABEL: &str = "Show";
 const TRAY_HIDE_LABEL: &str = "Hide to Tray";
@@ -37,6 +38,15 @@ struct DesktopSettings {
     close_to_tray_enabled: bool,
     close_warning_seen: bool,
     close_to_tray_toast_seen: bool,
+    // HTTP/SOCKS5 proxy for all homeserver traffic. Applied at webview creation
+    // (see main.rs), so edits only take effect after an app restart.
+    #[serde(default)]
+    proxy_url: Option<String>,
+    // Disable Element Call entirely. Calls use WebRTC, which connects directly
+    // and can reveal the real IP even with the proxy active; this gives
+    // proxy users a way to rule that out. Enforced in the web layer.
+    #[serde(default)]
+    calls_disabled: bool,
 }
 
 impl Default for DesktopSettings {
@@ -45,6 +55,8 @@ impl Default for DesktopSettings {
             close_to_tray_enabled: true,
             close_warning_seen: false,
             close_to_tray_toast_seen: false,
+            proxy_url: None,
+            calls_disabled: false,
         }
     }
 }
@@ -54,13 +66,31 @@ impl Default for DesktopSettings {
 pub struct DesktopSettingsPayload {
     close_to_tray_enabled: bool,
     tray_supported: bool,
+    proxy_url: Option<String>,
+    // The proxy the webview was actually created with. Native-layer HTTP
+    // (plugin-http) must use this one — not the freshly saved proxy_url — so
+    // that all traffic rides the same proxy until the restart.
+    active_proxy_url: Option<String>,
+    proxy_supported: bool,
+    proxy_restart_required: bool,
+    calls_disabled: bool,
 }
 
 impl DesktopSettingsPayload {
-    fn from_settings(value: &DesktopSettings, tray_supported: bool) -> Self {
+    fn from_settings(value: &DesktopSettings, state: &DesktopState) -> Self {
         Self {
             close_to_tray_enabled: value.close_to_tray_enabled,
-            tray_supported,
+            tray_supported: state.tray_supported(),
+            proxy_url: value.proxy_url.clone(),
+            active_proxy_url: state.launch_proxy_url.clone(),
+            proxy_supported: state.proxy_supported,
+            // Compare like with like: only a *valid* saved URL on a *supported*
+            // OS is something a restart can actually apply. Anything else must
+            // not report restart-required, or the UI shows a restart prompt
+            // that restarting can never clear.
+            proxy_restart_required: state.proxy_supported
+                && validated_proxy_url(value) != state.launch_proxy_url,
+            calls_disabled: value.calls_disabled,
         }
     }
 }
@@ -70,6 +100,10 @@ pub struct DesktopState {
     is_quitting: AtomicBool,
     close_prompt_open: AtomicBool,
     tray: Option<TrayState>,
+    // The proxy the webview was actually created with; differs from the saved
+    // setting after an edit, until the app restarts.
+    launch_proxy_url: Option<String>,
+    proxy_supported: bool,
 }
 
 struct TrayState {
@@ -86,7 +120,49 @@ impl DesktopState {
 #[tauri::command]
 pub fn get_desktop_settings(state: State<'_, DesktopState>) -> DesktopSettingsPayload {
     let settings = state.settings.lock().unwrap();
-    DesktopSettingsPayload::from_settings(&settings, state.tray_supported())
+    DesktopSettingsPayload::from_settings(&settings, &state)
+}
+
+#[tauri::command]
+pub fn set_proxy_url(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    url: Option<String>,
+) -> Result<DesktopSettingsPayload, String> {
+    let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    if let Some(url) = &url {
+        parse_proxy_url(url)?;
+    }
+
+    let settings = update_settings(&app, &state, |settings| {
+        settings.proxy_url = url;
+    })
+    .map_err(|err| err.to_string())?;
+
+    emit_desktop_settings(&app, &settings).map_err(|err| err.to_string())?;
+    Ok(DesktopSettingsPayload::from_settings(&settings, &state))
+}
+
+#[tauri::command]
+pub fn set_calls_disabled(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    disabled: bool,
+) -> Result<DesktopSettingsPayload, String> {
+    let settings = update_settings(&app, &state, |settings| {
+        settings.calls_disabled = disabled;
+    })
+    .map_err(|err| err.to_string())?;
+
+    emit_desktop_settings(&app, &settings).map_err(|err| err.to_string())?;
+    Ok(DesktopSettingsPayload::from_settings(&settings, &state))
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle, state: State<'_, DesktopState>) {
+    // Mark as quitting so the close-to-tray handler lets the window die.
+    state.is_quitting.store(true, Ordering::SeqCst);
+    app.restart();
 }
 
 #[tauri::command]
@@ -108,11 +184,32 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     let settings = load_settings(&app_handle)?;
     let tray = setup_tray(app, &app_handle, settings.close_to_tray_enabled);
 
+    // Resolved once in main.rs before the app was built (the webview proxy has
+    // to be in the window config prior to build) and read back here, so the
+    // reported active proxy can never diverge from what the webview got.
+    let launch_proxy_url = LAUNCH_PROXY_URL.get().cloned().flatten();
+
+    // resolve_launch_proxy has no AppHandle, so it mirrors Tauri's
+    // app_config_dir as config_dir()/{identifier}. If Tauri's resolution ever
+    // changes, the launch proxy silently reads a nonexistent file and the app
+    // connects directly while the UI shows the proxy as saved — make that
+    // divergence loud instead.
+    if let Ok(dir) = app_handle.path().app_config_dir() {
+        let mirrored = dirs::config_dir().map(|d| d.join(&app_handle.config().identifier));
+        if mirrored.as_deref() != Some(dir.as_path()) {
+            eprintln!(
+                "desktop-settings path mismatch: launch proxy reads {mirrored:?} but settings live in {dir:?}"
+            );
+        }
+    }
+
     app.manage(DesktopState {
         settings: Mutex::new(settings),
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
         tray,
+        launch_proxy_url,
+        proxy_supported: webview_proxy_supported(),
     });
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
@@ -153,9 +250,28 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
 
+    if event.id() == TRAY_DISABLE_PROXY_ID {
+        if let Err(err) = disable_proxy_and_restart(app, &state) {
+            eprintln!("failed to disable proxy from tray menu: {err}");
+        }
+        return;
+    }
+
     if event.id() == TRAY_QUIT_ID {
         request_app_exit(app, &state);
     }
+}
+
+// Recovery for a proxy that breaks the webview itself (e.g. Tor refuses
+// loopback connections, so the localhost-served UI never loads and the
+// settings page that could clear the proxy is unreachable). Native-side, so
+// it works with a dead webview.
+fn disable_proxy_and_restart(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
+    update_settings(app, state, |settings| {
+        settings.proxy_url = None;
+    })?;
+    state.is_quitting.store(true, Ordering::SeqCst);
+    app.restart()
 }
 
 pub fn handle_tray_icon_event(app: &AppHandle, event: TrayIconEvent) {
@@ -344,10 +460,7 @@ fn set_close_to_tray_enabled_inner(
     }
     emit_desktop_settings(app, &settings)?;
 
-    Ok(DesktopSettingsPayload::from_settings(
-        &settings,
-        state.tray_supported(),
-    ))
+    Ok(DesktopSettingsPayload::from_settings(&settings, state))
 }
 
 fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
@@ -412,13 +525,16 @@ fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::
     let state = app.state::<DesktopState>();
     app.emit(
         DESKTOP_SETTINGS_EVENT,
-        DesktopSettingsPayload::from_settings(settings, state.tray_supported()),
+        DesktopSettingsPayload::from_settings(settings, &state),
     )
 }
 
 fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
     let path = settings_path(app)?;
+    load_settings_from_path(&path).map_err(Into::into)
+}
 
+fn load_settings_from_path(path: &Path) -> io::Result<DesktopSettings> {
     match fs::read_to_string(path) {
         Ok(contents) => match serde_json::from_str(&contents) {
             Ok(settings) => Ok(settings),
@@ -428,8 +544,131 @@ fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
             }
         },
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DesktopSettings::default()),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
+}
+
+// The raw proxy string the webview was created with. Written exactly once by
+// `launch_proxy_url` (called from main.rs before the app is built) and read
+// back by `setup`, so the settings file is loaded once and the two sides can
+// never disagree about which proxy is active.
+static LAUNCH_PROXY_URL: OnceLock<Option<String>> = OnceLock::new();
+
+/// The proxy to create the webview with, resolved before the Tauri app is
+/// built — windows defined in the config are created before the `setup` hook
+/// runs, so this cannot go through an `AppHandle`. Mirrors Tauri's
+/// `app_config_dir` resolution (`config_dir()/{identifier}`).
+pub fn launch_proxy_url(config: &tauri::Config) -> Option<Url> {
+    let raw = resolve_launch_proxy(config);
+    let url = raw.as_deref().and_then(|raw| parse_proxy_url(raw).ok());
+    LAUNCH_PROXY_URL.set(raw).ok();
+    url.map(webview_proxy_url)
+}
+
+fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
+    // Escape hatch: a proxy that refuses loopback connections blanks the
+    // window (the UI is served from localhost), and the settings UI lives
+    // inside that window. This lets a stuck user launch clean from a shell;
+    // the tray "Disable Proxy" item is the discoverable equivalent.
+    if std::env::var_os("DIRAC_NO_PROXY").is_some() {
+        eprintln!("DIRAC_NO_PROXY set; skipping the configured proxy for this launch");
+        return None;
+    }
+    let path = dirs::config_dir()?
+        .join(&config.identifier)
+        .join(DESKTOP_SETTINGS_FILE);
+    let settings = load_settings_from_path(&path)
+        .map_err(|err| eprintln!("failed to load desktop settings for proxy: {err}"))
+        .ok()?;
+    effective_proxy_url(&settings)
+}
+
+/// The launch proxy for native (reqwest-based) clients, e.g. the updater.
+/// Keeps the raw scheme: socks5h means proxy-side DNS to reqwest.
+#[cfg(not(debug_assertions))]
+pub fn launch_proxy_for_native() -> Option<Url> {
+    let raw = LAUNCH_PROXY_URL.get()?.as_deref()?;
+    parse_proxy_url(raw).ok()
+}
+
+// The OS-level webview proxy APIs (Network framework, WebKitGTK's GLib
+// resolver, WebView2) all resolve hostnames proxy-side already, so socks5h —
+// which only exists to request that from reqwest — maps to plain socks5 for
+// the window config, which is the only scheme they accept.
+fn webview_proxy_url(mut url: Url) -> Url {
+    if url.scheme() == "socks5h" {
+        let _ = url.set_scheme("socks5");
+    }
+    url
+}
+
+// The proxy that actually gets applied at launch: the saved setting, unless it
+// is invalid or the OS webview can't proxy at all (macOS < 14, where setting
+// the WKWebsiteDataStore proxy key could even crash webview creation).
+fn effective_proxy_url(settings: &DesktopSettings) -> Option<String> {
+    if !webview_proxy_supported() {
+        if settings.proxy_url.is_some() {
+            eprintln!("proxy configured but not supported on this OS; connecting directly");
+        }
+        return None;
+    }
+    validated_proxy_url(settings)
+}
+
+// The saved proxy setting, only if it would actually be applied at launch.
+// Keeping this the *raw* string (not the Url round-trip, which normalizes,
+// e.g. appends "/" to http URLs) lets the restart-required check compare
+// like with like.
+fn validated_proxy_url(settings: &DesktopSettings) -> Option<String> {
+    let url = settings.proxy_url.as_deref()?;
+    match parse_proxy_url(url) {
+        Ok(_) => Some(url.to_string()),
+        Err(err) => {
+            eprintln!("ignoring invalid proxy url: {err}");
+            None
+        }
+    }
+}
+
+fn parse_proxy_url(url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|err| format!("invalid proxy URL: {err}"))?;
+    // socks5h:// sends hostnames to the proxy for resolution instead of
+    // resolving them locally — with plain socks5:// the native HTTP client
+    // leaks every destination hostname to the local DNS resolver, so it is
+    // the scheme to prefer for Tor.
+    if !matches!(parsed.scheme(), "http" | "socks5" | "socks5h") {
+        return Err("proxy URL must use the http://, socks5:// or socks5h:// scheme".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("proxy URL is missing a host".to_string());
+    }
+    Ok(parsed)
+}
+
+// The webview-level proxy needs OS support: WebView2 and WebKitGTK have it;
+// WKWebView only gained proxy APIs in macOS 14 (and needs Tauri's
+// `macos-proxy` feature, enabled in Cargo.toml). Cached: the answer cannot
+// change while the process runs, and the macOS probe spawns a subprocess.
+fn webview_proxy_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| macos_major_version().is_some_and(|major| major >= 14))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_major_version() -> Option<u32> {
+    let output = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    let version = String::from_utf8(output.stdout).ok()?;
+    version.trim().split('.').next()?.parse().ok()
 }
 
 fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
@@ -591,15 +830,27 @@ fn build_tray(
     .build(app)?;
     let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let tray_menu = Menu::with_items(
-        app,
-        &[
-            &toggle_visibility_item,
-            &close_to_tray_item,
-            &separator,
-            &quit_item,
-        ],
-    )?;
+
+    // Escape hatch, offered only when a proxy was applied at this launch: a
+    // proxy that refuses loopback blanks the webview, and every other way to
+    // clear the setting lives inside it.
+    let disable_proxy_item = if LAUNCH_PROXY_URL.get().cloned().flatten().is_some() {
+        Some(
+            MenuItemBuilder::with_id(TRAY_DISABLE_PROXY_ID, "Disable Proxy and Restart")
+                .build(app)?,
+        )
+    } else {
+        None
+    };
+
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        vec![&toggle_visibility_item, &close_to_tray_item];
+    if let Some(item) = &disable_proxy_item {
+        items.push(item);
+    }
+    items.push(&separator);
+    items.push(&quit_item);
+    let tray_menu = Menu::with_items(app, &items)?;
 
     let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&tray_menu)

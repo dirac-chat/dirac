@@ -26,8 +26,9 @@ tauri-plugin-dialog = "2.6.0"
 tauri-plugin-fs = "2"
 # Native HTTP client. Downloads of cross-origin media (link-preview / linked
 # gallery images) go through this instead of the webview fetch, which the CORS
-# policy blocks. Used on both desktop and Android.
-tauri-plugin-http = "2"
+# policy blocks. Used on both desktop and Android. The socks feature lets these
+# requests ride a socks5:// proxy, matching the webview-level proxy setting.
+tauri-plugin-http = { version = "2", features = ["socks"] }
 tauri-plugin-localhost = "2.3.2"
 tauri-plugin-opener = "2.5.3"
 
@@ -37,6 +38,20 @@ tauri = { version = "2.10.3", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.3.4"
 tauri-plugin-updater = "2.10.0"
 tauri-plugin-window-state = "2.4.1"
+# Resolves the desktop-settings path before the Tauri app exists (the webview
+# proxy must be in the window config prior to build). Same version tauri uses.
+dirs = "6"
+
+# This section must stay macOS-only additions to `tauri` features; any plugin
+# placed here silently drops out of the Windows/Linux dependency graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+# macos-proxy enables WKWebView proxy support (macOS 14+ Network framework
+# APIs). CAUTION: wry links nw_proxy_config_* symbols non-weakly. Verified
+# safe today: the 10.13 deployment target emits lazy binding, so macOS 13
+# still launches and the symbols are never invoked there (proxy_url is None
+# below 14). Re-verify if minimumSystemVersion is ever raised to 11.0+,
+# which switches the binary to eagerly-bound chained fixups.
+tauri = { version = "2.10.3", features = ["macos-proxy"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and
