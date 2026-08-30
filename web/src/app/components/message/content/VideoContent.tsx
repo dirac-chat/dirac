@@ -32,7 +32,7 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { validBlurHash } from '../../../utils/blurHash';
-import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 
 type RenderVideoProps = {
@@ -55,6 +55,7 @@ type VideoContentProps = {
   autoPlay?: boolean;
   markedAsSpoiler?: boolean;
   spoilerReason?: string;
+  senderId?: string;
   renderThumbnail?: () => ReactNode;
   renderVideo: (props: RenderVideoProps) => ReactNode;
 };
@@ -70,6 +71,7 @@ export const VideoContent = as<'div', VideoContentProps>(
       autoPlay,
       markedAsSpoiler,
       spoilerReason,
+      senderId,
       renderThumbnail,
       renderVideo,
       ...props
@@ -86,11 +88,15 @@ export const VideoContent = as<'div', VideoContentProps>(
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     // See ImageContent: locally hidden is persistent (keyed by mxc), the Matrix
-    // spoiler flag is revealed for the session only.
+    // spoiler flag is revealed for the session only, and the per-user media
+    // filter blurs a blacklisted sender's media with session-only reveals.
     const localHidden = useIsMediaHidden(hiddenMediaKey(url));
+    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
     const setMediaHidden = useSetMediaHidden();
     const [sessionRevealed, setSessionRevealed] = useState(false);
-    const blurred = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
+    const [filterRevealed, setFilterRevealed] = useState(false);
+    const spoilered = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
+    const blurred = spoilered || (senderFiltered && !filterRevealed);
     const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
@@ -172,6 +178,12 @@ export const VideoContent = as<'div', VideoContentProps>(
       }
     }, [autoPlay, requestKey, pendingKey, srcState.status]);
 
+    // See ImageContent for the "Spoiler" vs "Filtered" labeling rationale.
+    const revealChipLabel = spoilered ? 'Spoiler' : 'Filtered';
+    const revealTooltipText =
+      spoilerReason ??
+      (!spoilered && senderFiltered ? 'Hidden by your media filter for this sender' : undefined);
+
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
         {typeof blurHash === 'string' && !load && (
@@ -226,12 +238,27 @@ export const VideoContent = as<'div', VideoContentProps>(
           </Box>
         )}
         {blurred && !error && srcState.status !== AsyncStatus.Error && (
-          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+          // See ImageContent: the whole blurred area reveals on click/tap; the
+          // chip stays as the visible affordance and keyboard control.
+          // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+          <Box
+            className={css.AbsoluteContainer}
+            style={{ cursor: 'pointer' }}
+            alignItems="Center"
+            justifyContent="Center"
+            onClick={() => {
+              setSessionRevealed(true);
+              setFilterRevealed(true);
+              if (localHidden) {
+                setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
+              }
+            }}
+          >
             <TooltipProvider
               tooltip={
-                typeof spoilerReason === 'string' && (
+                typeof revealTooltipText === 'string' && (
                   <Tooltip variant="Secondary">
-                    <Text>{spoilerReason}</Text>
+                    <Text>{revealTooltipText}</Text>
                   </Tooltip>
                 )
               }
@@ -239,20 +266,8 @@ export const VideoContent = as<'div', VideoContentProps>(
               align="Center"
             >
               {(triggerRef) => (
-                <Chip
-                  ref={triggerRef}
-                  variant="Secondary"
-                  radii="Pill"
-                  size="500"
-                  outlined
-                  onClick={() => {
-                    setSessionRevealed(true);
-                    if (localHidden) {
-                      setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
-                    }
-                  }}
-                >
-                  <Text size="B300">Spoiler</Text>
+                <Chip ref={triggerRef} variant="Secondary" radii="Pill" size="500" outlined>
+                  <Text size="B300">{revealChipLabel}</Text>
                 </Chip>
               )}
             </TooltipProvider>

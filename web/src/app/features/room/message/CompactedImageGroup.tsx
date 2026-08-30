@@ -21,6 +21,7 @@ import {
   MessageCopyTextItem,
   MessageDeleteItem,
   MessageDownloadImageItem,
+  MessageFilterUserMediaItem,
   MessageHideMediaItem,
   MessagePinItem,
   MessageQuickReactions,
@@ -151,6 +152,7 @@ function CompactedImageTile({
           <ImageContent
             {...props}
             autoPlay={mediaAutoLoad}
+            senderId={mEvent.getSender()}
             onImageViewerRequest={
               onImageViewerRequest
                 ? (alt) => {
@@ -280,6 +282,7 @@ function CompactedImageTile({
                   <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
+                  <MessageFilterUserMediaItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   {canPinEvent && (
                     <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />

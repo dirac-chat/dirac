@@ -42,6 +42,19 @@ export const DeveloperSize = style([
   },
 ]);
 
+// Hover-only hide control. Top-left so it never collides with the compacted
+// image group's options button (top-right, zIndex 3); the developer size badge
+// shares this corner but hides itself while hovered.
+export const HideCorner = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    top: config.space.S100,
+    left: config.space.S100,
+    zIndex: 1,
+  },
+]);
+
 export const Blur = style([
   DefaultReset,
   {

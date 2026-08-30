@@ -77,9 +77,9 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
 import { useSetting } from '../../../state/hooks/settings';
 import { IImageContent } from '../../../../types/matrix/common';
-import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
-import { MemberPowerTag, StateEvent } from '../../../../types/matrix/room';
+import { MemberPowerTag, MessageEvent, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
@@ -390,8 +390,10 @@ const getMessageImageAttachment = (mEvent: MatrixEvent): MessageImageAttachment 
   };
 };
 
-// The mxc content-URI of an image/video attachment, used as the key for the
-// local "Hide" state. Returns undefined for non-media or redacted events.
+// The mxc content-URI of an image/video/sticker attachment, used as the key
+// for the local "Hide" state. Returns undefined for non-media or redacted
+// events. Stickers carry no msgtype but are content-wise just images; keying
+// by mxc means hiding one hides that sticker everywhere, including reposts.
 const getMessageHidableMediaUrl = (mEvent: MatrixEvent): string | undefined => {
   if (mEvent.isRedacted()) return undefined;
   const content = mEvent.getContent<{
@@ -399,7 +401,10 @@ const getMessageHidableMediaUrl = (mEvent: MatrixEvent): string | undefined => {
     url?: string;
     file?: { url?: string };
   }>();
-  if (content.msgtype !== MsgType.Image && content.msgtype !== MsgType.Video) return undefined;
+  const isSticker = mEvent.getType() === MessageEvent.Sticker;
+  if (!isSticker && content.msgtype !== MsgType.Image && content.msgtype !== MsgType.Video) {
+    return undefined;
+  }
   const url = content.file?.url ?? content.url;
   return typeof url === 'string' ? url : undefined;
 };
@@ -430,6 +435,43 @@ export function MessageHideMediaItem({ mEvent, onClose }: MessageHideMediaItemPr
     >
       <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
         {hidden ? 'Unhide' : 'Hide'}
+      </Text>
+    </MenuItem>
+  );
+}
+
+type MessageFilterUserMediaItemProps = {
+  mEvent: MatrixEvent;
+  onClose?: () => void;
+};
+// Per-user media filter ("blacklist"): every image/video/sticker this sender
+// posts renders blurred with a "Filtered" chip until revealed (session only).
+// Softer than ignoring the user; meant for senders who post NSFW/disturbing
+// media. Only offered on media messages from other users.
+export function MessageFilterUserMediaItem({ mEvent, onClose }: MessageFilterUserMediaItemProps) {
+  const mx = useMatrixClient();
+  const senderId = mEvent.getSender();
+  const isMedia = !!getMessageHidableMediaUrl(mEvent);
+  const key = senderId ? hiddenUserMediaKey(senderId) : '';
+  const filtered = useIsMediaHidden(key);
+  const setMediaHidden = useSetMediaHidden();
+
+  if (!senderId || senderId === mx.getUserId() || !isMedia) return null;
+
+  const handleToggle = () => {
+    setMediaHidden({ type: filtered ? 'SHOW' : 'HIDE', key });
+    onClose?.();
+  };
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.ShieldUser} />}
+      radii="300"
+      onClick={handleToggle}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        {filtered ? "Unfilter User's Media" : "Filter User's Media"}
       </Text>
     </MenuItem>
   );
@@ -1372,6 +1414,7 @@ export const Message = as<'div', MessageProps>(
                           )}
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
+                          <MessageFilterUserMediaItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />

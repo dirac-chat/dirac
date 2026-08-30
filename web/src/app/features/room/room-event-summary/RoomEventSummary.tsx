@@ -166,6 +166,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
         return (
           <RenderMessageContent
             displayName={displayName}
+            senderId={event.getSender()}
             msgType={event.getContent().msgtype ?? ''}
             ts={event.getTs()}
             decryptionFailureReason={event.decryptionFailureReason}
@@ -218,6 +219,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
                       <ImageContent
                         {...props}
                         autoPlay={mediaAutoLoad}
+                        senderId={mEvent.getSender()}
                         renderImage={(p) => <Image {...p} />}
                         renderViewer={(p) => <ImageViewer {...p} />}
                       />
@@ -233,6 +235,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
                 return (
                   <RenderMessageContent
                     displayName={displayName}
+                    senderId={mEvent.getSender()}
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent || !!mEvent.replacingEvent()}
@@ -276,6 +279,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
+                senderId={event.getSender()}
                 renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />
