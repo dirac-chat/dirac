@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { selectAtom } from 'jotai/utils';
-import { HiddenMediaAction, HiddenMediaAtom } from '../hiddenMedia';
+import { HIDDEN_USER_MEDIA_PREFIX, HiddenMediaAction, HiddenMediaAtom } from '../hiddenMedia';
 
 const HiddenMediaAtomContext = createContext<HiddenMediaAtom | null>(null);
 export const HiddenMediaProvider = HiddenMediaAtomContext.Provider;
@@ -30,6 +30,24 @@ export const useIsMediaHidden = (key: string): boolean => {
 
 export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
   useSetAtom(useHiddenMediaAtom());
+
+/**
+ * The user ids currently under the per-user media filter, sorted. Subscribes
+ * to the whole hidden-media set — fine for settings UI, but do NOT use this
+ * in the timeline hot path (use the per-key `useIsMediaHidden` there).
+ */
+export const useFilteredMediaUsers = (): string[] => {
+  const hiddenMediaAtom = useHiddenMediaAtom();
+  const hidden = useAtomValue(hiddenMediaAtom);
+  return useMemo(
+    () =>
+      Array.from(hidden)
+        .filter((key) => key.startsWith(HIDDEN_USER_MEDIA_PREFIX))
+        .map((key) => key.slice(HIDDEN_USER_MEDIA_PREFIX.length))
+        .sort(),
+    [hidden]
+  );
+};
 
 /**
  * Non-reactive snapshot reader. Returns a stable getter that, when called,

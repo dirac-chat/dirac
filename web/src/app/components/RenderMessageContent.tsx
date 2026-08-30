@@ -36,6 +36,7 @@ import { IImageContent } from '../../types/matrix/common';
 
 type RenderMessageContentProps = {
   displayName: string;
+  senderId?: string;
   msgType: string;
   ts: number;
   edited?: boolean;
@@ -57,6 +58,7 @@ const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
 
 export function RenderMessageContent({
   displayName,
+  senderId,
   msgType,
   ts,
   edited,
@@ -79,7 +81,7 @@ export function RenderMessageContent({
     return (
       <UrlPreviewHolder>
         {filteredUrls.map((url) => (
-          <UrlPreviewCard key={url} url={url} ts={ts} />
+          <UrlPreviewCard key={url} url={url} ts={ts} senderId={senderId} />
         ))}
       </UrlPreviewHolder>
     );
@@ -211,6 +213,7 @@ export function RenderMessageContent({
             <ImageContent
               {...props}
               autoPlay={mediaAutoLoad}
+              senderId={senderId}
               onImageViewerOpen={onImageViewerOpen}
               onImageViewerRequest={onImageViewerRequest}
               thumbnailPreference={imageThumbnailPreference}
@@ -237,6 +240,7 @@ export function RenderMessageContent({
               body={body}
               info={info}
               autoPlay={shouldAutoPlayVideo(info.duration)}
+              senderId={senderId}
               {...props}
               renderThumbnail={
                 mediaAutoLoad

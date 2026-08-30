@@ -478,6 +478,7 @@ function RoomNotificationsGroupComp({
         return (
           <RenderMessageContent
             displayName={displayName}
+            senderId={event.sender}
             msgType={event.content.msgtype ?? ''}
             ts={event.origin_server_ts}
             getContent={getContent}
@@ -517,6 +518,7 @@ function RoomNotificationsGroupComp({
                       <ImageContent
                         {...props}
                         autoPlay={mediaAutoLoad}
+                        senderId={mEvent.getSender()}
                         renderImage={(p) => <Image {...p} />}
                         renderViewer={(p) => <ImageViewer {...p} />}
                       />
@@ -536,6 +538,7 @@ function RoomNotificationsGroupComp({
                 return (
                   <RenderMessageContent
                     displayName={displayName}
+                    senderId={mEvent.getSender()}
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent}
@@ -574,6 +577,7 @@ function RoomNotificationsGroupComp({
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
+                senderId={event.sender}
                 renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />

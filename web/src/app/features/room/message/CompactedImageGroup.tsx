@@ -21,6 +21,7 @@ import {
   MessageCopyTextItem,
   MessageDeleteItem,
   MessageDownloadImageItem,
+  MessageFilterUserMediaItem,
   MessageHideMediaItem,
   MessagePinItem,
   MessageQuickReactions,
@@ -54,6 +55,7 @@ export type CompactedImageGroupProps = {
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
+  mediaAutoLoad?: boolean;
 };
 
 type CompactedImageTileProps = {
@@ -78,6 +80,7 @@ type CompactedImageTileProps = {
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
+  mediaAutoLoad?: boolean;
 };
 
 function CompactedImageTile({
@@ -99,6 +102,7 @@ function CompactedImageTile({
   outlineAttachment,
   onImageViewerRequest,
   thumbnailPreference,
+  mediaAutoLoad,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -147,7 +151,8 @@ function CompactedImageTile({
         renderImageContent={(props) => (
           <ImageContent
             {...props}
-            autoPlay
+            autoPlay={mediaAutoLoad}
+            senderId={mEvent.getSender()}
             onImageViewerRequest={
               onImageViewerRequest
                 ? (alt) => {
@@ -277,6 +282,7 @@ function CompactedImageTile({
                   <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
+                  <MessageFilterUserMediaItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   {canPinEvent && (
                     <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
@@ -361,6 +367,7 @@ export function CompactedImageGroup({
   outlineAttachment,
   onImageViewerRequest,
   thumbnailPreference,
+  mediaAutoLoad,
 }: CompactedImageGroupProps) {
   const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -414,6 +421,7 @@ export function CompactedImageGroup({
             outlineAttachment={outlineAttachment}
             onImageViewerRequest={onImageViewerRequest}
             thumbnailPreference={thumbnailPreference}
+            mediaAutoLoad={mediaAutoLoad}
           />
         );
       })}

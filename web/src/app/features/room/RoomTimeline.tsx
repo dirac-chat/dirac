@@ -139,7 +139,7 @@ import {
   IThumbnailContent,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
-import { hiddenMediaKey } from '../../state/hiddenMedia';
+import { hiddenMediaKey, hiddenUserMediaKey } from '../../state/hiddenMedia';
 import { useHiddenMediaSnapshot } from '../../state/hooks/hiddenMedia';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
@@ -357,6 +357,7 @@ type TimelineImageEvent = {
   thumbnailSize?: number;
   thumbnailEncInfo?: IEncryptedFile;
   markedAsSpoiler?: boolean;
+  senderId?: string;
 };
 
 type TimelineImageViewerState = {
@@ -412,6 +413,7 @@ const getTimelineImageEvent = (mEvent: MatrixEvent): TimelineImageEvent | undefi
     thumbnailSize: content.info?.thumbnail_info?.size,
     thumbnailEncInfo: content.info?.thumbnail_file,
     markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
+    senderId: mEvent.getSender(),
   };
 };
 
@@ -1470,7 +1472,10 @@ export function RoomTimeline({
       const imageEvent = getTimelineImageEventByIndex(index);
       if (imageEvent) {
         const spoiler =
-          imageEvent.markedAsSpoiler === true || hidden.has(hiddenMediaKey(imageEvent.url));
+          imageEvent.markedAsSpoiler === true ||
+          hidden.has(hiddenMediaKey(imageEvent.url)) ||
+          (typeof imageEvent.senderId === 'string' &&
+            hidden.has(hiddenUserMediaKey(imageEvent.senderId)));
         entries.push({
           index,
           eventId: imageEvent.eventId,
@@ -3163,6 +3168,7 @@ export function RoomTimeline({
               openTimelineImageViewer(imageEventId, alt);
             }}
             thumbnailPreference={timelineThumbnailPreference}
+            mediaAutoLoad={mediaAutoLoad}
           />
         </Message>
       );
@@ -3187,6 +3193,7 @@ export function RoomTimeline({
       hour24Clock,
       imagePackRooms,
       legacyUsernameColor,
+      mediaAutoLoad,
       messageLayout,
       messageSpacing,
       room,
@@ -3549,6 +3556,7 @@ export function RoomTimeline({
                     ))}
                   <RenderMessageContent
                     displayName={senderDisplayName}
+                    senderId={senderId}
                     msgType={mEvent.getContent().msgtype ?? ''}
                     ts={mEvent.getTs()}
                     edited={!!editedEvent}
@@ -3663,6 +3671,7 @@ export function RoomTimeline({
                         <ImageContent
                           {...props}
                           autoPlay={mediaAutoLoad}
+                          senderId={mEvent.getSender()}
                           onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                           thumbnailPreference={timelineThumbnailPreference}
                           showDeveloperTools={showDeveloperTools}
@@ -3714,6 +3723,7 @@ export function RoomTimeline({
                         ))}
                       <RenderMessageContent
                         displayName={senderDisplayName}
+                        senderId={senderId}
                         msgType={mEvent.getContent().msgtype ?? ''}
                         ts={mEvent.getTs()}
                         edited={!!editedEvent}
@@ -3821,6 +3831,7 @@ export function RoomTimeline({
                   <ImageContent
                     {...props}
                     autoPlay={mediaAutoLoad}
+                    senderId={mEvent.getSender()}
                     onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
                     thumbnailPreference={timelineThumbnailPreference}
                     showDeveloperTools={showDeveloperTools}

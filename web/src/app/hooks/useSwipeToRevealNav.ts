@@ -45,6 +45,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
   isNavOpenRef.current = isNavOpen;
 
   const elementRef = useRef<HTMLElement | null>(null);
+  const startTargetRef = useRef<Element | null>(null);
   const startXRef = useRef(0);
   const startYRef = useRef(0);
   const currentXRef = useRef(0);
@@ -93,6 +94,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
       }
 
       touchActiveRef.current = true;
+      startTargetRef.current = target;
       const touch = e.touches[0];
       startXRef.current = touch.clientX;
       startYRef.current = touch.clientY;
@@ -103,6 +105,28 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     },
     [cancelGesture]
   );
+
+  // A right-swipe that lands on a horizontal scroller (image carousel, URL
+  // preview strip, wide code block) which is scrolled away from its left edge
+  // must scroll that element back, not drag the nav open — otherwise both
+  // happen at once. At the left edge the scroller can't consume the gesture,
+  // so the nav swipe stays available there (edge-swipe-like continuation).
+  const horizontalScrollerCanScrollBack = useCallback((): boolean => {
+    let el: Element | null = startTargetRef.current;
+    const stop = elementRef.current;
+    while (el && el !== stop) {
+      if (
+        el instanceof HTMLElement &&
+        el.scrollWidth > el.clientWidth + 1 &&
+        el.scrollLeft > 1
+      ) {
+        const { overflowX } = getComputedStyle(el);
+        if (overflowX === 'auto' || overflowX === 'scroll') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }, []);
 
   const handleTouchMove = useCallback(
     (e: TouchEvent) => {
@@ -127,6 +151,12 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
         if (absDeltaX < minSwipeDistance && absDeltaY < minSwipeDistance) return;
 
         if (absDeltaY > absDeltaX * verticalDeadZoneRatio) {
+          directionLockedRef.current = 'vertical';
+          return;
+        }
+        // Opening swipe over a scrolled horizontal scroller: let the scroller
+        // have the gesture. Locking "vertical" ignores the rest of this drag.
+        if (!isNavOpenRef.current && deltaX > 0 && horizontalScrollerCanScrollBack()) {
           directionLockedRef.current = 'vertical';
           return;
         }
@@ -167,7 +197,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
       currentXRef.current = touch.clientX;
     },
-    [minSwipeDistance, verticalDeadZoneRatio, getNavWidth, cancelGesture]
+    [minSwipeDistance, verticalDeadZoneRatio, getNavWidth, cancelGesture, horizontalScrollerCanScrollBack]
   );
 
   const handleTouchEnd = useCallback(() => {

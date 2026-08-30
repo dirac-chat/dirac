@@ -35,6 +35,18 @@ export const hiddenMediaKey = (mxcUrl: string): string => `media:${mxcUrl}`;
  */
 export const hiddenUrlKey = (url: string): string => `url:${url}`;
 
+/**
+ * Build the storage key for a per-user media filter ("blacklist"). When a
+ * sender's key is in the set, all their image/video/sticker media renders
+ * blurred by default and must be revealed per item (session only) — the
+ * filter itself stays on until explicitly removed. Distinct from a poster-set
+ * spoiler: the UI labels these "Filtered" so the viewer knows the blur comes
+ * from their own filter, not sender intent.
+ */
+export const HIDDEN_USER_MEDIA_PREFIX = 'user:';
+export const hiddenUserMediaKey = (userId: string): string =>
+  `${HIDDEN_USER_MEDIA_PREFIX}${userId}`;
+
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;
 

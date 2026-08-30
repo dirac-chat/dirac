@@ -311,6 +311,7 @@ export function SearchResultGroup({
         return (
           <RenderMessageContent
             displayName={displayName}
+            senderId={event.sender}
             msgType={event.content.msgtype ?? ''}
             ts={event.origin_server_ts}
             getContent={getContent}
@@ -350,6 +351,7 @@ export function SearchResultGroup({
               <ImageContent
                 {...props}
                 autoPlay={mediaAutoLoad}
+                senderId={event.sender}
                 renderImage={(p) => <Image {...p} />}
                 renderViewer={(p) => <ImageViewer {...p} />}
               />

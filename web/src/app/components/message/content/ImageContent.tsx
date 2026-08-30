@@ -5,6 +5,7 @@ import {
   Button,
   Chip,
   Icon,
+  IconButton,
   Icons,
   Spinner,
   Text,
@@ -44,7 +45,7 @@ import {
 } from '../../../utils/media/codecs/heicCodec';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { validBlurHash } from '../../../utils/blurHash';
-import { hiddenMediaKey } from '../../../state/hiddenMedia';
+import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 
 type RenderViewerProps = {
@@ -93,6 +94,7 @@ export type ImageContentProps = {
   autoPlay?: boolean;
   markedAsSpoiler?: boolean;
   spoilerReason?: string;
+  senderId?: string;
   onImageViewerOpen?: (src: string, alt: string) => void;
   onImageViewerRequest?: (alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
@@ -116,6 +118,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       autoPlay,
       markedAsSpoiler,
       spoilerReason,
+      senderId,
       onImageViewerOpen,
       onImageViewerRequest,
       thumbnailPreference,
@@ -204,12 +207,16 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [viewer, setViewer] = useState(false);
     // Locally hidden (the user-initiated "Hide image" action) is persistent and
     // keyed by the mxc content-URI. The Matrix spoiler flag is server-set and
-    // only revealed for the session. An image is blurred if it is locally
-    // hidden, or it is a Matrix spoiler that has not been revealed this session.
+    // only revealed for the session. The per-user media filter blurs everything
+    // a blacklisted sender posts; revealing one image is session-only and never
+    // clears the filter itself. An image is blurred if any of the three apply.
     const localHidden = useIsMediaHidden(hiddenMediaKey(url));
+    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
     const setMediaHidden = useSetMediaHidden();
     const [sessionRevealed, setSessionRevealed] = useState(false);
-    const blurred = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
+    const [filterRevealed, setFilterRevealed] = useState(false);
+    const spoilered = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
+    const blurred = spoilered || (senderFiltered && !filterRevealed);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<
@@ -357,6 +364,28 @@ export const ImageContent = as<'div', ImageContentProps>(
         ? `${developerSourceLabel} · ${developerSizeLabel}`
         : undefined;
 
+    // Revealing clears the persistent local hide (treated as the same undo as
+    // the menu action), reveals any Matrix spoiler for this session, and
+    // reveals a filtered sender's image for this session only — the per-user
+    // filter itself stays on.
+    const handleReveal = () => {
+      setSessionRevealed(true);
+      setFilterRevealed(true);
+      if (localHidden) {
+        setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
+      }
+      if (!srcForCurrent && !requestInFlight) {
+        loadCurrentSrc();
+      }
+    };
+    // "Spoiler" whenever sender intent or an explicit per-image hide is in
+    // play; "Filtered" only when the blur comes purely from the viewer's own
+    // per-user filter — so revealing a genuine spoiler is never an accident.
+    const revealChipLabel = spoilered ? 'Spoiler' : 'Filtered';
+    const revealTooltipText =
+      spoilerReason ??
+      (!spoilered && senderFiltered ? 'Hidden by your media filter for this sender' : undefined);
+
     return (
       <Box
         className={classNames(css.RelativeBase, className)}
@@ -422,12 +451,23 @@ export const ImageContent = as<'div', ImageContentProps>(
           </Box>
         )}
         {blurred && !error && srcState.status !== AsyncStatus.Error && (
-          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+          // The whole blurred area reveals on click/tap — the small chip alone
+          // is a frustrating touch target on mobile. The chip stays as the
+          // visible affordance and keyboard/screen-reader control; its
+          // activation bubbles up to this handler.
+          // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+          <Box
+            className={css.AbsoluteContainer}
+            style={{ cursor: 'pointer' }}
+            alignItems="Center"
+            justifyContent="Center"
+            onClick={handleReveal}
+          >
             <TooltipProvider
               tooltip={
-                typeof spoilerReason === 'string' && (
+                typeof revealTooltipText === 'string' && (
                   <Tooltip variant="Secondary">
-                    <Text>{spoilerReason}</Text>
+                    <Text>{revealTooltipText}</Text>
                   </Tooltip>
                 )
               }
@@ -435,26 +475,8 @@ export const ImageContent = as<'div', ImageContentProps>(
               align="Center"
             >
               {(triggerRef) => (
-                <Chip
-                  ref={triggerRef}
-                  variant="Secondary"
-                  radii="Pill"
-                  size="500"
-                  outlined
-                  onClick={() => {
-                    // Revealing via the chip clears the persistent local hide
-                    // (treated as the same undo as the menu action) and reveals
-                    // any Matrix spoiler for this session.
-                    setSessionRevealed(true);
-                    if (localHidden) {
-                      setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
-                    }
-                    if (!srcForCurrent && !requestInFlight) {
-                      loadCurrentSrc();
-                    }
-                  }}
-                >
-                  <Text size="B300">Spoiler</Text>
+                <Chip ref={triggerRef} variant="Secondary" radii="Pill" size="500" outlined>
+                  <Text size="B300">{revealChipLabel}</Text>
                 </Chip>
               )}
             </TooltipProvider>
@@ -491,6 +513,19 @@ export const ImageContent = as<'div', ImageContentProps>(
                 </Button>
               )}
             </TooltipProvider>
+          </Box>
+        )}
+        {hovered && !blurred && typeof srcForCurrent === 'string' && (
+          <Box className={css.HideCorner}>
+            <IconButton
+              size="300"
+              radii="Pill"
+              variant="Secondary"
+              onClick={() => setMediaHidden({ type: 'HIDE', key: hiddenMediaKey(url) })}
+              aria-label="Hide image"
+            >
+              <Icon size="100" src={Icons.Cross} />
+            </IconButton>
           </Box>
         )}
         {!load && typeof info?.size === 'number' && (
