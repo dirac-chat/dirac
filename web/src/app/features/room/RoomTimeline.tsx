@@ -3163,6 +3163,7 @@ export function RoomTimeline({
               openTimelineImageViewer(imageEventId, alt);
             }}
             thumbnailPreference={timelineThumbnailPreference}
+            mediaAutoLoad={mediaAutoLoad}
           />
         </Message>
       );
@@ -3187,6 +3188,7 @@ export function RoomTimeline({
       hour24Clock,
       imagePackRooms,
       legacyUsernameColor,
+      mediaAutoLoad,
       messageLayout,
       messageSpacing,
       room,

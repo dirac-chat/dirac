@@ -54,6 +54,7 @@ export type CompactedImageGroupProps = {
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
+  mediaAutoLoad?: boolean;
 };
 
 type CompactedImageTileProps = {
@@ -78,6 +79,7 @@ type CompactedImageTileProps = {
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
+  mediaAutoLoad?: boolean;
 };
 
 function CompactedImageTile({
@@ -99,6 +101,7 @@ function CompactedImageTile({
   outlineAttachment,
   onImageViewerRequest,
   thumbnailPreference,
+  mediaAutoLoad,
 }: CompactedImageTileProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -147,7 +150,7 @@ function CompactedImageTile({
         renderImageContent={(props) => (
           <ImageContent
             {...props}
-            autoPlay
+            autoPlay={mediaAutoLoad}
             onImageViewerRequest={
               onImageViewerRequest
                 ? (alt) => {
@@ -361,6 +364,7 @@ export function CompactedImageGroup({
   outlineAttachment,
   onImageViewerRequest,
   thumbnailPreference,
+  mediaAutoLoad,
 }: CompactedImageGroupProps) {
   const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -414,6 +418,7 @@ export function CompactedImageGroup({
             outlineAttachment={outlineAttachment}
             onImageViewerRequest={onImageViewerRequest}
             thumbnailPreference={thumbnailPreference}
+            mediaAutoLoad={mediaAutoLoad}
           />
         );
       })}
