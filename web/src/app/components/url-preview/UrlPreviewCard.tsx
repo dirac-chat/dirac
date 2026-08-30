@@ -17,7 +17,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
-import { hiddenUrlKey } from '../../state/hiddenMedia';
+import { hiddenUrlKey, hiddenUserMediaKey } from '../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import {
   getIntersectionObserverEntry,
@@ -1278,8 +1278,8 @@ type UrlPreviewGalleryViewerState = {
   navigating: boolean;
 };
 
-export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
-  ({ url, ts, ...props }, ref) => {
+export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: string }>(
+  ({ url, ts, senderId, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const gallery = useContext(UrlPreviewGalleryContext);
@@ -1308,6 +1308,11 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const collapseKey = hiddenUrlKey(url);
     const collapsed = useIsMediaHidden(collapseKey);
     const setMediaHidden = useSetMediaHidden();
+    // Per-user media filter: a filtered sender's link previews render blurred
+    // behind a click-to-reveal gate (session only), same as their attachments.
+    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
+    const [filterRevealed, setFilterRevealed] = useState(false);
+    const filterGated = senderFiltered && !filterRevealed;
     const collapse = useCallback(
       () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
       [setMediaHidden, collapseKey]
@@ -1336,10 +1341,12 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
     const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
 
     useEffect(() => {
-      // Skip the preview fetch entirely while collapsed — nothing to render.
-      if (collapsed) return;
+      // Skip the preview fetch entirely while collapsed or gated by the
+      // per-user filter — nothing (unblurred) to render; the gate reveal
+      // triggers the fetch via this effect's deps.
+      if (collapsed || filterGated) return;
       if (needsSynapsePreview) loadPreview();
-    }, [collapsed, needsSynapsePreview, loadPreview]);
+    }, [collapsed, filterGated, needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
       if (!profileHandle) {
@@ -1840,6 +1847,41 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
 
     if (!loading && !previewContent) return null;
 
+    const cardNode =
+      !loading && previewContent?.withoutContainer ? (
+        <Box className={urlPreviewCss.ImageEmbedWrap}>
+          {previewContent.node}
+          <IconButton
+            className={urlPreviewCss.ImageEmbedClose}
+            size="300"
+            radii="Pill"
+            variant="Secondary"
+            onClick={collapse}
+            aria-label="Hide image"
+          >
+            <Icon size="100" src={Icons.Cross} />
+          </IconButton>
+        </Box>
+      ) : (
+        <UrlPreview {...props} ref={ref}>
+          <button
+            type="button"
+            className={urlPreviewCss.UrlPreviewClose}
+            onClick={collapse}
+            aria-label="Collapse preview"
+          >
+            <Icon size="50" src={Icons.Cross} />
+          </button>
+          {!loading ? (
+            previewContent?.node
+          ) : (
+            <Box grow="Yes" alignItems="Center" justifyContent="Center">
+              <Spinner variant="Secondary" size="400" />
+            </Box>
+          )}
+        </UrlPreview>
+      );
+
     return (
       <>
         {localImgViewer && (
@@ -1852,38 +1894,27 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number }>(
             />
           </AttachmentViewerOverlay>
         )}
-        {!loading && previewContent?.withoutContainer ? (
-          <Box className={urlPreviewCss.ImageEmbedWrap}>
-            {previewContent.node}
-            <IconButton
-              className={urlPreviewCss.ImageEmbedClose}
-              size="300"
-              radii="Pill"
-              variant="Secondary"
-              onClick={collapse}
-              aria-label="Hide image"
+        {filterGated ? (
+          // Whole-card click-to-reveal gate, matching ImageContent's behavior:
+          // the blurred content is inert (pointer-events none) so the link and
+          // collapse controls can't be hit until revealed.
+          // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+          <div className={urlPreviewCss.FilterGate} onClick={() => setFilterRevealed(true)}>
+            <div className={urlPreviewCss.FilterGateContent} aria-hidden>
+              {cardNode}
+            </div>
+            <Box
+              className={urlPreviewCss.FilterGateOverlay}
+              alignItems="Center"
+              justifyContent="Center"
             >
-              <Icon size="100" src={Icons.Cross} />
-            </IconButton>
-          </Box>
+              <Chip variant="Secondary" radii="Pill" size="500" outlined>
+                <Text size="B300">Filtered</Text>
+              </Chip>
+            </Box>
+          </div>
         ) : (
-          <UrlPreview {...props} ref={ref}>
-            <button
-              type="button"
-              className={urlPreviewCss.UrlPreviewClose}
-              onClick={collapse}
-              aria-label="Collapse preview"
-            >
-              <Icon size="50" src={Icons.Cross} />
-            </button>
-            {!loading ? (
-              previewContent?.node
-            ) : (
-              <Box grow="Yes" alignItems="Center" justifyContent="Center">
-                <Spinner variant="Secondary" size="400" />
-              </Box>
-            )}
-          </UrlPreview>
+          cardNode
         )}
       </>
     );

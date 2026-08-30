@@ -43,7 +43,9 @@ export const hiddenUrlKey = (url: string): string => `url:${url}`;
  * spoiler: the UI labels these "Filtered" so the viewer knows the blur comes
  * from their own filter, not sender intent.
  */
-export const hiddenUserMediaKey = (userId: string): string => `user:${userId}`;
+export const HIDDEN_USER_MEDIA_PREFIX = 'user:';
+export const hiddenUserMediaKey = (userId: string): string =>
+  `${HIDDEN_USER_MEDIA_PREFIX}${userId}`;
 
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;

@@ -73,6 +73,36 @@ export const ImageEmbedWrap = style([
   },
 ]);
 
+// Per-user media filter gate: the whole preview card renders blurred behind a
+// click-to-reveal overlay when the link's sender is filtered. overflow:hidden
+// keeps the blur bleed inside the card's rounded outline.
+export const FilterGate = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    borderRadius: config.radii.R400,
+    cursor: 'pointer',
+  },
+]);
+
+export const FilterGateContent = style([
+  DefaultReset,
+  {
+    filter: 'blur(44px)',
+    pointerEvents: 'none',
+  },
+]);
+
+export const FilterGateOverlay = style([
+  DefaultReset,
+  {
+    position: 'absolute',
+    inset: 0,
+  },
+]);
+
 // The × overlay on a directly-embedded image link. Hover-only on devices that
 // can hover (desktop): hidden until the image is hovered or the button focused.
 // Touch/mobile devices can't hover, so it stays always-visible there.
