@@ -13,7 +13,7 @@ import { isKeyHotkey } from 'is-hotkey';
 import { EventType, IContent, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { ReactEditor } from 'slate-react';
-import { Transforms, Editor, Descendant } from 'slate';
+import { Transforms, Editor, Descendant, Node, Range } from 'slate';
 import {
   Box,
   Dialog,
@@ -304,9 +304,41 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       selectedFilesRef.current = selectedFiles;
     }, [selectedFiles]);
 
+    // The draft atom is a hand-off, not a live mirror: consume it into the
+    // editor and clear it, so text staged while we're mounted (e.g. an Android
+    // share) is inserted exactly once and the stager may append to a non-empty
+    // atom without duplicating what already reached the editor.
     useEffect(() => {
+      if (msgDraft.length === 0) return;
+      if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
+      // Staged text landing at the caret of a non-empty composer (several
+      // links shared in a row) must not fuse with its neighbors — pad with a
+      // space where two non-space characters would otherwise touch.
+      const draftText = msgDraft.map((node) => Node.string(node)).join('\n');
+      const { selection } = editor;
+      if (selection && Range.isCollapsed(selection)) {
+        const caret = Range.start(selection);
+        const beforePoint = Editor.before(editor, caret, { unit: 'character' });
+        const charBefore = beforePoint
+          ? Editor.string(editor, { anchor: beforePoint, focus: caret })
+          : '';
+        if (/\S/.test(charBefore) && /^\S/.test(draftText)) editor.insertText(' ');
+      }
       Transforms.insertFragment(editor, msgDraft);
-    }, [editor, msgDraft]);
+      if (editor.selection && /\S$/.test(draftText)) {
+        const caret = Range.end(editor.selection);
+        const afterPoint = Editor.after(editor, caret, { unit: 'character' });
+        const charAfter = afterPoint
+          ? Editor.string(editor, { anchor: caret, focus: afterPoint })
+          : '';
+        if (/\S/.test(charAfter)) {
+          Transforms.insertText(editor, ' ', { at: caret });
+          // Put the caret back between the inserted text and the pad space.
+          Transforms.select(editor, caret);
+        }
+      }
+      setMsgDraft([]);
+    }, [editor, msgDraft, setMsgDraft]);
 
     // Swap the editor between the in-progress draft and the message being edited.
     // Entering edit stashes the draft and loads the message body; leaving edit
