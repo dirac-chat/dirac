@@ -16,6 +16,8 @@ type JotaiStore = ReturnType<typeof createStore>;
 export type PendingShare = {
   files: File[];
   text?: string;
+  /** Native enqueue time (epoch ms); used to expire abandoned shares. */
+  receivedAt?: number;
 };
 
 // Mirrors RoomInput.handleFiles: wrap each File in a TUploadItem (encrypting
