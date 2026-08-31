@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useStore } from 'jotai';
 import { MatrixClient } from 'matrix-js-sdk';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -10,6 +10,8 @@ import {
 } from '../../../types/matrix/accountData';
 import { HIDDEN_USER_MEDIA_PREFIX } from '../hiddenMedia';
 import { useHiddenMediaAtom } from './hiddenMedia';
+import { settingsAtom } from '../settings';
+import { useSetting } from './settings';
 
 const sanitizeUserIds = (userIds: unknown): string[] =>
   Array.isArray(userIds) ? userIds.filter((uId): uId is string => typeof uId === 'string') : [];
@@ -45,11 +47,20 @@ const sameUserIds = (a: string[], b: string[]): boolean => {
  * adoption is a no-op). If the event does not exist yet, the local list seeds
  * it, migrating pre-sync accounts. The `media:`/`url:` namespaces stay
  * device-local by design.
+ *
+ * The whole mechanism is gated by the per-device `syncHiddenMediaUsers`
+ * setting: with it off this device neither pushes nor adopts — its list is
+ * fully independent (e.g. filter someone only on mobile). Turning it back ON
+ * mid-session union-merges local into remote instead of adopting remote as
+ * truth: the local list was deliberately curated while unsynced, so joining
+ * sync must share it, not discard it.
  */
 export function HiddenMediaUserSync() {
   const mx = useMatrixClient();
   const hiddenMediaAtom = useHiddenMediaAtom();
   const store = useStore();
+  const [syncEnabled] = useSetting(settingsAtom, 'syncHiddenMediaUsers');
+  const prevEnabledRef = useRef<boolean | undefined>(undefined);
 
   const adoptRemote = useCallback(
     (userIds: string[]) => {
@@ -69,34 +80,49 @@ export function HiddenMediaUserSync() {
     });
   }, [store, hiddenMediaAtom, mx]);
 
-  // Startup reconcile: adopt remote when it exists, otherwise seed it from
-  // the local list.
+  // Reconcile on startup and whenever sync is (re-)enabled. Startup: adopt
+  // remote when it exists, otherwise seed it from the local list. Re-enable
+  // mid-session (off → on): union-merge instead, then push so local-only
+  // entries reach the other devices (the push after adoptRemote(union) is
+  // needed for the local ⊇ remote case, where the union write is a local
+  // no-op and the subscription below never fires).
   useEffect(() => {
+    const wasEnabled = prevEnabledRef.current;
+    prevEnabledRef.current = syncEnabled;
+    if (!syncEnabled) return;
+
     const remote = readRemoteUserIds(mx);
+    const local = localUserIds(store.get(hiddenMediaAtom));
     if (remote === undefined) {
-      if (localUserIds(store.get(hiddenMediaAtom)).length > 0) pushLocal();
+      if (local.length > 0) pushLocal();
       return;
     }
-    adoptRemote(remote);
-  }, [mx, store, hiddenMediaAtom, adoptRemote, pushLocal]);
+    if (wasEnabled === false) {
+      adoptRemote(Array.from(new Set([...remote, ...local])));
+      pushLocal();
+    } else {
+      adoptRemote(remote);
+    }
+  }, [syncEnabled, mx, store, hiddenMediaAtom, adoptRemote, pushLocal]);
 
   // Remote updates (other devices) → adopt.
   useAccountDataCallback(
     mx,
     useCallback(
       (mEvent) => {
+        if (!syncEnabled) return;
         if (mEvent.getType() !== AccountDataEvent.DiracHiddenMediaUsers) return;
         adoptRemote(sanitizeUserIds(mEvent.getContent<DiracHiddenMediaUsersContent>().user_ids));
       },
-      [adoptRemote]
+      [syncEnabled, adoptRemote]
     )
   );
 
   // Local updates (any HIDE/SHOW/TOGGLE on a user: key) → push.
-  useEffect(
-    () => store.sub(hiddenMediaAtom, pushLocal),
-    [store, hiddenMediaAtom, pushLocal]
-  );
+  useEffect(() => {
+    if (!syncEnabled) return undefined;
+    return store.sub(hiddenMediaAtom, pushLocal);
+  }, [syncEnabled, store, hiddenMediaAtom, pushLocal]);
 
   return null;
 }
