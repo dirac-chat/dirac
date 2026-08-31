@@ -19,6 +19,8 @@ export type ShareItem = {
 export type SharePayload = {
   text?: string | null;
   contentType?: string | null;
+  /** Native enqueue time (epoch ms); used to expire stale/abandoned shares. */
+  receivedAt?: number | null;
   items: ShareItem[];
 };
 

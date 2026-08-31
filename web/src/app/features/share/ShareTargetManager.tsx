@@ -22,40 +22,84 @@ import { SharePicker } from './SharePicker';
 // so if this component were to remount during client boot, component state would
 // lose it. A module buffer survives remounts; a remounted instance re-renders
 // from it.
+//
+// Delivery policy: NEWEST WINS. A share is a "right now" gesture — when a new
+// one arrives, anything still unhandled (a picker abandoned via Home, a
+// backlog drained from a session where the UI never consumed it) is stale, and
+// FIFO delivery would stage the *old* content under the user's fresh gesture.
+// So an incoming share replaces every pending one, a multi-payload drain batch
+// keeps only its newest entry, and payloads past the staleness cutoff are
+// dropped outright. The native side already works this way (a warm intent
+// supersedes the launch intent); this makes the JS side consistent with it.
 const pendingShares: PendingShare[] = [];
 const shareListeners = new Set<() => void>();
 const notifyShareListeners = () => shareListeners.forEach((l) => l());
-const enqueuePending = (items: PendingShare[]) => {
+const replacePending = (items: PendingShare[]) => {
   if (items.length === 0) return;
-  pendingShares.push(...items);
+  pendingShares.splice(0, pendingShares.length, ...items);
   notifyShareListeners();
 };
-const shiftPending = () => {
-  pendingShares.shift();
+/**
+ * Remove one specific share (identity match). Completing/closing the picker
+ * must not blind-shift a queue whose head may have been replaced by a newer
+ * share meanwhile.
+ */
+const removePending = (item: PendingShare) => {
+  const idx = pendingShares.indexOf(item);
+  if (idx < 0) return;
+  pendingShares.splice(idx, 1);
+  notifyShareListeners();
+};
+
+// A share nobody acted on for this long is abandoned, not pending. Payloads
+// without a native timestamp are treated as fresh.
+const SHARE_MAX_AGE_MS = 30 * 60 * 1000;
+const isFreshShare = (receivedAt?: number | null): boolean =>
+  typeof receivedAt !== 'number' || Date.now() - receivedAt <= SHARE_MAX_AGE_MS;
+const sweepStalePending = () => {
+  const fresh = pendingShares.filter((p) => isFreshShare(p.receivedAt));
+  if (fresh.length === pendingShares.length) return;
+  pendingShares.splice(0, pendingShares.length, ...fresh);
   notifyShareListeners();
 };
 
 let draining = false;
 let drainAgain = false;
+// Bumped per non-empty drain. A batch may only land while it is still the
+// newest: a slow content:// read must not resurrect its share over one that
+// was drained later.
+let drainGeneration = 0;
 
 /**
- * Turn drained payloads into pending shares (reading the shared bytes) and
- * surface them. Runs outside the drain latch: a slow or hung ContentProvider
+ * Turn a drained batch into the pending share (reading the shared bytes) and
+ * surface it. Runs outside the drain latch: a slow or hung ContentProvider
  * read must not block later drains — a wedged latch used to silently kill
  * every subsequent warm share until the app was restarted.
  */
-const stagePayloads = async (payloads: SharePayload[]) => {
-  const pendings: PendingShare[] = [];
-  for (let i = 0; i < payloads.length; i += 1) {
-    const payload = payloads[i];
-    // eslint-disable-next-line no-await-in-loop
-    const files = await readSharedFiles(payload);
-    const text = payload.text ?? undefined;
-    if (files.length > 0 || text) pendings.push({ files, text });
+const stagePayloads = async (payloads: SharePayload[], generation: number) => {
+  // Newest wins within the batch: more than one payload per drain means a
+  // backlog piled up un-consumed — only the last still reflects user intent.
+  const payload = payloads[payloads.length - 1];
+  if (payloads.length > 1) {
+    // eslint-disable-next-line no-console
+    console.log('[sharetarget] dropping', payloads.length - 1, 'stale backlog payload(s)');
   }
+  if (!isFreshShare(payload.receivedAt)) {
+    // eslint-disable-next-line no-console
+    console.log('[sharetarget] dropping share older than the staleness cutoff');
+    return;
+  }
+  const files = await readSharedFiles(payload);
+  const text = payload.text ?? undefined;
+  if (files.length === 0 && !text) return;
+  if (generation !== drainGeneration) {
+    // eslint-disable-next-line no-console
+    console.log('[sharetarget] discarding late-landing batch: a newer share arrived');
+    return;
+  }
+  replacePending([{ files, text, receivedAt: payload.receivedAt ?? undefined }]);
   // eslint-disable-next-line no-console
-  console.log('[sharetarget] staged', payloads.length, 'payload(s) ->', pendings.length, 'pending');
-  enqueuePending(pendings);
+  console.log('[sharetarget] staged share:', files.length, 'file(s)', text ? '+ text' : '');
 };
 
 /**
@@ -65,6 +109,7 @@ const stagePayloads = async (payloads: SharePayload[]) => {
  * serialized; file reads happen per-batch outside the latch.
  */
 const drainShares = async () => {
+  sweepStalePending();
   if (draining) {
     drainAgain = true;
     return;
@@ -83,7 +128,10 @@ const drainShares = async () => {
       drainShares();
     }
   }
-  if (payloads.length > 0) await stagePayloads(payloads);
+  if (payloads.length > 0) {
+    drainGeneration += 1;
+    await stagePayloads(payloads, drainGeneration);
+  }
 };
 
 const LISTEN_MAX_ATTEMPTS = 5;
@@ -144,7 +192,9 @@ export function ShareTargetManager() {
   }, []);
 
   const current = pendingShares[0];
-  const dropCurrent = useCallback(() => shiftPending(), []);
+  const dropCurrent = useCallback(() => {
+    if (current) removePending(current);
+  }, [current]);
 
   const handleSelectRoom = useCallback(
     async (roomId: string, isSpace: boolean) => {

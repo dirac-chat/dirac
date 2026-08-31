@@ -110,6 +110,11 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                 ) {
                     enqueueShareIntent(launch)
                 }
+                // Neutralize the sticky launch intent: nothing in this process
+                // may ever re-read (and re-deliver) a consumed share.
+                if (launch != null && !fromHistory) {
+                    activity.intent = Intent(Intent.ACTION_MAIN)
+                }
             }
             shareQueue.forEach { shares.put(it) }
             shareQueue.clear()
@@ -136,6 +141,9 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
 
         val payload = JSObject()
         payload.put("contentType", intent.type)
+        // Enqueue time, so the JS side can expire stale/abandoned shares
+        // instead of resurfacing them under a later share gesture.
+        payload.put("receivedAt", System.currentTimeMillis())
 
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         if (!text.isNullOrEmpty()) {

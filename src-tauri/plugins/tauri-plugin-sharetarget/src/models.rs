@@ -33,6 +33,9 @@ pub struct SharePayload {
   pub text: Option<String>,
   /// The intent's top-level declared MIME type (`intent.type`).
   pub content_type: Option<String>,
+  /// When the intent was enqueued natively (epoch ms). The UI uses it to
+  /// expire stale/abandoned shares instead of resurfacing them later.
+  pub received_at: Option<i64>,
   /// Shared file/media streams. Empty for a pure-text share.
   pub items: Vec<ShareItem>,
 }
