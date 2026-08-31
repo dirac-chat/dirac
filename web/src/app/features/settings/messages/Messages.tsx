@@ -29,8 +29,6 @@ import { DownloadSuffixMode } from '../../../utils/downloadName';
 import { stopPropagation } from '../../../utils/keyboard';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
-import { hiddenUserMediaKey } from '../../../state/hiddenMedia';
-import { useFilteredMediaUsers, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 
 function SelectMessageLayout() {
   const [menuCords, setMenuCords] = useState<RectCords>();
@@ -361,42 +359,6 @@ function SelectDownloadFilenameSuffix() {
   );
 }
 
-function FilteredUsers() {
-  const filteredUsers = useFilteredMediaUsers();
-  const setMediaHidden = useSetMediaHidden();
-
-  return (
-    <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column" gap="400">
-      <SettingTile
-        title="Filtered Users"
-        description={
-          filteredUsers.length === 0
-            ? 'No filtered users. Filter someone from the context menu of their media messages — everything they post then stays blurred until you reveal it.'
-            : 'Media from these users is blurred by default and must be revealed per item.'
-        }
-      />
-      {filteredUsers.map((userId) => (
-        <SettingTile
-          key={userId}
-          title={userId}
-          after={
-            <Button
-              size="300"
-              variant="Secondary"
-              fill="Soft"
-              outlined
-              radii="300"
-              onClick={() => setMediaHidden({ type: 'SHOW', key: hiddenUserMediaKey(userId) })}
-            >
-              <Text size="B300">Unfilter</Text>
-            </Button>
-          }
-        />
-      ))}
-    </SequenceCard>
-  );
-}
-
 function MediaAndPreviews() {
   const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
@@ -438,7 +400,6 @@ function MediaAndPreviews() {
           }
         />
       </SequenceCard>
-      <FilteredUsers />
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Unique Download Filenames"

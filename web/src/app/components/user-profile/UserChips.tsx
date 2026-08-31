@@ -42,6 +42,12 @@ import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
 import { openExternalUrl } from '../../utils/desktop';
+import {
+  HIDE_USER_MEDIA_TITLE,
+  UNHIDE_USER_MEDIA_TITLE,
+  hiddenUserMediaKey,
+} from '../../state/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 
 export function ServerChip({ server }: { server: string }) {
   const mx = useMatrixClient();
@@ -459,6 +465,10 @@ export function OptionsChip({ userId }: { userId: string }) {
   );
   const ignoring = ignoreState.status === AsyncStatus.Loading;
 
+  const mediaFilterKey = hiddenUserMediaKey(userId);
+  const mediaHidden = useIsMediaHidden(mediaFilterKey);
+  const setMediaHidden = useSetMediaHidden();
+
   return (
     <PopOut
       anchor={cords}
@@ -478,6 +488,19 @@ export function OptionsChip({ userId }: { userId: string }) {
         >
           <Menu>
             <div style={{ padding: config.space.S100 }}>
+              <MenuItem
+                fill="None"
+                size="300"
+                radii="300"
+                onClick={() => {
+                  setMediaHidden({ type: mediaHidden ? 'SHOW' : 'HIDE', key: mediaFilterKey });
+                  close();
+                }}
+                before={<Icon size="50" src={Icons.ShieldUser} />}
+                title={mediaHidden ? UNHIDE_USER_MEDIA_TITLE : HIDE_USER_MEDIA_TITLE}
+              >
+                <Text size="B300">{mediaHidden ? "Unhide User's Media" : "Hide User's Media"}</Text>
+              </MenuItem>
               <MenuItem
                 variant="Critical"
                 fill="None"

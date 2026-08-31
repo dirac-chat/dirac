@@ -6,6 +6,8 @@ export enum AccountDataEvent {
   CinnySpaces = 'in.cinny.spaces',
   CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
+  DiracHiddenMediaUsers = 'in.dirac.hidden_media_users',
+
   ElementRecentEmoji = 'io.element.recent_emoji',
 
   PoniesUserEmotes = 'im.ponies.user_emotes',
@@ -23,6 +25,10 @@ export type MDirectContent = Record<string, string[]>;
 
 export type CinnyPinnedRoomsContent = {
   room_ids?: string[];
+};
+
+export type DiracHiddenMediaUsersContent = {
+  user_ids?: string[];
 };
 
 export type SecretStorageDefaultKeyContent = {

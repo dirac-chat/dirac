@@ -17,7 +17,11 @@ export const MAX_HIDDEN_MEDIA = 4000;
 export type HiddenMediaAction =
   | { type: 'HIDE'; key: string }
   | { type: 'SHOW'; key: string }
-  | { type: 'TOGGLE'; key: string };
+  | { type: 'TOGGLE'; key: string }
+  // Replace the whole `user:` subset in one atomic write (used by the
+  // account-data sync so a remote update never publishes an intermediate
+  // state back to the server).
+  | { type: 'SET_USERS'; userIds: string[] };
 
 export type HiddenMediaAtom = WritableAtom<Set<string>, [HiddenMediaAction], undefined>;
 
@@ -47,6 +51,15 @@ export const HIDDEN_USER_MEDIA_PREFIX = 'user:';
 export const hiddenUserMediaKey = (userId: string): string =>
   `${HIDDEN_USER_MEDIA_PREFIX}${userId}`;
 
+// Shared hover explanations for the "Hide User's Media" action, used by every
+// surface that offers it (message context menu, profile options menu) so the
+// wording never drifts between them.
+export const HIDE_USER_MEDIA_TITLE =
+  'Blur all media and link previews this user posts, everywhere, until revealed per item. ' +
+  'Softer than blocking — their messages still arrive. Manage the list under ' +
+  'Settings → Account → Hidden Media Users.';
+export const UNHIDE_USER_MEDIA_TITLE = "Stop blurring this user's media and link previews.";
+
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;
 
@@ -60,6 +73,31 @@ export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
     (get) => get(baseHiddenMediaAtom),
     (get, set, action) => {
       const current = get(baseHiddenMediaAtom);
+
+      if (action.type === 'SET_USERS') {
+        const desiredKeys = action.userIds.map(hiddenUserMediaKey);
+        const desired = new Set(desiredKeys);
+        const currentUserKeys = Array.from(current).filter((key) =>
+          key.startsWith(HIDDEN_USER_MEDIA_PREFIX)
+        );
+        const same =
+          currentUserKeys.length === desired.size && currentUserKeys.every((key) => desired.has(key));
+        if (same) return;
+
+        const next = new Set<string>();
+        current.forEach((key) => {
+          if (!key.startsWith(HIDDEN_USER_MEDIA_PREFIX)) next.add(key);
+        });
+        desiredKeys.forEach((key) => next.add(key));
+        while (next.size > MAX_HIDDEN_MEDIA) {
+          const oldest = next.values().next().value as string | undefined;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+        set(baseHiddenMediaAtom, next);
+        return;
+      }
+
       const has = current.has(action.key);
 
       const shouldHide = action.type === 'HIDE' || (action.type === 'TOGGLE' && !has);
