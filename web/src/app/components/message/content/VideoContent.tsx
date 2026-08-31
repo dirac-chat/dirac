@@ -151,6 +151,17 @@ export const VideoContent = as<'div', VideoContentProps>(
       loadCurrentSrc();
     }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
 
+    // See ImageContent: when auto-play/auto-load flips off mid-session,
+    // re-gate content that only auto-load revealed; manual loads stay.
+    useEffect(() => {
+      if (autoPlay || autoLoadedKey === undefined) return;
+      setAutoLoadedKey(undefined);
+      setPendingKey(undefined);
+      setLoad(false);
+      setError(false);
+      setResolved(undefined);
+    }, [autoPlay, autoLoadedKey]);
+
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
       setResolved((current) => {

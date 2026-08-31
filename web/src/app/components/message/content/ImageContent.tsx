@@ -296,6 +296,20 @@ export const ImageContent = as<'div', ImageContentProps>(
       loadCurrentSrc();
     }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
 
+    // Auto-load flipped off mid-session (the per-room switch arriving via
+    // account-data sync, or the user toggling the setting): re-gate content
+    // that only auto-load revealed, so already-rendered images don't stay
+    // visible in a room whose media was just disabled. A manual per-image
+    // load (which never sets autoLoadedKey) stays visible.
+    useEffect(() => {
+      if (autoPlay || autoLoadedKey === undefined) return;
+      setAutoLoadedKey(undefined);
+      setPendingKey(undefined);
+      setLoad(false);
+      setError(false);
+      setResolved(undefined);
+    }, [autoPlay, autoLoadedKey]);
+
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
       setResolved((current) => {

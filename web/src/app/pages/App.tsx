@@ -13,6 +13,8 @@ import { createRouter } from './Router';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+// TEMPORARY: on-device probe for tauri-plugin-connectivity. Remove with the file.
+import { ConnectivityProbe } from '../components/ConnectivityProbe';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
 
@@ -52,6 +54,7 @@ function App() {
                     <QueryClientProvider client={queryClient}>
                       <JotaiProvider>
                         <DesktopExternalLinkManager />
+                        <ConnectivityProbe />
                         <PWAInstallRenderer />
                         <RouterProvider router={createRouter(clientConfig, screenSize)} />
                       </JotaiProvider>

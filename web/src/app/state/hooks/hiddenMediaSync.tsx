@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'jotai';
-import { MatrixClient } from 'matrix-js-sdk';
+import { MatrixClient, SyncState } from 'matrix-js-sdk';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useAccountDataCallback } from '../../hooks/useAccountDataCallback';
+import { useSyncState } from '../../hooks/useSyncState';
 import { getAccountData } from '../../utils/room';
 import { AccountDataEvent, DiracHiddenMediaContent } from '../../../types/matrix/accountData';
 import { HIDDEN_ROOM_MEDIA_PREFIX, HIDDEN_USER_MEDIA_PREFIX } from '../hiddenMedia';
@@ -85,6 +86,27 @@ export function HiddenMediaSync() {
   const [syncEnabled] = useSetting(settingsAtom, 'syncHiddenMediaLists');
   const prevEnabledRef = useRef<boolean | undefined>(undefined);
 
+  // Account data read before the first LIVE sync can be stale: the client
+  // becomes PREPARED straight from the IndexedDB cache, which only persists
+  // periodically — so it can lag writes from the end of the previous session
+  // (our own included). Destructively adopting that stale snapshot deletes
+  // fresh local entries for a few seconds until /sync catches up, and any
+  // media that auto-loaded in that window stayed visible. So the reconcile
+  // waits until server truth is confirmed: the first non-cache PREPARED or
+  // the first SYNCING state.
+  const [serverTruthReady, setServerTruthReady] = useState(
+    () => mx.getSyncState() === SyncState.Syncing
+  );
+  const localDirtyRef = useRef(false);
+  useSyncState(
+    mx,
+    useCallback((state, _prevState, data) => {
+      if (state === SyncState.Syncing || (state === SyncState.Prepared && !data?.fromCache)) {
+        setServerTruthReady(true);
+      }
+    }, [])
+  );
+
   const adoptRemote = useCallback(
     (lists: SyncedLists) => {
       store.set(hiddenMediaAtom, {
@@ -110,13 +132,16 @@ export function HiddenMediaSync() {
     });
   }, [store, hiddenMediaAtom, mx]);
 
-  // Reconcile on startup and whenever sync is (re-)enabled. Startup: adopt
-  // remote when it exists, otherwise seed it from the local lists. Re-enable
-  // mid-session (off → on): union-merge instead, then push so local-only
-  // entries reach the other devices (the push after adoptRemote(union) is
-  // needed for the local ⊇ remote case, where the union write is a local
-  // no-op and the subscription below never fires).
+  // Reconcile once server truth is confirmed, and whenever sync is
+  // (re-)enabled after that. Startup: adopt remote when it exists, otherwise
+  // seed it from the local lists. Re-enable mid-session (off → on):
+  // union-merge instead, then push so local-only entries reach the other
+  // devices (the push after adoptRemote(union) is needed for the local ⊇
+  // remote case, where the union write is a local no-op and the subscription
+  // below never fires). A local write that raced the pre-ready window was
+  // already pushed — local wins there instead of being clobbered by remote.
   useEffect(() => {
+    if (!serverTruthReady) return;
     const wasEnabled = prevEnabledRef.current;
     prevEnabledRef.current = syncEnabled;
     if (!syncEnabled) return;
@@ -130,10 +155,13 @@ export function HiddenMediaSync() {
     if (wasEnabled === false) {
       adoptRemote(unionLists(remote, local));
       pushLocal();
+    } else if (localDirtyRef.current) {
+      localDirtyRef.current = false;
+      pushLocal();
     } else {
       adoptRemote(remote);
     }
-  }, [syncEnabled, mx, store, hiddenMediaAtom, adoptRemote, pushLocal]);
+  }, [serverTruthReady, syncEnabled, mx, store, hiddenMediaAtom, adoptRemote, pushLocal]);
 
   // Remote updates (other devices) → adopt.
   useAccountDataCallback(
@@ -152,11 +180,16 @@ export function HiddenMediaSync() {
     )
   );
 
-  // Local updates (any HIDE/SHOW/TOGGLE on a user:/room: key) → push.
+  // Local updates (any HIDE/SHOW/TOGGLE on a user:/room: key) → push. A
+  // write before server truth is confirmed also marks the lists dirty so the
+  // at-ready reconcile pushes instead of adopting possibly-stale remote.
   useEffect(() => {
     if (!syncEnabled) return undefined;
-    return store.sub(hiddenMediaAtom, pushLocal);
-  }, [syncEnabled, store, hiddenMediaAtom, pushLocal]);
+    return store.sub(hiddenMediaAtom, () => {
+      if (!serverTruthReady) localDirtyRef.current = true;
+      pushLocal();
+    });
+  }, [syncEnabled, serverTruthReady, store, hiddenMediaAtom, pushLocal]);
 
   return null;
 }
