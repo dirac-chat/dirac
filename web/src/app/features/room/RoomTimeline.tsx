@@ -67,6 +67,7 @@ import {
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useVirtualPaginator, ItemRange } from '../../hooks/useVirtualPaginator';
 import { useAlive } from '../../hooks/useAlive';
+import { useForceUpdate } from '../../hooks/useForceUpdate';
 import { editableActiveElement, scrollToBottom } from '../../utils/dom';
 import {
   DefaultPlaceholder,
@@ -80,6 +81,7 @@ import {
   MSticker,
   ImageContent,
   EventContent,
+  EventDeveloperInfo,
 } from '../../components/message';
 import {
   factoryRenderLinkifyWithMention,
@@ -111,7 +113,11 @@ import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
-import { useStateEventParser, ParsedStateEventResult } from '../../hooks/useStateEventParser';
+import {
+  useStateEventParser,
+  humanizeEventType,
+  ParsedStateEventResult,
+} from '../../hooks/useStateEventParser';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
 import { RoomIntro } from '../../components/room-intro';
 import {
@@ -895,6 +901,7 @@ export function RoomTimeline({
   // Bumped whenever a local echo resolves to its real event id, to force the
   // image-compaction model (which is keyed by event id) to rebuild.
   const [localEchoCompactionTick, setLocalEchoCompactionTick] = useState(0);
+  const [, forceUpdateOnEchoStatus] = useForceUpdate();
   const timelineThumbnailPreference = useMemo(() => {
     if (!timelineImageThumbnails) return undefined;
     const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -925,7 +932,6 @@ export function RoomTimeline({
     [mx, room, linkifyOpts, spoilerClickHandler, mentionClickHandler, useAuthentication]
   );
   const parseMemberEvent = useMemberEventParser();
-  const parseStateEvent = useStateEventParser(room);
 
   const [timeline, setTimeline] = useState<Timeline>(() =>
     eventId ? getEmptyTimeline() : getInitialTimeline(room, activeTimelineSet)
@@ -2532,6 +2538,10 @@ export function RoomTimeline({
     [handleOpenEvent]
   );
 
+  // Declared after `handleOpenReply` so parsed state events (pinned messages)
+  // can embed previews that jump to the event they are about.
+  const parseStateEvent = useStateEventParser(room, { onEventClick: handleOpenReply });
+
   const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback(
     (evt) => {
       evt.preventDefault();
@@ -3096,6 +3106,31 @@ export function RoomTimeline({
     };
   }, [compactImageAttachmentMessages, room]);
 
+  useEffect(() => {
+    // SENDING -> NOT_SENT (and back on retry) mutates the MatrixEvent in place
+    // with no id swap, so nothing else invalidates the rows; the failed-send
+    // styling would only appear on the next unrelated render. Rows read
+    // `mEvent.status` at render time, so a bare tick is all that's needed.
+    const handleEchoStatusUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
+      mEvent,
+      _eventRoom,
+      _oldEventId,
+      oldStatus
+    ) => {
+      // `addPendingEvent` fires this too, with no `oldStatus` — that is the echo
+      // being created, which the live-event path already renders. Only real
+      // status transitions need a tick.
+      if (oldStatus == null) return;
+      if (mEvent.status === oldStatus) return;
+      forceUpdateOnEchoStatus();
+    };
+
+    room.on(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
+    return () => {
+      room.removeListener(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
+    };
+  }, [room, forceUpdateOnEchoStatus]);
+
   const renderCompactedImageMessageGroup = useCallback(
     (
       mEventId: string,
@@ -3413,11 +3448,89 @@ export function RoomTimeline({
               <Text size="T300" priority="300">
                 {parsed.body}
               </Text>
-              {parsed.details && (
-                <Text size="T200" priority="400">
-                  {parsed.details}
-                </Text>
+              {parsed.details &&
+                (typeof parsed.details === 'string' ? (
+                  <Text size="T200" priority="400">
+                    {parsed.details}
+                  </Text>
+                ) : (
+                  parsed.details
+                ))}
+              {showDeveloperTools && (
+                <EventDeveloperInfo
+                  eventId={mEventId}
+                  eventType={mEvent.getType()}
+                  stateKey={mEvent.getStateKey()}
+                />
               )}
+            </Box>
+          }
+        />
+      </Event>
+    );
+  };
+
+  const renderStateEvent = (mEventId: string, mEvent: MatrixEvent, item: number) => {
+    const parsed = parseStateEvent(mEvent);
+    return parsed ? renderParsedStateEvent(mEventId, mEvent, item, parsed) : null;
+  };
+
+  /**
+   * Last resort for event types we have no copy for. Says who did what in words
+   * and keeps the raw type on a muted second line for developers.
+   */
+  const renderUnknownEvent = (
+    mEventId: string,
+    mEvent: MatrixEvent,
+    item: number,
+    isStateEvent: boolean
+  ) => {
+    const highlighted = isHighlightedEvent(mEventId);
+    const senderId = mEvent.getSender() ?? '';
+    const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
+    const eventType = mEvent.getType();
+    const stateKey = mEvent.getStateKey();
+
+    const timeJSX = (
+      <Time
+        ts={mEvent.getTs()}
+        compact={messageLayout === MessageLayout.Compact}
+        hour24Clock={hour24Clock}
+        dateFormatString={dateFormatString}
+      />
+    );
+
+    return (
+      <Event
+        key={mEvent.getId()}
+        data-message-item={item}
+        data-message-id={mEventId}
+        room={room}
+        thread={thread}
+        mEvent={mEvent}
+        highlight={highlighted}
+        messageSpacing={messageSpacing}
+        canDelete={canRedact || mEvent.getSender() === mx.getUserId()}
+        hideReadReceipts={hideActivity}
+        showDeveloperTools={showDeveloperTools}
+      >
+        <EventContent
+          messageLayout={messageLayout}
+          time={timeJSX}
+          iconSrc={Icons.Code}
+          content={
+            <Box grow="Yes" direction="Column">
+              <Text size="T300" priority="300">
+                <b>{senderName}</b>
+                {isStateEvent ? ' updated ' : ' sent a '}
+                <b>{humanizeEventType(eventType)}</b>
+                {isStateEvent ? '' : ' event'}
+              </Text>
+              <EventDeveloperInfo
+                eventId={showDeveloperTools ? mEventId : undefined}
+                eventType={eventType}
+                stateKey={stateKey}
+              />
             </Box>
           }
         />
@@ -3888,74 +4001,33 @@ export function RoomTimeline({
                   <Text size="T300" priority="300">
                     {parsed.body}
                   </Text>
+                  {showDeveloperTools && (
+                    <EventDeveloperInfo
+                      eventId={mEventId}
+                      eventType={mEvent.getType()}
+                      stateKey={mEvent.getStateKey()}
+                    />
+                  )}
                 </Box>
               }
             />
           </Event>
         );
       },
-      [StateEvent.RoomName]: (mEventId, mEvent, item) => {
-        const parsed = parseStateEvent(mEvent);
-        return parsed ? renderParsedStateEvent(mEventId, mEvent, item, parsed) : null;
-      },
-      [StateEvent.RoomTopic]: (mEventId, mEvent, item) => {
-        const parsed = parseStateEvent(mEvent);
-        return parsed ? renderParsedStateEvent(mEventId, mEvent, item, parsed) : null;
-      },
-      [StateEvent.RoomAvatar]: (mEventId, mEvent, item) => {
-        const parsed = parseStateEvent(mEvent);
-        return parsed ? renderParsedStateEvent(mEventId, mEvent, item, parsed) : null;
-      },
+      [StateEvent.RoomName]: renderStateEvent,
+      [StateEvent.RoomTopic]: renderStateEvent,
+      [StateEvent.RoomAvatar]: renderStateEvent,
+      [StateEvent.RoomPinnedEvents]: renderStateEvent,
+      [StateEvent.RoomTombstone]: renderStateEvent,
     },
     (mEventId, mEvent, item) => {
       if (!showHiddenEvents) return null;
       const parsed = parseStateEvent(mEvent);
       if (parsed) return renderParsedStateEvent(mEventId, mEvent, item, parsed);
 
-      const highlighted = isHighlightedEvent(mEventId);
-      const senderId = mEvent.getSender() ?? '';
-      const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
-
-      const timeJSX = (
-        <Time
-          ts={mEvent.getTs()}
-          compact={messageLayout === MessageLayout.Compact}
-          hour24Clock={hour24Clock}
-          dateFormatString={dateFormatString}
-        />
-      );
-
-      return (
-        <Event
-          key={mEvent.getId()}
-          data-message-item={item}
-          data-message-id={mEventId}
-          room={room}
-          thread={thread}
-          mEvent={mEvent}
-          highlight={highlighted}
-          messageSpacing={messageSpacing}
-          canDelete={canRedact || mEvent.getSender() === mx.getUserId()}
-          hideReadReceipts={hideActivity}
-          showDeveloperTools={showDeveloperTools}
-        >
-          <EventContent
-            messageLayout={messageLayout}
-            time={timeJSX}
-            iconSrc={Icons.Code}
-            content={
-              <Box grow="Yes" direction="Column">
-                <Text size="T300" priority="300">
-                  <b>{senderName}</b>
-                  {' sent '}
-                  <code className={customHtmlCss.Code}>{mEvent.getType()}</code>
-                  {' state event'}
-                </Text>
-              </Box>
-            }
-          />
-        </Event>
-      );
+      // No copy for this state event type — describe it as plainly as we can and
+      // keep the raw type in the muted detail line for developers.
+      return renderUnknownEvent(mEventId, mEvent, item, true);
     },
     (mEventId, mEvent, item) => {
       if (!showHiddenEvents) return null;
@@ -3963,50 +4035,7 @@ export function RoomTimeline({
       if (mEvent.getRelation()) return null;
       if (mEvent.isRedaction()) return null;
 
-      const highlighted = isHighlightedEvent(mEventId);
-      const senderId = mEvent.getSender() ?? '';
-      const senderName = getMemberDisplayName(room, senderId) || getMxIdLocalPart(senderId);
-
-      const timeJSX = (
-        <Time
-          ts={mEvent.getTs()}
-          compact={messageLayout === MessageLayout.Compact}
-          hour24Clock={hour24Clock}
-          dateFormatString={dateFormatString}
-        />
-      );
-
-      return (
-        <Event
-          key={mEvent.getId()}
-          data-message-item={item}
-          data-message-id={mEventId}
-          room={room}
-          thread={thread}
-          mEvent={mEvent}
-          highlight={highlighted}
-          messageSpacing={messageSpacing}
-          canDelete={canRedact || mEvent.getSender() === mx.getUserId()}
-          hideReadReceipts={hideActivity}
-          showDeveloperTools={showDeveloperTools}
-        >
-          <EventContent
-            messageLayout={messageLayout}
-            time={timeJSX}
-            iconSrc={Icons.Code}
-            content={
-              <Box grow="Yes" direction="Column">
-                <Text size="T300" priority="300">
-                  <b>{senderName}</b>
-                  {' sent '}
-                  <code className={customHtmlCss.Code}>{mEvent.getType()}</code>
-                  {' event'}
-                </Text>
-              </Box>
-            }
-          />
-        </Event>
-      );
+      return renderUnknownEvent(mEventId, mEvent, item, false);
     }
   );
 

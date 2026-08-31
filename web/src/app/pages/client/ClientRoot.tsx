@@ -33,6 +33,8 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useSyncState } from '../../hooks/useSyncState';
 import { stopPropagation } from '../../utils/keyboard';
 import { SyncStatus } from './SyncStatus';
+import { ConnectionStateBinder } from '../../state/hooks/connectionState';
+import { purgeOutbox } from '../../state/outbox';
 import { AuthMetadataProvider } from '../../hooks/useAuthMetadata';
 import { getFallbackSession } from '../../state/sessions';
 import { syncSessionToSW } from '../../../sw-session';
@@ -103,9 +105,15 @@ function ClientRootOptions({ mx }: { mx?: MatrixClient }) {
                 <MenuItem
                   onClick={() => {
                     if (mx) {
-                      logoutClient(mx);
+                      // Purge this user's outbox journal first — it can hold
+                      // plaintext media for encrypted rooms and must not
+                      // outlive the session (spec §5.2). `logoutClient` reloads
+                      // the page, so it has to wait for the purge either way.
+                      purgeOutbox(mx).finally(() => logoutClient(mx));
                       return;
                     }
+                    // No client to key the purge by; `clearLoginData` deletes
+                    // every IndexedDB database, this one included.
                     clearLoginData();
                   }}
                   size="300"
@@ -131,6 +139,9 @@ const useLogoutListener = (mx?: MatrixClient) => {
     const handleLogout: HttpApiEventHandlerMap[HttpApiEvent.SessionLoggedOut] = async () => {
       syncSessionToSW();
       mx?.stopClient();
+      // Forced logout (the server invalidated our token) is still a logout: the
+      // outbox journal can hold plaintext media for encrypted rooms (spec §5.2).
+      if (mx) await purgeOutbox(mx);
       await mx?.clearStores();
       window.localStorage.clear();
       window.location.reload();
@@ -190,7 +201,8 @@ export function ClientRoot({ children }: ClientRootProps) {
   return (
     <AutoDiscovery userId={userId!} baseUrl={baseUrl!}>
       <SpecVersions baseUrl={baseUrl!}>
-        {mx && <SyncStatus mx={mx} />}
+        {mx && <ConnectionStateBinder mx={mx} />}
+        <SyncStatus />
         {loading && <ClientRootOptions mx={mx} />}
         {(loadState.status === AsyncStatus.Error || startState.status === AsyncStatus.Error) && (
           <SplashScreen>

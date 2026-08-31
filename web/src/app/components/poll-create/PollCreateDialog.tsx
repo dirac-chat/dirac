@@ -43,6 +43,7 @@ import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { ModalFullScreen } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
+import { useConnected } from '../../state/hooks/connectionState';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -228,6 +229,7 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
   const [maxSelections, setMaxSelections] = useState(initial.maxSelections);
   const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
+  const connected = useConnected();
 
   useModalHistoryClose('poll-create', onClose);
 
@@ -263,7 +265,9 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
     setOptions((prev) => prev.map((o) => (o.id === id ? { ...o, text: value } : o)));
   };
 
-  const canSubmit = question.trim() !== '' && filledCount >= MIN_OPTIONS && !sending;
+  // Offline the dialog stays fully editable; only the submit is withheld, so
+  // nothing typed here is lost waiting for the connection to come back.
+  const canSubmit = question.trim() !== '' && filledCount >= MIN_OPTIONS && !sending && connected;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -475,9 +479,17 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
               <Box
                 shrink="No"
                 justifyContent="End"
+                alignItems="Center"
                 gap="200"
                 style={{ padding: config.space.S400 }}
               >
+                {!connected && (
+                  <Box grow="Yes">
+                    <Text size="T200" style={{ color: color.Warning.Main }}>
+                      Offline — will reconnect
+                    </Text>
+                  </Box>
+                )}
                 <Button
                   variant="Secondary"
                   fill="Soft"
