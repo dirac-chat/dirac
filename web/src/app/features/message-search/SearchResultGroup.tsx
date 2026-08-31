@@ -80,6 +80,7 @@ import type {
   StoredReactionSummary,
 } from '../message-index/types';
 import { useSetting } from '../../state/hooks/settings';
+import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 
@@ -88,7 +89,6 @@ type SearchResultGroupProps = {
   highlights: string[];
   searchTerm?: string;
   items: ResultItem[];
-  mediaAutoLoad?: boolean;
   urlPreview?: boolean;
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   legacyUsernameColor?: boolean;
@@ -228,7 +228,6 @@ export function SearchResultGroup({
   highlights,
   searchTerm,
   items,
-  mediaAutoLoad,
   urlPreview,
   onOpen,
   legacyUsernameColor,
@@ -236,6 +235,7 @@ export function SearchResultGroup({
   dateFormatString,
 }: SearchResultGroupProps) {
   const mx = useMatrixClient();
+  const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();

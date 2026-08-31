@@ -278,7 +278,6 @@ export function MessageSearch({
   const mx = useMatrixClient();
   const mDirects = useAtomValue(mDirectAtom);
   const allRooms = useRooms(mx, allRoomsAtom, mDirects);
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -1115,7 +1114,6 @@ export function MessageSearch({
                     highlights={highlights}
                     searchTerm={msgSearchParams.term}
                     items={group.items}
-                    mediaAutoLoad={mediaAutoLoad}
                     urlPreview={urlPreview}
                     onOpen={(roomId, eventId, threadRootId) =>
                       navigateRoom(roomId, eventId, undefined, threadRootId)

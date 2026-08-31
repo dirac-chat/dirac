@@ -12,7 +12,7 @@ import { makeCallPreferencesAtom } from '../../state/callPreferences';
 import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
-import { HiddenMediaUserSync } from '../../state/hooks/hiddenMediaUserSync';
+import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
 
 type ClientInitStorageAtomProps = {
   children: ReactNode;
@@ -38,7 +38,7 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
           <OpenedSidebarFolderProvider value={openedSidebarFolderAtom}>
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
-                <HiddenMediaUserSync />
+                <HiddenMediaSync />
                 {children}
               </HiddenMediaProvider>
             </CallPreferencesProvider>

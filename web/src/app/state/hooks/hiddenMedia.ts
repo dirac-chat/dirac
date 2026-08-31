@@ -1,7 +1,14 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { selectAtom } from 'jotai/utils';
-import { HIDDEN_USER_MEDIA_PREFIX, HiddenMediaAction, HiddenMediaAtom } from '../hiddenMedia';
+import {
+  HIDDEN_USER_MEDIA_PREFIX,
+  HiddenMediaAction,
+  HiddenMediaAtom,
+  hiddenRoomMediaKey,
+} from '../hiddenMedia';
+import { settingsAtom } from '../settings';
+import { useSetting } from './settings';
 
 const HiddenMediaAtomContext = createContext<HiddenMediaAtom | null>(null);
 export const HiddenMediaProvider = HiddenMediaAtomContext.Provider;
@@ -30,6 +37,18 @@ export const useIsMediaHidden = (key: string): boolean => {
 
 export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
   useSetAtom(useHiddenMediaAtom());
+
+/**
+ * Effective media auto-load for a room: the global "Disable Media Auto Load"
+ * setting combined with the per-room kill switch (`room:` key). Use this
+ * instead of reading the raw setting wherever a room is known — it is what
+ * makes the per-room switch actually stop media from being fetched.
+ */
+export const useRoomMediaAutoLoad = (roomId: string): boolean => {
+  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const roomAutoLoadOff = useIsMediaHidden(hiddenRoomMediaKey(roomId));
+  return mediaAutoLoad && !roomAutoLoadOff;
+};
 
 /**
  * The user ids currently under the per-user media filter, sorted. Subscribes

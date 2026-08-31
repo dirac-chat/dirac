@@ -6,7 +6,7 @@ export enum AccountDataEvent {
   CinnySpaces = 'in.cinny.spaces',
   CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
-  DiracHiddenMediaUsers = 'chat.dirac.hidden_media_users',
+  DiracHiddenMedia = 'chat.dirac.hidden_media',
 
   ElementRecentEmoji = 'io.element.recent_emoji',
 
@@ -27,8 +27,11 @@ export type CinnyPinnedRoomsContent = {
   room_ids?: string[];
 };
 
-export type DiracHiddenMediaUsersContent = {
+export type DiracHiddenMediaContent = {
+  // Senders whose media renders blurred by default (per-user media filter).
   user_ids?: string[];
+  // Rooms where media is not auto-loaded at all (per-room auto-load switch).
+  room_ids?: string[];
 };
 
 export type SecretStorageDefaultKeyContent = {

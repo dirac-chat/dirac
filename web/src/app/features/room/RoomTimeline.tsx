@@ -140,7 +140,7 @@ import {
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
 import { hiddenMediaKey, hiddenUserMediaKey } from '../../state/hiddenMedia';
-import { useHiddenMediaSnapshot } from '../../state/hooks/hiddenMedia';
+import { useHiddenMediaSnapshot, useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -707,7 +707,7 @@ export function RoomTimeline({
   const direct = useIsDirectRoom();
   const [hideMembershipEvents] = useSetting(settingsAtom, 'hideMembershipEvents');
   const [hideNickAvatarEvents] = useSetting(settingsAtom, 'hideNickAvatarEvents');
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
   const showUrlPreview = room.hasEncryptionStateEvent() ? encUrlPreview : urlPreview;

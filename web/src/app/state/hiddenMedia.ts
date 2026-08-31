@@ -18,10 +18,10 @@ export type HiddenMediaAction =
   | { type: 'HIDE'; key: string }
   | { type: 'SHOW'; key: string }
   | { type: 'TOGGLE'; key: string }
-  // Replace the whole `user:` subset in one atomic write (used by the
-  // account-data sync so a remote update never publishes an intermediate
-  // state back to the server).
-  | { type: 'SET_USERS'; userIds: string[] };
+  // Replace the whole synced portion (`user:` + `room:` subsets) in one
+  // atomic write (used by the account-data sync so a remote update never
+  // publishes an intermediate state back to the server).
+  | { type: 'SET_SYNCED'; userIds: string[]; roomIds: string[] };
 
 export type HiddenMediaAtom = WritableAtom<Set<string>, [HiddenMediaAction], undefined>;
 
@@ -51,6 +51,18 @@ export const HIDDEN_USER_MEDIA_PREFIX = 'user:';
 export const hiddenUserMediaKey = (userId: string): string =>
   `${HIDDEN_USER_MEDIA_PREFIX}${userId}`;
 
+/**
+ * Build the storage key for a per-room media auto-load kill switch. When a
+ * room's key is in the set, media in that room is NOT fetched at all (same
+ * "View" gating as the global "Disable Media Auto Load" setting) regardless
+ * of that global setting. Room-level equivalent of the per-user filter, but
+ * harder: it saves bandwidth by never requesting the media, instead of
+ * blurring already-fetched media.
+ */
+export const HIDDEN_ROOM_MEDIA_PREFIX = 'room:';
+export const hiddenRoomMediaKey = (roomId: string): string =>
+  `${HIDDEN_ROOM_MEDIA_PREFIX}${roomId}`;
+
 // Shared hover explanations for the "Hide User's Media" action, used by every
 // surface that offers it (message context menu, profile options menu) so the
 // wording never drifts between them.
@@ -74,19 +86,23 @@ export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
     (get, set, action) => {
       const current = get(baseHiddenMediaAtom);
 
-      if (action.type === 'SET_USERS') {
-        const desiredKeys = action.userIds.map(hiddenUserMediaKey);
+      if (action.type === 'SET_SYNCED') {
+        const isSyncedKey = (key: string): boolean =>
+          key.startsWith(HIDDEN_USER_MEDIA_PREFIX) || key.startsWith(HIDDEN_ROOM_MEDIA_PREFIX);
+        const desiredKeys = [
+          ...action.userIds.map(hiddenUserMediaKey),
+          ...action.roomIds.map(hiddenRoomMediaKey),
+        ];
         const desired = new Set(desiredKeys);
-        const currentUserKeys = Array.from(current).filter((key) =>
-          key.startsWith(HIDDEN_USER_MEDIA_PREFIX)
-        );
+        const currentSyncedKeys = Array.from(current).filter(isSyncedKey);
         const same =
-          currentUserKeys.length === desired.size && currentUserKeys.every((key) => desired.has(key));
+          currentSyncedKeys.length === desired.size &&
+          currentSyncedKeys.every((key) => desired.has(key));
         if (same) return;
 
         const next = new Set<string>();
         current.forEach((key) => {
-          if (!key.startsWith(HIDDEN_USER_MEDIA_PREFIX)) next.add(key);
+          if (!isSyncedKey(key)) next.add(key);
         });
         desiredKeys.forEach((key) => next.add(key));
         while (next.size > MAX_HIDDEN_MEDIA) {

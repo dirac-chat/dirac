@@ -216,9 +216,9 @@ function HideMediaUserInput() {
 function HiddenMediaUsersCard() {
   const hiddenMediaUsers = useFilteredMediaUsers();
   const setMediaHidden = useSetMediaHidden();
-  const [syncHiddenMediaUsers, setSyncHiddenMediaUsers] = useSetting(
+  const [syncHiddenMediaLists, setSyncHiddenMediaLists] = useSetting(
     settingsAtom,
-    'syncHiddenMediaUsers'
+    'syncHiddenMediaLists'
   );
 
   return (
@@ -262,16 +262,16 @@ function HiddenMediaUsersCard() {
       <SettingTile
         title="Sync Across Devices"
         description={
-          'Share this list between all your devices through your account. ' +
-          'Turn off to keep this device’s list independent — for example, hide ' +
-          'someone’s media only on mobile. This choice itself applies to this ' +
-          'device only.'
+          'Share this list — and per-room "Disable Media Auto Load" choices — ' +
+          'between all your devices through your account. Turn off to keep this ' +
+          'device’s lists independent — for example, hide someone’s media only ' +
+          'on mobile. This choice itself applies to this device only.'
         }
         after={
           <Switch
             variant="Primary"
-            value={syncHiddenMediaUsers}
-            onChange={setSyncHiddenMediaUsers}
+            value={syncHiddenMediaLists}
+            onChange={setSyncHiddenMediaLists}
           />
         }
       />

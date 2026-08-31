@@ -92,10 +92,11 @@ export interface Settings {
   hour24Clock: boolean;
   dateFormatString: string;
 
-  // Whether the per-user media filter ("Hidden Media Users") syncs through
-  // account data. Deliberately per-device and NOT itself synced: a user may
-  // want someone's media filtered on mobile while leaving desktop unfiltered.
-  syncHiddenMediaUsers: boolean;
+  // Whether the hidden-media lists (per-user media filter + per-room media
+  // auto-load switch) sync through account data. Deliberately per-device and
+  // NOT itself synced: a user may want someone's media filtered on mobile
+  // while leaving desktop unfiltered.
+  syncHiddenMediaLists: boolean;
 
   // Opt-in original-image compression + unconditional geo-strip. Per-device.
   imageCompression: ImageCompressionSettings;
@@ -154,7 +155,7 @@ const defaultSettings: Settings = {
   hour24Clock: false,
   dateFormatString: 'D MMM YYYY',
 
-  syncHiddenMediaUsers: true,
+  syncHiddenMediaLists: true,
 
   imageCompression: DEFAULT_IMAGE_COMPRESSION_SETTINGS,
 
