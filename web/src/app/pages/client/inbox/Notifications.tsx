@@ -66,6 +66,7 @@ import {
 } from '../../../plugins/react-custom-html-parser';
 import { RenderMessageContent } from '../../../components/RenderMessageContent';
 import { useSetting } from '../../../state/hooks/settings';
+import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../../state/settings';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
@@ -412,7 +413,6 @@ const useNotificationTimeline = (
 type RoomNotificationsGroupProps = {
   room: Room;
   notifications: INotification[];
-  mediaAutoLoad?: boolean;
   urlPreview?: boolean;
   hideActivity: boolean;
   onOpen: (roomId: string, eventId: string) => void;
@@ -423,7 +423,6 @@ type RoomNotificationsGroupProps = {
 function RoomNotificationsGroupComp({
   room,
   notifications,
-  mediaAutoLoad,
   urlPreview,
   hideActivity,
   onOpen,
@@ -433,6 +432,7 @@ function RoomNotificationsGroupComp({
 }: RoomNotificationsGroupProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
+  const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
 
   const powerLevels = usePowerLevels(room);
@@ -780,7 +780,6 @@ const DEFAULT_REFRESH_MS = 7000;
 export function Notifications() {
   const mx = useMatrixClient();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -998,7 +997,6 @@ export function Notifications() {
                         <RoomNotificationsGroupComp
                           room={groupRoom}
                           notifications={group.notifications}
-                          mediaAutoLoad={mediaAutoLoad}
                           urlPreview={urlPreview}
                           hideActivity={hideActivity}
                           onOpen={navigateRoom}

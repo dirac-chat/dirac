@@ -61,6 +61,7 @@ import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
+import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import {
   getRoomNotificationMode,
   getRoomNotificationModeIcon,
@@ -158,6 +159,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
             </MenuItem>
           )}
         </RoomNotificationModeSwitcher>
+        <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
         {isEncrypted && encryptedSearchIndex && (
           <MenuItem
             onClick={() => {

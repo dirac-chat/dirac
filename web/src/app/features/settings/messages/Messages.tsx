@@ -391,6 +391,7 @@ function MediaAndPreviews() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Disable Media Auto Load"
+          description="Never fetch media automatically: attachments, stickers, link previews and hotlinked images show a View button instead. Also available per room from the room menu."
           after={
             <Switch
               variant="Primary"

@@ -45,6 +45,7 @@ import { RenderMatrixEvent, useMatrixEventRenderer } from '../../../hooks/useMat
 import { RenderMessageContent } from '../../../components/RenderMessageContent';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import * as customHtmlCss from '../../../styles/CustomHtml.css';
 import { EncryptedContent } from '../message';
 import { Image } from '../../../components/media';
@@ -126,7 +127,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
   const theme = useTheme();
   const accessibleTagColors = useAccessiblePowerTagColors(theme.kind, creatorsTag, powerLevelTags);
 
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const direct = useIsDirectRoom();
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');

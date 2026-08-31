@@ -1278,8 +1278,10 @@ type UrlPreviewGalleryViewerState = {
   navigating: boolean;
 };
 
-export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: string }>(
-  ({ url, ts, senderId, ...props }, ref) => {
+export const UrlPreviewCard = as<
+  'div',
+  { url: string; ts: number; senderId?: string; mediaAutoLoad?: boolean }
+>(({ url, ts, senderId, mediaAutoLoad, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const gallery = useContext(UrlPreviewGalleryContext);
@@ -1313,6 +1315,13 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: st
     const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
     const [filterRevealed, setFilterRevealed] = useState(false);
     const filterGated = senderFiltered && !filterRevealed;
+    // Media auto-load off (global setting or per-room switch): nothing is
+    // fetched — not the preview metadata, not the fxTwitter data, and not any
+    // image — until the user clicks View (session only). Only an explicit
+    // `false` gates, so call sites that don't thread the setting keep the old
+    // behavior.
+    const [viewRevealed, setViewRevealed] = useState(false);
+    const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
     const collapse = useCallback(
       () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
       [setMediaHidden, collapseKey]
@@ -1341,14 +1350,15 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: st
     const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
 
     useEffect(() => {
-      // Skip the preview fetch entirely while collapsed or gated by the
-      // per-user filter — nothing (unblurred) to render; the gate reveal
-      // triggers the fetch via this effect's deps.
-      if (collapsed || filterGated) return;
+      // Skip the preview fetch entirely while collapsed, gated by the
+      // per-user filter, or gated by media auto-load — nothing to render;
+      // the gate reveal triggers the fetch via this effect's deps.
+      if (collapsed || filterGated || autoLoadGated) return;
       if (needsSynapsePreview) loadPreview();
-    }, [collapsed, filterGated, needsSynapsePreview, loadPreview]);
+    }, [collapsed, filterGated, autoLoadGated, needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
+      if (collapsed || filterGated || autoLoadGated) return undefined;
       if (!profileHandle) {
         setProfile(null);
         setProfileSettled(true);
@@ -1382,9 +1392,10 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: st
       return () => {
         disposed = true;
       };
-    }, [profileHandle]);
+    }, [collapsed, filterGated, autoLoadGated, profileHandle]);
 
     useEffect(() => {
+      if (collapsed || filterGated || autoLoadGated) return undefined;
       if (!twitterStatusApiUrl) {
         setStatus(null);
         setStatusSettled(true);
@@ -1418,7 +1429,7 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: st
       return () => {
         disposed = true;
       };
-    }, [twitterStatusApiUrl]);
+    }, [collapsed, filterGated, autoLoadGated, twitterStatusApiUrl]);
 
     const getGalleryImageInfo = useCallback(
       (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
@@ -1815,6 +1826,55 @@ export const UrlPreviewCard = as<'div', { url: string; ts: number; senderId?: st
             >
               <Icon size="100" src={Icons.ChevronBottom} />
             </IconButton>
+          </Box>
+        </UrlPreview>
+      );
+    }
+
+    if (autoLoadGated) {
+      // Media auto-load is off: nothing has been fetched. Compact "View" gate
+      // in place of the preview — a chip for direct image links, a URL bar
+      // with a View button for everything else (mirroring the collapsed UI).
+      if (isImageLink) {
+        return (
+          <Chip
+            variant="Secondary"
+            radii="Pill"
+            outlined
+            onClick={() => setViewRevealed(true)}
+            before={<Icon size="100" src={Icons.Photo} />}
+            title="Media auto-load is off — click to load this image"
+          >
+            <Text size="B300">View image</Text>
+          </Chip>
+        );
+      }
+      return (
+        <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
+          <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
+            <Box grow="Yes" style={{ minWidth: 0 }}>
+              <Text
+                style={linkStyles}
+                truncate
+                as="a"
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                size="T200"
+                priority="300"
+              >
+                {tryDecodeURIComponent(url)}
+              </Text>
+            </Box>
+            <Chip
+              variant="Secondary"
+              radii="Pill"
+              outlined
+              onClick={() => setViewRevealed(true)}
+              title="Media auto-load is off — click to load this preview"
+            >
+              <Text size="B300">View</Text>
+            </Chip>
           </Box>
         </UrlPreview>
       );

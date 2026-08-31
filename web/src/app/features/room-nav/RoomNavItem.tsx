@@ -77,6 +77,7 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
+import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
@@ -199,6 +200,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               </MenuItem>
             )}
           </RoomNotificationModeSwitcher>
+          <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
           {isEncrypted && encryptedSearchIndex && (
             <MenuItem
               onClick={() => {
