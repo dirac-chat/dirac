@@ -8,11 +8,13 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { connectedAtom } from '../../state/connectionState';
 import {
-  OutboxEntry,
+  MediaOutboxEntry,
   classifySendError,
   dropOutboxThumbnailClient,
+  forgetMediaEntry,
   getOutboxThumbnailClient,
   outboxAtom,
+  persistTextSend,
   resumeOutboxEntry,
 } from '../../state/outbox';
 import { TUploadItem, roomUploadAtomFamily } from '../../state/room/roomInputDrafts';
@@ -106,7 +108,7 @@ export function OutboxManager() {
     let ticking = false;
     let tickAgain = false;
 
-    const patchEntry = (id: string, patch: Partial<Omit<OutboxEntry, 'id'>>) =>
+    const patchEntry = (id: string, patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>>) =>
       store.set(outboxAtom, { type: 'PATCH', id, patch });
 
     // Re-entrant safe: every atom write below notifies our own subscription, so
@@ -210,7 +212,7 @@ export function OutboxManager() {
           return;
         }
         const current = store.get(outboxAtom).find((entry) => entry.id === entryId);
-        if (!current || current.status !== 'waitingForConnection') return;
+        if (current?.kind !== 'media' || current.status !== 'waitingForConnection') return;
         resumeOutboxEntry(store, current);
       }, delay);
       patchEntry(entryId, { status: 'waitingForConnection', error: undefined });
@@ -253,7 +255,7 @@ export function OutboxManager() {
      * discipline behind a per-item guard flag; the upload starts on the tick
      * the patch wakes.
      */
-    const ensureEncrypted = (entry: OutboxEntry, item: TUploadItem, runtime: EntryRuntime) => {
+    const ensureEncrypted = (entry: MediaOutboxEntry, item: TUploadItem, runtime: EntryRuntime) => {
       if (runtime.encrypting.has(item.id)) return;
       runtime.encrypting.add(item.id);
       encryptFile(item.file).then(
@@ -261,7 +263,7 @@ export function OutboxManager() {
           runtime.encrypting.delete(item.id);
           if (disposed) return;
           const current = store.get(outboxAtom).find((other) => other.id === entry.id);
-          if (!current) return;
+          if (current?.kind !== 'media') return;
           patchEntry(entry.id, {
             items: current.items.map((it) =>
               it.id === item.id ? { ...it, file: enc.file, encInfo: enc.encInfo } : it
@@ -283,7 +285,7 @@ export function OutboxManager() {
     // The `Finishing…` phase: dimensions, blurhash, thumbnail generation and
     // the thumbnail's own upload all happen in here. Deliberately `Promise.all`
     // — a build that throws must fail the entry, not silently drop one event.
-    const buildContents = (entry: OutboxEntry): Promise<IContent[]> => {
+    const buildContents = (entry: MediaOutboxEntry): Promise<IContent[]> => {
       const thumbnailClient = getOutboxThumbnailClient(entry.id);
       return Promise.all(
         entry.items.map((item) => {
@@ -306,7 +308,7 @@ export function OutboxManager() {
       );
     };
 
-    const issueSends = (entry: OutboxEntry, contents: IContent[]) => {
+    const issueSends = (entry: MediaOutboxEntry, contents: IContent[]) => {
       const { caption, replyTo, roomId, threadId } = entry;
       // The composer text rides on the first attachment, and the reply relation
       // goes on that same event — so a reply + image is a single message, not
@@ -315,7 +317,7 @@ export function OutboxManager() {
       const captionIndex = caption ? 0 : -1;
       const replyIndex = captionIndex >= 0 ? captionIndex : 0;
 
-      contents.forEach((baseContent, index) => {
+      const sends = contents.map((baseContent, index) => {
         const content: IContent = { ...baseContent };
         if (index === captionIndex && caption) {
           // `filename` (set by the content builders) stays the file name, so a
@@ -340,6 +342,22 @@ export function OutboxManager() {
           }
         }
         const txnId = mx.makeTxnId();
+        // Journal hand-off: from here the entry is indistinguishable from a
+        // plain text send — a built content plus a txn id — so it rides the
+        // text-record mechanism, which covers a crash between `sendMessage` and
+        // the server's confirmation. `sourceEntryId` is what lets the restore
+        // recognize the media record these replaced.
+        persistTextSend(mx, { txnId, roomId, threadId, content, sourceEntryId: entry.id });
+        return { txnId, content };
+      });
+
+      // Strict order: *every* text record is written, then the sends are
+      // issued, then the media record goes. A crash anywhere in between leaves
+      // the media record next to a complete set of text records, and the
+      // restore drops the media record in favor of them — whereas journaling
+      // each record next to its own `sendMessage` would let a crash mid-loop
+      // lose an event the media record no longer covers.
+      sends.forEach(({ txnId, content }) => {
         if (threadId) {
           mx.sendMessage(roomId, threadId, content as RoomMessageEventContent, txnId).catch(
             logSendError
@@ -348,9 +366,13 @@ export function OutboxManager() {
           mx.sendMessage(roomId, content as RoomMessageEventContent, txnId).catch(logSendError);
         }
       });
+
+      // The media record has done its job: its files are uploaded and its
+      // events are journaled individually.
+      forgetMediaEntry(mx, entry.id);
     };
 
-    const ensureRuntime = (entry: OutboxEntry): EntryRuntime => {
+    const ensureRuntime = (entry: MediaOutboxEntry): EntryRuntime => {
       let runtime = runtimes.get(entry.id);
       if (!runtime) {
         runtime = {
@@ -389,6 +411,7 @@ export function OutboxManager() {
 
       let activeUploads = 0;
       entries.forEach((entry) => {
+        if (entry.kind !== 'media') return;
         entry.items.forEach((item) => {
           if (store.get(roomUploadAtomFamily(item.file)).status === UploadStatus.Loading) {
             activeUploads += 1;
@@ -397,7 +420,15 @@ export function OutboxManager() {
       });
 
       entries.forEach((entry, index) => {
+        // Restored text entries are inert: they have nothing to upload, nothing
+        // to build, and only ever move when the user retries or deletes them.
+        if (entry.kind !== 'media') return;
+
         const runtime = ensureRuntime(entry);
+
+        // Restored from the journal and paused until the user says Resume
+        // (spec §4.2): never auto-resumed, however connected we are.
+        if (entry.status === 'interrupted') return;
 
         // Terminal until the user presses Retry.
         if (entry.status === 'failed') {
@@ -505,9 +536,15 @@ export function OutboxManager() {
           // going has not been issued yet, so timeline order would break. A
           // failed one never blocks (Discord semantics) — and entries leave the
           // list the moment their sends are issued, which is what unblocks this.
+          // A paused (restored) entry never blocks either: it is waiting on the
+          // user, not on the network, and could hold the queue for hours.
           const blocked = entries.some(
             (other, otherIndex) =>
-              otherIndex < index && other.roomId === entry.roomId && other.status !== 'failed'
+              otherIndex < index &&
+              other.kind === 'media' &&
+              other.roomId === entry.roomId &&
+              other.status !== 'failed' &&
+              other.status !== 'interrupted'
           );
           if (blocked || runtime.sending) return;
 
@@ -532,10 +569,12 @@ export function OutboxManager() {
       // Client swap / logout / unmount: nothing may outlive the session
       // (entries hold plaintext media for encrypted rooms).
       store.get(outboxAtom).forEach((entry) => {
-        entry.items.forEach((item) => {
-          const upload = store.get(roomUploadAtomFamily(item.file));
-          if (upload.status === UploadStatus.Loading) mx.cancelUpload(upload.promise);
-        });
+        if (entry.kind === 'media') {
+          entry.items.forEach((item) => {
+            const upload = store.get(roomUploadAtomFamily(item.file));
+            if (upload.status === UploadStatus.Loading) mx.cancelUpload(upload.promise);
+          });
+        }
         disposeRuntime(entry.id);
       });
       store.set(outboxAtom, { type: 'CLEAR' });

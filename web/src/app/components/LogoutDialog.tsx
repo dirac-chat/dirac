@@ -2,6 +2,7 @@ import React, { forwardRef, useCallback } from 'react';
 import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { logoutClient } from '../../client/initMatrix';
+import { purgeOutbox } from '../state/outbox';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useCrossSigningActive } from '../hooks/useCrossSigning';
 import { InfoCard } from './info-card';
@@ -19,6 +20,10 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
 
     const [logoutState, logout] = useAsyncCallback<void, Error, []>(
       useCallback(async () => {
+        // Before the reload in `logoutClient`: outbox records can hold plaintext
+        // media staged for encrypted rooms, so they die with the session
+        // (spec §5.2). Only this user's records — the DB is keyed by userId.
+        await purgeOutbox(mx);
         await logoutClient(mx);
       }, [mx])
     );

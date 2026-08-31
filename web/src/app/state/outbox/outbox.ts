@@ -1,6 +1,6 @@
 import { Atom, atom, createStore } from 'jotai';
 import { atomFamily } from 'jotai/utils';
-import { MatrixClient } from 'matrix-js-sdk';
+import { IContent, MatrixClient } from 'matrix-js-sdk';
 
 import {
   IReplyDraft,
@@ -9,6 +9,7 @@ import {
   roomUploadAtomFamily,
 } from '../room/roomInputDrafts';
 import { UploadStatus } from '../upload';
+import { forgetOutboxEntry } from './outboxPersistence';
 // Type-only: the worker client is a live object owned by the composer, never
 // part of the entry data (see the registry at the bottom of this file).
 import type { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
@@ -26,19 +27,30 @@ type JotaiStore = ReturnType<typeof createStore>;
  * - `sending` — handed to `mx.sendMessage`; the entry is dropped as soon as the
  *   sends are issued, because the SDK local echo takes over from there.
  * - `failed` — terminal until the user retries.
+ * - `interrupted` — restored from the persistence journal after a restart, and
+ *   paused: the manager never touches it until the user presses Resume (spec
+ *   §4.2, "no auto-resume" — a silent send hours after the app was closed is a
+ *   footgun).
  */
 export type OutboxEntryStatus =
   | 'uploading'
   | 'waitingForConnection'
   | 'finishing'
   | 'sending'
-  | 'failed';
+  | 'failed'
+  | 'interrupted';
 
-export type OutboxEntry = {
+type OutboxEntryBase = {
   id: string;
   roomId: string;
   threadId?: string;
   createdAt: number;
+  status: OutboxEntryStatus;
+  error?: string;
+};
+
+export type MediaOutboxEntry = OutboxEntryBase & {
+  kind: 'media';
   /** Composer text at submit time; folded onto the first item's event. */
   caption?: TUploadCaption;
   /** Reply draft snapshot; the relation rides the captioned (or first) event. */
@@ -48,13 +60,29 @@ export type OutboxEntry = {
    * (`roomUploadAtomFamily`, keyed by `item.file`) from submit until removal.
    */
   items: TUploadItem[];
-  status: OutboxEntryStatus;
-  error?: string;
 };
+
+/**
+ * A text (or sticker) send that was issued in a previous session and never
+ * confirmed by the server, restored from the persistence journal. It is inert
+ * — the manager ignores it — and only ever leaves the tray through the user's
+ * Retry or Delete.
+ */
+export type TextOutboxEntry = OutboxEntryBase & {
+  kind: 'text';
+  /** The *original* transaction id: the homeserver's dedupe key on retry. */
+  txnId: string;
+  eventType?: string;
+  content: IContent;
+};
+
+export type OutboxEntry = MediaOutboxEntry | TextOutboxEntry;
 
 export type OutboxAction =
   | { type: 'ADD'; entry: OutboxEntry }
-  | { type: 'PATCH'; id: string; patch: Partial<Omit<OutboxEntry, 'id'>> }
+  // Only media entries are ever patched: a restored text entry is inert until
+  // the user retries or deletes it, and both of those remove it outright.
+  | { type: 'PATCH'; id: string; patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>> }
   | { type: 'REMOVE'; id: string }
   | { type: 'CLEAR' };
 
@@ -71,7 +99,9 @@ export const outboxAtom = atom<OutboxEntry[], [OutboxAction], undefined>(
     if (action.type === 'PATCH') {
       set(
         baseOutboxAtom,
-        entries.map((entry) => (entry.id === action.id ? { ...entry, ...action.patch } : entry))
+        entries.map((entry) =>
+          entry.id === action.id ? ({ ...entry, ...action.patch } as OutboxEntry) : entry
+        )
       );
       return;
     }
@@ -152,39 +182,48 @@ export const classifySendError = (error: unknown): SendErrorKind => {
   return 'network';
 };
 
-export type OutboxEntryInput = Omit<OutboxEntry, 'id' | 'createdAt' | 'status' | 'error'>;
+export type OutboxEntryInput = Omit<
+  MediaOutboxEntry,
+  'id' | 'kind' | 'createdAt' | 'status' | 'error'
+>;
 
-export const createOutboxEntry = (input: OutboxEntryInput): OutboxEntry => ({
+export const createOutboxEntry = (input: OutboxEntryInput): MediaOutboxEntry => ({
   ...input,
+  kind: 'media',
   id: window.crypto.randomUUID(),
   createdAt: Date.now(),
   status: 'uploading',
 });
 
 /**
- * Abort whatever is still in flight and drop the entry. The manager releases
- * the entry's upload atoms when it notices the removal.
+ * Abort whatever is still in flight, drop the entry and forget its journal
+ * record — the user withdrew the send. The manager releases the entry's upload
+ * atoms when it notices the removal.
  */
 export const cancelOutboxEntry = (
   mx: MatrixClient,
   store: JotaiStore,
   entry: OutboxEntry
 ): void => {
-  entry.items.forEach((item) => {
-    const upload = store.get(roomUploadAtomFamily(item.file));
-    if (upload.status === UploadStatus.Loading) {
-      mx.cancelUpload(upload.promise);
-    }
-  });
+  if (entry.kind === 'media') {
+    entry.items.forEach((item) => {
+      const upload = store.get(roomUploadAtomFamily(item.file));
+      if (upload.status === UploadStatus.Loading) {
+        mx.cancelUpload(upload.promise);
+      }
+    });
+  }
+  forgetOutboxEntry(mx, entry);
   store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
 };
 
 /**
- * Restart a stalled entry — both the automatic resume after reconnecting and
- * the explicit Retry on a failed one. Only failed uploads are reset; files that
- * already made it keep their mxc, so a retry never re-uploads them.
+ * Restart a stalled entry — the automatic resume after reconnecting, the
+ * explicit Retry on a failed one, and Resume on one restored from the journal.
+ * Only failed uploads are reset; files that already made it keep their mxc, so
+ * a retry never re-uploads them (a restored entry has no uploads at all yet).
  */
-export const resumeOutboxEntry = (store: JotaiStore, entry: OutboxEntry): void => {
+export const resumeOutboxEntry = (store: JotaiStore, entry: MediaOutboxEntry): void => {
   entry.items.forEach((item) => {
     const uploadAtom = roomUploadAtomFamily(item.file);
     if (store.get(uploadAtom).status === UploadStatus.Error) {

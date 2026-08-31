@@ -68,7 +68,7 @@ import { Create } from './client/create';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { SearchModalRenderer } from '../features/search';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
-import { OutboxManager } from '../features/outbox';
+import { OutboxManager, OutboxPersistence } from '../features/outbox';
 import { ClientCryptoRecovery } from '../features/crypto/ClientCryptoRecovery';
 import { getFallbackMediaSession, getFallbackSession } from '../state/sessions';
 import { syncSessionToSW } from '../../sw-session';
@@ -146,6 +146,9 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
                       <SearchModalRenderer />
                       <ShareTargetManager />
                       <OutboxManager />
+                      {/* After the manager: its unmount clears the outbox, so
+                          the restore must re-run behind it, never in front. */}
+                      <OutboxPersistence />
                       <UserRoomProfileRenderer />
                       <CreateRoomModalRenderer />
                       <CreateSpaceModalRenderer />

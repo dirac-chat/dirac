@@ -115,9 +115,11 @@ import { PopOut } from '../../components/popout';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useConnected, useConnectionState } from '../../state/hooks/connectionState';
 import {
-  OutboxEntry,
+  MediaOutboxEntry,
   createOutboxEntry,
   outboxAtom,
+  persistMediaEntry,
+  persistTextSend,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
 import { RoomOutboxTray } from '../outbox';
@@ -498,7 +500,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // it was answering come back to the composer, but only if nothing has been
     // typed since (plain text only — the formatting died with the entry).
     const restoreCancelledEntry = useCallback(
-      (entry: OutboxEntry) => {
+      // Media only — the tray hands this callback to the media cards alone. A
+      // restored text card's Delete drops the entry outright: its content is a
+      // built event, not a composer snapshot, and the user chose to lose it.
+      (entry: MediaOutboxEntry) => {
         if (!isEmptyEditor(editor)) return;
         // Never clobber a reply the user has picked in the meantime.
         if (entry.replyTo && !replyDraft) setReplyDraft(entry.replyTo);
@@ -605,6 +610,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         });
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
         setOutbox({ type: 'ADD', entry });
+        // Crash journal (spec §5.2), fire-and-forget: the atom stays the source
+        // of truth for this session and the record only matters if we never get
+        // as far as issuing the sends.
+        persistMediaEntry(mx, entry);
         // Ownership hand-off, deliberately not `handleRemoveUpload`: the entry
         // still needs these files' upload atoms (adopting an upload the board
         // already started) and their animated-thumbnail jobs, so neither may be
@@ -717,10 +726,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           },
         };
       }
+      // Own the txn id so the send can be journaled and, after a crash, resent
+      // under the same id — the homeserver dedupes by (device, txnId), so a
+      // retry of a send that did reach it cannot double-post (spec §4.1).
+      const txnId = mx.makeTxnId();
+      persistTextSend(mx, { txnId, roomId, threadId, content });
       if (threadId) {
-        mx.sendMessage(roomId, threadId, content as RoomMessageEventContent).catch(logSendError);
+        mx.sendMessage(roomId, threadId, content as RoomMessageEventContent, txnId).catch(
+          logSendError
+        );
       } else {
-        mx.sendMessage(roomId, content as RoomMessageEventContent).catch(logSendError);
+        mx.sendMessage(roomId, content as RoomMessageEventContent, txnId).catch(logSendError);
       }
       const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
@@ -819,11 +835,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         await getImageUrlBlob(stickerUrl)
       );
 
-      mx.sendEvent(roomId, EventType.Sticker, {
+      const content = {
         body: label,
         url: mxc,
         info,
-      }).catch(logSendError);
+      };
+      const txnId = mx.makeTxnId();
+      persistTextSend(mx, { txnId, roomId, content, eventType: EventType.Sticker });
+      mx.sendEvent(roomId, EventType.Sticker, content, txnId).catch(logSendError);
     };
 
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---

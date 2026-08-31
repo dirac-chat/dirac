@@ -36,8 +36,9 @@ export const OutboxCard = style({
   filter: 'saturate(0.7)',
 });
 
-// A failure needs to be read and acted on, so it drops the "not real yet"
-// treatment instead of asking the user to squint at it.
+// A failure — or a restored entry waiting on the user — needs to be read and
+// acted on, so it drops the "not real yet" treatment instead of asking the user
+// to squint at it.
 export const OutboxCardFailed = style({
   opacity: 1,
   filter: 'none',
@@ -114,5 +115,14 @@ export const OutboxAction = style([
     // Bare text runs are far too small to tap safely, and `Remove` throws the
     // message away. Pad the hit area out without adding any chrome.
     padding: `${config.space.S100} ${config.space.S200}`,
+    selectors: {
+      // `aria-disabled`, not `disabled` (see the Retry button): the element is
+      // still focusable and clickable, so it has to *look* unavailable on its
+      // own — the handler is what actually refuses.
+      '&[aria-disabled="true"]': {
+        opacity: 0.5,
+        cursor: 'not-allowed',
+      },
+    },
   },
 ]);
