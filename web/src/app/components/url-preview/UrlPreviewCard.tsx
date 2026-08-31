@@ -733,6 +733,27 @@ function TwitterVideoFrame({
   );
 }
 
+// In-card "View" chip shown in place of a single media element (image, video,
+// embed) when media auto-load is off. The preview's text always renders; only
+// the media slots gate, and revealing any one of them loads all media in the
+// card (session only).
+function MediaAutoLoadGate({ video, onReveal }: { video?: boolean; onReveal: () => void }) {
+  return (
+    <Box alignItems="Start" shrink="No" style={{ marginTop: '4px' }}>
+      <Chip
+        variant="Secondary"
+        radii="Pill"
+        outlined
+        onClick={onReveal}
+        before={<Icon size="100" src={video ? Icons.Play : Icons.Photo} />}
+        title={`Media auto-load is off — click to load this ${video ? 'video' : 'image'}`}
+      >
+        <Text size="B300">{video ? 'View video' : 'View image'}</Text>
+      </Chip>
+    </Box>
+  );
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -742,6 +763,8 @@ function TwitterEmbed({
   profile,
   isProfileLink,
   status,
+  mediaGated,
+  onRevealMedia,
 }: {
   url: string;
   prev: IPreviewUrlResponse;
@@ -751,6 +774,8 @@ function TwitterEmbed({
   profile: TwitterProfile | null;
   isProfileLink: boolean;
   status: TwitterStatus | null;
+  mediaGated: boolean;
+  onRevealMedia: () => void;
 }) {
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const ogVideoUrl =
@@ -805,7 +830,13 @@ function TwitterEmbed({
       false
     );
   }
-  const imgSrc = useAuthenticatedImgSrc(fullImgUrl, useAuthentication, mx.getAccessToken());
+  // While media is gated, don't hand the URL to the auth-src hook — for
+  // re-hosted mxc images it downloads the blob eagerly.
+  const imgSrc = useAuthenticatedImgSrc(
+    mediaGated ? null : fullImgUrl,
+    useAuthentication,
+    mx.getAccessToken()
+  );
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -839,7 +870,9 @@ function TwitterEmbed({
   }, [description, isProfileLink, url, translation?.text]);
 
   let mediaNode: React.ReactNode = null;
-  if (videoUrl) {
+  if (mediaGated && (videoUrl || fullImgUrl)) {
+    mediaNode = <MediaAutoLoadGate video={Boolean(videoUrl)} onReveal={onRevealMedia} />;
+  } else if (videoUrl) {
     mediaNode = (
       <TwitterVideoFrame
         videoUrl={videoUrl}
@@ -908,7 +941,8 @@ function TwitterEmbed({
           {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
         </Text>
         <Box alignItems="Start" gap="200" style={{ marginTop: config.space.S100 }}>
-          {imgSrc && !imgErrored && (
+          {mediaGated && fullImgUrl && <MediaAutoLoadGate onReveal={onRevealMedia} />}
+          {!mediaGated && imgSrc && !imgErrored && (
             <AuthImg
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
@@ -1091,7 +1125,9 @@ function TwitterEmbed({
   const authorNode =
     authorName || authorScreenName ? (
       <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-        {author?.avatarUrl && (
+        {/* Byline avatars are decorative — while media is gated they are simply
+            omitted (no placeholder); revealing any View chip brings them back. */}
+        {!mediaGated && author?.avatarUrl && (
           <AuthImg
             useAuthentication={useAuthentication}
             accessToken={mx.getAccessToken()}
@@ -1138,7 +1174,7 @@ function TwitterEmbed({
     >
       {(quoteAuthorName || quoteAuthorScreenName) && (
         <Box alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-          {quote.author?.avatarUrl && (
+          {!mediaGated && quote.author?.avatarUrl && (
             <AuthImg
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
@@ -1182,15 +1218,20 @@ function TwitterEmbed({
           </Text>
         </Box>
       )}
-      {quote.video ? (
+      {mediaGated && (quote.video || quote.photoUrl) && (
+        <MediaAutoLoadGate video={Boolean(quote.video)} onReveal={onRevealMedia} />
+      )}
+      {!mediaGated && quote.video && (
         <TwitterVideoFrame
           videoUrl={quote.video.url}
           videoType={quote.video.format || 'video/mp4'}
           isGif={quote.video.type === 'gif'}
           maxHeight={300}
         />
-      ) : (
-        quote.photoUrl && (
+      )}
+      {!mediaGated &&
+        !quote.video &&
+        (quote.photoUrl && (
           <AuthImg
             useAuthentication={useAuthentication}
             accessToken={mx.getAccessToken()}
@@ -1208,8 +1249,7 @@ function TwitterEmbed({
               cursor: 'pointer',
             }}
           />
-        )
-      )}
+        ))}
     </Box>
   ) : null;
 
@@ -1315,13 +1355,18 @@ export const UrlPreviewCard = as<
     const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
     const [filterRevealed, setFilterRevealed] = useState(false);
     const filterGated = senderFiltered && !filterRevealed;
-    // Media auto-load off (global setting or per-room switch): nothing is
-    // fetched — not the preview metadata, not the fxTwitter data, and not any
-    // image — until the user clicks View (session only). Only an explicit
-    // `false` gates, so call sites that don't thread the setting keep the old
-    // behavior.
+    // Media auto-load off (global setting or per-room switch): preview *text*
+    // still loads — the metadata fetches (Synapse preview JSON, fxTwitter API)
+    // are cheap text requests and users still want to read/judge the preview.
+    // Only the media inside the card gates: each image/video/embed slot renders
+    // a compact "View" chip instead, and revealing any one loads all media in
+    // the card (session only). Direct image links are the exception — the image
+    // IS the whole preview, so they whole-gate behind a chip with no fetch at
+    // all. Only an explicit `false` gates, so call sites that don't thread the
+    // setting keep the old behavior.
     const [viewRevealed, setViewRevealed] = useState(false);
     const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
+    const revealMedia = useCallback(() => setViewRevealed(true), []);
     const collapse = useCallback(
       () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
       [setMediaHidden, collapseKey]
@@ -1338,6 +1383,10 @@ export const UrlPreviewCard = as<
     const [previewStatus, loadPreview] = useAsyncCallback(
       useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
     );
+    // Direct image links whole-gate: there is no text to show, so skip even the
+    // metadata fetch until the chip is clicked. All other links fetch metadata
+    // normally and gate only their media slots.
+    const autoLoadFetchGated = autoLoadGated && isImageLink;
 
     // fxTwitter is the primary source for X/Twitter links. The Synapse preview
     // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
@@ -1351,14 +1400,15 @@ export const UrlPreviewCard = as<
 
     useEffect(() => {
       // Skip the preview fetch entirely while collapsed, gated by the
-      // per-user filter, or gated by media auto-load — nothing to render;
-      // the gate reveal triggers the fetch via this effect's deps.
-      if (collapsed || filterGated || autoLoadGated) return;
+      // per-user filter, or whole-gated (direct image link with auto-load
+      // off) — nothing to render; the gate reveal triggers the fetch via
+      // this effect's deps.
+      if (collapsed || filterGated || autoLoadFetchGated) return;
       if (needsSynapsePreview) loadPreview();
-    }, [collapsed, filterGated, autoLoadGated, needsSynapsePreview, loadPreview]);
+    }, [collapsed, filterGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
 
     useEffect(() => {
-      if (collapsed || filterGated || autoLoadGated) return undefined;
+      if (collapsed || filterGated) return undefined;
       if (!profileHandle) {
         setProfile(null);
         setProfileSettled(true);
@@ -1392,10 +1442,10 @@ export const UrlPreviewCard = as<
       return () => {
         disposed = true;
       };
-    }, [collapsed, filterGated, autoLoadGated, profileHandle]);
+    }, [collapsed, filterGated, profileHandle]);
 
     useEffect(() => {
-      if (collapsed || filterGated || autoLoadGated) return undefined;
+      if (collapsed || filterGated) return undefined;
       if (!twitterStatusApiUrl) {
         setStatus(null);
         setStatusSettled(true);
@@ -1429,7 +1479,7 @@ export const UrlPreviewCard = as<
       return () => {
         disposed = true;
       };
-    }, [collapsed, filterGated, autoLoadGated, twitterStatusApiUrl]);
+    }, [collapsed, filterGated, twitterStatusApiUrl]);
 
     const getGalleryImageInfo = useCallback(
       (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
@@ -1570,6 +1620,8 @@ export const UrlPreviewCard = as<
               profile={profile}
               isProfileLink={Boolean(profileHandle)}
               status={status}
+              mediaGated={autoLoadGated}
+              onRevealMedia={revealMedia}
             />
           ),
         };
@@ -1603,27 +1655,55 @@ export const UrlPreviewCard = as<
                   <b>{previewTitle}</b>
                 </Text>
               )}
-              <iframe
-                src={`https://www.youtube-nocookie.com/embed/${videoId}${
-                  startSeconds !== null ? `?start=${startSeconds}` : ''
-                }`}
-                title={previewTitle || 'YouTube video'}
-                style={{
-                  width: '100%',
-                  aspectRatio: '16/9',
-                  border: 'none',
-                  borderRadius: '4px',
-                  marginTop: '4px',
-                }}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
+              {autoLoadGated ? (
+                <MediaAutoLoadGate video onReveal={revealMedia} />
+              ) : (
+                <iframe
+                  src={`https://www.youtube-nocookie.com/embed/${videoId}${
+                    startSeconds !== null ? `?start=${startSeconds}` : ''
+                  }`}
+                  title={previewTitle || 'YouTube video'}
+                  style={{
+                    width: '100%',
+                    aspectRatio: '16/9',
+                    border: 'none',
+                    borderRadius: '4px',
+                    marginTop: '4px',
+                  }}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              )}
             </UrlPreviewContent>
           ),
         };
       }
 
       if (isImageOnly) {
+        if (autoLoadGated) {
+          // The whole preview is one image — show the URL plus a View chip in a
+          // regular card instead of fetching it.
+          return {
+            withoutContainer: false,
+            node: (
+              <UrlPreviewContent>
+                <Text
+                  style={linkStyles}
+                  truncate
+                  as="a"
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  size="T200"
+                  priority="300"
+                >
+                  {tryDecodeURIComponent(url)}
+                </Text>
+                <MediaAutoLoadGate onReveal={revealMedia} />
+              </UrlPreviewContent>
+            ),
+          };
+        }
         const fullImgOnlyUrl = hasImage
           ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
           : null;
@@ -1694,7 +1774,8 @@ export const UrlPreviewCard = as<
         withoutContainer: false,
         node: (
           <>
-            {imgUrl && !videoUrl && (
+            {autoLoadGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
+            {!autoLoadGated && imgUrl && !videoUrl && (
               <AuthImg
                 useAuthentication={useAuthentication}
                 accessToken={mx.getAccessToken()}
@@ -1763,7 +1844,8 @@ export const UrlPreviewCard = as<
                   )}
                 </Box>
               )}
-              {videoUrl && (
+              {autoLoadGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
+              {!autoLoadGated && videoUrl && (
                 <iframe
                   srcDoc={iframeHtml}
                   title="Video player"
@@ -1831,52 +1913,21 @@ export const UrlPreviewCard = as<
       );
     }
 
-    if (autoLoadGated) {
-      // Media auto-load is off: nothing has been fetched. Compact "View" gate
-      // in place of the preview — a chip for direct image links, a URL bar
-      // with a View button for everything else (mirroring the collapsed UI).
-      if (isImageLink) {
-        return (
-          <Chip
-            variant="Secondary"
-            radii="Pill"
-            outlined
-            onClick={() => setViewRevealed(true)}
-            before={<Icon size="100" src={Icons.Photo} />}
-            title="Media auto-load is off — click to load this image"
-          >
-            <Text size="B300">View image</Text>
-          </Chip>
-        );
-      }
+    if (autoLoadFetchGated) {
+      // Direct image link with media auto-load off: the image is the whole
+      // preview, so nothing has been fetched — a compact chip stands in for it.
+      // Other previews render normally (text loads) and gate media per slot.
       return (
-        <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
-          <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
-            <Box grow="Yes" style={{ minWidth: 0 }}>
-              <Text
-                style={linkStyles}
-                truncate
-                as="a"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                size="T200"
-                priority="300"
-              >
-                {tryDecodeURIComponent(url)}
-              </Text>
-            </Box>
-            <Chip
-              variant="Secondary"
-              radii="Pill"
-              outlined
-              onClick={() => setViewRevealed(true)}
-              title="Media auto-load is off — click to load this preview"
-            >
-              <Text size="B300">View</Text>
-            </Chip>
-          </Box>
-        </UrlPreview>
+        <Chip
+          variant="Secondary"
+          radii="Pill"
+          outlined
+          onClick={revealMedia}
+          before={<Icon size="100" src={Icons.Photo} />}
+          title="Media auto-load is off — click to load this image"
+        >
+          <Text size="B300">View image</Text>
+        </Chip>
       );
     }
 

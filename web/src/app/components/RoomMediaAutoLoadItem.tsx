@@ -4,10 +4,11 @@ import { hiddenRoomMediaKey } from '../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../state/hooks/hiddenMedia';
 
 const DISABLE_TITLE =
-  'Stop fetching media in this room: images, videos and link previews show a ' +
-  '"View" button and only load when you click them. Saves bandwidth and keeps ' +
-  'unwanted media from ever loading. Synced across your devices unless list ' +
-  'sync is turned off in Settings → Account → Hidden Media Users.';
+  'Stop fetching media in this room: images, videos and preview media show a ' +
+  '"View" button and only load when you click them (link preview text still ' +
+  'loads). Saves bandwidth and keeps unwanted media from ever loading. Synced ' +
+  'across your devices unless list sync is turned off in Settings → Account → ' +
+  'Hidden Media Users.';
 const ENABLE_TITLE = 'Resume auto-loading media in this room.';
 
 type RoomMediaAutoLoadItemProps = {
