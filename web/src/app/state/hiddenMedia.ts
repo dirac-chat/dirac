@@ -17,7 +17,11 @@ export const MAX_HIDDEN_MEDIA = 4000;
 export type HiddenMediaAction =
   | { type: 'HIDE'; key: string }
   | { type: 'SHOW'; key: string }
-  | { type: 'TOGGLE'; key: string };
+  | { type: 'TOGGLE'; key: string }
+  // Replace the whole `user:` subset in one atomic write (used by the
+  // account-data sync so a remote update never publishes an intermediate
+  // state back to the server).
+  | { type: 'SET_USERS'; userIds: string[] };
 
 export type HiddenMediaAtom = WritableAtom<Set<string>, [HiddenMediaAction], undefined>;
 
@@ -69,6 +73,31 @@ export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
     (get) => get(baseHiddenMediaAtom),
     (get, set, action) => {
       const current = get(baseHiddenMediaAtom);
+
+      if (action.type === 'SET_USERS') {
+        const desiredKeys = action.userIds.map(hiddenUserMediaKey);
+        const desired = new Set(desiredKeys);
+        const currentUserKeys = Array.from(current).filter((key) =>
+          key.startsWith(HIDDEN_USER_MEDIA_PREFIX)
+        );
+        const same =
+          currentUserKeys.length === desired.size && currentUserKeys.every((key) => desired.has(key));
+        if (same) return;
+
+        const next = new Set<string>();
+        current.forEach((key) => {
+          if (!key.startsWith(HIDDEN_USER_MEDIA_PREFIX)) next.add(key);
+        });
+        desiredKeys.forEach((key) => next.add(key));
+        while (next.size > MAX_HIDDEN_MEDIA) {
+          const oldest = next.values().next().value as string | undefined;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+        set(baseHiddenMediaAtom, next);
+        return;
+      }
+
       const has = current.has(action.key);
 
       const shouldHide = action.type === 'HIDE' || (action.type === 'TOGGLE' && !has);
