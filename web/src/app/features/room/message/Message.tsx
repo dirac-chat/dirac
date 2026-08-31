@@ -34,7 +34,7 @@ import React, {
 import FocusTrap from 'focus-trap-react';
 import { useHover, useFocusWithin } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
+import { EventStatus, MatrixClient, MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
 import { RoomPinnedEventsEventContent } from 'matrix-js-sdk/lib/types';
@@ -801,6 +801,151 @@ export const MessageReportItem = as<
   );
 });
 
+/**
+ * True while an event is a local echo — it has no server-assigned id yet, so
+ * anything that addresses it by id (reactions, replies, pins, receipts, permalinks)
+ * is meaningless until it lands.
+ *
+ * `SENT` is deliberately excluded: after the HTTP 200 the SDK swaps in the real
+ * event id but keeps `status === SENT` until the remote echo arrives via /sync.
+ * Treating that window as a local echo would hide every affordance for as long
+ * as sync lags — permanently if it stalls. The `~` id check is what actually
+ * covers the pre-`SENT` window, and only pending ids start with `~`.
+ */
+export const isLocalEchoEvent = (mEvent: MatrixEvent): boolean =>
+  (mEvent.status != null && mEvent.status !== EventStatus.SENT) ||
+  (mEvent.getId()?.startsWith('~') ?? false);
+
+export const isFailedToSendEvent = (mEvent: MatrixEvent): boolean =>
+  mEvent.status === EventStatus.NOT_SENT;
+
+const resendEvent = (mx: MatrixClient, room: Room, mEvent: MatrixEvent) => {
+  try {
+    // `resendEvent` throws synchronously when the status transition is invalid
+    // (a double press makes it SENDING -> SENDING), before any promise exists.
+    // Fire-and-forget otherwise: on repeat failure the SDK re-marks the echo
+    // NOT_SENT and this row comes back, which is the whole failure UI.
+    mx.resendEvent(mEvent, room).catch((error) => {
+      console.error('[Message] Failed to resend event:', error);
+    });
+  } catch (error) {
+    console.error('[Message] Failed to resend event:', error);
+  }
+};
+
+const discardEvent = (mx: MatrixClient, mEvent: MatrixEvent) => {
+  try {
+    // Throws when the status moved under us (already sent, already cancelled).
+    mx.cancelPendingEvent(mEvent);
+  } catch (error) {
+    console.error('[Message] Failed to discard pending event:', error);
+  }
+};
+
+type MessageFailedToSendProps = {
+  room: Room;
+  mEvent: MatrixEvent;
+};
+function MessageFailedToSend({ room, mEvent }: MessageFailedToSendProps) {
+  const mx = useMatrixClient();
+
+  return (
+    <Box className={css.MessageFailedToSend} alignItems="Center" gap="200">
+      <Box alignItems="Center" gap="100" shrink="No">
+        <Icon size="50" src={Icons.Warning} />
+        <Text as="span" size="T200">
+          Failed to send
+        </Text>
+      </Box>
+      <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
+        <button
+          className={css.MessageFailedToSendAction}
+          type="button"
+          onClick={() => resendEvent(mx, room, mEvent)}
+        >
+          <Text as="span" size="T200">
+            Retry
+          </Text>
+        </button>
+        <button
+          className={css.MessageFailedToSendAction}
+          type="button"
+          onClick={() => discardEvent(mx, mEvent)}
+        >
+          <Text as="span" size="T200">
+            Delete
+          </Text>
+        </button>
+      </Box>
+    </Box>
+  );
+}
+
+export const MessageResendItem = as<
+  'button',
+  {
+    room: Room;
+    mEvent: MatrixEvent;
+    onClose?: () => void;
+  }
+>(({ room, mEvent, onClose, ...props }, ref) => {
+  const mx = useMatrixClient();
+
+  return (
+    <MenuItem
+      size="300"
+      after={<Icon size="100" src={Icons.Send} />}
+      radii="300"
+      onClick={() => {
+        onClose?.();
+        resendEvent(mx, room, mEvent);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Resend
+      </Text>
+    </MenuItem>
+  );
+});
+
+export const MessageDiscardItem = as<
+  'button',
+  {
+    mEvent: MatrixEvent;
+    onClose?: () => void;
+  }
+>(({ mEvent, onClose, ...props }, ref) => {
+  const mx = useMatrixClient();
+
+  return (
+    <Button
+      variant="Critical"
+      fill="None"
+      size="300"
+      after={<Icon size="100" src={Icons.Delete} />}
+      radii="300"
+      onClick={() => {
+        // Discard synchronously right after closing the menu. The sibling
+        // destructive items defer because they *open* something that must land
+        // after the menu's history.back() popstate; this one opens nothing, and
+        // deferring would leave the inline Retry live for another 100ms (tapping
+        // it in that window makes the queued discard a silent no-op). The abrupt
+        // unmount is safe — useModalHistoryClose's cleanup releases the token.
+        onClose?.();
+        discardEvent(mx, mEvent);
+      }}
+      {...props}
+      ref={ref}
+    >
+      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
+        Delete
+      </Text>
+    </Button>
+  );
+});
+
 export type MessageProps = {
   room: Room;
   thread?: Thread | null;
@@ -884,6 +1029,13 @@ export const Message = as<'div', MessageProps>(
     const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = mEvent.getSender() ?? '';
 
+    // A local echo has no server id yet, so every id-addressed affordance
+    // (reaction, reply, thread, pin, permalink, receipt, redaction, edit) is a
+    // no-op or an outright error on it — hide them all until the event lands.
+    const localEcho = isLocalEchoEvent(mEvent);
+    const failedToSend = isFailedToSendEvent(mEvent);
+    const echoCanSendReaction = canSendReaction && !localEcho;
+
     // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
     // and (because portal events bubble through this subtree) is swallowed by
     // the message's own touch handlers. Mobile instead edits in the main
@@ -953,7 +1105,7 @@ export const Message = as<'div', MessageProps>(
         const target = evt.target as HTMLElement;
         if (target.closest('button, a, [role="button"]')) return;
         const eventId = mEvent.getId();
-        if (!eventId || edit) return;
+        if (!eventId || edit || isLocalEchoEvent(mEvent)) return;
         // Clear text selection caused by double-click
         window.getSelection()?.removeAllRanges();
         // Trigger reply by setting data-event-id on currentTarget temporarily
@@ -1054,21 +1206,33 @@ export const Message = as<'div', MessageProps>(
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
-        {editInline ? (
-          <MessageEditor
-            style={{
-              maxWidth: '100%',
-              width: '100vw',
-            }}
-            roomId={room.roomId}
-            room={room}
-            mEvent={mEvent}
-            imagePackRooms={imagePackRooms}
-            onCancel={() => onEditId?.()}
-          />
-        ) : (
-          children
-        )}
+        {/*
+          Color only, and scoped to the body: folds `Text` inherits its color (its
+          `priority` is opacity), so tinting here recolors the message content with
+          no layout shift. `display: contents` keeps this wrapper out of the box
+          tree entirely — the body stays a direct flex child of the column, exactly
+          as when nothing failed — while colour still inherits through it. The
+          quoted reply, reactions and thread summary sit outside it so a failed
+          reply never paints the original message in the error tone.
+        */}
+        <div style={{ display: 'contents', color: failedToSend ? color.Critical.Main : undefined }}>
+          {editInline ? (
+            <MessageEditor
+              style={{
+                maxWidth: '100%',
+                width: '100vw',
+              }}
+              roomId={room.roomId}
+              room={room}
+              mEvent={mEvent}
+              imagePackRooms={imagePackRooms}
+              onCancel={() => onEditId?.()}
+            />
+          ) : (
+            children
+          )}
+        </div>
+        {failedToSend && <MessageFailedToSend room={room} mEvent={mEvent} />}
         {reactions}
         {threadSummary}
       </Box>
@@ -1153,7 +1317,7 @@ export const Message = as<'div', MessageProps>(
           <div className={css.MessageOptionsBase} hidden={menuOpenedByTouchRef.current}>
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
-                {canSendReaction &&
+                {echoCanSendReaction &&
                   recentEmojis.map((emoji) => {
                     const isCustom = 'url' in emoji;
                     const key = isCustom ? emoji.url : emoji.unicode;
@@ -1183,7 +1347,7 @@ export const Message = as<'div', MessageProps>(
                       </IconButton>
                     );
                   })}
-                {canSendReaction && (
+                {echoCanSendReaction && (
                   <PopOut
                     position="Bottom"
                     align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
@@ -1219,16 +1383,18 @@ export const Message = as<'div', MessageProps>(
                     </IconButton>
                   </PopOut>
                 )}
-                <IconButton
-                  onClick={onReplyClick}
-                  data-event-id={mEvent.getId()}
-                  variant="SurfaceVariant"
-                  size="300"
-                  radii="300"
-                >
-                  <Icon src={Icons.ReplyArrow} size="100" />
-                </IconButton>
-                {!isThreadedMessage && (
+                {!localEcho && (
+                  <IconButton
+                    onClick={onReplyClick}
+                    data-event-id={mEvent.getId()}
+                    variant="SurfaceVariant"
+                    size="300"
+                    radii="300"
+                  >
+                    <Icon src={Icons.ReplyArrow} size="100" />
+                  </IconButton>
+                )}
+                {!localEcho && !isThreadedMessage && (
                   <IconButton
                     onClick={(ev) => onReplyClick(ev, true)}
                     data-event-id={mEvent.getId()}
@@ -1239,7 +1405,7 @@ export const Message = as<'div', MessageProps>(
                     <Icon src={Icons.ThreadPlus} size="100" />
                   </IconButton>
                 )}
-                {canEditEvent(mx, mEvent) && onEditId && (
+                {!localEcho && canEditEvent(mx, mEvent) && onEditId && (
                   <IconButton
                     onClick={() => onEditId(mEvent.getId())}
                     variant="SurfaceVariant"
@@ -1268,7 +1434,16 @@ export const Message = as<'div', MessageProps>(
                       }}
                     >
                       <Menu>
-                        {canSendReaction && (
+                        {failedToSend && (
+                          <>
+                            <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
+                              <MessageResendItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                              <MessageDiscardItem mEvent={mEvent} onClose={closeMenu} />
+                            </Box>
+                            <Line size="300" />
+                          </>
+                        )}
+                        {echoCanSendReaction && (
                           <MessageQuickReactions
                             onReaction={(key, shortcode) => {
                               onReactionToggle(mEvent.getId()!, key, shortcode);
@@ -1277,7 +1452,7 @@ export const Message = as<'div', MessageProps>(
                           />
                         )}
                         <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                          {canSendReaction && (
+                          {echoCanSendReaction && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.SmilePlus} />}
@@ -1301,26 +1476,28 @@ export const Message = as<'div', MessageProps>(
                               onClose={closeMenu}
                             />
                           )}
-                          <MenuItem
-                            size="300"
-                            after={<Icon size="100" src={Icons.ReplyArrow} />}
-                            radii="300"
-                            data-event-id={mEvent.getId()}
-                            onClick={(evt: any) => {
-                              onReplyClick(evt);
-                              closeMenu();
-                            }}
-                          >
-                            <Text
-                              className={css.MessageMenuItemText}
-                              as="span"
-                              size="T300"
-                              truncate
+                          {!localEcho && (
+                            <MenuItem
+                              size="300"
+                              after={<Icon size="100" src={Icons.ReplyArrow} />}
+                              radii="300"
+                              data-event-id={mEvent.getId()}
+                              onClick={(evt: any) => {
+                                onReplyClick(evt);
+                                closeMenu();
+                              }}
                             >
-                              Reply
-                            </Text>
-                          </MenuItem>
-                          {!isThreadedMessage && (
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                Reply
+                              </Text>
+                            </MenuItem>
+                          )}
+                          {!localEcho && !isThreadedMessage && (
                             <MenuItem
                               size="300"
                               after={<Icon src={Icons.ThreadPlus} size="100" />}
@@ -1341,7 +1518,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canEditEvent(mx, mEvent) && onEditId && (
+                          {!localEcho && canEditEvent(mx, mEvent) && onEditId && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.Pencil} />}
@@ -1396,7 +1573,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {!hideReadReceipts && (
+                          {!localEcho && !hideReadReceipts && (
                             <MessageReadReceiptItem
                               room={room}
                               thread={thread}
@@ -1422,33 +1599,36 @@ export const Message = as<'div', MessageProps>(
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageHideUserMediaItem mEvent={mEvent} onClose={closeMenu} />
-                          <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
-                          {canPinEvent && (
+                          {!localEcho && (
+                            <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                          )}
+                          {!localEcho && canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           )}
                         </Box>
-                        {((!mEvent.isRedacted() && canDelete) ||
-                          mEvent.getSender() !== mx.getUserId()) && (
-                          <>
-                            <Line size="300" />
-                            <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              {!mEvent.isRedacted() && canDelete && (
-                                <MessageDeleteItem
-                                  room={room}
-                                  mEvent={mEvent}
-                                  onClose={closeMenu}
-                                />
-                              )}
-                              {mEvent.getSender() !== mx.getUserId() && (
-                                <MessageReportItem
-                                  room={room}
-                                  mEvent={mEvent}
-                                  onClose={closeMenu}
-                                />
-                              )}
-                            </Box>
-                          </>
-                        )}
+                        {!localEcho &&
+                          ((!mEvent.isRedacted() && canDelete) ||
+                            mEvent.getSender() !== mx.getUserId()) && (
+                            <>
+                              <Line size="300" />
+                              <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
+                                {!mEvent.isRedacted() && canDelete && (
+                                  <MessageDeleteItem
+                                    room={room}
+                                    mEvent={mEvent}
+                                    onClose={closeMenu}
+                                  />
+                                )}
+                                {mEvent.getSender() !== mx.getUserId() && (
+                                  <MessageReportItem
+                                    room={room}
+                                    mEvent={mEvent}
+                                    onClose={closeMenu}
+                                  />
+                                )}
+                              </Box>
+                            </>
+                          )}
                       </Menu>
                     </FocusTrap>
                   }

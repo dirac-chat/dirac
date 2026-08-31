@@ -67,6 +67,7 @@ import {
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useVirtualPaginator, ItemRange } from '../../hooks/useVirtualPaginator';
 import { useAlive } from '../../hooks/useAlive';
+import { useForceUpdate } from '../../hooks/useForceUpdate';
 import { editableActiveElement, scrollToBottom } from '../../utils/dom';
 import {
   DefaultPlaceholder,
@@ -900,6 +901,7 @@ export function RoomTimeline({
   // Bumped whenever a local echo resolves to its real event id, to force the
   // image-compaction model (which is keyed by event id) to rebuild.
   const [localEchoCompactionTick, setLocalEchoCompactionTick] = useState(0);
+  const [, forceUpdateOnEchoStatus] = useForceUpdate();
   const timelineThumbnailPreference = useMemo(() => {
     if (!timelineImageThumbnails) return undefined;
     const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -3103,6 +3105,31 @@ export function RoomTimeline({
       room.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     };
   }, [compactImageAttachmentMessages, room]);
+
+  useEffect(() => {
+    // SENDING -> NOT_SENT (and back on retry) mutates the MatrixEvent in place
+    // with no id swap, so nothing else invalidates the rows; the failed-send
+    // styling would only appear on the next unrelated render. Rows read
+    // `mEvent.status` at render time, so a bare tick is all that's needed.
+    const handleEchoStatusUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
+      mEvent,
+      _eventRoom,
+      _oldEventId,
+      oldStatus
+    ) => {
+      // `addPendingEvent` fires this too, with no `oldStatus` — that is the echo
+      // being created, which the live-event path already renders. Only real
+      // status transitions need a tick.
+      if (oldStatus == null) return;
+      if (mEvent.status === oldStatus) return;
+      forceUpdateOnEchoStatus();
+    };
+
+    room.on(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
+    return () => {
+      room.removeListener(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
+    };
+  }, [room, forceUpdateOnEchoStatus]);
 
   const renderCompactedImageMessageGroup = useCallback(
     (

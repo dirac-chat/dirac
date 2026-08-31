@@ -128,6 +128,15 @@ import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
 import { PopOut } from '../../components/popout';
+import { usePushNotice } from '../../hooks/useNotice';
+
+// Sends are fire-and-forget by design (the composer frees on submit, never on
+// completion), so every send promise needs a terminal handler or the rejection
+// goes unhandled. There is no toast: the SDK has already flipped the local echo
+// to NOT_SENT and the failed timeline row carries the Retry/Delete affordances.
+const logSendError = (error: unknown) => {
+  console.error('[RoomInput] Failed to send event:', error);
+};
 
 interface RoomInputProps {
   editor: Editor;
@@ -172,6 +181,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const roomToParents = useAtomValue(roomToParentsAtom);
     const powerLevels = usePowerLevelsContext();
     const creators = useRoomCreators(room);
+    const pushNotice = usePushNotice();
 
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(roomId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
@@ -541,9 +551,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
         }
         if (threadId) {
-          mx.sendMessage(roomId, threadId, content as RoomMessageEventContent);
+          mx.sendMessage(roomId, threadId, content as RoomMessageEventContent).catch(logSendError);
         } else {
-          mx.sendMessage(roomId, content as RoomMessageEventContent);
+          mx.sendMessage(roomId, content as RoomMessageEventContent).catch(logSendError);
         }
       });
       const targetThreadId = threadId;
@@ -558,7 +568,25 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (composerEdit && editMEvent) {
         const content = getMessageEditContent(mx, room, roomId, editMEvent, editor, isMarkdown);
         if (content) {
-          mx.sendMessage(roomId, content as RoomMessageEventContent);
+          // An edit's local echo is an `m.replace` relation, which is aggregated
+          // into the original rather than rendered as its own row — so a failed
+          // edit would otherwise sit there invisibly, with the timeline still
+          // showing the edit as applied and no retry/discard UI anywhere. Own the
+          // txn id so the echo can be found and cancelled on failure, reverting
+          // the message to its un-edited content, and say so out loud.
+          const txnId = mx.makeTxnId();
+          mx.sendMessage(roomId, content as RoomMessageEventContent, txnId).catch((error) => {
+            logSendError(error);
+            const pendingEvent = room.findEventById(`~${roomId}:${txnId}`);
+            if (pendingEvent) {
+              try {
+                mx.cancelPendingEvent(pendingEvent);
+              } catch (cancelError) {
+                console.error('[RoomInput] Failed to discard failed edit echo:', cancelError);
+              }
+            }
+            pushNotice('Failed to send edit', 'error');
+          });
         }
         // Leaving edit mode restores the stashed draft via the edit effect.
         setEditId?.(undefined);
@@ -686,9 +714,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         };
       }
       if (threadId) {
-        mx.sendMessage(roomId, threadId, content as RoomMessageEventContent);
+        mx.sendMessage(roomId, threadId, content as RoomMessageEventContent).catch(logSendError);
       } else {
-        mx.sendMessage(roomId, content as RoomMessageEventContent);
+        mx.sendMessage(roomId, content as RoomMessageEventContent).catch(logSendError);
       }
       const targetThreadId = threadId;
       if (targetThreadId && targetThreadId !== threadRootId) {
@@ -716,6 +744,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       room,
       setEditId,
       setSelectedFiles,
+      pushNotice,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -786,7 +815,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         body: label,
         url: mxc,
         info,
-      });
+      }).catch(logSendError);
     };
 
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---
