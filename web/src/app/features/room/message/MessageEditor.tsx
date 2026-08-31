@@ -16,6 +16,7 @@ import {
   Spinner,
   Text,
   as,
+  color,
   config,
 } from 'folds';
 import { Editor, Transforms } from 'slate';
@@ -48,6 +49,7 @@ import { getMessageEditContent, getMessageEditInitialValue } from './messageEdit
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
+import { useConnected } from '../../../state/hooks/connectionState';
 
 type MessageEditorProps = {
   roomId: string;
@@ -65,6 +67,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
+    const connected = useConnected();
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
@@ -73,15 +76,40 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       useCallback(async () => {
         const content = getMessageEditContent(mx, room, roomId, mEvent, editor, isMarkdown);
         if (!content) return undefined;
-        return mx.sendMessage(roomId, content as RoomMessageEventContent);
+        // An edit's local echo is an `m.replace` relation, aggregated into the
+        // original rather than rendered as its own row — so a failed edit would
+        // otherwise sit there invisibly, with the timeline still showing the
+        // edit as applied and no retry/discard UI anywhere. Own the txn id so
+        // the echo can be found and cancelled, reverting the message to its
+        // un-edited content, and rethrow so the footer says so out loud.
+        const txnId = mx.makeTxnId();
+        try {
+          return await mx.sendMessage(roomId, content as RoomMessageEventContent, txnId);
+        } catch (error) {
+          const pendingEvent = room.findEventById(`~${roomId}:${txnId}`);
+          if (pendingEvent) {
+            try {
+              mx.cancelPendingEvent(pendingEvent);
+            } catch (cancelError) {
+              console.error('[MessageEditor] Failed to discard failed edit echo:', cancelError);
+            }
+          }
+          throw error;
+        }
       }, [mx, editor, room, roomId, mEvent, isMarkdown])
     );
 
     const handleSave = useCallback(() => {
+      // Offline: a no-op. The editor stays open with the text untouched.
+      if (!connected) return;
       if (saveState.status !== AsyncStatus.Loading) {
-        save();
+        // `useAsyncCallback` rethrows so the caller can await it; nothing here
+        // does, and the failure is already reflected in `saveState`.
+        save().catch((error) => {
+          console.error('[MessageEditor] Failed to save edit:', error);
+        });
       }
-    }, [saveState, save]);
+    }, [saveState, save, connected]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
@@ -183,12 +211,12 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                 justifyContent="SpaceBetween"
                 gap="100"
               >
-                <Box gap="Inherit">
+                <Box gap="Inherit" alignItems="Center">
                   <Chip
                     onClick={handleSave}
                     variant="Primary"
                     radii="Pill"
-                    disabled={saveState.status === AsyncStatus.Loading}
+                    disabled={saveState.status === AsyncStatus.Loading || !connected}
                     outlined
                     before={
                       saveState.status === AsyncStatus.Loading ? (
@@ -201,6 +229,13 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   <Chip onClick={onCancel} variant="SurfaceVariant" radii="Pill">
                     <Text size="B300">Cancel</Text>
                   </Chip>
+                  {saveState.status === AsyncStatus.Error && (
+                    // The editor stays open on failure, so the text is safe —
+                    // this only makes the failure visible instead of silent.
+                    <Text size="T200" style={{ color: color.Critical.Main }}>
+                      Failed to save edit
+                    </Text>
+                  )}
                 </Box>
                 <Box gap="Inherit">
                   <IconButton

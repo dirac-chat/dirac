@@ -26,6 +26,7 @@ import {
   OverlayCenter,
   Scroll,
   Text,
+  color,
   config,
   toRem,
 } from 'folds';
@@ -129,6 +130,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
 import { PopOut } from '../../components/popout';
 import { usePushNotice } from '../../hooks/useNotice';
+import { useConnected, useConnectionState } from '../../state/hooks/connectionState';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -182,6 +184,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const powerLevels = usePowerLevelsContext();
     const creators = useRoomCreators(room);
     const pushNotice = usePushNotice();
+    const connected = useConnected();
+    // Same atom as `connected`; read separately to tell "the device has no
+    // network" apart from "the device is online but sync is down".
+    const { offline } = useConnectionState();
 
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(roomId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
@@ -565,6 +571,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     };
 
     const submit = useCallback(() => {
+      // Offline: a pure no-op. Nothing is consumed — not the editor text, not
+      // the staged uploads, not the reply draft — so the message survives
+      // untouched until the connection is back. Drafting stays fully usable.
+      if (!connected) return;
+
       if (composerEdit && editMEvent) {
         const content = getMessageEditContent(mx, room, roomId, editMEvent, editor, isMarkdown);
         if (content) {
@@ -745,6 +756,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setEditId,
       setSelectedFiles,
       pushNotice,
+      connected,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -803,6 +815,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     };
 
     const handleStickerSelect = async (mxc: string, shortcode: string, label: string) => {
+      if (!connected) return;
       const stickerUrl = mxcUrlToHttp(mx, mxc, useAuthentication);
       if (!stickerUrl) return;
 
@@ -1044,6 +1057,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 imperativeHandlerRef={uploadBoardHandlers}
                 onCancel={handleCancelUpload}
                 onClickSend={submit}
+                sendDisabled={!connected}
               />
             }
           >
@@ -1136,6 +1150,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <>
               <DownloadToasts />
               <NoticeToasts />
+              {!connected && (
+                // Sits in the same in-flow banner slot as the reply/edit
+                // headers, so the timeline's composer-resize observer re-pins
+                // it to the bottom exactly as it does for those.
+                <div>
+                  <Box
+                    alignItems="Center"
+                    gap="200"
+                    style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                  >
+                    <Icon style={{ color: color.Warning.Main }} src={Icons.Warning} size="50" />
+                    <Text style={{ color: color.Warning.Main }} size="T200">
+                      {offline
+                        ? // No network on the device: nothing is retrying yet.
+                          'Offline — will reconnect'
+                        : // Online, but sync is erroring/reconnecting — the
+                          // SyncStatus banner is showing its own state too.
+                          'Connection lost — reconnecting…'}
+                    </Text>
+                  </Box>
+                </div>
+              )}
               {editing ? (
                 <div>
                   <Box
@@ -1258,6 +1294,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               )}
               <IconButton
                 onClick={submit}
+                // `aria-disabled` rather than `disabled`: a real `disabled`
+                // suppresses mouse events, which would kill the `onMouseDown`
+                // preventDefault below and let the Android soft keyboard close.
+                // folds styles `[aria-disabled=true]` exactly like `[disabled]`,
+                // and `submit` is already a no-op while offline.
+                aria-disabled={!connected}
                 // Keep the soft keyboard up after sending so you can fire off
                 // several messages without re-tapping the field (Discord-style).
                 onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}

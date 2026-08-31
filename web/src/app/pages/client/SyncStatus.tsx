@@ -1,40 +1,21 @@
-import { MatrixClient, SyncState } from 'matrix-js-sdk';
-import React, { useCallback, useState } from 'react';
+import { SyncState } from 'matrix-js-sdk';
+import React from 'react';
 import { Box, config, Line, Text } from 'folds';
-import { useSyncState } from '../../hooks/useSyncState';
+import { useConnectionState } from '../../state/hooks/connectionState';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 
-type StateData = {
-  current: SyncState | null;
-  previous: SyncState | null | undefined;
-};
-
-type SyncStatusProps = {
-  mx: MatrixClient;
-};
-export function SyncStatus({ mx }: SyncStatusProps) {
-  const [stateData, setStateData] = useState<StateData>({
-    current: null,
-    previous: undefined,
-  });
-
-  useSyncState(
-    mx,
-    useCallback((current, previous) => {
-      setStateData((s) => {
-        if (s.current === current && s.previous === previous) {
-          return s;
-        }
-        return { current, previous };
-      });
-    }, [])
-  );
+export function SyncStatus() {
+  // Driven by the shared connection atom (fed by `ConnectionStateBinder`), not
+  // a private subscription. The banner tracks the raw sync state only: the
+  // `offline` fast-fail belongs to the send gate, not to this banner, which
+  // must keep reporting what sync itself is doing.
+  const { syncState, previousSyncState } = useConnectionState();
 
   if (
-    (stateData.current === SyncState.Prepared ||
-      stateData.current === SyncState.Syncing ||
-      stateData.current === SyncState.Catchup) &&
-    stateData.previous !== SyncState.Syncing
+    (syncState === SyncState.Prepared ||
+      syncState === SyncState.Syncing ||
+      syncState === SyncState.Catchup) &&
+    previousSyncState !== SyncState.Syncing
   ) {
     return (
       <Box direction="Column" shrink="No">
@@ -51,7 +32,7 @@ export function SyncStatus({ mx }: SyncStatusProps) {
     );
   }
 
-  if (stateData.current === SyncState.Reconnecting) {
+  if (syncState === SyncState.Reconnecting) {
     return (
       <Box direction="Column" shrink="No">
         <Box
@@ -67,7 +48,7 @@ export function SyncStatus({ mx }: SyncStatusProps) {
     );
   }
 
-  if (stateData.current === SyncState.Error) {
+  if (syncState === SyncState.Error) {
     return (
       <Box direction="Column" shrink="No">
         <Box

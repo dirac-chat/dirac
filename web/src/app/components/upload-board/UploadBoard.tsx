@@ -37,6 +37,9 @@ type UploadBoardHeaderProps = {
   // files directly, so the typed message folds onto the first attachment as a
   // caption (same as pressing Enter). Falls back to a plain send when omitted.
   onClickSend?: () => void;
+  // Renders the Send chip disabled (offline). Behavior is already gated in the
+  // composer's `submit`; this only makes the chip look as dead as it acts.
+  sendDisabled?: boolean;
 };
 
 export function UploadBoardHeader({
@@ -47,6 +50,7 @@ export function UploadBoardHeader({
   onSend,
   imperativeHandlerRef,
   onClickSend,
+  sendDisabled,
 }: UploadBoardHeaderProps) {
   const sendingRef = useRef(false);
   const uploads = useAtomValue(uploadFamilyObserverAtom);
@@ -99,6 +103,7 @@ export function UploadBoardHeader({
         {isSuccess && (
           <Chip
             as="button"
+            disabled={sendDisabled}
             onClick={onClickSend ?? handleSend}
             variant="Primary"
             radii="Pill"
