@@ -517,15 +517,28 @@ export const ImageContent = as<'div', ImageContentProps>(
         )}
         {hovered && !blurred && typeof srcForCurrent === 'string' && (
           <Box className={css.HideCorner}>
-            <IconButton
-              size="300"
-              radii="Pill"
-              variant="Secondary"
-              onClick={() => setMediaHidden({ type: 'HIDE', key: hiddenMediaKey(url) })}
-              aria-label="Hide image"
+            <TooltipProvider
+              tooltip={
+                <Tooltip variant="Secondary">
+                  <Text>Hide this image — blurs it everywhere until you unhide it</Text>
+                </Tooltip>
+              }
+              position="Bottom"
+              align="Start"
             >
-              <Icon size="100" src={Icons.Cross} />
-            </IconButton>
+              {(triggerRef) => (
+                <IconButton
+                  ref={triggerRef}
+                  size="300"
+                  radii="Pill"
+                  variant="Secondary"
+                  onClick={() => setMediaHidden({ type: 'HIDE', key: hiddenMediaKey(url) })}
+                  aria-label="Hide image"
+                >
+                  <Icon size="100" src={Icons.Cross} />
+                </IconButton>
+              )}
+            </TooltipProvider>
           </Box>
         )}
         {!load && typeof info?.size === 'number' && (

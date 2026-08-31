@@ -47,6 +47,15 @@ export const HIDDEN_USER_MEDIA_PREFIX = 'user:';
 export const hiddenUserMediaKey = (userId: string): string =>
   `${HIDDEN_USER_MEDIA_PREFIX}${userId}`;
 
+// Shared hover explanations for the "Hide User's Media" action, used by every
+// surface that offers it (message context menu, profile options menu) so the
+// wording never drifts between them.
+export const HIDE_USER_MEDIA_TITLE =
+  'Blur all media and link previews this user posts, everywhere, until revealed per item. ' +
+  'Softer than blocking — their messages still arrive. Manage the list under ' +
+  'Settings → Account → Hidden Media Users.';
+export const UNHIDE_USER_MEDIA_TITLE = "Stop blurring this user's media and link previews.";
+
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;
 

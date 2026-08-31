@@ -77,7 +77,12 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
 import { useSetting } from '../../../state/hooks/settings';
 import { IImageContent } from '../../../../types/matrix/common';
-import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
+import {
+  HIDE_USER_MEDIA_TITLE,
+  UNHIDE_USER_MEDIA_TITLE,
+  hiddenMediaKey,
+  hiddenUserMediaKey,
+} from '../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
 import { MemberPowerTag, MessageEvent, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
@@ -440,23 +445,24 @@ export function MessageHideMediaItem({ mEvent, onClose }: MessageHideMediaItemPr
   );
 }
 
-type MessageFilterUserMediaItemProps = {
+type MessageHideUserMediaItemProps = {
   mEvent: MatrixEvent;
   onClose?: () => void;
 };
-// Per-user media filter ("blacklist"): every image/video/sticker this sender
+// Per-user media filter: every image/video/sticker/link-preview this sender
 // posts renders blurred with a "Filtered" chip until revealed (session only).
 // Softer than ignoring the user; meant for senders who post NSFW/disturbing
-// media. Only offered on media messages from other users.
-export function MessageFilterUserMediaItem({ mEvent, onClose }: MessageFilterUserMediaItemProps) {
+// media. Offered on every message from another user — the action is
+// account-wide, not per-message, so it must not require finding a media
+// message from them.
+export function MessageHideUserMediaItem({ mEvent, onClose }: MessageHideUserMediaItemProps) {
   const mx = useMatrixClient();
   const senderId = mEvent.getSender();
-  const isMedia = !!getMessageHidableMediaUrl(mEvent);
   const key = senderId ? hiddenUserMediaKey(senderId) : '';
   const filtered = useIsMediaHidden(key);
   const setMediaHidden = useSetMediaHidden();
 
-  if (!senderId || senderId === mx.getUserId() || !isMedia) return null;
+  if (!senderId || senderId === mx.getUserId()) return null;
 
   const handleToggle = () => {
     setMediaHidden({ type: filtered ? 'SHOW' : 'HIDE', key });
@@ -469,9 +475,10 @@ export function MessageFilterUserMediaItem({ mEvent, onClose }: MessageFilterUse
       after={<Icon size="100" src={Icons.ShieldUser} />}
       radii="300"
       onClick={handleToggle}
+      title={filtered ? UNHIDE_USER_MEDIA_TITLE : HIDE_USER_MEDIA_TITLE}
     >
       <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-        {filtered ? "Unfilter User's Media" : "Filter User's Media"}
+        {filtered ? "Unhide User's Media" : "Hide User's Media"}
       </Text>
     </MenuItem>
   );
@@ -1414,7 +1421,7 @@ export const Message = as<'div', MessageProps>(
                           )}
                           <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
-                          <MessageFilterUserMediaItem mEvent={mEvent} onClose={closeMenu} />
+                          <MessageHideUserMediaItem mEvent={mEvent} onClose={closeMenu} />
                           <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {canPinEvent && (
                             <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />

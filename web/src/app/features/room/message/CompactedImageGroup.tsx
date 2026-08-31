@@ -21,7 +21,7 @@ import {
   MessageCopyTextItem,
   MessageDeleteItem,
   MessageDownloadImageItem,
-  MessageFilterUserMediaItem,
+  MessageHideUserMediaItem,
   MessageHideMediaItem,
   MessagePinItem,
   MessageQuickReactions,
@@ -282,7 +282,7 @@ function CompactedImageTile({
                   <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   <MessageDownloadImageItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageHideMediaItem mEvent={mEvent} onClose={closeMenu} />
-                  <MessageFilterUserMediaItem mEvent={mEvent} onClose={closeMenu} />
+                  <MessageHideUserMediaItem mEvent={mEvent} onClose={closeMenu} />
                   <MessageCopyLinkItem room={room} mEvent={mEvent} onClose={closeMenu} />
                   {canPinEvent && (
                     <MessagePinItem room={room} mEvent={mEvent} onClose={closeMenu} />
