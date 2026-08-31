@@ -6,7 +6,7 @@ export enum AccountDataEvent {
   CinnySpaces = 'in.cinny.spaces',
   CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
-  DiracHiddenMediaUsers = 'in.dirac.hidden_media_users',
+  DiracHiddenMediaUsers = 'chat.dirac.hidden_media_users',
 
   ElementRecentEmoji = 'io.element.recent_emoji',
 

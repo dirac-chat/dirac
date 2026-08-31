@@ -34,7 +34,7 @@ const sameUserIds = (a: string[], b: string[]): boolean => {
 
 /**
  * Keeps the per-user media filter (`user:` keys of the hidden-media set) in
- * sync across devices through the `in.dirac.hidden_media_users` account data
+ * sync across devices through the `chat.dirac.hidden_media_users` account data
  * event. Mount exactly once, inside `HiddenMediaProvider`.
  *
  * Model: account data is the source of truth. Remote changes are adopted via
