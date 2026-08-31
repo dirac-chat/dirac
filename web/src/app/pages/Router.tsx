@@ -68,6 +68,7 @@ import { Create } from './client/create';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { SearchModalRenderer } from '../features/search';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
+import { OutboxManager } from '../features/outbox';
 import { ClientCryptoRecovery } from '../features/crypto/ClientCryptoRecovery';
 import { getFallbackMediaSession, getFallbackSession } from '../state/sessions';
 import { syncSessionToSW } from '../../sw-session';
@@ -144,6 +145,7 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
                       </CallEmbedProvider>
                       <SearchModalRenderer />
                       <ShareTargetManager />
+                      <OutboxManager />
                       <UserRoomProfileRenderer />
                       <CreateRoomModalRenderer />
                       <CreateSpaceModalRenderer />

@@ -54,7 +54,7 @@ const buildUploadItems = async (room: Room, files: File[]): Promise<TUploadItem[
   return items;
 };
 
-const textToDraft = (text: string): Descendant[] =>
+export const textToDraft = (text: string): Descendant[] =>
   text.split('\n').map((line) => ({
     type: BlockType.Paragraph,
     children: [{ text: line }],

@@ -40,6 +40,12 @@ export type Upload = UploadIdle | UploadLoading | UploadSuccess | UploadError;
 
 export type UploadAtomAction =
   | {
+      // Back to Idle, so a driver (the outbox manager) can start the upload
+      // over. Only meaningful for a finished upload — resetting a Loading one
+      // would orphan its in-flight request.
+      reset: true;
+    }
+  | {
       promise: Promise<UploadResponse>;
     }
   | {
@@ -61,6 +67,13 @@ export const createUploadAtom = (file: TUploadContent) => {
     (get) => get(baseUploadAtom),
     (get, set, update) => {
       const uploadState = get(baseUploadAtom);
+      if ('reset' in update) {
+        set(baseUploadAtom, {
+          status: UploadStatus.Idle,
+          file,
+        });
+        return;
+      }
       if ('promise' in update) {
         set(baseUploadAtom, {
           status: UploadStatus.Loading,

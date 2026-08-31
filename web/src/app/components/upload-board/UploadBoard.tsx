@@ -1,10 +1,10 @@
-import React, { MutableRefObject, ReactNode, useImperativeHandle, useRef } from 'react';
+import React, { ReactNode } from 'react';
 import { Badge, Box, Chip, Header, Icon, Icons, Spinner, Text, as, percent } from 'folds';
 import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
 
 import * as css from './UploadBoard.css';
-import { TUploadFamilyObserverAtom, Upload, UploadStatus, UploadSuccess } from '../../state/upload';
+import { TUploadFamilyObserverAtom, Upload, UploadStatus } from '../../state/upload';
 
 type UploadBoardProps = {
   header: ReactNode;
@@ -24,21 +24,19 @@ export const UploadBoard = as<'div', UploadBoardProps>(({ header, children, ...p
   </Box>
 ));
 
-export type UploadBoardImperativeHandlers = { handleSend: () => Promise<void> };
-
 type UploadBoardHeaderProps = {
   open: boolean;
   onToggle: () => void;
   uploadFamilyObserverAtom: TUploadFamilyObserverAtom;
   onCancel: (uploads: Upload[]) => void;
-  onSend: (uploads: UploadSuccess[]) => Promise<void>;
-  imperativeHandlerRef: MutableRefObject<UploadBoardImperativeHandlers | undefined>;
-  // When set, the Send button routes through the composer instead of sending the
-  // files directly, so the typed message folds onto the first attachment as a
-  // caption (same as pressing Enter). Falls back to a plain send when omitted.
-  onClickSend?: () => void;
-  // Renders the Send chip disabled (offline). Behavior is already gated in the
-  // composer's `submit`; this only makes the chip look as dead as it acts.
+  // Sending always routes through the composer's `submit`, so the typed message
+  // folds onto the first attachment as a caption (same as pressing Enter) and
+  // the whole message goes to the outbox — in-flight uploads included.
+  onClickSend: () => void;
+  // Renders the Send chip disabled. Offline, `submit` is already a no-op and
+  // this only makes the chip look as dead as it acts; in edit mode `submit`
+  // saves the edit instead, which would silently abandon the staged files, so
+  // here the disabled chip is the gate.
   sendDisabled?: boolean;
 };
 
@@ -47,12 +45,9 @@ export function UploadBoardHeader({
   onToggle,
   uploadFamilyObserverAtom,
   onCancel,
-  onSend,
-  imperativeHandlerRef,
   onClickSend,
   sendDisabled,
 }: UploadBoardHeaderProps) {
-  const sendingRef = useRef(false);
   const uploads = useAtomValue(uploadFamilyObserverAtom);
 
   const isSuccess = uploads.every((upload) => upload.status === UploadStatus.Success);
@@ -71,18 +66,6 @@ export function UploadBoardHeader({
     { loaded: 0, total: 0 }
   );
 
-  const handleSend = async () => {
-    if (sendingRef.current) return;
-    sendingRef.current = true;
-    await onSend(
-      uploads.filter((upload) => upload.status === UploadStatus.Success) as UploadSuccess[]
-    );
-    sendingRef.current = false;
-  };
-
-  useImperativeHandle(imperativeHandlerRef, () => ({
-    handleSend,
-  }));
   const handleCancel = () => onCancel(uploads);
 
   return (
@@ -100,19 +83,19 @@ export function UploadBoardHeader({
         <Text size="H6">Files</Text>
       </Box>
       <Box className={css.UploadBoardHeaderContent} alignItems="Center" gap="100">
-        {isSuccess && (
-          <Chip
-            as="button"
-            disabled={sendDisabled}
-            onClick={onClickSend ?? handleSend}
-            variant="Primary"
-            radii="Pill"
-            outlined
-            after={<Icon src={Icons.Send} size="50" filled />}
-          >
-            <Text size="B300">Send</Text>
-          </Chip>
-        )}
+        {/* Always available: an in-flight upload no longer blocks sending —
+            the message goes to the outbox and finishes uploading there. */}
+        <Chip
+          as="button"
+          disabled={sendDisabled}
+          onClick={onClickSend}
+          variant="Primary"
+          radii="Pill"
+          outlined
+          after={<Icon src={Icons.Send} size="50" filled />}
+        >
+          <Text size="B300">Send</Text>
+        </Chip>
         {isError && !open && (
           <Badge variant="Critical" fill="Solid" radii="300">
             <Text size="L400">Upload Failed</Text>

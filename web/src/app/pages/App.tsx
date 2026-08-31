@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Provider as JotaiProvider } from 'jotai';
+import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -52,7 +52,12 @@ function App() {
                   <ClientConfigProvider value={clientConfig}>
                     <ClientDisplayNameSync clientConfig={clientConfig} />
                     <QueryClientProvider client={queryClient}>
-                      <JotaiProvider>
+                      {/* Explicitly the default store: several non-component
+                          call sites (useTypingStatusUpdater's connection gate,
+                          useImageCompression's cancelUploadFor) reach atoms via
+                          getDefaultStore(), and a store-less Provider would
+                          give components a different, private store. */}
+                      <JotaiProvider store={getDefaultStore()}>
                         <DesktopExternalLinkManager />
                         <ConnectivityProbe />
                         <PWAInstallRenderer />

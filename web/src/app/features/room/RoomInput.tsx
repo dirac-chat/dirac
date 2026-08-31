@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import { EventType, IContent, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
@@ -76,29 +76,12 @@ import {
   roomUploadAtomFamily,
 } from '../../state/room/roomInputDrafts';
 import { UploadCardRenderer } from '../../components/upload-card';
-import {
-  UploadBoard,
-  UploadBoardContent,
-  UploadBoardHeader,
-  UploadBoardImperativeHandlers,
-} from '../../components/upload-board';
-import {
-  Upload,
-  UploadStatus,
-  UploadSuccess,
-  createUploadFamilyObserverAtom,
-} from '../../state/upload';
+import { UploadBoard, UploadBoardContent, UploadBoardHeader } from '../../components/upload-board';
+import { Upload, UploadStatus, createUploadFamilyObserverAtom } from '../../state/upload';
 import { getImageUrlBlob, loadImageElement } from '../../utils/dom';
-import { fulfilledPromiseSettledResult } from '../../utils/common';
 import { useImageCompression } from './useImageCompression';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import {
-  getAudioMsgContent,
-  getFileMsgContent,
-  getImageMsgContent,
-  getVideoMsgContent,
-} from './msgContent';
 import { getMemberDisplayName, getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { CommandAutocomplete } from './CommandAutocomplete';
@@ -131,6 +114,15 @@ import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnail
 import { PopOut } from '../../components/popout';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useConnected, useConnectionState } from '../../state/hooks/connectionState';
+import {
+  OutboxEntry,
+  createOutboxEntry,
+  outboxAtom,
+  registerOutboxThumbnailClient,
+} from '../../state/outbox';
+import { RoomOutboxTray } from '../outbox';
+import { textToDraft } from '../share/stageShare';
+import { useMediaConfig } from '../../hooks/useMediaConfig';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -229,7 +221,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       roomUploadAtomFamily,
       selectedFiles.map((f) => f.file)
     );
-    const uploadBoardHandlers = useRef<UploadBoardImperativeHandlers>();
+    const setOutbox = useSetAtom(outboxAtom);
+    // Same limit (and same `>=` comparison) the upload card uses for its
+    // `fileSizeExceeded` error and "Compress to send" rescue.
+    const mediaConfig = useMediaConfig();
+    const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
 
     const imagePackRooms: Room[] = useImagePackRooms(roomId, roomToParents);
 
@@ -498,77 +494,25 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [room]
     );
 
-    const handleSendUpload = async (uploads: UploadSuccess[]) => {
-      const contentsPromises = uploads.map(async (upload) => {
-        const fileItem = selectedFilesRef.current.find((f) => f.file === upload.file);
-        if (!fileItem) throw new Error('Broken upload');
-
-        let content: IContent;
-        if (fileItem.file.type.startsWith('image')) {
-          content = await getImageMsgContent(
-            mx,
-            fileItem,
-            upload.mxc,
-            animatedThumbnailClientRef.current
-          );
-        } else if (fileItem.file.type.startsWith('video')) {
-          content = await getVideoMsgContent(mx, fileItem, upload.mxc);
-        } else if (fileItem.file.type.startsWith('audio')) {
-          content = getAudioMsgContent(fileItem, upload.mxc);
-        } else {
-          content = getFileMsgContent(fileItem, upload.mxc);
-        }
-        return { content, caption: fileItem.caption };
-      });
-      const results = fulfilledPromiseSettledResult(await Promise.allSettled(contentsPromises));
-      handleRemoveUpload(uploads.map((upload) => upload.file));
-      const threadId =
-        replyDraft?.relation?.rel_type === RelationType.Thread
-          ? replyDraft.relation.event_id
-          : threadRootId;
-      // The composer text rides on the captioned attachment, and the reply
-      // relation goes on that same event — so a reply + image is a single
-      // message, not two events (which would fire reply-triggered bots twice).
-      // No caption (image-only) keeps the legacy "reply on the first file".
-      const captionIndex = results.findIndex((r) => r.caption);
-      const replyIndex = captionIndex >= 0 ? captionIndex : 0;
-      results.forEach(({ content: baseContent, caption }, index) => {
-        const content: IContent = { ...baseContent };
-        if (caption) {
-          // `filename` (set by the content builders) stays the file name, so a
-          // differing `body` renders as a caption on spec-compliant clients.
-          content.body = caption.body;
-          if (caption.formattedBody !== undefined) {
-            content.format = 'org.matrix.custom.html';
-            content.formatted_body = caption.formattedBody;
-          }
-          if (caption.mentions) {
-            content['m.mentions'] = caption.mentions;
-          }
-        }
-        if (index === replyIndex && replyDraft) {
-          content['m.relates_to'] = {
-            'm.in_reply_to': {
-              event_id: replyDraft.eventId,
-            },
-          };
-          if (!caption && replyDraft.userId !== mx.getUserId()) {
-            content['m.mentions'] = getMentionContent([replyDraft.userId], false);
-          }
-        }
-        if (threadId) {
-          mx.sendMessage(roomId, threadId, content as RoomMessageEventContent).catch(logSendError);
-        } else {
-          mx.sendMessage(roomId, content as RoomMessageEventContent).catch(logSendError);
-        }
-      });
-      const targetThreadId = threadId;
-      if (targetThreadId && targetThreadId !== threadRootId) {
-        ensureThreadExists(targetThreadId);
-        onThreadSent?.(targetThreadId);
-      }
-      if (replyDraft) setReplyDraft(undefined);
-    };
+    // Cheap undo for a cancelled outbox entry: the message text and the reply
+    // it was answering come back to the composer, but only if nothing has been
+    // typed since (plain text only — the formatting died with the entry).
+    const restoreCancelledEntry = useCallback(
+      (entry: OutboxEntry) => {
+        if (!isEmptyEditor(editor)) return;
+        // Never clobber a reply the user has picked in the meantime.
+        if (entry.replyTo && !replyDraft) setReplyDraft(entry.replyTo);
+        const text = entry.caption?.body;
+        if (!text) return;
+        Transforms.select(editor, {
+          anchor: Editor.start(editor, []),
+          focus: Editor.end(editor, []),
+        });
+        editor.insertFragment(textToDraft(text));
+        moveCursor(editor);
+      },
+      [editor, replyDraft, setReplyDraft]
+    );
 
     const submit = useCallback(() => {
       // Offline: a pure no-op. Nothing is consumed — not the editor text, not
@@ -617,10 +561,70 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       let msgType = MsgType.Text;
       const hasFiles = selectedFilesRef.current.length > 0;
 
+      // Two staging states block the hand-off to the outbox, and both are a
+      // pure no-op exactly like the offline gate above — nothing is consumed,
+      // so the text, the files and the reply all survive untouched:
+      //
+      // - a compression-held item: its `file` is still the plaintext,
+      //   unconverted staging blob (encryption/HEIC→JPEG only happen when the
+      //   hold resolves, in `useImageCompression.activateVariant`), so
+      //   enqueueing it would ship plaintext into an E2E room and bypass HEIC
+      //   conversion. The card is showing why, and it resolves in ≲seconds.
+      // - an oversize item: the card's "Compress to send" rescue is the way
+      //   out, and it only exists while the item is still staged.
+      //
+      // Both predicates mirror `UploadCardRenderer`'s own refusal to start an
+      // upload (`status === Idle && !fileSizeExceeded && !held`).
+      if (
+        hasFiles &&
+        selectedFilesRef.current.some(
+          (item) => item.compression?.held === true || item.file.size >= maxUploadSize
+        )
+      ) {
+        return;
+      }
+
+      const threadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
+
+      // Hand the staged files (and the composer text folded onto the first one)
+      // to the outbox, which owns uploading, content building and sending from
+      // here on. Everything below is synchronous, so the composer is free the
+      // instant the user hits send — including while uploads are still running.
+      const enqueueAttachments = (caption?: TUploadCaption) => {
+        const items = selectedFilesRef.current;
+        if (items.length === 0) return;
+        const entry = createOutboxEntry({
+          roomId,
+          threadId,
+          items,
+          caption,
+          replyTo: replyDraft,
+        });
+        registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
+        setOutbox({ type: 'ADD', entry });
+        // Ownership hand-off, deliberately not `handleRemoveUpload`: the entry
+        // still needs these files' upload atoms (adopting an upload the board
+        // already started) and their animated-thumbnail jobs, so neither may be
+        // torn down here. The manager releases them when the entry leaves.
+        selectedFilesRef.current = [];
+        setSelectedFiles({ type: 'DELETE', item: items });
+        items.forEach((item) => initializedAnimatedUploadsRef.current.delete(item.id));
+        if (threadId && threadId !== threadRootId) {
+          ensureThreadExists(threadId);
+          onThreadSent?.(threadId);
+        }
+      };
+
       // A slash-command is text-shaped and never folds into an attachment: send
       // any attached files as bare media and let the command run on its own.
       if (commandName && hasFiles) {
-        uploadBoardHandlers.current?.handleSend();
+        enqueueAttachments();
+        // The reply relation left with the files (as it did before the outbox),
+        // so the draft is consumed even on the command paths that return early.
+        setReplyDraft(undefined);
       }
 
       if (commandName) {
@@ -659,31 +663,24 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
       // No command: a message with attachments folds its text onto the first
       // attachment as a caption (one event); any further files send bare. The
-      // caption is bound to the upload item (and the ref is updated synchronously
-      // so the in-flight send sees it) which keeps it with its image across
-      // retries and lets it die with the image on failure — you never get the
-      // message text without the image it belongs to.
+      // caption travels with the entry, so it lives and dies with its media —
+      // you never get the message text without the image it belongs to.
       if (!commandName && hasFiles) {
+        let caption: TUploadCaption | undefined;
         if (plainText !== '') {
-          const mentionData = getMentions(mx, roomId, editor);
+          const captionMentions = getMentions(mx, roomId, editor);
           if (replyDraft && replyDraft.userId !== mx.getUserId()) {
-            mentionData.users.add(replyDraft.userId);
+            captionMentions.users.add(replyDraft.userId);
           }
-          const firstItem = selectedFilesRef.current[0];
-          const caption: TUploadCaption = {
+          caption = {
             body: plainText,
             formattedBody: customHtmlEqualsPlainText(customHtml, plainText)
               ? undefined
               : customHtml,
-            mentions: getMentionContent(Array.from(mentionData.users), mentionData.room),
+            mentions: getMentionContent(Array.from(captionMentions.users), captionMentions.room),
           };
-          const replacement: TUploadItem = { ...firstItem, caption };
-          selectedFilesRef.current = selectedFilesRef.current.map((item) =>
-            item === firstItem ? replacement : item
-          );
-          setSelectedFiles({ type: 'REPLACE', item: firstItem, replacement });
         }
-        uploadBoardHandlers.current?.handleSend();
+        enqueueAttachments(caption);
         resetEditor(editor);
         resetEditorHistory(editor);
         setReplyDraft(undefined);
@@ -713,10 +710,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.format = 'org.matrix.custom.html';
         content.formatted_body = formattedBody;
       }
-      const threadId =
-        replyDraft?.relation?.rel_type === RelationType.Thread
-          ? replyDraft.relation.event_id
-          : threadRootId;
       if (replyDraft) {
         content['m.relates_to'] = {
           'm.in_reply_to': {
@@ -755,8 +748,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       room,
       setEditId,
       setSelectedFiles,
+      setOutbox,
       pushNotice,
       connected,
+      maxUploadSize,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -1046,6 +1041,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     return (
       <div ref={ref}>
+        <RoomOutboxTray
+          roomId={roomId}
+          threadRootId={threadRootId}
+          onRestoreEntry={restoreCancelledEntry}
+        />
         {selectedFiles.length > 0 && (
           <UploadBoard
             header={
@@ -1053,11 +1053,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 open={uploadBoard}
                 onToggle={() => setUploadBoard(!uploadBoard)}
                 uploadFamilyObserverAtom={uploadFamilyObserverAtom}
-                onSend={handleSendUpload}
-                imperativeHandlerRef={uploadBoardHandlers}
                 onCancel={handleCancelUpload}
                 onClickSend={submit}
-                sendDisabled={!connected}
+                // Offline `submit` is a no-op; in edit mode it would run the
+                // edit branch and leave the staged files behind entirely. The
+                // files send normally once edit mode is left.
+                sendDisabled={!connected || editing}
               />
             }
           >
