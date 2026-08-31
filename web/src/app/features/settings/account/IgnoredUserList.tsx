@@ -1,5 +1,5 @@
 import React, { ChangeEventHandler, FormEventHandler, useCallback, useState } from 'react';
-import { Box, Button, Chip, Icon, IconButton, Icons, Input, Spinner, Text, config } from 'folds';
+import { Box, Button, Chip, Icon, IconButton, Icons, Input, Spinner, Switch, Text, config } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -10,6 +10,8 @@ import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useAlive } from '../../../hooks/useAlive';
 import { hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useFilteredMediaUsers, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/hooks/settings';
 
 function IgnoreUserInput({ userList }: { userList: string[] }) {
   const mx = useMatrixClient();
@@ -214,6 +216,10 @@ function HideMediaUserInput() {
 function HiddenMediaUsersCard() {
   const hiddenMediaUsers = useFilteredMediaUsers();
   const setMediaHidden = useSetMediaHidden();
+  const [syncHiddenMediaUsers, setSyncHiddenMediaUsers] = useSetting(
+    settingsAtom,
+    'syncHiddenMediaUsers'
+  );
 
   return (
     <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column" gap="400">
@@ -253,6 +259,22 @@ function HiddenMediaUsersCard() {
           )}
         </Box>
       </SettingTile>
+      <SettingTile
+        title="Sync Across Devices"
+        description={
+          'Share this list between all your devices through your account. ' +
+          'Turn off to keep this device’s list independent — for example, hide ' +
+          'someone’s media only on mobile. This choice itself applies to this ' +
+          'device only.'
+        }
+        after={
+          <Switch
+            variant="Primary"
+            value={syncHiddenMediaUsers}
+            onChange={setSyncHiddenMediaUsers}
+          />
+        }
+      />
     </SequenceCard>
   );
 }
