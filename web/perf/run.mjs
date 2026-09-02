@@ -53,6 +53,32 @@ const profileDir = path.join(
 const dumpsDir = path.resolve('perf/dumps');
 fs.mkdirSync(dumpsDir, { recursive: true });
 
+// Console volume for the whole run. The SDK's own logging is a cost too: each
+// entry is formatted on the main thread and devtools renders all of them.
+const consoleStats = { byType: new Map(), byHead: new Map() };
+const noteConsole = (m) => {
+  const type = m.type();
+  consoleStats.byType.set(type, (consoleStats.byType.get(type) ?? 0) + 1);
+  // Group by the first line with ids blanked out, so the tally shows which log
+  // sites dominate rather than one line per event.
+  const head = m
+    .text()
+    .split('\n')[0]
+    .replace(/[!$][A-Za-z0-9_-]{8,}(:[a-z0-9.-]+)?/g, '<id>')
+    .replace(/@[a-z0-9._=-]+:[a-z0-9.-]+/gi, '<user>')
+    .slice(0, 90);
+  consoleStats.byHead.set(head, (consoleStats.byHead.get(head) ?? 0) + 1);
+};
+const printConsoleStats = () => {
+  const total = [...consoleStats.byType.values()].reduce((a, b) => a + b, 0);
+  const byType = [...consoleStats.byType].map(([k, v]) => `${k}=${v}`).join(' ');
+  log(`console entries: ${total} (${byType})`);
+  [...consoleStats.byHead]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .forEach(([head, n]) => log(`  ${String(n).padStart(5)}  ${head}`));
+};
+
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -94,7 +120,12 @@ const launch = async () => {
         const now = Date.now();
         for (let i = 0; i < 5000; i += 1) {
           const len = 40 + ((i * 7919) % 260);
-          c['$perfcache' + i] = { body: 'x'.repeat(len), sender: '@perf-cache-user:example.org', ts: now - (5000 - i) * 60000, msgtype: 'm.text' };
+          c['$perfcache' + i] = {
+            body: 'x'.repeat(len),
+            sender: '@perf-cache-user:example.org',
+            ts: now - (5000 - i) * 60000,
+            msgtype: 'm.text',
+          };
         }
         localStorage.setItem('cinny_message_cache', JSON.stringify(c));
       }
@@ -103,8 +134,11 @@ const launch = async () => {
   );
   const page = context.pages()[0] ?? (await context.newPage());
   page.on('pageerror', (e) => log('pageerror', String(e.message).slice(0, 160)));
-  page.on('requestfailed', (r) => log('requestfailed', r.url().split('?')[0].slice(0, 140), r.failure()?.errorText));
+  page.on('requestfailed', (r) =>
+    log('requestfailed', r.url().split('?')[0].slice(0, 140), r.failure()?.errorText)
+  );
   page.on('console', (m) => {
+    noteConsole(m);
     if (m.type() === 'error') {
       const t = m.text();
       if (/One time key|not active|UNKNOWN_TOKEN/.test(t)) log('console.error', t.slice(0, 160));
@@ -122,7 +156,14 @@ const waitForClient = async (page) => {
   );
   const vis = await page.evaluate(() => document.visibilityState);
   const raf = await page.evaluate(
-    () => new Promise((res) => { let ok = false; requestAnimationFrame(() => { ok = true; }); setTimeout(() => res(ok), 300); })
+    () =>
+      new Promise((res) => {
+        let ok = false;
+        requestAnimationFrame(() => {
+          ok = true;
+        });
+        setTimeout(() => res(ok), 300);
+      })
   );
   log('client ready; visibility', vis, 'raf', raf);
   if (!raf) throw new Error('animation frames are not running; measurements would be meaningless');
@@ -162,7 +203,8 @@ const traceStart = async (page) => {
   traceEvents = [];
   tracer.on('Tracing.dataCollected', (d) => traceEvents.push(...d.value));
   await tracer.send('Tracing.start', {
-    categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing,latencyInfo,v8.execute,toplevel',
+    categories:
+      'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing,latencyInfo,v8.execute,toplevel',
     transferMode: 'ReportEvents',
   });
 };
@@ -171,7 +213,10 @@ const traceStop = async (label) => {
   const done = new Promise((r) => tracer.once('Tracing.tracingComplete', r));
   await tracer.send('Tracing.end');
   await done;
-  const file = path.join(dumpsDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.trace.json`);
+  const file = path.join(
+    dumpsDir,
+    `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.trace.json`
+  );
   fs.writeFileSync(file, JSON.stringify({ traceEvents }));
   log('trace', path.relative(process.cwd(), file), traceEvents.length, 'events');
   await tracer.detach();
@@ -189,7 +234,10 @@ const cpuStart = async (page) => {
 const cpuStop = async (label) => {
   if (!cdp) return;
   const { profile } = await cdp.send('Profiler.stop');
-  const file = path.join(dumpsDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.cpuprofile`);
+  const file = path.join(
+    dumpsDir,
+    `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.cpuprofile`
+  );
   fs.writeFileSync(file, JSON.stringify(profile));
   log('cpu profile', path.relative(process.cwd(), file));
   await cdp.detach();
@@ -243,7 +291,9 @@ const scenarios = {
     const box = composer(page);
     for (let i = 0; i < count; i += 1) {
       await box.click();
-      await page.keyboard.type(`perf send ${i} ${'x'.repeat(10 + (i % 5) * 7)}`, { delay: Number(flag('typedelay', '15')) });
+      await page.keyboard.type(`perf send ${i} ${'x'.repeat(10 + (i % 5) * 7)}`, {
+        delay: Number(flag('typedelay', '15')),
+      });
       await page.keyboard.press('Enter');
       await sleep(4000);
     }
@@ -257,7 +307,9 @@ const scenarios = {
     await perfClear(page);
     const box = composer(page);
     await box.click();
-    const text = 'the quick brown fox jumps over the lazy dog and keeps running '.repeat(6).slice(0, chars);
+    const text = 'the quick brown fox jumps over the lazy dog and keeps running '
+      .repeat(6)
+      .slice(0, chars);
     await page.keyboard.type(text, { delay: 60 });
     await sleep(1500);
     await page.keyboard.press('Control+A');
@@ -277,15 +329,22 @@ const scenarios = {
     const y = Math.min(vp.height - 20, Math.max(20, box.y + box.height / 2));
     await page.mouse.move(x, y);
     const rowsBefore = await page.locator('[data-message-id]').count();
-    const scrollDiag = () => page.evaluate(() => {
-      let el = document.querySelector('[data-message-id]');
-      while (el && el !== document.body) {
-        const o = getComputedStyle(el).overflowY;
-        if ((o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight) break;
-        el = el.parentElement;
-      }
-      return el && el !== document.body ? { scrollTop: Math.round(el.scrollTop), scrollHeight: el.scrollHeight, clientHeight: el.clientHeight } : null;
-    });
+    const scrollDiag = () =>
+      page.evaluate(() => {
+        let el = document.querySelector('[data-message-id]');
+        while (el && el !== document.body) {
+          const o = getComputedStyle(el).overflowY;
+          if ((o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight) break;
+          el = el.parentElement;
+        }
+        return el && el !== document.body
+          ? {
+              scrollTop: Math.round(el.scrollTop),
+              scrollHeight: el.scrollHeight,
+              clientHeight: el.clientHeight,
+            }
+          : null;
+      });
     log('scroll diag start', JSON.stringify(await scrollDiag()));
     for (let i = 0; i < steps; i += 1) {
       await page.mouse.wheel(0, -400);
@@ -346,6 +405,7 @@ const run = async () => {
       printSummary(summary);
     }
   } finally {
+    printConsoleStats();
     await context.close();
   }
 };
