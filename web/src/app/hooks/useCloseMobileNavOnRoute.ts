@@ -1,13 +1,23 @@
 import { useEffect } from 'react';
 import { matchPath, useLocation } from 'react-router-dom';
 import { useSetMobileNavOpen } from '../state/mobileNav';
-import {
-  HOME_PATH,
-  DIRECT_PATH,
-  SPACE_PATH,
-  EXPLORE_PATH,
-  INBOX_PATH,
-} from '../pages/paths';
+import { HOME_PATH, DIRECT_PATH, SPACE_PATH, EXPLORE_PATH, INBOX_PATH } from '../pages/paths';
+
+/**
+ * Whether the current location is an exact top-level index path (home, direct,
+ * a space, explore, inbox) with no room or sub-page selected. On mobile these
+ * routes render nothing in the content layer — the nav IS the page.
+ */
+export function useIsMobileIndexRoute(): boolean {
+  const location = useLocation();
+  return Boolean(
+    matchPath({ path: HOME_PATH, end: true }, location.pathname) ||
+      matchPath({ path: DIRECT_PATH, end: true }, location.pathname) ||
+      matchPath({ path: SPACE_PATH, end: true }, location.pathname) ||
+      matchPath({ path: EXPLORE_PATH, end: true }, location.pathname) ||
+      matchPath({ path: INBOX_PATH, end: true }, location.pathname)
+  );
+}
 
 /**
  * Automatically sync mobile nav open/close state with route changes.
@@ -17,20 +27,16 @@ import {
  *
  * This replaces the need to modify individual nav item click handlers.
  * Any navigation (Link click, programmatic navigate, etc.) triggers this.
+ *
+ * Returns whether the current route is such an index route, so the layout can
+ * gate gestures that would reveal the (empty) content layer.
  */
-export function useCloseMobileNavOnRoute(): void {
+export function useCloseMobileNavOnRoute(): boolean {
   const location = useLocation();
   const setNavOpen = useSetMobileNavOpen();
+  const isIndexRoute = useIsMobileIndexRoute();
 
   useEffect(() => {
-    // Check if we're at an exact top-level index path (no room selected)
-    const isIndexRoute =
-      matchPath({ path: HOME_PATH, end: true }, location.pathname) ||
-      matchPath({ path: DIRECT_PATH, end: true }, location.pathname) ||
-      matchPath({ path: SPACE_PATH, end: true }, location.pathname) ||
-      matchPath({ path: EXPLORE_PATH, end: true }, location.pathname) ||
-      matchPath({ path: INBOX_PATH, end: true }, location.pathname);
-
     if (isIndexRoute) {
       // At a top-level path with no room content — show the nav
       setNavOpen(true);
@@ -38,5 +44,9 @@ export function useCloseMobileNavOnRoute(): void {
       // At a room or sub-page — close the nav to show the content
       setNavOpen(false);
     }
-  }, [location.pathname, setNavOpen]);
+    // Re-run on every pathname change, not only when isIndexRoute flips:
+    // moving between two rooms must re-close a nav the user swiped open.
+  }, [location.pathname, isIndexRoute, setNavOpen]);
+
+  return isIndexRoute;
 }

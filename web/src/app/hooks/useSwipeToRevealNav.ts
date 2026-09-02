@@ -17,34 +17,54 @@ interface SwipeConfig {
    * Default: 0.75
    */
   verticalDeadZoneRatio?: number;
+  /**
+   * Whether a left-swipe on the open nav may slide the content back in. False
+   * on index routes, where mobile renders no content — closing the nav there
+   * would reveal an empty page. Default: true
+   */
+  canCloseNav?: boolean;
 }
 
+const SNAP_TRANSITION = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
+
 /**
- * Discord-like swipe gesture for revealing the navigation panel on mobile.
+ * Discord-like swipe gesture for the mobile navigation panel.
  *
- * The hook manages touch events directly on the DOM element for 60fps tracking.
- * All transient drag state lives in refs — no re-renders during the gesture.
+ *   - content showing → swipe right slides it away to reveal the nav
+ *   - nav showing     → swipe left slides the content back over it
  *
- * Returns a `containerRef` callback to attach to the content layer element
- * (the element that slides right to reveal the nav behind it).
+ * The hook manages touch events directly on the DOM for 60fps tracking. All
+ * transient drag state lives in refs — no re-renders during the gesture.
+ *
+ * Returns two ref callbacks:
+ *   - `rootRef`    — the layout root that holds BOTH layers. Touch listeners go
+ *                    here so the gesture works whichever layer is on screen (the
+ *                    content layer is translated fully off-screen while the nav
+ *                    is open, so listening on it alone can never close the nav).
+ *   - `contentRef` — the content layer that is translated by the gesture.
  */
 export function useSwipeToRevealNav(config: SwipeConfig = {}): {
-  containerRef: React.RefCallback<HTMLElement>;
+  rootRef: React.RefCallback<HTMLElement>;
+  contentRef: React.RefCallback<HTMLElement>;
 } {
   const {
     threshold = 0.3,
     minSwipeDistance = 10,
     verticalDeadZoneRatio = 0.75,
+    canCloseNav = true,
   } = config;
 
   const setNavOpen = useSetMobileNavOpen();
   const isNavOpen = useMobileNavOpenValue();
 
-  // Stable ref for the current isNavOpen value (avoids stale closures in listeners)
+  // Stable refs for the current values (avoids stale closures in listeners)
   const isNavOpenRef = useRef(isNavOpen);
   isNavOpenRef.current = isNavOpen;
+  const canCloseNavRef = useRef(canCloseNav);
+  canCloseNavRef.current = canCloseNav;
 
-  const elementRef = useRef<HTMLElement | null>(null);
+  const rootElementRef = useRef<HTMLElement | null>(null);
+  const contentElementRef = useRef<HTMLElement | null>(null);
   const startTargetRef = useRef<Element | null>(null);
   const startXRef = useRef(0);
   const startYRef = useRef(0);
@@ -58,10 +78,10 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
   // Settle the panel back to its committed open/closed position (no state change).
   const settleToCommitted = useCallback(() => {
-    if (!elementRef.current) return;
+    if (!contentElementRef.current) return;
     const navWidth = getNavWidth();
-    elementRef.current.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
-    elementRef.current.style.transform = isNavOpenRef.current
+    contentElementRef.current.style.transition = SNAP_TRANSITION;
+    contentElementRef.current.style.transform = isNavOpenRef.current
       ? `translateX(${navWidth}px)`
       : 'translateX(0)';
   }, [getNavWidth]);
@@ -106,22 +126,23 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     [cancelGesture]
   );
 
-  // A right-swipe that lands on a horizontal scroller (image carousel, URL
-  // preview strip, wide code block) which is scrolled away from its left edge
-  // must scroll that element back, not drag the nav open — otherwise both
-  // happen at once. At the left edge the scroller can't consume the gesture,
-  // so the nav swipe stays available there (edge-swipe-like continuation).
-  const horizontalScrollerCanScrollBack = useCallback((): boolean => {
+  // A swipe that lands on a horizontal scroller (image carousel, URL preview
+  // strip, wide code block) which can still scroll in the swipe's direction
+  // must scroll that element, not drag the nav — otherwise both happen at once.
+  // At the scroller's edge it can't consume the gesture, so the nav swipe stays
+  // available there (edge-swipe-like continuation).
+  const horizontalScrollerCanConsume = useCallback((movingRight: boolean): boolean => {
     let el: Element | null = startTargetRef.current;
-    const stop = elementRef.current;
+    const stop = rootElementRef.current;
     while (el && el !== stop) {
-      if (
-        el instanceof HTMLElement &&
-        el.scrollWidth > el.clientWidth + 1 &&
-        el.scrollLeft > 1
-      ) {
-        const { overflowX } = getComputedStyle(el);
-        if (overflowX === 'auto' || overflowX === 'scroll') return true;
+      if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1) {
+        const canScroll = movingRight
+          ? el.scrollLeft > 1
+          : el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+        if (canScroll) {
+          const { overflowX } = getComputedStyle(el);
+          if (overflowX === 'auto' || overflowX === 'scroll') return true;
+        }
       }
       el = el.parentElement;
     }
@@ -130,74 +151,76 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
   const handleTouchMove = useCallback(
     (e: TouchEvent) => {
-      // Skip if touchstart was rejected (e.g. data-no-swipe) or vertical scroll
+      // Skip if touchstart was rejected (e.g. data-no-swipe) or the gesture was
+      // handed off (vertical scroll, wrong direction, scroller consumed it).
       if (!touchActiveRef.current) return;
-      // A second finger landed mid-gesture: abort so touches[0] can't jump to
-      // the other finger and register a phantom swipe.
+      // A second finger landed mid-gesture: abort rather than track touches[0].
       if (e.touches.length !== 1) {
         cancelGesture();
         return;
       }
-      if (directionLockedRef.current === 'vertical') return;
 
       const touch = e.touches[0];
       const deltaX = touch.clientX - startXRef.current;
       const deltaY = touch.clientY - startYRef.current;
-      const absDeltaX = Math.abs(deltaX);
-      const absDeltaY = Math.abs(deltaY);
 
-      // Lock direction after minimum movement
+      // Lock direction once the finger has moved far enough
       if (directionLockedRef.current === null) {
-        if (absDeltaX < minSwipeDistance && absDeltaY < minSwipeDistance) return;
+        const absX = Math.abs(deltaX);
+        const absY = Math.abs(deltaY);
+        if (absX < minSwipeDistance && absY < minSwipeDistance) return;
 
-        if (absDeltaY > absDeltaX * verticalDeadZoneRatio) {
+        if (absY > absX * verticalDeadZoneRatio) {
+          // Vertical scroll: hand the gesture back to the page for good.
           directionLockedRef.current = 'vertical';
-          return;
-        }
-        // Opening swipe over a scrolled horizontal scroller: let the scroller
-        // have the gesture. Locking "vertical" ignores the rest of this drag.
-        if (!isNavOpenRef.current && deltaX > 0 && horizontalScrollerCanScrollBack()) {
-          directionLockedRef.current = 'vertical';
+          touchActiveRef.current = false;
           return;
         }
         directionLockedRef.current = 'horizontal';
+
+        // Only the direction that moves the content toward the other state
+        // starts a drag: closed → right (reveal nav), open → left (bring the
+        // content back). Anything else — including a left-swipe on the open nav
+        // when there is no content to come back to — is left to the page.
+        const navOpen = isNavOpenRef.current;
+        const movingRight = deltaX > 0;
+        const validDirection = navOpen ? !movingRight && canCloseNavRef.current : movingRight;
+        if (!validDirection || horizontalScrollerCanConsume(movingRight)) {
+          touchActiveRef.current = false;
+          return;
+        }
       }
 
       if (directionLockedRef.current !== 'horizontal') return;
 
-      const navOpen = isNavOpenRef.current;
       const navWidth = getNavWidth();
-
-      // Only allow swipe in the valid direction
-      // Closed → only swipe right (deltaX > 0)
-      // Open → only swipe left (deltaX < 0)
-      if (!navOpen && deltaX <= 0) return;
-      if (navOpen && deltaX >= 0) return;
+      // Content rests at 0 (closed) or navWidth (open); the finger drags it from
+      // there and it stays clamped to the track, so backing up past the start
+      // simply parks it at the committed edge.
+      const base = isNavOpenRef.current ? navWidth : 0;
+      const translateX = Math.min(navWidth, Math.max(0, base + deltaX));
 
       // First horizontal move: remove transition for immediate feedback
-      if (!isDraggingRef.current && elementRef.current) {
-        elementRef.current.style.transition = 'none';
+      if (!isDraggingRef.current && contentElementRef.current) {
+        contentElementRef.current.style.transition = 'none';
       }
 
       isDraggingRef.current = true;
       e.preventDefault();
 
-      let translateX: number;
-      if (navOpen) {
-        // Closing: start from navWidth, move left
-        translateX = Math.max(0, navWidth + deltaX);
-      } else {
-        // Opening: start from 0, move right
-        translateX = Math.min(navWidth, Math.max(0, deltaX));
-      }
-
-      if (elementRef.current) {
-        elementRef.current.style.transform = `translateX(${translateX}px)`;
+      if (contentElementRef.current) {
+        contentElementRef.current.style.transform = `translateX(${translateX}px)`;
       }
 
       currentXRef.current = touch.clientX;
     },
-    [minSwipeDistance, verticalDeadZoneRatio, getNavWidth, cancelGesture, horizontalScrollerCanScrollBack]
+    [
+      minSwipeDistance,
+      verticalDeadZoneRatio,
+      getNavWidth,
+      cancelGesture,
+      horizontalScrollerCanConsume,
+    ]
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -217,20 +240,18 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     const velocity = Math.abs(deltaX) / Math.max(elapsed, 1); // px/ms
 
     const velocityThreshold = 0.5; // px/ms — fast flick snaps regardless of distance
-    let shouldOpen: boolean;
-
-    if (navOpen) {
-      const progress = Math.abs(deltaX) / navWidth;
-      shouldOpen = !(progress > threshold || velocity > velocityThreshold);
-    } else {
-      const progress = deltaX / navWidth;
-      shouldOpen = progress > threshold || velocity > velocityThreshold;
-    }
+    // The gesture toggles the nav when it traveled far (or fast) enough AWAY
+    // from the committed position; a swipe that ended back where it started
+    // — or beyond it — settles.
+    const towardToggle = navOpen ? deltaX < 0 : deltaX > 0;
+    const progress = Math.abs(deltaX) / navWidth;
+    const toggle = towardToggle && (progress > threshold || velocity > velocityThreshold);
+    const shouldOpen = navOpen ? !toggle : toggle;
 
     // Snap with transition
-    if (elementRef.current) {
-      elementRef.current.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
-      elementRef.current.style.transform = shouldOpen
+    if (contentElementRef.current) {
+      contentElementRef.current.style.transition = SNAP_TRANSITION;
+      contentElementRef.current.style.transform = shouldOpen
         ? `translateX(${navWidth}px)`
         : 'translateX(0)';
     }
@@ -241,12 +262,22 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     directionLockedRef.current = null;
   }, [getNavWidth, threshold, setNavOpen, settleToCommitted]);
 
+  // touchcancel means something else took the touch sequence over — most
+  // importantly the Android system back gesture claiming an edge swipe, but
+  // also a native scroll or a system dialog. Never commit a toggle from it:
+  // a quick edge flick already crosses the velocity threshold, and committing
+  // would stack our nav toggle on top of the back navigation the system is
+  // performing. Settle to the committed position instead.
+  const handleTouchCancel = useCallback(() => {
+    cancelGesture();
+  }, [cancelGesture]);
+
   // Attach/detach touch listeners via ref callback
   const listenersRef = useRef({
     touchstart: handleTouchStart,
     touchmove: handleTouchMove,
     touchend: handleTouchEnd,
-    touchcancel: handleTouchEnd,
+    touchcancel: handleTouchCancel,
   });
 
   // Keep listeners ref up to date
@@ -254,7 +285,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     touchstart: handleTouchStart,
     touchmove: handleTouchMove,
     touchend: handleTouchEnd,
-    touchcancel: handleTouchEnd,
+    touchcancel: handleTouchCancel,
   };
 
   // Stable event handlers that delegate to the latest ref.
@@ -266,8 +297,8 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     touchcancel: (_e: TouchEvent) => listenersRef.current.touchcancel(),
   });
 
-  const containerRef = useCallback((node: HTMLElement | null) => {
-    const prev = elementRef.current;
+  const rootRef = useCallback((node: HTMLElement | null) => {
+    const prev = rootElementRef.current;
     if (prev) {
       prev.removeEventListener('touchstart', stableHandlers.current.touchstart);
       prev.removeEventListener('touchmove', stableHandlers.current.touchmove);
@@ -275,7 +306,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
       prev.removeEventListener('touchcancel', stableHandlers.current.touchcancel);
     }
 
-    elementRef.current = node;
+    rootElementRef.current = node;
 
     if (node) {
       node.addEventListener('touchstart', stableHandlers.current.touchstart, { passive: true });
@@ -285,15 +316,19 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     }
   }, []);
 
+  const contentRef = useCallback((node: HTMLElement | null) => {
+    contentElementRef.current = node;
+  }, []);
+
   // Sync transform when isNavOpen changes externally (e.g. back button, channel tap)
   useEffect(() => {
-    if (!elementRef.current || isDraggingRef.current) return;
+    if (!contentElementRef.current || isDraggingRef.current) return;
     const navWidth = getNavWidth();
-    elementRef.current.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
-    elementRef.current.style.transform = isNavOpen
+    contentElementRef.current.style.transition = SNAP_TRANSITION;
+    contentElementRef.current.style.transform = isNavOpen
       ? `translateX(${navWidth}px)`
       : 'translateX(0)';
   }, [isNavOpen, getNavWidth]);
 
-  return { containerRef };
+  return { rootRef, contentRef };
 }
