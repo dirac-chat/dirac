@@ -7,6 +7,7 @@ import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useSetSetting } from '../../state/hooks/settings';
 import { mediaAutoLoadPromptOpenAtom } from '../../state/firstRunPrompts';
+import { syncJoinPromptOpenAtom } from '../../state/syncAcrossDevices';
 
 // Session-only "asked already" guard. Dismissing the prompt (back / overlay tap)
 // without choosing keeps the setting undecided so it can be raised again on the
@@ -32,13 +33,19 @@ export function EncUrlPreviewPrompt({ room }: EncUrlPreviewPromptProps) {
   const setEncUrlPreview = useSetSetting(settingsAtom, 'encUrlPreview');
   const [decided, setDecided] = useSetting(settingsAtom, 'encUrlPreviewDecided');
   const [dismissed, setDismissed] = useAtom(dismissedThisSessionAtom);
-  // The launch-time media auto-load prompt is the other first-run question.
-  // Two of these stacked would be a wall of dialogs on a fresh install whose
-  // first action is opening an encrypted room, so this one yields; it raises
-  // itself as soon as the other closes.
+  // The launch-time media auto-load prompt and the sync join prompt are the
+  // other first-run questions. Two of these stacked would be a wall of dialogs
+  // on a fresh install whose first action is opening an encrypted room, so this
+  // one yields to both; it raises itself as soon as they close.
   const mediaPromptOpen = useAtomValue(mediaAutoLoadPromptOpenAtom);
+  const syncJoinPromptOpen = useAtomValue(syncJoinPromptOpenAtom);
 
-  const open = room.hasEncryptionStateEvent() && !decided && !dismissed && !mediaPromptOpen;
+  const open =
+    room.hasEncryptionStateEvent() &&
+    !decided &&
+    !dismissed &&
+    !mediaPromptOpen &&
+    !syncJoinPromptOpen;
 
   const choose = useCallback(
     (value: boolean) => {

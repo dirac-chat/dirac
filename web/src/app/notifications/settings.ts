@@ -1,4 +1,5 @@
 import {
+  GlobalNotificationSettings,
   NotificationSettings,
   RegularNotificationLevel,
   SpecialNotificationDefaults,
@@ -21,10 +22,14 @@ export const DEFAULT_SPECIAL_NOTIFICATION_LEVELS: SpecialNotificationDefaults = 
   keyword: 'notify_silent',
 };
 
-export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
+export const DEFAULT_GLOBAL_NOTIFICATION_SETTINGS: GlobalNotificationSettings = {
   defaults: DEFAULT_REGULAR_NOTIFICATION_LEVELS,
   specials: DEFAULT_SPECIAL_NOTIFICATION_LEVELS,
   keywords: [],
+};
+
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
+  ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
   roomOverrides: {},
 };
 

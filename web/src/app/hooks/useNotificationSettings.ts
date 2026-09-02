@@ -3,8 +3,13 @@ import { useMemo } from 'react';
 import { Room } from 'matrix-js-sdk';
 import { selectAtom } from 'jotai/utils';
 import { useSetSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { Settings, settingsAtom } from '../state/settings';
 import {
+  useRoomNotificationOverrides,
+  useRoomNotificationOverridesAtom,
+} from '../state/hooks/roomNotificationOverrides';
+import {
+  GlobalNotificationSettings,
   NotificationSettings,
   NotificationTarget,
   RoomNotificationOverride,
@@ -14,14 +19,35 @@ import {
   SpecialNotificationLevel,
 } from '../notifications/types';
 
-const notificationSettingsSelector = (settings: { notificationSettings: NotificationSettings }) =>
-  settings.notificationSettings;
+const notificationSettingsSelector = (settings: Settings) => settings.notificationSettings;
 
-export const useNotificationSettings = (): NotificationSettings =>
+export const useGlobalNotificationSettings = (): GlobalNotificationSettings =>
   useAtomValue(selectAtom(settingsAtom, notificationSettingsSelector));
 
-export const useSetNotificationSettings = () =>
-  useSetSetting(settingsAtom, 'notificationSettings');
+/**
+ * The full settings the policy engine works with, assembled from its two
+ * homes: the global levels and keywords from the device-wide `settings` blob,
+ * and the per-room overrides from this account's own atom.
+ */
+export const useNotificationSettings = (): NotificationSettings => {
+  const globalSettings = useGlobalNotificationSettings();
+  const roomOverrides = useRoomNotificationOverrides();
+
+  return useMemo(
+    () => ({
+      ...globalSettings,
+      roomOverrides,
+    }),
+    [globalSettings, roomOverrides]
+  );
+};
+
+/**
+ * Writer for the global half only. Per-room overrides are not reachable from
+ * here — they are written through the `UPDATE` action on the per-account atom
+ * (`state/hooks/roomNotificationOverrides.ts`).
+ */
+export const useSetNotificationSettings = () => useSetSetting(settingsAtom, 'notificationSettings');
 
 export const resolveNotificationTarget = (
   room: Room,
@@ -36,32 +62,11 @@ export const resolveNotificationTarget = (
   return 'room';
 };
 
-export const updateRoomNotificationOverride = (
-  roomOverrides: RoomNotificationOverrides,
-  roomId: string,
-  updater: (current: RoomNotificationOverride) => RoomNotificationOverride
-): RoomNotificationOverrides => {
-  const current = roomOverrides[roomId] ?? {};
-  const next = updater(current);
-  const hasValues = Object.values(next).some((value) => value !== undefined);
-
-  if (!hasValues) {
-    const rest = { ...roomOverrides };
-    delete rest[roomId];
-    return rest;
-  }
-
-  return {
-    ...roomOverrides,
-    [roomId]: next,
-  };
-};
-
 export const updateNotificationDefault = (
-  settings: NotificationSettings,
+  settings: GlobalNotificationSettings,
   target: NotificationTarget,
   value: RegularNotificationLevel
-): NotificationSettings => ({
+): GlobalNotificationSettings => ({
   ...settings,
   defaults: {
     ...settings.defaults,
@@ -70,10 +75,10 @@ export const updateNotificationDefault = (
 });
 
 export const updateSpecialNotificationDefault = (
-  settings: NotificationSettings,
+  settings: GlobalNotificationSettings,
   kind: SpecialNotificationKind,
   value: SpecialNotificationLevel
-): NotificationSettings => ({
+): GlobalNotificationSettings => ({
   ...settings,
   specials: {
     ...settings.specials,
@@ -81,20 +86,20 @@ export const updateSpecialNotificationDefault = (
   },
 });
 
-export const updateRoomNotificationSettings = (
-  settings: NotificationSettings,
-  roomId: string,
-  updater: (current: RoomNotificationOverride) => RoomNotificationOverride
-): NotificationSettings => ({
-  ...settings,
-  roomOverrides: updateRoomNotificationOverride(settings.roomOverrides, roomId, updater),
-});
+const EMPTY_ROOM_OVERRIDE: RoomNotificationOverride = {};
 
+/**
+ * One room's override. Backed by `selectAtom`, so a component only re-renders
+ * when *its own* room's override changes — the room menu in every nav item
+ * would otherwise re-render on any other room's mute.
+ */
 export const useRoomNotificationOverride = (roomId: string): RoomNotificationOverride => {
-  const notificationSettings = useNotificationSettings();
-
-  return useMemo(
-    () => notificationSettings.roomOverrides[roomId] ?? {},
-    [notificationSettings.roomOverrides, roomId]
+  const roomNotificationOverridesAtom = useRoomNotificationOverridesAtom();
+  const selector = useMemo(
+    () => (overrides: RoomNotificationOverrides) => overrides[roomId],
+    [roomId]
   );
+  const override = useAtomValue(selectAtom(roomNotificationOverridesAtom, selector));
+
+  return override ?? EMPTY_ROOM_OVERRIDE;
 };

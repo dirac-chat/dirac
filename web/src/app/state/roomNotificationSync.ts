@@ -1,0 +1,310 @@
+import { createStore } from 'jotai';
+import { ConditionKind, IPushRule, IPushRules, MatrixClient, PushRuleKind } from 'matrix-js-sdk';
+import { getAccountData } from '../utils/room';
+import {
+  AccountDataEvent,
+  DiracRoomNotificationOverrideContent,
+  DiracRoomNotificationsContent,
+} from '../../types/matrix/accountData';
+import { RoomNotificationOverride, RoomNotificationOverrides } from '../notifications/types';
+import {
+  RoomNotificationOverridesAtom,
+  sameRoomNotificationOverrides,
+  sanitizeRoomNotificationOverrides,
+} from './roomNotificationOverrides';
+import { AccountDataMirrorConfig } from './accountDataMirror';
+
+/** Feature key: names the joined marker and the join prompt's entry. */
+export const ROOM_NOTIFICATION_SYNC_FEATURE = 'roomNotifications';
+
+export const EMPTY_ROOM_NOTIFICATION_OVERRIDES: RoomNotificationOverrides = {};
+
+// Moved here from `utils/room.ts`: since the legacy push-rule check in
+// `roomToUnread` was retired, the sync reader below is the only thing in dirac
+// that interprets a push rule at all.
+export const isMutedRule = (rule: IPushRule): boolean => {
+  // Empty actions (current spec) or `dont_notify` (deprecated).
+  if (rule.actions.length !== 0 && rule.actions[0] !== 'dont_notify') return false;
+
+  // And the condition has to be the one the mute shape carries: this rule
+  // silences THIS room. An `!`-keyed override matching on anything else —
+  // a msgtype, a sender — is somebody's hand-written rule, not a mute, and
+  // adopting it would mute a room nobody muted (and deleting it on unmute
+  // would throw it away).
+  const condition = rule.conditions?.[0];
+  return (
+    condition?.kind === ConditionKind.EventMatch &&
+    condition.key === 'room_id' &&
+    condition.pattern === rule.rule_id
+  );
+};
+
+export const findMutedRule = (overrideRules: IPushRule[], roomId: string): IPushRule | undefined =>
+  overrideRules.find((rule) => rule.rule_id === roomId && isMutedRule(rule));
+
+const getOverrideRules = (mx: MatrixClient): IPushRule[] =>
+  getAccountData(mx, AccountDataEvent.PushRules)?.getContent<IPushRules>()?.global?.override ?? [];
+
+/**
+ * The account's muted-room set: every `override` rule whose ID is a room ID and
+ * whose shape is the mute Element and Cinny write.
+ *
+ * The room-ID test matters because the server's own defaults live in the same
+ * kind and some of them (`.m.rule.suppress_notices`) are mute-shaped; only a
+ * rule keyed by a room ID is by convention that room's mute. Nothing else in
+ * the push rule tree is interpreted — a `room`-kind rule Element wrote for
+ * "all messages" or "mentions only" has no counterpart in the four-level model.
+ */
+export const readMutedRoomIds = (mx: MatrixClient): Set<string> =>
+  new Set(
+    getOverrideRules(mx)
+      .filter((rule) => rule.rule_id.startsWith('!') && isMutedRule(rule))
+      .map((rule) => rule.rule_id)
+  );
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Wire → local. The dirac event carries the three dirac-only controls; `muted`
+ * comes from the account's mute rules, so the two sources are composed here and
+ * the result is sanitized in one pass — unknown levels and non-object rooms are
+ * dropped by `sanitizeRoomNotificationOverrides`, which is the single place
+ * that decides what a valid override looks like.
+ */
+export const fromContent = (
+  content: DiracRoomNotificationsContent | undefined,
+  mutedRoomIds: Iterable<string>
+): RoomNotificationOverrides => {
+  const draft: Record<string, unknown> = {};
+  const rooms = content?.rooms;
+
+  if (isPlainObject(rooms)) {
+    Object.keys(rooms).forEach((roomId) => {
+      const wire = rooms[roomId] as unknown;
+      if (!isPlainObject(wire)) {
+        // Left as it is: the sanitizer drops it, and so would we.
+        draft[roomId] = wire;
+        return;
+      }
+      draft[roomId] = {
+        regularMessages: wire.regular,
+        specialMessages: wire.special,
+        suppressAtRoom: wire.suppress_at_room,
+      };
+    });
+  }
+
+  Array.from(mutedRoomIds).forEach((roomId) => {
+    const existing = draft[roomId];
+    draft[roomId] = { ...(isPlainObject(existing) ? existing : {}), muted: true };
+  });
+
+  return sanitizeRoomNotificationOverrides(draft);
+};
+
+/**
+ * Local → wire, spreading the existing remote content so a top-level field a
+ * newer client added survives a push from an older one (same rule as
+ * `usePinnedRooms`). `muted` is never written here: a room that is only muted
+ * carries nothing and is simply absent from `rooms`.
+ */
+export const toContent = (
+  local: RoomNotificationOverrides,
+  remote: DiracRoomNotificationsContent | undefined
+): DiracRoomNotificationsContent => {
+  const rooms: Record<string, DiracRoomNotificationOverrideContent> = {};
+
+  Object.keys(local).forEach((roomId) => {
+    const override = local[roomId];
+    const wire: DiracRoomNotificationOverrideContent = {};
+    if (override.regularMessages) wire.regular = override.regularMessages;
+    if (override.specialMessages) wire.special = override.specialMessages;
+    if (override.suppressAtRoom === true) wire.suppress_at_room = true;
+    if (Object.keys(wire).length > 0) rooms[roomId] = wire;
+  });
+
+  return { ...(remote ?? {}), rooms };
+};
+
+/**
+ * The picture minus mute — exactly what the dirac event carries. Rooms left
+ * with nothing are dropped, because a mute-only room is absent from `rooms`.
+ */
+const diracSlice = (overrides: RoomNotificationOverrides): RoomNotificationOverrides => {
+  const slice: RoomNotificationOverrides = {};
+  Object.keys(overrides).forEach((roomId) => {
+    const { regularMessages, specialMessages, suppressAtRoom } = overrides[roomId];
+    const rest: RoomNotificationOverride = {};
+    if (regularMessages !== undefined) rest.regularMessages = regularMessages;
+    if (specialMessages !== undefined) rest.specialMessages = specialMessages;
+    if (suppressAtRoom !== undefined) rest.suppressAtRoom = suppressAtRoom;
+    if (Object.keys(rest).length > 0) slice[roomId] = rest;
+  });
+  return slice;
+};
+
+const mutedRoomIdsOf = (overrides: RoomNotificationOverrides): Set<string> =>
+  new Set(Object.keys(overrides).filter((roomId) => overrides[roomId].muted === true));
+
+/**
+ * Compose the account's picture out of its two sources. `undefined` — "the
+ * account has never been seeded" — needs BOTH to be absent: a mute made from
+ * Element with no dirac event yet is account state in its own right and must
+ * not be clobbered by a seeding push.
+ *
+ * `joined` — the mirror's own marker, handed down by the engine — is the
+ * exception, and it is why this feature's reader takes one at all. A room that
+ * is only muted writes no dirac event (mute travels as the rule), so an account
+ * whose only customization is one mute goes back to having neither source the
+ * moment that mute is removed, from Element say. Read as "never seeded" that
+ * would freeze the stale mute on this device and re-push the rule on the next
+ * start; read as "seeded and empty", which is what it is once this device has
+ * reconciled at least once, the unmute is simply adopted.
+ *
+ * The price: for this feature the startup table's "remote absent → push local"
+ * row is unreachable once joined, because an account with neither source now
+ * reads as an empty picture rather than an absent one. So a FIRST override made
+ * while offline, on an account that has neither source, is adopted away on the
+ * next start instead of being retried — the push failed, the dirty flag did not
+ * survive the restart, and the empty account now wins. Accepted for now: it is
+ * the same gap the spec already documents for "push fails while remote exists,
+ * then the app restarts", and the persisted dirty flag deferred there is what
+ * would close both.
+ */
+export const readRemoteOverrides = (
+  mx: MatrixClient,
+  joined = false
+): RoomNotificationOverrides | undefined => {
+  const event = getAccountData(mx, AccountDataEvent.DiracRoomNotifications);
+  const mutedRoomIds = readMutedRoomIds(mx);
+  if (!event && mutedRoomIds.size === 0 && !joined) return undefined;
+
+  return fromContent(event?.getContent<DiracRoomNotificationsContent>(), mutedRoomIds);
+};
+
+/**
+ * Run the requests in order and let every one of them be attempted even if an
+ * earlier one failed — a half-applied diff is recomputed and retried on the
+ * next push, but only if the whole thing is reported as failed, which is also
+ * what lets `join('local')` show the error and keep the switch where it was.
+ * One room's rule failing must not cost the other rooms, and neither must the
+ * account data write: they are independent halves of the same diff.
+ */
+const runSequentially = async (tasks: Array<() => Promise<unknown>>): Promise<void> => {
+  let failed = false;
+
+  await tasks.reduce(
+    (chain, task) =>
+      chain.then(() =>
+        task().then(
+          () => undefined,
+          () => {
+            failed = true;
+          }
+        )
+      ),
+    Promise.resolve()
+  );
+
+  if (failed) throw new Error('Some room notification settings could not be written.');
+};
+
+/**
+ * Write the difference up to the account: one `setAccountData` for the three
+ * dirac-only controls, then one push rule request per room whose mute state
+ * differs. The two halves are independent — the event is skipped when that
+ * slice already agrees, and the rules are diffed against the account's mute set
+ * rather than rewritten wholesale.
+ */
+export const pushRemoteOverrides = async (
+  mx: MatrixClient,
+  local: RoomNotificationOverrides,
+  remote: RoomNotificationOverrides | undefined
+): Promise<void> => {
+  const remoteContent = getAccountData(
+    mx,
+    AccountDataEvent.DiracRoomNotifications
+  )?.getContent<DiracRoomNotificationsContent>();
+
+  const localSlice = diracSlice(local);
+  const remoteSlice = remote === undefined ? {} : diracSlice(remote);
+  const writeContent = sameRoomNotificationOverrides(localSlice, remoteSlice)
+    ? []
+    : [
+        () =>
+          mx.setAccountData(
+            AccountDataEvent.DiracRoomNotifications as any,
+            toContent(local, remoteContent) as any
+          ),
+      ];
+
+  const localMuted = mutedRoomIdsOf(local);
+  const remoteMuted = remote === undefined ? new Set<string>() : mutedRoomIdsOf(remote);
+  const overrideRules = getOverrideRules(mx);
+
+  const mute = Array.from(localMuted)
+    .filter((roomId) => !remoteMuted.has(roomId))
+    .map(
+      (roomId) => () =>
+        // A PUT, so it also replaces a stray non-mute override rule with the
+        // same ID; acceptable, since that ID is by convention the room's mute.
+        mx.addPushRule('global', PushRuleKind.Override, roomId, {
+          conditions: [{ kind: ConditionKind.EventMatch, key: 'room_id', pattern: roomId }],
+          actions: [],
+        })
+    );
+
+  const unmute = Array.from(remoteMuted)
+    .filter((roomId) => !localMuted.has(roomId) && findMutedRule(overrideRules, roomId))
+    .map((roomId) => () => mx.deletePushRule('global', PushRuleKind.Override, roomId));
+
+  // Account data first, then the rules, so the cheap common case (no mute
+  // moved) is one request and the ordering a reader sees stays predictable.
+  await runSequentially([...writeContent, ...mute, ...unmute]);
+};
+
+type JotaiStore = ReturnType<typeof createStore>;
+
+type RoomNotificationMirrorConfigProps = {
+  userId: string;
+  store: JotaiStore;
+  overridesAtom: RoomNotificationOverridesAtom;
+  setSyncEnabled: (enabled: boolean) => void;
+};
+
+/**
+ * The room-notification half of the account data mirror: the per-room
+ * overrides map, carried in `chat.dirac.room_notifications` for the three
+ * dirac-only controls and in the standard Matrix mute push rule for `Mute
+ * Room`. Two remote sources, one picture — which is why `remoteEventTypes`
+ * lists `m.push_rules` as well, and why a mute made in Element arrives here as
+ * an ordinary adoption.
+ *
+ * React-free so the mirror's decision table can be driven against a fake
+ * client in tests; `state/hooks/roomNotificationSync.tsx` wires it up.
+ */
+export const makeRoomNotificationMirrorConfig = ({
+  userId,
+  store,
+  overridesAtom,
+  setSyncEnabled,
+}: RoomNotificationMirrorConfigProps): AccountDataMirrorConfig<RoomNotificationOverrides> => ({
+  feature: ROOM_NOTIFICATION_SYNC_FEATURE,
+  userId,
+  remoteEventTypes: [AccountDataEvent.DiracRoomNotifications, AccountDataEvent.PushRules],
+  empty: EMPTY_ROOM_NOTIFICATION_OVERRIDES,
+  local: {
+    read: () => store.get(overridesAtom),
+    write: (overrides) => store.set(overridesAtom, { type: 'SET_SYNCED', overrides }),
+    subscribe: (listener) => store.sub(overridesAtom, listener),
+  },
+  readRemote: readRemoteOverrides,
+  pushRemote: pushRemoteOverrides,
+  equals: sameRoomNotificationOverrides,
+  isEmpty: (overrides) => Object.keys(overrides).length === 0,
+  // A mute-only room counts: it is a customization the prompts have to account
+  // for even though it carries nothing in the dirac event.
+  count: (overrides) => Object.keys(overrides).length,
+  setSyncEnabled,
+});

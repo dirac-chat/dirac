@@ -6,8 +6,6 @@ import {
   EventType,
   IMentions,
   IPowerLevelsContent,
-  IPushRule,
-  IPushRules,
   JoinRule,
   MatrixClient,
   MatrixEvent,
@@ -25,7 +23,6 @@ import {
   IRoomCreateContent,
   Membership,
   MessageEvent,
-  NotificationType,
   RoomToParents,
   RoomType,
   StablePollStart,
@@ -162,34 +159,6 @@ export const getOrphanParents = (roomToParents: RoomToParents, roomId: string): 
   return orphanParents;
 };
 
-export const isMutedRule = (rule: IPushRule) =>
-  // Check for empty actions (new spec) or dont_notify (deprecated)
-  (rule.actions.length === 0 || rule.actions[0] === 'dont_notify') &&
-  rule.conditions?.[0]?.kind === 'event_match';
-
-export const findMutedRule = (overrideRules: IPushRule[], roomId: string) =>
-  overrideRules.find((rule) => rule.rule_id === roomId && isMutedRule(rule));
-
-export const getNotificationType = (mx: MatrixClient, roomId: string): NotificationType => {
-  let roomPushRule: IPushRule | undefined;
-  try {
-    roomPushRule = mx.getRoomPushRule('global', roomId);
-  } catch {
-    roomPushRule = undefined;
-  }
-
-  if (!roomPushRule) {
-    const overrideRules = mx.getAccountData(EventType.PushRules)?.getContent<IPushRules>()
-      ?.global?.override;
-    if (!overrideRules) return NotificationType.Default;
-
-    return findMutedRule(overrideRules, roomId) ? NotificationType.Mute : NotificationType.Default;
-  }
-
-  if (roomPushRule.actions[0] === 'notify') return NotificationType.AllMessages;
-  return NotificationType.MentionsAndKeywords;
-};
-
 const NOTIFICATION_EVENT_TYPES = [
   'm.room.create',
   'm.room.message',
@@ -314,11 +283,19 @@ export const getEffectiveUnreadInfo = (mx: MatrixClient, room: Room): UnreadInfo
   return roomHaveUnread(mx, room) ? unreadInfo : undefined;
 };
 
-export const getUnreadInfos = (mx: MatrixClient): UnreadInfo[] => {
+/**
+ * `isMuted` comes from the notification policy rather than being read off the
+ * push rules here: a mute is a per-account setting this device may have opted
+ * out of syncing, so only the policy knows whether it applies to this device.
+ */
+export const getUnreadInfos = (
+  mx: MatrixClient,
+  isMuted: (roomId: string) => boolean
+): UnreadInfo[] => {
   const unreadInfos = mx.getRooms().reduce<UnreadInfo[]>((unread, room) => {
     if (room.isSpaceRoom()) return unread;
     if (room.getMyMembership() !== 'join') return unread;
-    if (getNotificationType(mx, room.roomId) === NotificationType.Mute) return unread;
+    if (isMuted(room.roomId)) return unread;
 
     const unreadInfo = getEffectiveUnreadInfo(mx, room);
     if (unreadInfo) {

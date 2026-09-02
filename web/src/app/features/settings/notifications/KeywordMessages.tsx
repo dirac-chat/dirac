@@ -5,7 +5,7 @@ import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import {
-  useNotificationSettings,
+  useGlobalNotificationSettings,
   useSetNotificationSettings,
 } from '../../../hooks/useNotificationSettings';
 
@@ -112,7 +112,7 @@ function KeywordCross({ keyword }: PushRulesProps) {
 }
 
 export function KeywordMessagesNotifications() {
-  const notificationSettings = useNotificationSettings();
+  const notificationSettings = useGlobalNotificationSettings();
 
   return (
     <Box direction="Column" gap="100">

@@ -18,13 +18,12 @@ import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,
 } from '../hooks/useRoomsNotificationPreferences';
-import {
-  updateRoomNotificationSettings,
-  useRoomNotificationOverride,
-  useSetNotificationSettings,
-} from '../hooks/useNotificationSettings';
+import { useRoomNotificationOverride } from '../hooks/useNotificationSettings';
+import { useSetRoomNotificationOverrides } from '../state/hooks/roomNotificationOverrides';
+import { useRoomNotificationSyncController } from '../state/hooks/roomNotificationSync';
 import {
   RegularNotificationLevel,
+  RoomNotificationOverride,
   SpecialNotificationLevel,
 } from '../notifications/types';
 
@@ -57,11 +56,16 @@ export function RoomNotificationModeSwitcher({
   roomId,
   children,
 }: NotificationModeSwitcherProps) {
-  const setNotificationSettings = useSetNotificationSettings();
+  const setRoomNotificationOverrides = useSetRoomNotificationOverrides();
   const roomOverride = useRoomNotificationOverride(roomId);
+  const syncController = useRoomNotificationSyncController();
   const [menuCords, setMenuCords] = useState<RectCords>();
 
   const muted = roomOverride.muted === true;
+  // `pending-join` behaves exactly like off until the user answers the join
+  // prompt, so it says the same thing: nothing here leaves this device yet.
+  const deviceOnlyMute =
+    syncController.status === 'off' || syncController.status === 'pending-join';
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
@@ -71,8 +75,10 @@ export function RoomNotificationModeSwitcher({
     setMenuCords(undefined);
   };
 
-  const updateOverride = (updater: Parameters<typeof updateRoomNotificationSettings>[2]) => {
-    setNotificationSettings((current) => updateRoomNotificationSettings(current, roomId, updater));
+  const updateOverride = (
+    updater: (current: RoomNotificationOverride) => RoomNotificationOverride
+  ) => {
+    setRoomNotificationOverrides({ type: 'UPDATE', roomId, updater });
   };
 
   const handleRegularChange = (regularMessages?: RegularNotificationLevel) => {
@@ -246,6 +252,17 @@ export function RoomNotificationModeSwitcher({
               >
                 <Text size="T300">{roomOverride.muted ? <b>Mute Room</b> : 'Mute Room'}</Text>
               </MenuItem>
+              {deviceOnlyMute && (
+                <Box
+                  direction="Column"
+                  gap="0"
+                  style={{ padding: `0 ${config.space.S200} ${config.space.S100}` }}
+                >
+                  <Text size="T200" priority="300">
+                    Applies to this device only
+                  </Text>
+                </Box>
+              )}
             </Box>
           </Menu>
         </FocusTrap>

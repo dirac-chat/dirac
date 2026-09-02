@@ -9,6 +9,53 @@ import { KeywordMessagesNotifications } from './KeywordMessages';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
+import { SyncAcrossDevicesTile } from '../../../components/SyncAcrossDevicesTile';
+import {
+  ROOM_NOTIFICATION_SYNC_COPY,
+  useRoomNotificationSyncController,
+} from '../../../state/hooks/roomNotificationSync';
+import { useRoomNotificationOverrides } from '../../../state/hooks/roomNotificationOverrides';
+
+const overriddenRoomsLine = (count: number): string => {
+  if (count === 0) return 'No rooms have custom notification settings';
+  return `${count} ${count === 1 ? 'room has' : 'rooms have'} custom notification settings`;
+};
+
+// Split out so the count line's re-render on every override change stays off
+// the whole notifications page.
+function PerRoomOverrides() {
+  const syncController = useRoomNotificationSyncController();
+  const roomOverrides = useRoomNotificationOverrides();
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Per-Room Overrides</Text>
+      <SequenceCard
+        className={SequenceCardStyle}
+        variant="SurfaceVariant"
+        direction="Column"
+        gap="400"
+      >
+        <SyncAcrossDevicesTile
+          description={
+            'Share the notification settings you set on individual rooms between all your ' +
+            'devices through your account. Turn off to keep this device’s room settings ' +
+            'independent — for example, mute a room only on mobile. This choice itself applies ' +
+            'to this device only. Your global notification levels above are always per device.'
+          }
+          controller={syncController}
+          copy={ROOM_NOTIFICATION_SYNC_COPY}
+          scope="room-notifications"
+          footer={
+            <Text size="T200" priority="400">
+              {overriddenRoomsLine(Object.keys(roomOverrides).length)}
+            </Text>
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
 
 type NotificationsProps = {
   requestClose: () => void;
@@ -33,6 +80,7 @@ export function Notifications({ requestClose }: NotificationsProps) {
           <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
               <SystemNotification />
+              <PerRoomOverrides />
               <AllMessagesNotifications />
               <SpecialMessagesNotifications />
               <KeywordMessagesNotifications />

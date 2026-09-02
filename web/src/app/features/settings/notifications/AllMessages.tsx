@@ -6,7 +6,7 @@ import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import {
   updateNotificationDefault,
-  useNotificationSettings,
+  useGlobalNotificationSettings,
   useSetNotificationSettings,
 } from '../../../hooks/useNotificationSettings';
 import { NotificationTarget, RegularNotificationLevel } from '../../../notifications/types';
@@ -23,7 +23,7 @@ type RegularTileProps = {
   target: NotificationTarget;
 };
 function RegularTile({ title, target }: RegularTileProps) {
-  const notificationSettings = useNotificationSettings();
+  const notificationSettings = useGlobalNotificationSettings();
   const setNotificationSettings = useSetNotificationSettings();
 
   return (
