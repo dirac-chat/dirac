@@ -214,6 +214,30 @@ type TouchGestureState =
       startPan: Pan;
     };
 
+/**
+ * Bind a `wheel` listener natively with `{ passive: false }` so it can
+ * `preventDefault()`. React's `onWheel` is delivered through a passive root
+ * listener (React 17+), where preventDefault is silently ignored and the
+ * browser logs "Unable to preventDefault inside passive event listener
+ * invocation". The latest handler is read through a ref so the listener is
+ * only re-bound when the element (or `enabled`) changes, not on every render.
+ */
+const useNonPassiveWheel = (
+  ref: React.RefObject<HTMLElement>,
+  handler: (event: WheelEvent) => void,
+  enabled: boolean
+) => {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  useEffect(() => {
+    const el = enabled ? ref.current : null;
+    if (!el) return undefined;
+    const listener = (event: WheelEvent) => handlerRef.current(event);
+    el.addEventListener('wheel', listener, { passive: false });
+    return () => el.removeEventListener('wheel', listener);
+  }, [ref, enabled]);
+};
+
 const getTouchPoint = (touch: React.Touch): TouchPoint => ({
   x: touch.clientX,
   y: touch.clientY,
@@ -512,6 +536,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const characterCardLoadSeqRef = useRef(0);
     const generationMetadataLoadSeqRef = useRef(0);
     const galleryScrollRef = useRef<HTMLDivElement>(null);
+    const mainContentRef = useRef<HTMLDivElement>(null);
     const touchGestureRef = useRef<TouchGestureState | null>(null);
     const galleryList = useMemo(() => galleryItems ?? [], [galleryItems]);
     const galleryVisible = showThumbnailGallery && galleryList.length > 0 && !!onGalleryItemSelect;
@@ -1170,9 +1195,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       [pan, zoom]
     );
 
+    // React registers touchstart/touchmove/wheel as *passive* root listeners, so
+    // calling preventDefault() from these handlers is a no-op that only logs
+    // "Unable to preventDefault inside passive event listener invocation".
+    // Native scroll/zoom on the content box is already suppressed by
+    // `touch-action: none` in ImageViewerMain, so the touch handlers don't need
+    // preventDefault at all; the wheel handlers, which do need to cancel the
+    // default, are attached below as native `{ passive: false }` listeners.
     const handleContentTouchStart: React.TouchEventHandler<HTMLDivElement> = (evt) => {
       if (evt.touches.length >= 2) {
-        evt.preventDefault();
         beginPinchGesture(evt.touches);
         return;
       }
@@ -1192,7 +1223,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (!gesture) return;
 
       if (evt.touches.length >= 2) {
-        evt.preventDefault();
         if (gesture.mode !== 'pinch') {
           beginPinchGesture(evt.touches);
           return;
@@ -1221,7 +1251,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       const point = getTouchPoint(firstTouch);
       if (gesture.mode === 'pan') {
-        evt.preventDefault();
         const deltaX = point.x - gesture.last.x;
         const deltaY = point.y - gesture.last.y;
         setPan((current) => ({
@@ -1236,11 +1265,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
 
       if (gesture.mode !== 'swipe') return;
-      const deltaX = point.x - gesture.start.x;
-      const deltaY = point.y - gesture.start.y;
-      if (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8) {
-        evt.preventDefault();
-      }
       touchGestureRef.current = {
         ...gesture,
         last: point,
@@ -1292,13 +1316,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       touchGestureRef.current = null;
     };
 
-    const handleWheel: React.WheelEventHandler = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const handleWheel = useCallback(
+      (e: WheelEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
 
-      if (e.deltaY < 0) zoomIn();
-      else if (e.deltaY > 0) zoomOut();
-    };
+        if (e.deltaY < 0) zoomIn();
+        else if (e.deltaY > 0) zoomOut();
+      },
+      [zoomIn, zoomOut]
+    );
+    useNonPassiveWheel(mainContentRef, handleWheel, true);
 
     const handleDownload = () => {
       // Composite images (e.g. an X/Twitter mosaic) can't be downloaded as shown —
@@ -1352,13 +1380,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       onNavigateNext?.();
     };
 
-    const handleGalleryWheel: React.WheelEventHandler<HTMLDivElement> = (evt) => {
+    const handleGalleryWheel = useCallback((evt: WheelEvent) => {
       const scroll = galleryScrollRef.current;
       if (!scroll) return;
       if (Math.abs(evt.deltaY) <= Math.abs(evt.deltaX)) return;
       evt.preventDefault();
       scroll.scrollLeft += evt.deltaY;
-    };
+    }, []);
+    // The gallery strip mounts/unmounts with `galleryVisible`, so re-bind on toggle.
+    useNonPassiveWheel(galleryScrollRef, handleGalleryWheel, galleryVisible);
 
     return (
       <Box
@@ -1534,10 +1564,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         </Header>
         <Box grow="Yes" className={css.ImageViewerContent}>
           <Box
+            ref={mainContentRef}
             className={css.ImageViewerMain}
             justifyContent="Center"
             alignItems="Center"
-            onWheel={handleWheel}
             onMouseMove={handleContentMouseMove}
             onMouseLeave={handleContentMouseLeave}
             onTouchStart={handleContentTouchStart}
@@ -1850,7 +1880,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             <div
               ref={galleryScrollRef}
               className={css.ImageViewerGalleryScroll}
-              onWheel={handleGalleryWheel}
             >
               <div
                 className={css.ImageViewerGalleryTrack}
