@@ -125,6 +125,7 @@ import {
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
+import { perfMark } from '../../perf/perf';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -236,6 +237,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       useState<AutocompleteQuery<AutocompletePrefix>>();
 
     const sendTypingStatus = useTypingStatusUpdater(mx, roomId);
+
+    // In an encrypted room the first send pays for creating the Megolm session
+    // and Olm sessions to every member device (measured ~6 s vs ~0.8 s for later
+    // sends) because the SDK does that work lazily inside `sendMessage`. Kick it
+    // off as soon as the user engages the composer so it overlaps with typing.
+    // Once per room is enough: the SDK keeps the session across calls. Skipped
+    // while offline so the one-shot is not burned on a warm-up that cannot reach
+    // /keys/query. Fire-and-forget; never let it touch the input path.
+    const encryptionPreparedRef = useRef(false);
+    useEffect(() => {
+      encryptionPreparedRef.current = false;
+    }, [room]);
+    const prepareToEncrypt = useCallback(() => {
+      if (encryptionPreparedRef.current) return;
+      if (!connected) return;
+      encryptionPreparedRef.current = true;
+      try {
+        if (room.hasEncryptionStateEvent()) mx.getCrypto()?.prepareToEncrypt(room);
+      } catch {
+        // Best-effort warm-up; the real send reports its own errors.
+      }
+    }, [mx, room, connected]);
 
     const replaceUploadItem = useCallback(
       (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
@@ -762,6 +785,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // under the same id — the homeserver dedupes by (device, txnId), so a
       // retry of a send that did reach it cannot double-post (spec §4.1).
       const txnId = mx.makeTxnId();
+      perfMark('send:submit');
       persistTextSend(mx, { txnId, roomId, threadId, content });
       if (threadId) {
         mx.sendMessage(roomId, threadId, content as RoomMessageEventContent, txnId).catch(
@@ -834,6 +858,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
 
+        prepareToEncrypt();
         if (!hideActivity) {
           sendTypingStatus(!isEmptyEditor(editor));
         }
@@ -844,7 +869,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           : undefined;
         setAutocompleteQuery(query);
       },
-      [editor, sendTypingStatus, hideActivity]
+      [editor, sendTypingStatus, hideActivity, prepareToEncrypt]
     );
 
     const handleCloseAutocomplete = useCallback(() => {
@@ -966,12 +991,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // Tapping back into the input closes the panel — but via the keyboard
     // hand-off, since that tap is already raising the keyboard.
     const handleEditorFocus = useCallback(() => {
+      prepareToEncrypt();
       if (inlineEmoji && emojiBoardTab !== undefined && !closingEmojiRef.current) {
         closingEmojiRef.current = true;
         window.clearTimeout(closeFallbackRef.current);
         closeFallbackRef.current = window.setTimeout(unmountEmojiBoard, 500);
       }
-    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard]);
+    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard, prepareToEncrypt]);
 
     // The board's own search box gaining/losing focus: when it's focused the
     // keyboard should sit *below* the board (both visible), so the panel keeps

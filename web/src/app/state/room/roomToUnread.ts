@@ -228,7 +228,11 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       removed: boolean,
       data: IRoomTimelineData
     ) => {
-      if (!room || !data.liveEvent || room.isSpaceRoom() || !isNotificationEvent(mEvent)) return;
+      // Cheap checks first: own-sender and event-type filters are O(1), while
+      // getNotificationType scans the push rules for every event.
+      if (!room || !data.liveEvent || room.isSpaceRoom()) return;
+      if (mEvent.getSender() === mx.getUserId()) return;
+      if (!isNotificationEvent(mEvent)) return;
       if (getNotificationType(mx, room.roomId) === NotificationType.Mute) {
         setUnreadAtom({
           type: 'DELETE',
@@ -237,7 +241,6 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
         return;
       }
 
-      if (mEvent.getSender() === mx.getUserId()) return;
       syncRoomUnread(room);
     };
     mx.on(RoomEvent.Timeline, handleTimelineEvent);

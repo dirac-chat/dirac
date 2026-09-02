@@ -3,6 +3,7 @@ import {
   MatrixEventEvent,
   MatrixEvent,
   NotificationCountType,
+  RelationType,
   Room,
   RoomEvent,
   Thread,
@@ -33,6 +34,13 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
 
     let disposed = false;
     let fetchInFlight = false;
+    // Set once the initial thread fetch has completed without throwing. After
+    // that fetchRoomThreads() is a no-op in the SDK, so re-running the load on
+    // every timeline event only toggled `loading` and forced a re-render.
+    let threadsLoaded = false;
+    // Set when the fetch rejected; suppresses per-timeline-event retries until a
+    // TimelineRefresh (or a room change, which re-runs this effect) resets it.
+    let loadFailed = false;
     const decryptListeners = new Map<
       string,
       {
@@ -78,8 +86,10 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
       try {
         await room.createThreadsTimelineSets();
         await room.fetchRoomThreads();
+        threadsLoaded = true;
         room.getThreads().forEach(ensureThreadPreviewDecrypted);
       } catch {
+        loadFailed = true;
         // ignore for now
       } finally {
         fetchInFlight = false;
@@ -94,9 +104,20 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
       // ignore for now
     });
 
+    // Only events that can change the thread list (thread replies/roots,
+    // edits of those, redactions) need a re-render; ordinary messages in a
+    // thread-less room must not re-render the list per message.
+    const canAffectThreads = (event: MatrixEvent): boolean =>
+      event.threadRootId !== undefined ||
+      event.isThreadRoot ||
+      event.isRelation(RelationType.Thread) ||
+      event.isRelation(RelationType.Replace) ||
+      event.isRedaction() ||
+      event.isRedacted();
+
     const handleTimeline = (event: MatrixEvent, eventRoom?: Room) => {
       if (!eventRoom || eventRoom.roomId !== room.roomId) return;
-      if (room.getThreads().length === 0) {
+      if (!threadsLoaded && !loadFailed) {
         ensureThreadsLoaded().catch(() => {
           // ignore for now
         });
@@ -104,12 +125,13 @@ export const useRoomThreads = (room: Room | undefined): [RoomThreadListItem[], b
       if (event.threadRootId) {
         ensureThreadPreviewDecrypted(room.getThread(event.threadRootId));
       }
-      refresh();
+      if (canAffectThreads(event)) refresh();
     };
 
     const handleTimelineRefresh = (eventRoom: Room) => {
       if (eventRoom.roomId !== room.roomId) return;
-      if (room.getThreads().length === 0) {
+      loadFailed = false;
+      if (!threadsLoaded) {
         ensureThreadsLoaded().catch(() => {
           // ignore for now
         });

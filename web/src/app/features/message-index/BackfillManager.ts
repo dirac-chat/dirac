@@ -4,6 +4,7 @@ import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBacken
 import { getMessageIndexClient } from './MessageIndexClient';
 import { extractIndexableEvent } from './eventExtractor';
 import type { BackfillJob } from './types';
+import { perfSetContext } from '../../perf/perf';
 
 const SCHEDULER_TICK_MS = 2000;
 const BACKFILL_BATCH_SIZE = 50;
@@ -78,12 +79,14 @@ export class BackfillManager {
       if (!job) return;
 
       this.activeRoomId = job.roomId;
+      perfSetContext('indexer', 'backfill');
       await this.runJob(job);
     } catch (err) {
       console.error('[BackfillManager] scheduler tick failed:', err);
     } finally {
       this.activeRoomId = null;
       this.processing = false;
+      perfSetContext('indexer', 'idle');
     }
   }
 

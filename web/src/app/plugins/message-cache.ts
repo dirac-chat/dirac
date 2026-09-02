@@ -1,5 +1,11 @@
 const CACHE_KEY = 'cinny_message_cache';
 const MAX_CACHE_SIZE = 5000;
+// Upper bound on how long a dirty cache may wait for an idle period before it
+// is written anyway, so continuous activity (scrolling, a busy room) still
+// persists roughly every couple of seconds.
+const MAX_FLUSH_DELAY_MS = 2000;
+// Used when requestIdleCallback is unavailable.
+const FALLBACK_FLUSH_DELAY_MS = 1000;
 
 type CachedMessage = {
   body: string;
@@ -8,29 +14,181 @@ type CachedMessage = {
   ts: number;
 };
 
-let cache: Record<string, CachedMessage> | null = null;
+let cache: Map<string, CachedMessage> | null = null;
+let dirty = false;
+let idleHandle: number | undefined;
+let timerHandle: ReturnType<typeof setTimeout> | undefined;
+let listenersInstalled = false;
+// Set by clearMessageCache(). Once closed the cache accepts no new entries and
+// never writes to storage again; every caller reloads the page right after.
+let closed = false;
 
-function getCache(): Record<string, CachedMessage> {
-  if (cache === null) {
-    try {
-      cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-    } catch {
-      cache = {};
-    }
+function hasStorage(): boolean {
+  try {
+    // Merely touching `localStorage` throws a SecurityError in Chromium when
+    // site data is blocked, so the access itself must be guarded.
+    return typeof localStorage !== 'undefined' && localStorage !== null;
+  } catch {
+    return false;
   }
-  return cache!;
 }
 
-function saveCache() {
-  const c = getCache();
-  const keys = Object.keys(c);
-  if (keys.length > MAX_CACHE_SIZE) {
-    keys
-      .sort((a, b) => c[a].ts - c[b].ts)
-      .slice(0, keys.length - MAX_CACHE_SIZE)
-      .forEach((k) => delete c[k]);
+/**
+ * Accept a persisted entry only if it has the shape readers rely on. Anything
+ * else (null, a string, a missing or non-numeric ts, ...) is dropped so that a
+ * corrupt store can never make a later flush throw.
+ */
+function toCachedMessage(value: unknown): CachedMessage | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { body, sender, ts, msgtype } = value as Record<string, unknown>;
+  if (typeof body !== 'string' || typeof sender !== 'string') return undefined;
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return undefined;
+  return typeof msgtype === 'string' ? { body, sender, ts, msgtype } : { body, sender, ts };
+}
+
+function getCache(): Map<string, CachedMessage> {
+  if (cache === null) {
+    const loaded = new Map<string, CachedMessage>();
+    if (hasStorage()) {
+      try {
+        const parsed: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          Object.entries(parsed).forEach(([key, value]) => {
+            const entry = toCachedMessage(value);
+            if (entry) loaded.set(key, entry);
+          });
+        }
+      } catch {
+        // Corrupt or unreadable cache: start empty.
+      }
+    }
+    cache = loaded;
   }
-  localStorage.setItem(CACHE_KEY, JSON.stringify(c));
+  return cache;
+}
+
+function evictOldest(c: Map<string, CachedMessage>, count: number) {
+  if (count <= 0) return;
+  Array.from(c.entries())
+    .sort((a, b) => a[1].ts - b[1].ts)
+    .slice(0, count)
+    .forEach(([key]) => c.delete(key));
+}
+
+function serialize(c: Map<string, CachedMessage>): string {
+  const obj: Record<string, CachedMessage> = {};
+  c.forEach((value, key) => {
+    obj[key] = value;
+  });
+  return JSON.stringify(obj);
+}
+
+function cancelScheduledFlush() {
+  if (idleHandle !== undefined) {
+    if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idleHandle);
+    idleHandle = undefined;
+  }
+  if (timerHandle !== undefined) {
+    clearTimeout(timerHandle);
+    timerHandle = undefined;
+  }
+}
+
+/**
+ * Write the in-memory cache to localStorage if it has unsaved entries.
+ * Never throws: a quota failure evicts the oldest half and retries once, then
+ * gives up silently. Readers keep working from memory either way. The size cap
+ * is enforced here even when storage is unavailable so memory stays bounded.
+ */
+export function flushMessageCache() {
+  try {
+    cancelScheduledFlush();
+    if (closed || !dirty) return;
+    dirty = false;
+
+    const c = getCache();
+    // Over-cap entries stay readable from memory until this eviction runs.
+    evictOldest(c, c.size - MAX_CACHE_SIZE);
+    if (!hasStorage()) return;
+
+    try {
+      localStorage.setItem(CACHE_KEY, serialize(c));
+    } catch {
+      evictOldest(c, Math.ceil(c.size / 2));
+      try {
+        localStorage.setItem(CACHE_KEY, serialize(c));
+      } catch {
+        // Still failing (quota, private mode, disabled storage): give up.
+      }
+    }
+  } catch {
+    // This runs from idle callbacks and unload handlers: never let it throw.
+  }
+}
+
+/**
+ * Drop every cached message from memory, cancel any pending write, and close
+ * the cache for good.
+ *
+ * Logout paths call `localStorage.clear()` and then reload; the reload fires
+ * `pagehide`, whose flush would otherwise write the plaintext bodies straight
+ * back. Call this right after the clear so nothing survives the purge. The
+ * cache stays "loaded" (empty) so a later read does not re-hydrate from
+ * storage either.
+ *
+ * `window.location.reload()` unloads asynchronously, so a React commit can
+ * still run between the purge and the unload. The closed latch makes any
+ * `cacheMessage` call in that window a no-op and keeps every later flush from
+ * writing, so nothing can be re-persisted. All callers reload afterward, so
+ * nothing needs the cache once it is closed.
+ */
+export function clearMessageCache() {
+  closed = true;
+  cancelScheduledFlush();
+  cache = new Map();
+  dirty = false;
+  if (hasStorage()) {
+    try {
+      localStorage.removeItem(CACHE_KEY);
+    } catch {
+      // Storage unavailable: nothing persisted to remove.
+    }
+  }
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    flushMessageCache();
+  }
+}
+
+function installListeners() {
+  if (listenersInstalled) return;
+  listenersInstalled = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushMessageCache);
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+}
+
+function scheduleFlush() {
+  if (idleHandle !== undefined || timerHandle !== undefined) return;
+  if (typeof requestIdleCallback === 'function') {
+    idleHandle = requestIdleCallback(
+      () => {
+        idleHandle = undefined;
+        flushMessageCache();
+      },
+      { timeout: MAX_FLUSH_DELAY_MS }
+    );
+  } else {
+    timerHandle = setTimeout(() => {
+      timerHandle = undefined;
+      flushMessageCache();
+    }, FALLBACK_FLUSH_DELAY_MS);
+  }
 }
 
 export function cacheMessage(
@@ -40,13 +198,15 @@ export function cacheMessage(
   ts: number,
   msgtype?: string
 ) {
+  if (closed) return;
   const c = getCache();
-  if (!c[eventId]) {
-    c[eventId] = { body, sender, ts, msgtype };
-    saveCache();
-  }
+  if (c.has(eventId)) return;
+  c.set(eventId, { body, sender, ts, msgtype });
+  dirty = true;
+  installListeners();
+  scheduleFlush();
 }
 
 export function getCachedMessage(eventId: string): CachedMessage | undefined {
-  return getCache()[eventId];
+  return getCache().get(eventId);
 }

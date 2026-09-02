@@ -13,7 +13,7 @@ import { useRoom } from '../../hooks/useRoom';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { markAsRead } from '../../utils/notifications';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRoomMembers } from '../../hooks/useRoomMembers';
+import { useLoadRoomMembers } from '../../hooks/useRoomMembers';
 import { CallView } from '../call/CallView';
 import { callChatAtom } from '../../state/callEmbed';
 import { CallChatView } from './CallChatView';
@@ -28,8 +28,11 @@ export function Room() {
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const screenSize = useScreenSizeContext();
   const powerLevels = usePowerLevels(room);
-  const members = useRoomMembers(mx, room.roomId);
   const chat = useAtomValue(callChatAtom);
+  // Lazy-loaded members must be fetched for the open room regardless of whether
+  // the members drawer is mounted (desktop only) so senders outside the loaded
+  // timeline window render with names and avatars.
+  useLoadRoomMembers(room);
 
   useKeyDown(
     window,
@@ -68,7 +71,7 @@ export function Room() {
         {!isCallRoom && screenSize === ScreenSize.Desktop && isDrawer && (
           <>
             <Line variant="Background" direction="Vertical" size="300" />
-            <MembersDrawer key={room.roomId} room={room} members={members} />
+            <MembersDrawer key={room.roomId} room={room} />
           </>
         )}
       </Box>

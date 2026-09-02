@@ -31,6 +31,7 @@ import classNames from 'classnames';
 
 import * as css from './MembersDrawer.css';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useRoomMembers } from '../../hooks/useRoomMembers';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import {
   SearchItemStrGetter,
@@ -189,10 +190,12 @@ const getRoomMemberStr: SearchItemStrGetter<RoomMember> = (m, query) =>
 
 type MembersDrawerProps = {
   room: Room;
-  members: RoomMember[];
 };
-export function MembersDrawer({ room, members }: MembersDrawerProps) {
+export function MembersDrawer({ room }: MembersDrawerProps) {
   const mx = useMatrixClient();
+  // Subscribed here rather than in the parent view so membership/power-level
+  // churn re-renders only the drawer, not the whole room timeline and input.
+  const members = useRoomMembers(mx, room.roomId);
   const useAuthentication = useMediaAuthentication();
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);

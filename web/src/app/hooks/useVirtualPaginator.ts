@@ -147,15 +147,18 @@ const useObserveAnchorHandle = (
   intersectionObserver: ReturnType<typeof useIntersectionObserver>,
   anchorType: Direction
 ): HandleObserveAnchor =>
+  // `intersectionObserver` is a stable handle, so this callback ref is created
+  // once per anchor type and the anchor stays registered across observer
+  // re-creation (the handle re-attaches its targets itself).
   useMemo<HandleObserveAnchor>(() => {
     let anchor: HTMLElement | null = null;
     return (element) => {
       if (element === anchor) return;
-      if (anchor) intersectionObserver?.unobserve(anchor);
-      if (!element) return;
+      if (anchor) intersectionObserver.unobserve(anchor);
       anchor = element;
+      if (!element) return;
       element.setAttribute(PAGINATOR_ANCHOR_ATTR, anchorType);
-      intersectionObserver?.observe(element);
+      intersectionObserver.observe(element);
     };
   }, [intersectionObserver, anchorType]);
 
