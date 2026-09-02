@@ -277,6 +277,16 @@ const scenarios = {
     const y = Math.min(vp.height - 20, Math.max(20, box.y + box.height / 2));
     await page.mouse.move(x, y);
     const rowsBefore = await page.locator('[data-message-id]').count();
+    const scrollDiag = () => page.evaluate(() => {
+      let el = document.querySelector('[data-message-id]');
+      while (el && el !== document.body) {
+        const o = getComputedStyle(el).overflowY;
+        if ((o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight) break;
+        el = el.parentElement;
+      }
+      return el && el !== document.body ? { scrollTop: Math.round(el.scrollTop), scrollHeight: el.scrollHeight, clientHeight: el.clientHeight } : null;
+    });
+    log('scroll diag start', JSON.stringify(await scrollDiag()));
     for (let i = 0; i < steps; i += 1) {
       await page.mouse.wheel(0, -400);
       await sleep(120);
