@@ -289,6 +289,22 @@ const scenarios = {
     const rowsAfter = await page.locator('[data-message-id]').count();
     log('scroll rows before/after', rowsBefore, rowsAfter);
   },
+  // Enable continuous backfetching (encrypted search indexer) for rooms, then idle.
+  async backfill(page) {
+    const keys = flag('rooms', 'dm-peer1,group-7').split(',');
+    const seconds = Number(flag('seconds', '180'));
+    await openRoom(page, keys[0]);
+    await sleep(3000);
+    for (const key of keys) {
+      const res = await page.evaluate((id) => window.__diracPerf.enableBackfetch(id), rooms[key]);
+      log('enableBackfetch', key, res);
+    }
+    await perfClear(page);
+    const box = composer(page);
+    await box.click();
+    await sleep(seconds * 1000);
+    log('indexer ctx', JSON.stringify(await page.evaluate(() => window.__diracPerf.context())));
+  },
   async idle(page) {
     const key = flag('room', 'dm-peer1');
     const seconds = Number(flag('seconds', '300'));

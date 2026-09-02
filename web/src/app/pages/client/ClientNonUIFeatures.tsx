@@ -73,6 +73,10 @@ function ImageHoverFitFeature() {
 function FaviconUpdater() {
   const mx = useMatrixClient();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
+  // Last applied (hasUnread, ping) pair. roomToUnread changes identity on every
+  // count update, but the favicon and OS badge only care about the aggregate,
+  // so skip the DOM swap and the Tauri IPC when that aggregate is unchanged.
+  const appliedRef = useRef<{ hasUnread: boolean; ping: number }>();
 
   useEffect(() => {
     let hasUnread = false;
@@ -86,6 +90,10 @@ function FaviconUpdater() {
       hasUnread = true;
       ping += unread.highlight;
     });
+
+    const applied = appliedRef.current;
+    if (applied && applied.hasUnread === hasUnread && applied.ping === ping) return;
+    appliedRef.current = { hasUnread, ping };
 
     // Favicon (browser tab / PWA): red dot for pings, neutral dot for any other
     // unread, plain logo when caught up. Muted rooms are already excluded from
@@ -106,6 +114,7 @@ function FaviconUpdater() {
   // not linger on the tab or the taskbar.
   useEffect(
     () => () => {
+      appliedRef.current = undefined;
       setFavicon(LogoSVG);
       setUnreadBadge(false, 0);
     },
