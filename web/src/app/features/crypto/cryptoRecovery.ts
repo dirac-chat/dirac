@@ -1,10 +1,10 @@
 import { MatrixClient } from 'matrix-js-sdk';
-import { ImportRoomKeyProgressData, KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
-import { CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
+import { CryptoApi, ImportRoomKeyProgressData, KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { storePrivateKey } from '../../../client/secretStorageKeys';
 import { CryptoRecoveryStatus, ManualRecoveryResult } from './types';
 import { assertSecureWebCrypto } from '../../utils/webCrypto';
+import { restoreKeyBackupOnce } from './keyBackupRestoreRecord';
 
 export const backupInfoTrusted = (
   backupInfo: KeyBackupInfo | null,
@@ -46,7 +46,8 @@ export const getCryptoRecoveryStatus = async (
       (crossSigningStatus.privateKeysInSecretStorage ||
         crossSigningStatus.privateKeysCachedLocally.masterKey),
     currentDeviceVerified,
-    secretStorageDefaultKeyPresent: !!secretStorageStatus.defaultKeyId || getSecretStorageDefaultKeyPresent(mx),
+    secretStorageDefaultKeyPresent:
+      !!secretStorageStatus.defaultKeyId || getSecretStorageDefaultKeyPresent(mx),
     keyBackupInfoKnown: !!backupInfo,
     keyBackupTrusted:
       backupTrusted && (backupTrusted.matchesDecryptionKey || backupTrusted.trusted),
@@ -56,16 +57,15 @@ export const getCryptoRecoveryStatus = async (
 };
 
 type RestoreKeyBackupOptions = {
+  mx: MatrixClient;
   crypto: CryptoApi;
   onProgress: (progress: ImportRoomKeyProgressData) => void;
 };
 
-export const restoreKeyBackup = async ({ crypto, onProgress }: RestoreKeyBackupOptions) => {
-  await crypto.restoreKeyBackup({
-    progressCallback(progress) {
-      onProgress(progress);
-    },
-  });
+// Full restore through the shared helper, which records the restored version so
+// the start-up reconciler can skip it later. Manual recovery always restores.
+export const restoreKeyBackup = async ({ mx, crypto, onProgress }: RestoreKeyBackupOptions) => {
+  await restoreKeyBackupOnce({ mx, crypto, onProgress });
 };
 
 type ManualRecoveryOptions = {
@@ -96,7 +96,7 @@ export const runManualCryptoRecovery = async ({
   await crypto.checkKeyBackupAndEnable();
 
   try {
-    await restoreKeyBackup({ crypto, onProgress });
+    await restoreKeyBackup({ mx, crypto, onProgress });
     return {
       verified: true,
       backupKeyLoaded: true,

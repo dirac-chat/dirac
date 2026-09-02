@@ -38,10 +38,20 @@ const LEVEL_RANK: Record<SdkLogLevel, number> = {
 // response) whose target is not in the loaded timeline window: it parks such
 // events instead of guessing a timeline. Dozens per room open, and nothing a
 // user or dirac can act on. Dropped unless the level is set below 'warn'.
-const BENIGN_SDK_WARNINGS = [
+//
+// The Rust crypto store logs one warning per imported room key it already holds
+// a better copy of. A backup restore of a large account produces thousands in a
+// row; the discard is the correct outcome, and there is nothing to act on.
+const BENIGN_SDK_WARNING_PREFIXES = [
   'EventTimelineSet.addEventToTimeline: Ignoring ',
   'EventTimelineSet.insertEventIntoTimeline: Ignoring ',
   'EventTimelineSet:canContain event encountered which cannot be added to any timeline',
+];
+// Matched anywhere in the message: the Rust tracing layer adds the level and
+// target in front ("WARN matrix_sdk_crypto::store: …"), and that framing is
+// the wasm build's to change.
+const BENIGN_SDK_WARNING_FRAGMENTS = [
+  'Received a megolm room key that we already have a better version of',
 ];
 
 // loglevel only ever builds these five; `log` is an alias of `debug`.
@@ -70,7 +80,10 @@ export const readSdkLogLevel = (fallback: SdkLogLevel): SdkLogLevel => {
 export const isBenignSdkWarning = (args: unknown[]): boolean => {
   const message = args.find((arg): arg is string => typeof arg === 'string');
   if (message === undefined) return false;
-  return BENIGN_SDK_WARNINGS.some((prefix) => message.startsWith(prefix));
+  return (
+    BENIGN_SDK_WARNING_PREFIXES.some((prefix) => message.startsWith(prefix)) ||
+    BENIGN_SDK_WARNING_FRAGMENTS.some((fragment) => message.includes(fragment))
+  );
 };
 
 const noop: LoggingMethod = () => undefined;

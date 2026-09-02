@@ -3,9 +3,14 @@ import { useSetAtom } from 'jotai/react';
 import { useCallback, useEffect, useRef } from 'react';
 import { CryptoEvent, CryptoEventHandlerMap } from 'matrix-js-sdk/lib/crypto-api';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { setBackupRestoreStateAtom, backupRestoreProgressAtom, BackupProgressStatus } from '../../state/backupRestore';
+import {
+  setBackupRestoreStateAtom,
+  backupRestoreProgressAtom,
+  BackupProgressStatus,
+} from '../../state/backupRestore';
 import { cryptoRecoveryStatusAtom, defaultCryptoRecoveryStatus } from '../../state/cryptoRecovery';
 import { backupInfoTrusted, getCryptoRecoveryStatus, restoreKeyBackup } from './cryptoRecovery';
+import { isBackupRestored } from './keyBackupRestoreRecord';
 
 export function ClientCryptoRecovery() {
   const mx = useMatrixClient();
@@ -30,6 +35,7 @@ export function ClientCryptoRecovery() {
 
     try {
       await restoreKeyBackup({
+        mx,
         crypto,
         onProgress(progress) {
           setRestoreProgress(progress);
@@ -104,6 +110,9 @@ export function ClientCryptoRecovery() {
 
       if (restoreAttemptedForUsableCycleRef.current) return;
       restoreAttemptedForUsableCycleRef.current = true;
+      // Already restored this backup version on an earlier start: missing keys
+      // are fetched per session by the SDK when a message fails to decrypt.
+      if (isBackupRestored(mx, backupInfo)) return;
       await runRestore();
 
       const refreshedStatus = await getCryptoRecoveryStatus(mx, crypto);
@@ -132,9 +141,10 @@ export function ClientCryptoRecovery() {
     const handleKeyBackupFailed: CryptoEventHandlerMap[CryptoEvent.KeyBackupFailed] = () => {
       reconcile().catch(() => undefined);
     };
-    const handleKeyBackupCached: CryptoEventHandlerMap[CryptoEvent.KeyBackupDecryptionKeyCached] = () => {
-      reconcile().catch(() => undefined);
-    };
+    const handleKeyBackupCached: CryptoEventHandlerMap[CryptoEvent.KeyBackupDecryptionKeyCached] =
+      () => {
+        reconcile().catch(() => undefined);
+      };
     const handleKeysChanged: CryptoEventHandlerMap[CryptoEvent.KeysChanged] = () => {
       reconcile().catch(() => undefined);
     };

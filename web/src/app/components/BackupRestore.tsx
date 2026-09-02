@@ -1,9 +1,6 @@
 import React, { MouseEventHandler, useCallback, useState } from 'react';
-import {
-  useAtom,
-  useSetAtom } from 'jotai';
-import { CryptoApi,
-  KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
+import { useAtom, useSetAtom } from 'jotai';
+import { CryptoApi, KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api';
 import {
   Badge,
   Box,
@@ -21,7 +18,10 @@ import {
   Text,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from './drawer/focusTrap';
 import {
   BackupProgressStatus,
   backupRestoreProgressAtom,
@@ -36,8 +36,9 @@ import {
   useKeyBackupTrust,
 } from '../hooks/useKeyBackup';
 import { stopPropagation } from '../utils/keyboard';
-import { useRestoreBackupOnVerification } from '../hooks/useRestoreBackupOnVerification';
 import { useCryptoSecurityState } from '../hooks/useCryptoSecurityState';
+import { useMatrixClient } from '../hooks/useMatrixClient';
+import { restoreKeyBackupOnce } from '../features/crypto/keyBackupRestoreRecord';
 import { PopOut } from './popout';
 
 type BackupStatusProps = {
@@ -144,6 +145,7 @@ type BackupRestoreTileProps = {
   crypto: CryptoApi;
 };
 export function BackupRestoreTile({ crypto }: BackupRestoreTileProps) {
+  const mx = useMatrixClient();
   const [restoreProgress, setRestoreProgress] = useAtom(backupRestoreProgressAtom);
   const setBackupRestoreState = useSetAtom(setBackupRestoreStateAtom);
   const restoring =
@@ -164,12 +166,13 @@ export function BackupRestoreTile({ crypto }: BackupRestoreTileProps) {
   const [restoreState, restoreBackup] = useAsyncCallback<void, Error, []>(
     useCallback(async () => {
       setBackupRestoreState({ status: BackupProgressStatus.Fetching });
-      await crypto.restoreKeyBackup({
-        progressCallback(progress) {
-          setRestoreProgress(progress);
-        },
-      });
-    }, [crypto, setBackupRestoreState, setRestoreProgress])
+      try {
+        await restoreKeyBackupOnce({ mx, crypto, onProgress: setRestoreProgress });
+      } catch (error) {
+        setBackupRestoreState({ status: BackupProgressStatus.Idle });
+        throw error;
+      }
+    }, [mx, crypto, setBackupRestoreState, setRestoreProgress])
   );
 
   const handleRestore = () => {
@@ -272,7 +275,10 @@ export function BackupRestoreTile({ crypto }: BackupRestoreTileProps) {
       )}
       {backupInfo && cryptoSecurity.currentDeviceVerified === false && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
-          <b>Current device is not verified. Backup restore may still work, but verification is recommended.</b>
+          <b>
+            Current device is not verified. Backup restore may still work, but verification is
+            recommended.
+          </b>
         </Text>
       )}
       {backupInfo && cryptoSecurity.backupDecryptionKeyCached === false && (
@@ -300,10 +306,4 @@ export function BackupRestoreTile({ crypto }: BackupRestoreTileProps) {
       )}
     </InfoCard>
   );
-}
-
-export function AutoRestoreBackupOnVerification() {
-  useRestoreBackupOnVerification();
-
-  return null;
 }
