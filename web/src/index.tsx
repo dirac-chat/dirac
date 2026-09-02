@@ -10,6 +10,13 @@ enableMapSet();
 
 import './index.css';
 import './app/utils/patchMatrixRTCSession';
+import { configureSdkLogging, readSdkLogLevel } from './client/sdkLogging';
+
+// Cap matrix-js-sdk (and relayed Rust crypto) console output. Imports are hoisted,
+// so this runs after the whole module graph loaded, which is still before any
+// client exists (initMatrix and the auth pages create them on demand).
+// `localStorage.dirac_log_level` overrides the default; see sdkLogging.
+configureSdkLogging(readSdkLogLevel(import.meta.env.DEV ? 'info' : 'warn'));
 
 import { trimTrailingSlash } from './app/utils/common';
 import App from './app/pages/App';
@@ -35,7 +42,10 @@ if ('serviceWorker' in navigator) {
     syncSessionToSW(getFallbackMediaSession());
   };
 
-  navigator.serviceWorker.register(swUrl).then(sendSessionToSW).catch(() => undefined);
+  navigator.serviceWorker
+    .register(swUrl)
+    .then(sendSessionToSW)
+    .catch(() => undefined);
   navigator.serviceWorker.ready.then(sendSessionToSW).catch(() => undefined);
   window.addEventListener('load', sendSessionToSW);
   window.addEventListener('online', sendSessionToSW);

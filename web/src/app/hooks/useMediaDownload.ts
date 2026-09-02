@@ -16,6 +16,7 @@ import {
   decryptFile,
   downloadMedia,
   downloadMediaWithProgress,
+  tokenForSameOrigin,
 } from '../utils/matrix';
 import { getTauriFetch, isTauriApp, saveFile } from '../utils/desktop';
 import { resolveDownloadName } from '../utils/downloadName';
@@ -23,22 +24,6 @@ import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/cancelled bar lingers before removing itself.
 const AUTO_DISMISS_MS = 4000;
-
-// The Matrix access token must only ever ride on requests to our own homeserver.
-// Some downloads (X/Twitter preview photos) point at third-party CDNs, and
-// attaching the bearer there would both leak the token and trip a CORS preflight
-// those hosts reject. Returns the token only for same-origin (homeserver) URLs.
-const tokenForUrl = (
-  src: string,
-  baseUrl: string,
-  token: string | null | undefined
-): string | null | undefined => {
-  try {
-    return new URL(src).origin === new URL(baseUrl).origin ? token : undefined;
-  } catch {
-    return undefined;
-  }
-};
 
 // Native download fetch. Tries the webview fetch first (works for same-origin
 // homeserver media, which sends permissive CORS, and for blob: URLs), then
@@ -117,7 +102,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
   // opens it in a tab, which is not a download.
   const runWebDownload = useCallback(
     async (params: StartDownloadParams) => {
-      const token = tokenForUrl(params.src, mx.baseUrl, mx.getAccessToken());
+      const token = tokenForSameOrigin(params.src, mx.baseUrl, mx.getAccessToken());
       const downloaded = await downloadMedia(params.src, token);
       const blob = params.encInfo
         ? await decryptFile(
@@ -164,7 +149,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
         try {
           const downloaded = await fetchNativeMedia(
             params.src,
-            tokenForUrl(params.src, mx.baseUrl, mx.getAccessToken()),
+            tokenForSameOrigin(params.src, mx.baseUrl, mx.getAccessToken()),
             controller.signal,
             ({ received, total }) => updateTask(id, { received, total })
           );

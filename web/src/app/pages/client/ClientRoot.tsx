@@ -38,6 +38,7 @@ import { purgeOutbox } from '../../state/outbox';
 import { AuthMetadataProvider } from '../../hooks/useAuthMetadata';
 import { getFallbackSession } from '../../state/sessions';
 import { syncSessionToSW } from '../../../sw-session';
+import { clearMessageCache } from '../../plugins/message-cache';
 import { AutoDiscovery } from './AutoDiscovery';
 import { PopOut } from '../../components/popout';
 
@@ -144,6 +145,7 @@ const useLogoutListener = (mx?: MatrixClient) => {
       if (mx) await purgeOutbox(mx);
       await mx?.clearStores();
       window.localStorage.clear();
+      clearMessageCache();
       window.location.reload();
     };
 

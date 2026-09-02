@@ -296,6 +296,23 @@ export const mxcUrlToHttp = (
     useAuthentication
   );
 
+// The access token must only ever ride on requests to our own homeserver. Some
+// media URLs (X/Twitter preview photos, remote og:image links) point at
+// third-party hosts; a bearer header there would leak the token and trip a
+// CORS preflight those hosts reject. Returns the token only for same-origin
+// (homeserver) URLs.
+export const tokenForSameOrigin = (
+  src: string,
+  baseUrl: string,
+  token: string | null | undefined
+): string | null | undefined => {
+  try {
+    return new URL(src).origin === new URL(baseUrl).origin ? token : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const downloadMedia = async (src: string, accessToken?: string | null): Promise<Blob> => {
   const headers: Record<string, string> = {};
   if (accessToken) {

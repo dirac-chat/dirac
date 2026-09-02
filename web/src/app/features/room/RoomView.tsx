@@ -26,6 +26,7 @@ import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { PerfProfiler } from '../../perf/PerfProbe';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -228,16 +229,18 @@ export function RoomView({
         <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
       )}
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        <RoomTimeline
-          key={`${roomId}:${selectedThread?.id ?? 'main'}`}
-          room={room}
-          eventId={eventId}
-          thread={selectedThread}
-          roomInputRef={roomInputRef}
-          editor={editor}
-          editId={editId}
-          setEditId={setEditId}
-        />
+        <PerfProfiler id="RoomTimeline">
+          <RoomTimeline
+            key={`${roomId}:${selectedThread?.id ?? 'main'}`}
+            room={room}
+            eventId={eventId}
+            thread={selectedThread}
+            roomInputRef={roomInputRef}
+            editor={editor}
+            editId={editId}
+            setEditId={setEditId}
+          />
+        </PerfProfiler>
         <RoomViewTyping room={room} />
       </Box>
       <Box shrink="No" direction="Column">
