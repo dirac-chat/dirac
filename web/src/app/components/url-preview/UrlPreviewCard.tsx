@@ -25,7 +25,7 @@ import {
 } from '../../hooks/useIntersectionObserver';
 import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
-import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
+import { downloadMedia, mxcUrlToHttp, tokenForSameOrigin } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
 import { AttachmentViewerOverlay } from '../attachment-viewer';
@@ -319,11 +319,18 @@ function useAuthenticatedImgSrc(
   useAuthentication: boolean,
   accessToken: string | null
 ): string | null {
+  const mx = useMatrixClient();
+  const { baseUrl } = mx;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!httpUrl) return undefined;
-    if (!useAuthentication) {
+    // Only homeserver media needs (or may see) the token. Third-party image
+    // hosts (fxTwitter mosaics, remote og:image URLs) get the plain URL: a
+    // bearer header there would leak the token and trips a CORS preflight the
+    // host rejects, failing the request before the catch below could fall back.
+    const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
+    if (!useAuthentication || !token) {
       setBlobUrl(httpUrl);
       return undefined;
     }
@@ -331,7 +338,7 @@ function useAuthenticatedImgSrc(
     let revoked = false;
     let objectUrl: string | undefined;
 
-    downloadMedia(httpUrl, accessToken)
+    downloadMedia(httpUrl, token)
       .then((blob) => {
         if (revoked) return;
         if (blob.size === 0) return;
@@ -346,7 +353,7 @@ function useAuthenticatedImgSrc(
       revoked = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [httpUrl, useAuthentication, accessToken]);
+  }, [httpUrl, useAuthentication, accessToken, baseUrl]);
 
   return blobUrl;
 }
@@ -428,8 +435,7 @@ function getYouTubeStartSeconds(url: string): number | null {
   if (!raw) return null;
   const match = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
   if (!match || (!match[1] && !match[2] && !match[3])) return null;
-  const seconds =
-    Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+  const seconds = Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
   return seconds > 0 ? seconds : null;
 }
 
@@ -728,7 +734,6 @@ function TwitterVideoFrame({
         backgroundColor: '#000',
       }}
       allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-      allowFullScreen
     />
   );
 }
@@ -1229,27 +1234,25 @@ function TwitterEmbed({
           maxHeight={300}
         />
       )}
-      {!mediaGated &&
-        !quote.video &&
-        (quote.photoUrl && (
-          <AuthImg
-            useAuthentication={useAuthentication}
-            accessToken={mx.getAccessToken()}
-            src={quote.photoUrl}
-            alt={quoteText || 'Quoted tweet image'}
-            onResolvedClick={(resolvedSrc) => onImageClick(resolvedSrc, quote.photoUrls)}
-            style={{
-              maxWidth: '100%',
-              maxHeight: '300px',
-              borderRadius: '4px',
-              objectFit: 'contain',
-              objectPosition: 'left top',
-              width: 'auto',
-              height: 'auto',
-              cursor: 'pointer',
-            }}
-          />
-        ))}
+      {!mediaGated && !quote.video && quote.photoUrl && (
+        <AuthImg
+          useAuthentication={useAuthentication}
+          accessToken={mx.getAccessToken()}
+          src={quote.photoUrl}
+          alt={quoteText || 'Quoted tweet image'}
+          onResolvedClick={(resolvedSrc) => onImageClick(resolvedSrc, quote.photoUrls)}
+          style={{
+            maxWidth: '100%',
+            maxHeight: '300px',
+            borderRadius: '4px',
+            objectFit: 'contain',
+            objectPosition: 'left top',
+            width: 'auto',
+            height: 'auto',
+            cursor: 'pointer',
+          }}
+        />
+      )}
     </Box>
   ) : null;
 
@@ -1322,318 +1325,362 @@ export const UrlPreviewCard = as<
   'div',
   { url: string; ts: number; senderId?: string; mediaAutoLoad?: boolean }
 >(({ url, ts, senderId, mediaAutoLoad, ...props }, ref) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
-    const gallery = useContext(UrlPreviewGalleryContext);
-    const profileHandle = getTwitterProfileHandle(url);
-    const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
-    const [profile, setProfile] = useState<TwitterProfile | null>(() =>
-      profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
-    );
-    const [status, setStatus] = useState<TwitterStatus | null>(() =>
-      twitterStatusApiUrl ? twitterStatusCache.get(twitterStatusApiUrl) ?? null : null
-    );
-    const [profileSettled, setProfileSettled] = useState(
-      () => !profileHandle || twitterProfileCache.has(profileHandle)
-    );
-    const [statusSettled, setStatusSettled] = useState(
-      () => !twitterStatusApiUrl || twitterStatusCache.has(twitterStatusApiUrl)
-    );
-    const [localImgViewer, setLocalImgViewer] = useState<{
-      src: string;
-      alt: string;
-      downloadUrls?: string[];
-    } | null>(null);
-    const [isExpanded, setIsExpanded] = useState(false);
-    // Locally collapsed (the × button) is persistent and keyed by the URL, so
-    // collapsing a link collapses every preview of that URL, everywhere.
-    const collapseKey = hiddenUrlKey(url);
-    const collapsed = useIsMediaHidden(collapseKey);
-    const setMediaHidden = useSetMediaHidden();
-    // Per-user media filter: a filtered sender's link previews render blurred
-    // behind a click-to-reveal gate (session only), same as their attachments.
-    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
-    const [filterRevealed, setFilterRevealed] = useState(false);
-    const filterGated = senderFiltered && !filterRevealed;
-    // Media auto-load off (global setting or per-room switch): preview *text*
-    // still loads — the metadata fetches (Synapse preview JSON, fxTwitter API)
-    // are cheap text requests and users still want to read/judge the preview.
-    // Only the media inside the card gates: each image/video/embed slot renders
-    // a compact "View" chip instead, and revealing any one loads all media in
-    // the card (session only). Direct image links are the exception — the image
-    // IS the whole preview, so they whole-gate behind a chip with no fetch at
-    // all. Only an explicit `false` gates, so call sites that don't thread the
-    // setting keep the old behavior.
-    const [viewRevealed, setViewRevealed] = useState(false);
-    const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
-    const revealMedia = useCallback(() => setViewRevealed(true), []);
-    const collapse = useCallback(
-      () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
-      [setMediaHidden, collapseKey]
-    );
-    const expand = useCallback(
-      () => setMediaHidden({ type: 'SHOW', key: collapseKey }),
-      [setMediaHidden, collapseKey]
-    );
-    // Direct image links collapse to a compact restore chip rather than a URL bar.
-    const isImageLink = useMemo(
-      () => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url),
-      [url]
-    );
-    const [previewStatus, loadPreview] = useAsyncCallback(
-      useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
-    );
-    // Direct image links whole-gate: there is no text to show, so skip even the
-    // metadata fetch until the chip is clicked. All other links fetch metadata
-    // normally and gate only their media slots.
-    const autoLoadFetchGated = autoLoadGated && isImageLink;
+  const mx = useMatrixClient();
+  const useAuthentication = useMediaAuthentication();
+  const gallery = useContext(UrlPreviewGalleryContext);
+  const profileHandle = getTwitterProfileHandle(url);
+  const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
+  const [profile, setProfile] = useState<TwitterProfile | null>(() =>
+    profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
+  );
+  const [status, setStatus] = useState<TwitterStatus | null>(() =>
+    twitterStatusApiUrl ? twitterStatusCache.get(twitterStatusApiUrl) ?? null : null
+  );
+  const [profileSettled, setProfileSettled] = useState(
+    () => !profileHandle || twitterProfileCache.has(profileHandle)
+  );
+  const [statusSettled, setStatusSettled] = useState(
+    () => !twitterStatusApiUrl || twitterStatusCache.has(twitterStatusApiUrl)
+  );
+  const [localImgViewer, setLocalImgViewer] = useState<{
+    src: string;
+    alt: string;
+    downloadUrls?: string[];
+  } | null>(null);
+  const [isExpanded, setIsExpanded] = useState(false);
+  // Locally collapsed (the × button) is persistent and keyed by the URL, so
+  // collapsing a link collapses every preview of that URL, everywhere.
+  const collapseKey = hiddenUrlKey(url);
+  const collapsed = useIsMediaHidden(collapseKey);
+  const setMediaHidden = useSetMediaHidden();
+  // Per-user media filter: a filtered sender's link previews render blurred
+  // behind a click-to-reveal gate (session only), same as their attachments.
+  const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
+  const [filterRevealed, setFilterRevealed] = useState(false);
+  const filterGated = senderFiltered && !filterRevealed;
+  // Media auto-load off (global setting or per-room switch): preview *text*
+  // still loads — the metadata fetches (Synapse preview JSON, fxTwitter API)
+  // are cheap text requests and users still want to read/judge the preview.
+  // Only the media inside the card gates: each image/video/embed slot renders
+  // a compact "View" chip instead, and revealing any one loads all media in
+  // the card (session only). Direct image links are the exception — the image
+  // IS the whole preview, so they whole-gate behind a chip with no fetch at
+  // all. Only an explicit `false` gates, so call sites that don't thread the
+  // setting keep the old behavior.
+  const [viewRevealed, setViewRevealed] = useState(false);
+  const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
+  const revealMedia = useCallback(() => setViewRevealed(true), []);
+  const collapse = useCallback(
+    () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
+    [setMediaHidden, collapseKey]
+  );
+  const expand = useCallback(
+    () => setMediaHidden({ type: 'SHOW', key: collapseKey }),
+    [setMediaHidden, collapseKey]
+  );
+  // Direct image links collapse to a compact restore chip rather than a URL bar.
+  const isImageLink = useMemo(() => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url), [url]);
+  const [previewStatus, loadPreview] = useAsyncCallback(
+    useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
+  );
+  // Direct image links whole-gate: there is no text to show, so skip even the
+  // metadata fetch until the chip is clicked. All other links fetch metadata
+  // normally and gate only their media slots.
+  const autoLoadFetchGated = autoLoadGated && isImageLink;
 
-    // fxTwitter is the primary source for X/Twitter links. The Synapse preview
-    // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
-    // fxTwitter fetch finishes without usable data. This avoids the redundant Synapse
-    // round-trip for every X link and keeps the embed working even when Synapse's
-    // link-preview backend can't reach the network.
-    const isTwitter = isTwitterUrl(url);
-    const twitterSettled = profileSettled && statusSettled;
-    const twitterHasData = Boolean(profile || status);
-    const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
+  // fxTwitter is the primary source for X/Twitter links. The Synapse preview
+  // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
+  // fxTwitter fetch finishes without usable data. This avoids the redundant Synapse
+  // round-trip for every X link and keeps the embed working even when Synapse's
+  // link-preview backend can't reach the network.
+  const isTwitter = isTwitterUrl(url);
+  const twitterSettled = profileSettled && statusSettled;
+  const twitterHasData = Boolean(profile || status);
+  const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
 
-    useEffect(() => {
-      // Skip the preview fetch entirely while collapsed, gated by the
-      // per-user filter, or whole-gated (direct image link with auto-load
-      // off) — nothing to render; the gate reveal triggers the fetch via
-      // this effect's deps.
-      if (collapsed || filterGated || autoLoadFetchGated) return;
-      if (needsSynapsePreview) loadPreview();
-    }, [collapsed, filterGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
+  useEffect(() => {
+    // Skip the preview fetch entirely while collapsed, gated by the
+    // per-user filter, or whole-gated (direct image link with auto-load
+    // off) — nothing to render; the gate reveal triggers the fetch via
+    // this effect's deps.
+    if (collapsed || filterGated || autoLoadFetchGated) return;
+    // Failures land in previewStatus; nothing else consumes the rejection.
+    if (needsSynapsePreview) loadPreview().catch(() => undefined);
+  }, [collapsed, filterGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
 
-    useEffect(() => {
-      if (collapsed || filterGated) return undefined;
-      if (!profileHandle) {
+  useEffect(() => {
+    if (collapsed || filterGated) return undefined;
+    if (!profileHandle) {
+      setProfile(null);
+      setProfileSettled(true);
+      return undefined;
+    }
+    if (twitterProfileCache.has(profileHandle)) {
+      setProfile(twitterProfileCache.get(profileHandle) ?? null);
+      setProfileSettled(true);
+      return undefined;
+    }
+
+    let disposed = false;
+    setProfile(null);
+    setProfileSettled(false);
+
+    fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        const parsed = parseFxTwitterProfile(data, profileHandle);
+        twitterProfileCache.set(profileHandle, parsed);
+        if (disposed) return;
+        setProfile(parsed);
+        setProfileSettled(true);
+      })
+      .catch(() => {
+        if (disposed) return;
         setProfile(null);
         setProfileSettled(true);
-        return undefined;
-      }
-      if (twitterProfileCache.has(profileHandle)) {
-        setProfile(twitterProfileCache.get(profileHandle) ?? null);
-        setProfileSettled(true);
-        return undefined;
-      }
+      });
 
-      let disposed = false;
-      setProfile(null);
-      setProfileSettled(false);
+    return () => {
+      disposed = true;
+    };
+  }, [collapsed, filterGated, profileHandle]);
 
-      fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data) => {
-          const parsed = parseFxTwitterProfile(data, profileHandle);
-          twitterProfileCache.set(profileHandle, parsed);
-          if (disposed) return;
-          setProfile(parsed);
-          setProfileSettled(true);
-        })
-        .catch(() => {
-          if (disposed) return;
-          setProfile(null);
-          setProfileSettled(true);
-        });
+  useEffect(() => {
+    if (collapsed || filterGated) return undefined;
+    if (!twitterStatusApiUrl) {
+      setStatus(null);
+      setStatusSettled(true);
+      return undefined;
+    }
+    if (twitterStatusCache.has(twitterStatusApiUrl)) {
+      setStatus(twitterStatusCache.get(twitterStatusApiUrl) ?? null);
+      setStatusSettled(true);
+      return undefined;
+    }
 
-      return () => {
-        disposed = true;
-      };
-    }, [collapsed, filterGated, profileHandle]);
+    let disposed = false;
+    setStatus(null);
+    setStatusSettled(false);
 
-    useEffect(() => {
-      if (collapsed || filterGated) return undefined;
-      if (!twitterStatusApiUrl) {
+    fetch(twitterStatusApiUrl)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        const parsed = parseFxTwitterStatus(data);
+        twitterStatusCache.set(twitterStatusApiUrl, parsed);
+        if (disposed) return;
+        setStatus(parsed);
+        setStatusSettled(true);
+      })
+      .catch(() => {
+        if (disposed) return;
         setStatus(null);
         setStatusSettled(true);
-        return undefined;
-      }
-      if (twitterStatusCache.has(twitterStatusApiUrl)) {
-        setStatus(twitterStatusCache.get(twitterStatusApiUrl) ?? null);
-        setStatusSettled(true);
-        return undefined;
-      }
+      });
 
-      let disposed = false;
-      setStatus(null);
-      setStatusSettled(false);
+    return () => {
+      disposed = true;
+    };
+  }, [collapsed, filterGated, twitterStatusApiUrl]);
 
-      fetch(twitterStatusApiUrl)
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data) => {
-          const parsed = parseFxTwitterStatus(data);
-          twitterStatusCache.set(twitterStatusApiUrl, parsed);
-          if (disposed) return;
-          setStatus(parsed);
-          setStatusSettled(true);
-        })
-        .catch(() => {
-          if (disposed) return;
-          setStatus(null);
-          setStatusSettled(true);
-        });
+  const getGalleryImageInfo = useCallback(
+    (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
+      const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
+      const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+      const previewTitle = defaultTitle || tryDecodeURIComponent(url);
 
-      return () => {
-        disposed = true;
-      };
-    }, [collapsed, filterGated, twitterStatusApiUrl]);
-
-    const getGalleryImageInfo = useCallback(
-      (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
-        const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
-        const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
-        const previewTitle = defaultTitle || tryDecodeURIComponent(url);
-
-        if (isTwitterUrl(url) && profile?.avatarUrl) {
-          return {
-            src: profile.avatarUrl,
-            alt: previewTitle,
-          };
-        }
-
-        if (!ogImage) return null;
-
-        const fullImageUrl = mxcUrlToHttp(
-          mx,
-          ogImage,
-          useAuthentication,
-          undefined,
-          undefined,
-          undefined,
-          false
-        );
-
-        if (!fullImageUrl) return null;
+      if (isTwitterUrl(url) && profile?.avatarUrl) {
         return {
-          src: fullImageUrl,
+          src: profile.avatarUrl,
           alt: previewTitle,
         };
-      },
-      [mx, useAuthentication, url, profile?.avatarUrl]
-    );
-
-    const galleryImageInfo = useMemo(
-      () =>
-        previewStatus.status === AsyncStatus.Success
-          ? getGalleryImageInfo(previewStatus.data)
-          : null,
-      [previewStatus, getGalleryImageInfo]
-    );
-
-    const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(async () => {
-      if (!galleryImageInfo) return null;
-      if (useAuthentication) {
-        try {
-          const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
-          return {
-            src: URL.createObjectURL(blob),
-            alt: galleryImageInfo.alt,
-            ownedSrc: true,
-          };
-        } catch {
-          return {
-            src: galleryImageInfo.src,
-            alt: galleryImageInfo.alt,
-            ownedSrc: false,
-          };
-        }
       }
 
+      if (!ogImage) return null;
+
+      const fullImageUrl = mxcUrlToHttp(
+        mx,
+        ogImage,
+        useAuthentication,
+        undefined,
+        undefined,
+        undefined,
+        false
+      );
+
+      if (!fullImageUrl) return null;
       return {
-        src: galleryImageInfo.src,
-        alt: galleryImageInfo.alt,
-        ownedSrc: false,
+        src: fullImageUrl,
+        alt: previewTitle,
       };
-    }, [galleryImageInfo, mx, useAuthentication]);
+    },
+    [mx, useAuthentication, url, profile?.avatarUrl]
+  );
 
-    useEffect(() => {
-      if (!gallery) return undefined;
-      gallery.registerResolver(url, galleryImageInfo ? resolveGalleryImage : undefined);
-      return () => {
-        gallery.registerResolver(url, undefined);
-      };
-    }, [gallery, url, galleryImageInfo, resolveGalleryImage]);
+  const galleryImageInfo = useMemo(
+    () =>
+      previewStatus.status === AsyncStatus.Success ? getGalleryImageInfo(previewStatus.data) : null,
+    [previewStatus, getGalleryImageInfo]
+  );
 
-    const openPreviewImage = useCallback(
-      (src: string, downloadUrls?: string[], altOverride?: string) => {
-        const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
-        if (gallery) {
-          gallery.openImage(url, src, alt, false, downloadUrls);
-          return;
-        }
-        setLocalImgViewer({ src, alt, downloadUrls });
-      },
-      [gallery, galleryImageInfo?.alt, url]
-    );
-
-    const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
-      const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
-      const hasImage = ogImage.length > 0;
-      const imgUrl = hasImage
-        ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
-        : null;
-      const videoUrl = prev['og:video'] || prev['og:video:url'];
-      const videoType = prev['og:video:type'];
-      const description = getPreviewText(prev, [
-        'og:description',
-        'twitter:description',
-        'description',
-      ]);
-      const previewTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
-      const usefulTitle = hasUsefulTitle(previewTitle, url);
-      const imgType = prev['og:image:type'];
-      const isImageOnly =
-        hasImage &&
-        !videoUrl &&
-        !description &&
-        !usefulTitle &&
-        ((typeof imgType === 'string' && imgType.startsWith('image/')) ||
-          /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url));
-
-      // Twitter/X embed
-      if (isTwitterUrl(url)) {
-        const hasProfileContent = Boolean(
-          profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
-        );
-        const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
-        if (
-          !videoUrl &&
-          !hasStatusContent &&
-          !hasImage &&
-          !description &&
-          !usefulTitle &&
-          !hasProfileContent
-        )
-          return null;
+  const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(async () => {
+    if (!galleryImageInfo) return null;
+    if (useAuthentication) {
+      try {
+        const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
         return {
-          withoutContainer: false,
-          node: (
-            <TwitterEmbed
-              url={url}
-              prev={prev}
-              mx={mx}
-              useAuthentication={useAuthentication}
-              onImageClick={openPreviewImage}
-              profile={profile}
-              isProfileLink={Boolean(profileHandle)}
-              status={status}
-              mediaGated={autoLoadGated}
-              onRevealMedia={revealMedia}
-            />
-          ),
+          src: URL.createObjectURL(blob),
+          alt: galleryImageInfo.alt,
+          ownedSrc: true,
+        };
+      } catch {
+        return {
+          src: galleryImageInfo.src,
+          alt: galleryImageInfo.alt,
+          ownedSrc: false,
         };
       }
+    }
 
-      // YouTube embed
-      const ytMatch = url.match(
-        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
+    return {
+      src: galleryImageInfo.src,
+      alt: galleryImageInfo.alt,
+      ownedSrc: false,
+    };
+  }, [galleryImageInfo, mx, useAuthentication]);
+
+  useEffect(() => {
+    if (!gallery) return undefined;
+    gallery.registerResolver(url, galleryImageInfo ? resolveGalleryImage : undefined);
+    return () => {
+      gallery.registerResolver(url, undefined);
+    };
+  }, [gallery, url, galleryImageInfo, resolveGalleryImage]);
+
+  const openPreviewImage = useCallback(
+    (src: string, downloadUrls?: string[], altOverride?: string) => {
+      const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
+      if (gallery) {
+        gallery.openImage(url, src, alt, false, downloadUrls);
+        return;
+      }
+      setLocalImgViewer({ src, alt, downloadUrls });
+    },
+    [gallery, galleryImageInfo?.alt, url]
+  );
+
+  const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
+    const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
+    const hasImage = ogImage.length > 0;
+    const imgUrl = hasImage
+      ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
+      : null;
+    const videoUrl = prev['og:video'] || prev['og:video:url'];
+    const videoType = prev['og:video:type'];
+    const description = getPreviewText(prev, [
+      'og:description',
+      'twitter:description',
+      'description',
+    ]);
+    const previewTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
+    const usefulTitle = hasUsefulTitle(previewTitle, url);
+    const imgType = prev['og:image:type'];
+    const isImageOnly =
+      hasImage &&
+      !videoUrl &&
+      !description &&
+      !usefulTitle &&
+      ((typeof imgType === 'string' && imgType.startsWith('image/')) ||
+        /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url));
+
+    // Twitter/X embed
+    if (isTwitterUrl(url)) {
+      const hasProfileContent = Boolean(
+        profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
       );
-      if (ytMatch) {
-        const videoId = ytMatch[1];
-        const startSeconds = getYouTubeStartSeconds(url);
+      const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
+      if (
+        !videoUrl &&
+        !hasStatusContent &&
+        !hasImage &&
+        !description &&
+        !usefulTitle &&
+        !hasProfileContent
+      )
+        return null;
+      return {
+        withoutContainer: false,
+        node: (
+          <TwitterEmbed
+            url={url}
+            prev={prev}
+            mx={mx}
+            useAuthentication={useAuthentication}
+            onImageClick={openPreviewImage}
+            profile={profile}
+            isProfileLink={Boolean(profileHandle)}
+            status={status}
+            mediaGated={autoLoadGated}
+            onRevealMedia={revealMedia}
+          />
+        ),
+      };
+    }
+
+    // YouTube embed
+    const ytMatch = url.match(
+      /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
+    );
+    if (ytMatch) {
+      const videoId = ytMatch[1];
+      const startSeconds = getYouTubeStartSeconds(url);
+      return {
+        withoutContainer: false,
+        node: (
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              size="T200"
+              priority="300"
+            >
+              YouTube | {previewTitle || tryDecodeURIComponent(url)}
+            </Text>
+            {previewTitle && (
+              <Text truncate priority="400">
+                <b>{previewTitle}</b>
+              </Text>
+            )}
+            {autoLoadGated ? (
+              <MediaAutoLoadGate video onReveal={revealMedia} />
+            ) : (
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${videoId}${
+                  startSeconds !== null ? `?start=${startSeconds}` : ''
+                }`}
+                title={previewTitle || 'YouTube video'}
+                style={{
+                  width: '100%',
+                  aspectRatio: '16/9',
+                  border: 'none',
+                  borderRadius: '4px',
+                  marginTop: '4px',
+                }}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture"
+              />
+            )}
+          </UrlPreviewContent>
+        ),
+      };
+    }
+
+    if (isImageOnly) {
+      if (autoLoadGated) {
+        // The whole preview is one image — show the URL plus a View chip in a
+        // regular card instead of fetching it.
         return {
           withoutContainer: false,
           node: (
@@ -1648,111 +1695,62 @@ export const UrlPreviewCard = as<
                 size="T200"
                 priority="300"
               >
-                YouTube | {previewTitle || tryDecodeURIComponent(url)}
+                {tryDecodeURIComponent(url)}
               </Text>
-              {previewTitle && (
-                <Text truncate priority="400">
-                  <b>{previewTitle}</b>
-                </Text>
-              )}
-              {autoLoadGated ? (
-                <MediaAutoLoadGate video onReveal={revealMedia} />
-              ) : (
-                <iframe
-                  src={`https://www.youtube-nocookie.com/embed/${videoId}${
-                    startSeconds !== null ? `?start=${startSeconds}` : ''
-                  }`}
-                  title={previewTitle || 'YouTube video'}
-                  style={{
-                    width: '100%',
-                    aspectRatio: '16/9',
-                    border: 'none',
-                    borderRadius: '4px',
-                    marginTop: '4px',
-                  }}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                />
-              )}
+              <MediaAutoLoadGate onReveal={revealMedia} />
             </UrlPreviewContent>
           ),
         };
       }
-
-      if (isImageOnly) {
-        if (autoLoadGated) {
-          // The whole preview is one image — show the URL plus a View chip in a
-          // regular card instead of fetching it.
-          return {
-            withoutContainer: false,
-            node: (
-              <UrlPreviewContent>
-                <Text
-                  style={linkStyles}
-                  truncate
-                  as="a"
-                  href={url}
-                  target="_blank"
-                  rel="noreferrer"
-                  size="T200"
-                  priority="300"
-                >
-                  {tryDecodeURIComponent(url)}
-                </Text>
-                <MediaAutoLoadGate onReveal={revealMedia} />
-              </UrlPreviewContent>
-            ),
-          };
-        }
-        const fullImgOnlyUrl = hasImage
-          ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
-          : null;
-        const imgWidth = toPositiveNumber(prev['og:image:width']);
-        const imgHeight = toPositiveNumber(prev['og:image:height']);
-        const previewBaseWidth = 300;
-        const resolvedWidth = imgWidth ?? previewBaseWidth;
-        const resolvedHeight = imgHeight ?? previewBaseWidth;
-        const scaledHeight = (previewBaseWidth / resolvedWidth) * resolvedHeight;
-        const previewHeight = Math.max(48, scaledHeight);
-        return {
-          withoutContainer: true,
-          node: (
-            <Box
-              shrink="No"
+      const fullImgOnlyUrl = hasImage
+        ? mxcUrlToHttp(mx, ogImage, useAuthentication, undefined, undefined, undefined, false)
+        : null;
+      const imgWidth = toPositiveNumber(prev['og:image:width']);
+      const imgHeight = toPositiveNumber(prev['og:image:height']);
+      const previewBaseWidth = 300;
+      const resolvedWidth = imgWidth ?? previewBaseWidth;
+      const resolvedHeight = imgHeight ?? previewBaseWidth;
+      const scaledHeight = (previewBaseWidth / resolvedWidth) * resolvedHeight;
+      const previewHeight = Math.max(48, scaledHeight);
+      return {
+        withoutContainer: true,
+        node: (
+          <Box
+            shrink="No"
+            style={{
+              width: `${previewBaseWidth}px`,
+              maxWidth: '100%',
+              height: `${previewHeight}px`,
+              maxHeight: '400px',
+              borderRadius: '8px',
+              overflow: 'hidden',
+              lineHeight: 0,
+            }}
+          >
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={fullImgOnlyUrl || imgUrl || undefined}
+              alt={previewTitle || tryDecodeURIComponent(url)}
+              title={previewTitle || tryDecodeURIComponent(url)}
+              onResolvedClick={openPreviewImage}
+              className={mediaCss.Image}
               style={{
-                width: `${previewBaseWidth}px`,
-                maxWidth: '100%',
-                height: `${previewHeight}px`,
-                maxHeight: '400px',
-                borderRadius: '8px',
-                overflow: 'hidden',
-                lineHeight: 0,
+                display: 'block',
+                cursor: 'pointer',
               }}
-            >
-              <AuthImg
-                useAuthentication={useAuthentication}
-                accessToken={mx.getAccessToken()}
-                src={fullImgOnlyUrl || imgUrl || undefined}
-                alt={previewTitle || tryDecodeURIComponent(url)}
-                title={previewTitle || tryDecodeURIComponent(url)}
-                onResolvedClick={openPreviewImage}
-                className={mediaCss.Image}
-                style={{
-                  display: 'block',
-                  cursor: 'pointer',
-                }}
-              />
-            </Box>
-          ),
-        };
-      }
+            />
+          </Box>
+        ),
+      };
+    }
 
-      if (!hasImage && !videoUrl && !description && !usefulTitle) return null;
+    if (!hasImage && !videoUrl && !description && !usefulTitle) return null;
 
-      const isLongText = description.length > 150;
+    const isLongText = description.length > 150;
 
-      const iframeHtml = videoUrl
-        ? `
+    const iframeHtml = videoUrl
+      ? `
         <html>
           <head>
             <meta name="referrer" content="no-referrer" />
@@ -1768,269 +1766,265 @@ export const UrlPreviewCard = as<
           </body>
         </html>
       `
-        : '';
+      : '';
 
-      return {
-        withoutContainer: false,
-        node: (
-          <>
-            {autoLoadGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
-            {!autoLoadGated && imgUrl && !videoUrl && (
-              <AuthImg
-                useAuthentication={useAuthentication}
-                accessToken={mx.getAccessToken()}
-                src={imgUrl}
-                alt={previewTitle}
-                title={previewTitle}
-                onResolvedClick={openPreviewImage}
+    return {
+      withoutContainer: false,
+      node: (
+        <>
+          {autoLoadGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
+          {!autoLoadGated && imgUrl && !videoUrl && (
+            <AuthImg
+              useAuthentication={useAuthentication}
+              accessToken={mx.getAccessToken()}
+              src={imgUrl}
+              alt={previewTitle}
+              title={previewTitle}
+              onResolvedClick={openPreviewImage}
+              style={{
+                cursor: 'pointer',
+                maxWidth: '100px',
+                maxHeight: '100px',
+                objectFit: 'contain',
+                objectPosition: 'center',
+                flexShrink: 0,
+                overflow: 'hidden',
+              }}
+            />
+          )}
+          <UrlPreviewContent>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              size="T200"
+              priority="300"
+            >
+              {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
+              {tryDecodeURIComponent(url)}
+            </Text>
+            {usefulTitle && (
+              <Text truncate priority="400">
+                <b>{previewTitle}</b>
+              </Text>
+            )}
+            {description && (
+              <Box direction="Column">
+                <Text size="T200" priority="300">
+                  <UrlPreviewDescription
+                    style={isExpanded ? { WebkitLineClamp: 'unset', maxHeight: 'none' } : undefined}
+                  >
+                    {description}
+                  </UrlPreviewDescription>
+                </Text>
+                {isLongText && !isExpanded && (
+                  <Text
+                    as="span"
+                    onClick={(e: React.MouseEvent) => {
+                      e.preventDefault();
+                      setIsExpanded(true);
+                    }}
+                    style={{
+                      color: color.Primary.Main,
+                      cursor: 'pointer',
+                      marginTop: '4px',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Read more
+                  </Text>
+                )}
+              </Box>
+            )}
+            {autoLoadGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
+            {!autoLoadGated && videoUrl && (
+              <iframe
+                srcDoc={iframeHtml}
+                title="Video player"
                 style={{
-                  cursor: 'pointer',
-                  maxWidth: '100px',
-                  maxHeight: '100px',
-                  objectFit: 'contain',
-                  objectPosition: 'center',
-                  flexShrink: 0,
-                  overflow: 'hidden',
+                  width: '100%',
+                  aspectRatio: '16/9',
+                  maxHeight: '400px',
+                  border: 'none',
+                  borderRadius: '4px',
+                  marginTop: '4px',
+                  backgroundColor: '#000',
                 }}
+                allow="fullscreen; encrypted-media; picture-in-picture"
               />
             )}
-            <UrlPreviewContent>
-              <Text
-                style={linkStyles}
-                truncate
-                as="a"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                size="T200"
-                priority="300"
-              >
-                {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
-                {tryDecodeURIComponent(url)}
-              </Text>
-              {usefulTitle && (
-                <Text truncate priority="400">
-                  <b>{previewTitle}</b>
-                </Text>
-              )}
-              {description && (
-                <Box direction="Column">
-                  <Text size="T200" priority="300">
-                    <UrlPreviewDescription
-                      style={
-                        isExpanded ? { WebkitLineClamp: 'unset', maxHeight: 'none' } : undefined
-                      }
-                    >
-                      {description}
-                    </UrlPreviewDescription>
-                  </Text>
-                  {isLongText && !isExpanded && (
-                    <Text
-                      as="span"
-                      onClick={(e: React.MouseEvent) => {
-                        e.preventDefault();
-                        setIsExpanded(true);
-                      }}
-                      style={{
-                        color: color.Primary.Main,
-                        cursor: 'pointer',
-                        marginTop: '4px',
-                        fontSize: '0.8rem',
-                        fontWeight: 600,
-                      }}
-                    >
-                      Read more
-                    </Text>
-                  )}
-                </Box>
-              )}
-              {autoLoadGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
-              {!autoLoadGated && videoUrl && (
-                <iframe
-                  srcDoc={iframeHtml}
-                  title="Video player"
-                  style={{
-                    width: '100%',
-                    aspectRatio: '16/9',
-                    maxHeight: '400px',
-                    border: 'none',
-                    borderRadius: '4px',
-                    marginTop: '4px',
-                    backgroundColor: '#000',
-                  }}
-                  allow="fullscreen; encrypted-media; picture-in-picture"
-                  allowFullScreen
-                />
-              )}
-            </UrlPreviewContent>
-          </>
-        ),
-      };
+          </UrlPreviewContent>
+        </>
+      ),
     };
+  };
 
-    if (collapsed) {
-      if (isImageLink) {
-        return (
-          <Chip
-            variant="Secondary"
-            radii="Pill"
-            outlined
-            onClick={expand}
-            before={<Icon size="100" src={Icons.Eye} />}
-          >
-            <Text size="B300">Show image</Text>
-          </Chip>
-        );
-      }
-      return (
-        <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
-          <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
-            <Box grow="Yes" style={{ minWidth: 0 }}>
-              <Text
-                style={linkStyles}
-                truncate
-                as="a"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                size="T200"
-                priority="300"
-              >
-                {tryDecodeURIComponent(url)}
-              </Text>
-            </Box>
-            <IconButton
-              size="300"
-              radii="Pill"
-              variant="Secondary"
-              onClick={expand}
-              aria-label="Show preview"
-            >
-              <Icon size="100" src={Icons.ChevronBottom} />
-            </IconButton>
-          </Box>
-        </UrlPreview>
-      );
-    }
-
-    if (autoLoadFetchGated) {
-      // Direct image link with media auto-load off: the image is the whole
-      // preview, so nothing has been fetched — a compact chip stands in for it.
-      // Other previews render normally (text loads) and gate media per slot.
+  if (collapsed) {
+    if (isImageLink) {
       return (
         <Chip
           variant="Secondary"
           radii="Pill"
           outlined
-          onClick={revealMedia}
-          before={<Icon size="100" src={Icons.Photo} />}
-          title="Media auto-load is off — click to load this image"
+          onClick={expand}
+          before={<Icon size="100" src={Icons.Eye} />}
         >
-          <Text size="B300">View image</Text>
+          <Text size="B300">Show image</Text>
         </Chip>
       );
     }
-
-    const previewData = previewStatus.status === AsyncStatus.Success ? previewStatus.data : null;
-
-    let loading: boolean;
-    let previewContent: UrlPreviewRenderContent | null;
-    if (isTwitter && !twitterSettled) {
-      // Still fetching fxTwitter data — its result (not Synapse) drives the embed.
-      loading = true;
-      previewContent = null;
-    } else if (isTwitter && twitterHasData) {
-      // Render straight from fxTwitter; Synapse preview isn't needed or requested.
-      loading = false;
-      previewContent = renderContent(previewData ?? EMPTY_PREVIEW);
-    } else if (previewStatus.status === AsyncStatus.Error) {
-      // Synapse fallback failed (non-Twitter, or fxTwitter returned nothing).
-      loading = false;
-      previewContent = null;
-    } else if (previewData) {
-      loading = false;
-      previewContent = renderContent(previewData);
-    } else {
-      // Synapse fallback still in flight.
-      loading = true;
-      previewContent = null;
-    }
-
-    if (!loading && !previewContent) return null;
-
-    const cardNode =
-      !loading && previewContent?.withoutContainer ? (
-        <Box className={urlPreviewCss.ImageEmbedWrap}>
-          {previewContent.node}
+    return (
+      <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
+        <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
+          <Box grow="Yes" style={{ minWidth: 0 }}>
+            <Text
+              style={linkStyles}
+              truncate
+              as="a"
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              size="T200"
+              priority="300"
+            >
+              {tryDecodeURIComponent(url)}
+            </Text>
+          </Box>
           <IconButton
-            className={urlPreviewCss.ImageEmbedClose}
             size="300"
             radii="Pill"
             variant="Secondary"
-            onClick={collapse}
-            aria-label="Hide image"
+            onClick={expand}
+            aria-label="Show preview"
           >
-            <Icon size="100" src={Icons.Cross} />
+            <Icon size="100" src={Icons.ChevronBottom} />
           </IconButton>
         </Box>
-      ) : (
-        <UrlPreview {...props} ref={ref}>
-          <button
-            type="button"
-            className={urlPreviewCss.UrlPreviewClose}
-            onClick={collapse}
-            aria-label="Collapse preview"
-          >
-            <Icon size="50" src={Icons.Cross} />
-          </button>
-          {!loading ? (
-            previewContent?.node
-          ) : (
-            <Box grow="Yes" alignItems="Center" justifyContent="Center">
-              <Spinner variant="Secondary" size="400" />
-            </Box>
-          )}
-        </UrlPreview>
-      );
-
-    return (
-      <>
-        {localImgViewer && (
-          <AttachmentViewerOverlay open requestClose={() => setLocalImgViewer(null)}>
-            <ImageViewer
-              src={localImgViewer.src}
-              alt={localImgViewer.alt}
-              downloadUrls={localImgViewer.downloadUrls}
-              requestClose={() => setLocalImgViewer(null)}
-            />
-          </AttachmentViewerOverlay>
-        )}
-        {filterGated ? (
-          // Whole-card click-to-reveal gate, matching ImageContent's behavior:
-          // the blurred content is inert (pointer-events none) so the link and
-          // collapse controls can't be hit until revealed.
-          // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
-          <div className={urlPreviewCss.FilterGate} onClick={() => setFilterRevealed(true)}>
-            <div className={urlPreviewCss.FilterGateContent} aria-hidden>
-              {cardNode}
-            </div>
-            <Box
-              className={urlPreviewCss.FilterGateOverlay}
-              alignItems="Center"
-              justifyContent="Center"
-            >
-              <Chip variant="Secondary" radii="Pill" size="500" outlined>
-                <Text size="B300">Filtered</Text>
-              </Chip>
-            </Box>
-          </div>
-        ) : (
-          cardNode
-        )}
-      </>
+      </UrlPreview>
     );
   }
-);
+
+  if (autoLoadFetchGated) {
+    // Direct image link with media auto-load off: the image is the whole
+    // preview, so nothing has been fetched — a compact chip stands in for it.
+    // Other previews render normally (text loads) and gate media per slot.
+    return (
+      <Chip
+        variant="Secondary"
+        radii="Pill"
+        outlined
+        onClick={revealMedia}
+        before={<Icon size="100" src={Icons.Photo} />}
+        title="Media auto-load is off — click to load this image"
+      >
+        <Text size="B300">View image</Text>
+      </Chip>
+    );
+  }
+
+  const previewData = previewStatus.status === AsyncStatus.Success ? previewStatus.data : null;
+
+  let loading: boolean;
+  let previewContent: UrlPreviewRenderContent | null;
+  if (isTwitter && !twitterSettled) {
+    // Still fetching fxTwitter data — its result (not Synapse) drives the embed.
+    loading = true;
+    previewContent = null;
+  } else if (isTwitter && twitterHasData) {
+    // Render straight from fxTwitter; Synapse preview isn't needed or requested.
+    loading = false;
+    previewContent = renderContent(previewData ?? EMPTY_PREVIEW);
+  } else if (previewStatus.status === AsyncStatus.Error) {
+    // Synapse fallback failed (non-Twitter, or fxTwitter returned nothing).
+    loading = false;
+    previewContent = null;
+  } else if (previewData) {
+    loading = false;
+    previewContent = renderContent(previewData);
+  } else {
+    // Synapse fallback still in flight.
+    loading = true;
+    previewContent = null;
+  }
+
+  if (!loading && !previewContent) return null;
+
+  const cardNode =
+    !loading && previewContent?.withoutContainer ? (
+      <Box className={urlPreviewCss.ImageEmbedWrap}>
+        {previewContent.node}
+        <IconButton
+          className={urlPreviewCss.ImageEmbedClose}
+          size="300"
+          radii="Pill"
+          variant="Secondary"
+          onClick={collapse}
+          aria-label="Hide image"
+        >
+          <Icon size="100" src={Icons.Cross} />
+        </IconButton>
+      </Box>
+    ) : (
+      <UrlPreview {...props} ref={ref}>
+        <button
+          type="button"
+          className={urlPreviewCss.UrlPreviewClose}
+          onClick={collapse}
+          aria-label="Collapse preview"
+        >
+          <Icon size="50" src={Icons.Cross} />
+        </button>
+        {!loading ? (
+          previewContent?.node
+        ) : (
+          <Box grow="Yes" alignItems="Center" justifyContent="Center">
+            <Spinner variant="Secondary" size="400" />
+          </Box>
+        )}
+      </UrlPreview>
+    );
+
+  return (
+    <>
+      {localImgViewer && (
+        <AttachmentViewerOverlay open requestClose={() => setLocalImgViewer(null)}>
+          <ImageViewer
+            src={localImgViewer.src}
+            alt={localImgViewer.alt}
+            downloadUrls={localImgViewer.downloadUrls}
+            requestClose={() => setLocalImgViewer(null)}
+          />
+        </AttachmentViewerOverlay>
+      )}
+      {filterGated ? (
+        // Whole-card click-to-reveal gate, matching ImageContent's behavior:
+        // the blurred content is inert (pointer-events none) so the link and
+        // collapse controls can't be hit until revealed.
+        // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+        <div className={urlPreviewCss.FilterGate} onClick={() => setFilterRevealed(true)}>
+          <div className={urlPreviewCss.FilterGateContent} aria-hidden>
+            {cardNode}
+          </div>
+          <Box
+            className={urlPreviewCss.FilterGateOverlay}
+            alignItems="Center"
+            justifyContent="Center"
+          >
+            <Chip variant="Secondary" radii="Pill" size="500" outlined>
+              <Text size="B300">Filtered</Text>
+            </Chip>
+          </Box>
+        </div>
+      ) : (
+        cardNode
+      )}
+    </>
+  );
+});
 
 type UrlPreviewHolderProps = Omit<React.ComponentProps<typeof Box>, 'wrap'> & {
   wrap?: boolean;
