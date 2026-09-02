@@ -40,11 +40,14 @@ export function ClientLayout({ nav, children }: ClientLayoutProps) {
 function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   const isNavOpen = useMobileNavOpenValue();
   const setNavOpen = useSetMobileNavOpen();
-  const { containerRef } = useSwipeToRevealNav();
   const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
 
   // Auto-open/close nav based on route
-  useCloseMobileNavOnRoute();
+  const isIndexRoute = useCloseMobileNavOnRoute();
+
+  // Swipe right on the content reveals the nav; swipe left on the nav brings
+  // the content back — except on index routes, where there is no content.
+  const { rootRef, contentRef } = useSwipeToRevealNav({ canCloseNav: !isIndexRoute });
 
   // Set safe area background to match what's visually dominant.
   // Nav open → nav background color; nav closed → content/Surface color.
@@ -98,7 +101,7 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
 
   return (
     <MobileNavPortalContext.Provider value={pageNavPortal}>
-      <div className={css.mobileLayoutRoot}>
+      <div ref={rootRef} className={css.mobileLayoutRoot}>
         {/* Nav layer: SidebarNav + page nav portal target */}
         <div className={css.mobileNavLayer}>
           <Box shrink="No">{nav}</Box>
@@ -106,7 +109,7 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
         </div>
 
         {/* Content layer: slides right to reveal nav */}
-        <div ref={containerRef} className={css.mobileContentLayer}>
+        <div ref={contentRef} className={css.mobileContentLayer}>
           <Box grow="Yes" direction="Column">
             {children}
           </Box>
