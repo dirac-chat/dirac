@@ -73,6 +73,13 @@ test('isBenignSdkWarning matches the known SDK prefixes only', () => {
     ]),
     true
   );
+  assert.equal(
+    isBenignSdkWarning([
+      'WARN matrix_sdk_crypto::store: Received a megolm room key that we already have a better version of, discarding\n    index_comparison=Equal trust_level_comparison=Less\n    at /home/runner/.cargo/x/store/mod.rs:682:0',
+    ]),
+    true
+  );
+  assert.equal(isBenignSdkWarning(['WARN matrix_sdk_crypto::machine: Failed to decrypt']), false);
   assert.equal(isBenignSdkWarning(['Failed to decrypt']), false);
   assert.equal(isBenignSdkWarning([{ not: 'a string' }]), false);
   assert.equal(isBenignSdkWarning([]), false);
