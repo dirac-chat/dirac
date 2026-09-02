@@ -206,10 +206,25 @@ const setDirect = async (client, peerId, roomId) => {
   await client.setAccountData('m.direct', { ...existing, [peerId]: [...list] });
 };
 
+const createRoomWithRetry = async (owner, opts) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await owner.createRoom(opts);
+    } catch (e) {
+      const wait = e?.data?.retry_after_ms ?? e?.retryAfterMs;
+      if (e?.httpStatus === 429 && attempt < 20) {
+        await new Promise((r) => setTimeout(r, (wait ?? 5000) + 500));
+        continue;
+      }
+      throw e;
+    }
+  }
+};
+
 const createRoom = async (owner, spec) => {
   const inviteIds = spec.members.map((k) => sessions[k].userId);
   await Promise.all(spec.members.map((k) => startClient(k)));
-  const res = await owner.createRoom({
+  const res = await createRoomWithRetry(owner, {
     visibility: 'private',
     preset: spec.direct ? 'trusted_private_chat' : 'private_chat',
     is_direct: !!spec.direct,
@@ -475,6 +490,26 @@ const cmdBurst = async () => {
   await fillRoom(roomId, { ...spec, count, imageRatio: 0.05 });
 };
 
+// Many small encrypted rooms, to make sidebar/room-list costs measurable.
+const cmdManyRooms = async () => {
+  const count = Number(flag('count', '60'));
+  const owner = await startClient('seed');
+  const peers = ['perf-peer-4/dev-a', 'perf-peer-5/dev-a', 'perf-peer-6/dev-a'];
+  await Promise.all(peers.map((k) => startClient(k)));
+  for (let i = 0; i < count; i += 1) {
+    const key = `many-${String(i).padStart(3, '0')}`;
+    if (rooms[key]) continue;
+    const spec = { key, name: `Perf Room ${i}`, encrypted: true, members: peers.slice(0, 1 + (i % 3)), senders: ['seed', ...peers.slice(0, 1 + (i % 3))], count: 8 + (i % 5), imageRatio: 0 };
+    rooms[key] = await createRoom(owner, spec);
+    saveRooms();
+    await fillRoom(rooms[key], spec);
+    rooms[`filled:${key}`] = true;
+    saveRooms();
+    if (i % 10 === 9) console.log(`  many-rooms: ${i + 1}/${count}`);
+  }
+  console.log('many-rooms complete');
+};
+
 const cmdStatus = async () => {
   const owner = await startClient('seed');
   for (const [key, roomId] of Object.entries(rooms)) {
@@ -488,8 +523,9 @@ try {
   else if (cmd === 'activity') await cmdActivity();
   else if (cmd === 'burst') await cmdBurst();
   else if (cmd === 'status') await cmdStatus();
+  else if (cmd === 'many-rooms') await cmdManyRooms();
   else {
-    console.error('commands: seed | activity | burst | status');
+    console.error('commands: seed | activity | burst | status | many-rooms');
     process.exit(1);
   }
 } catch (e) {

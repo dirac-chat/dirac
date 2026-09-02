@@ -243,7 +243,7 @@ const scenarios = {
     const box = composer(page);
     for (let i = 0; i < count; i += 1) {
       await box.click();
-      await page.keyboard.type(`perf send ${i} ${'x'.repeat(10 + (i % 5) * 7)}`, { delay: 15 });
+      await page.keyboard.type(`perf send ${i} ${'x'.repeat(10 + (i % 5) * 7)}`, { delay: Number(flag('typedelay', '15')) });
       await page.keyboard.press('Enter');
       await sleep(4000);
     }
