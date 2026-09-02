@@ -45,8 +45,7 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
                 <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
-                  <HiddenMediaSync />
-                  {children}
+                  <HiddenMediaSync>{children}</HiddenMediaSync>
                 </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </CallPreferencesProvider>
