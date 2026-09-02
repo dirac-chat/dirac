@@ -5,6 +5,7 @@ import React, {
   ReactNode,
   RefObject,
   SetStateAction,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,6 +15,7 @@ import React, {
 } from 'react';
 import {
   Direction,
+  EventStatus,
   EventTimeline,
   EventTimelineSet,
   EventTimelineSetHandlerMap,
@@ -30,6 +32,7 @@ import {
   ThreadEvent,
 } from 'matrix-js-sdk';
 import { ReceiptContent, ReceiptType } from 'matrix-js-sdk/lib/@types/read_receipts';
+import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import classNames from 'classnames';
 import { ReactEditor } from 'slate-react';
@@ -82,6 +85,7 @@ import {
   ImageContent,
   EventContent,
   EventDeveloperInfo,
+  ImageThumbnailPreference,
 } from '../../components/message';
 import {
   factoryRenderLinkifyWithMention,
@@ -106,7 +110,7 @@ import {
   isHiddenRelation,
 } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
-import { MessageLayout, settingsAtom } from '../../state/settings';
+import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { useRoomPolls } from '../../hooks/useRoomPolls';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
@@ -174,7 +178,11 @@ import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { useSpaceOptionally } from '../../hooks/useSpace';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
-import { useAccessiblePowerTagColors, useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
+import {
+  GetMemberPowerTag,
+  useAccessiblePowerTagColors,
+  useGetMemberPowerTag,
+} from '../../hooks/useMemberPowerTag';
 import { useTheme } from '../../hooks/useTheme';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
@@ -736,6 +744,514 @@ const getThreadUnreadInfo = (
   };
 };
 
+type UnreadInfo = {
+  readUptoEventId: string;
+  inLiveTimeline: boolean;
+  scrollTo: boolean;
+};
+
+const isSameUnreadInfo = (a: UnreadInfo | undefined, b: UnreadInfo | undefined): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.readUptoEventId === b.readUptoEventId &&
+    a.inLiveTimeline === b.inLiveTimeline &&
+    a.scrollTo === b.scrollTo
+  );
+};
+
+/**
+ * Everything a message row needs that is the same for every row: settings,
+ * permissions, parser configuration and the handlers. Assembled once per
+ * `RoomTimeline` render with `useMemo`, so its identity only changes when one
+ * of those inputs does and a memoized row compares a single prop for all of
+ * them. Every handler in here must be identity-stable across timeline changes
+ * (declared with `useCallback`, or reading the latest callback through a ref).
+ */
+type TimelineRowContext = {
+  mx: MatrixClient;
+  room: Room;
+  thread: Thread | null | undefined;
+  threadMode: boolean;
+  messageSpacing: MessageSpacing;
+  messageLayout: MessageLayout;
+  canRedact: boolean;
+  canDeleteOwn: boolean;
+  canSendReaction: boolean;
+  canPinEvent: boolean;
+  imagePackRooms: Room[];
+  hideActivity: boolean;
+  showDeveloperTools: boolean;
+  mediaAutoLoad: boolean;
+  showUrlPreview: boolean;
+  htmlReactParserOptions: HTMLReactParserOptions;
+  linkifyOpts: LinkifyOpts;
+  timelineThumbnailPreference: ImageThumbnailPreference | undefined;
+  getMemberPowerTag: GetMemberPowerTag;
+  accessiblePowerTagColors: Map<string, string>;
+  legacyUsernameColor: boolean;
+  hour24Clock: boolean;
+  dateFormatString: string;
+  onUserClick: MouseEventHandler<HTMLButtonElement>;
+  onUsernameClick: MouseEventHandler<HTMLButtonElement>;
+  onReplyClick: MouseEventHandler<HTMLButtonElement>;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onEditId: (editEvtId?: string) => void;
+  onToggleHiddenContent: (targetEventId: string) => void;
+  onOpenReply: MouseEventHandler;
+  onImageViewerRequest: (targetEventId: string, alt: string) => void;
+  renderThreadSummary: (targetEventId: string) => ReactNode;
+  renderPollEndContent: (mEvent: MatrixEvent) => ReactNode;
+};
+
+/**
+ * Which inline renderer the row stands in for. Chosen from the event type at
+ * `RoomTimeline` render time, exactly as `renderMatrixEvent` dispatched
+ * before: `encrypted` rows wrap their content in `EncryptedContent` and pick
+ * the concrete body when the event has been decrypted.
+ */
+type TimelineMessageRowVariant = 'message' | 'encrypted' | 'sticker';
+
+type TimelineMessageRowProps = {
+  item: number;
+  mEventId: string;
+  mEvent: MatrixEvent;
+  timelineSet: EventTimelineSet;
+  variant: TimelineMessageRowVariant;
+  collapse: boolean;
+  highlight: boolean;
+  edit: boolean;
+  hiddenContentVisible: boolean;
+  reactionRelations: Relations | undefined;
+  hasReactions: boolean;
+  senderDisplayName: string;
+  /**
+   * Invalidation input, compared by `memo` and never read. The row reads what
+   * it renders straight from the (mutable) SDK objects at render time, exactly
+   * as the inline renderers did; this string (see
+   * `getMessageRowStateVersion`) changes whenever that state changed
+   * underneath it, so the memoized row re-renders.
+   */
+  // eslint-disable-next-line react/no-unused-prop-types
+  stateVersion: string;
+  ctx: TimelineRowContext;
+};
+
+/**
+ * Everything a message row reads from mutable SDK state that is not already a
+ * row prop, folded into one comparable string: redaction, the edit relations
+ * (count, and the SDK-applied replacement), the sender's avatar, the reply
+ * target's type / redaction / replacement and its author's name / avatar
+ * (`Reply` renders both), and the thread summary (its refresh tick, unread
+ * count, and the latest replier's name / avatar). Cheap map lookups only; the
+ * sort behind `getEditedEvent` runs in the row, and only when the row renders.
+ */
+const getMessageRowStateVersion = (
+  room: Room,
+  mEvent: MatrixEvent,
+  mEventId: string,
+  timelineSet: EventTimelineSet,
+  variant: TimelineMessageRowVariant,
+  threadMode: boolean,
+  threadPreviewTick: number
+): string => {
+  const senderId = mEvent.getSender() ?? '';
+  const { replyEventId } = mEvent;
+  const replyTarget =
+    variant !== 'sticker' && replyEventId ? timelineSet.findEventById(replyEventId) : undefined;
+  const replyTargetSenderId = replyTarget?.getSender();
+  const msgThread = threadMode ? undefined : room.getThread(mEventId);
+  const latestReplySenderId = msgThread
+    ? (msgThread.lastReply() ?? msgThread.replyToEvent)?.getSender()
+    : undefined;
+  return [
+    mEvent.isRedacted() ? 1 : 0,
+    getEventEdits(timelineSet, mEventId, mEvent.getType())?.getRelations().length ?? 0,
+    mEvent.replacingEventId() ?? '',
+    getMemberAvatarMxc(room, senderId) ?? '',
+    replyTarget
+      ? `${replyTarget.getType()}|${replyTarget.isRedacted() ? 1 : 0}|${
+          replyTarget.replacingEventId() ?? ''
+        }`
+      : '',
+    replyTargetSenderId
+      ? `${getMemberDisplayName(room, replyTargetSenderId) ?? ''}|${
+          getMemberAvatarMxc(room, replyTargetSenderId) ?? ''
+        }`
+      : '',
+    msgThread
+      ? `${threadPreviewTick}|${room.getThreadUnreadNotificationCount(
+          msgThread.id,
+          NotificationCountType.Total
+        )}`
+      : '',
+    latestReplySenderId
+      ? `${getMemberDisplayName(room, latestReplySenderId) ?? ''}|${
+          getMemberAvatarMxc(room, latestReplySenderId) ?? ''
+        }`
+      : '',
+  ].join('\n');
+};
+
+const getEditedContent = (mEvent: MatrixEvent, editedEvent: MatrixEvent | undefined): IContent =>
+  editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent();
+
+const renderRedactedContent = (
+  mEvent: MatrixEvent,
+  hiddenContentVisible: boolean,
+  cached: ReturnType<typeof getCachedMessage>
+): ReactNode => (
+  <RedactedContent
+    reason={mEvent.getUnsigned().redacted_because?.content.reason}
+    cachedBody={hiddenContentVisible ? cached?.body : undefined}
+    cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
+  />
+);
+
+const renderStickerContent = (
+  mEvent: MatrixEvent,
+  mEventId: string,
+  ctx: TimelineRowContext
+): ReactNode => (
+  <MSticker
+    content={mEvent.getContent()}
+    renderImageContent={(props) => (
+      <ImageContent
+        {...props}
+        autoPlay={ctx.mediaAutoLoad}
+        senderId={mEvent.getSender()}
+        onImageViewerRequest={(alt) => ctx.onImageViewerRequest(mEventId, alt)}
+        thumbnailPreference={ctx.timelineThumbnailPreference}
+        showDeveloperTools={ctx.showDeveloperTools}
+        renderImage={(p) => <Image {...p} />}
+        renderViewer={(p) => <ImageViewer {...p} />}
+      />
+    )}
+  />
+);
+
+type RoomMessageContentArgs = {
+  mEvent: MatrixEvent;
+  mEventId: string;
+  editedEvent: MatrixEvent | undefined;
+  previousBodies: string[];
+  hiddenContentVisible: boolean;
+  senderDisplayName: string;
+  ctx: TimelineRowContext;
+};
+
+const renderRoomMessageContent = ({
+  mEvent,
+  mEventId,
+  editedEvent,
+  previousBodies,
+  hiddenContentVisible,
+  senderDisplayName,
+  ctx,
+}: RoomMessageContentArgs): ReactNode => {
+  const getContent = (() => getEditedContent(mEvent, editedEvent)) as GetContentCallback;
+  const senderId = mEvent.getSender() ?? '';
+  const origContent = mEvent.getOriginalContent();
+  if (mEventId && origContent) {
+    cacheMessage(
+      mEventId,
+      origContent.body ?? '',
+      mEvent.getSender() ?? '',
+      mEvent.getTs(),
+      origContent.msgtype
+    );
+  }
+  return (
+    <>
+      {hiddenContentVisible &&
+        previousBodies.map((body) => (
+          <Text
+            key={body}
+            size="T300"
+            style={{
+              color: 'var(--color-text-300, gray)',
+              textDecoration: 'line-through',
+              opacity: 0.6,
+              marginBottom: '2px',
+            }}
+          >
+            {body}
+          </Text>
+        ))}
+      <RenderMessageContent
+        displayName={senderDisplayName}
+        senderId={senderId}
+        msgType={mEvent.getContent().msgtype ?? ''}
+        ts={mEvent.getTs()}
+        edited={!!editedEvent}
+        decryptionFailureReason={mEvent.decryptionFailureReason}
+        getContent={getContent}
+        mediaAutoLoad={ctx.mediaAutoLoad}
+        urlPreview={ctx.showUrlPreview}
+        htmlReactParserOptions={ctx.htmlReactParserOptions}
+        linkifyOpts={ctx.linkifyOpts}
+        onImageViewerRequest={(alt) => ctx.onImageViewerRequest(mEventId, alt)}
+        imageThumbnailPreference={ctx.timelineThumbnailPreference}
+        showDeveloperTools={ctx.showDeveloperTools}
+        outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
+      />
+    </>
+  );
+};
+
+type DecryptedContentArgs = {
+  mEvent: MatrixEvent;
+  mEventId: string;
+  timelineSet: EventTimelineSet;
+  hiddenContentVisible: boolean;
+  cached: ReturnType<typeof getCachedMessage>;
+  senderDisplayName: string;
+  ctx: TimelineRowContext;
+};
+
+// Body of an `encrypted` row. Called by `EncryptedContent` on every decryption
+// of the event, so everything here is read from the event at call time.
+const renderDecryptedContent = ({
+  mEvent,
+  mEventId,
+  timelineSet,
+  hiddenContentVisible,
+  cached,
+  senderDisplayName,
+  ctx,
+}: DecryptedContentArgs): ReactNode => {
+  if (mEvent.isRedacted()) {
+    return renderRedactedContent(mEvent, hiddenContentVisible, cached);
+  }
+  if (mEvent.getType() === MessageEvent.Sticker) {
+    return renderStickerContent(mEvent, mEventId, ctx);
+  }
+  if (mEvent.getType() === MessageEvent.RoomMessage) {
+    const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
+    const previousBodies = editedEvent
+      ? getPreviousMessageBodies(
+          mEvent,
+          mEventId,
+          timelineSet,
+          getEditedContent(mEvent, editedEvent)?.body
+        )
+      : [];
+    return renderRoomMessageContent({
+      mEvent,
+      mEventId,
+      editedEvent,
+      previousBodies,
+      hiddenContentVisible,
+      senderDisplayName,
+      ctx,
+    });
+  }
+  if (mEvent.getType() === MessageEvent.PollStart || mEvent.getType() === StablePollStart) {
+    return <PollContent mEvent={mEvent} mx={ctx.mx} roomId={ctx.room.roomId} />;
+  }
+  if (mEvent.getType() === MessageEvent.PollEnd || mEvent.getType() === StablePollEnd) {
+    return ctx.renderPollEndContent(mEvent);
+  }
+  if (mEvent.getType() === MessageEvent.RoomMessageEncrypted) {
+    return (
+      <Text>
+        <MessageNotDecryptedContent reason={mEvent.decryptionFailureReason} />
+      </Text>
+    );
+  }
+  return (
+    <Text>
+      <MessageUnsupportedContent />
+    </Text>
+  );
+};
+
+/**
+ * One message row (`m.room.message`, `m.room.encrypted`, `m.sticker`).
+ *
+ * Memoized so that a `RoomTimeline` render caused by something unrelated to
+ * this event (another event arriving, a receipt, another row's echo status)
+ * does not rebuild this row's content: the formatted body would otherwise be
+ * sanitized and parsed, code blocks re-highlighted and plain bodies
+ * re-linkified for every visible row on every such render.
+ *
+ * Whatever is read from the event or the room at render time is mirrored by a
+ * primitive prop computed in `RoomTimeline` (see `TimelineMessageRowProps`),
+ * and the in-place mutations that never reach `RoomTimeline` — the send
+ * status of a local echo, decryption — are subscribed to on the event itself.
+ */
+function TimelineMessageRowInner({
+  item,
+  mEventId,
+  mEvent,
+  timelineSet,
+  variant,
+  collapse,
+  highlight,
+  edit,
+  hiddenContentVisible,
+  reactionRelations,
+  hasReactions,
+  senderDisplayName,
+  ctx,
+}: TimelineMessageRowProps) {
+  const [, forceUpdate] = useForceUpdate();
+  useEffect(() => {
+    // Send status (SENDING -> NOT_SENT and back on retry, cleared on the
+    // remote echo) mutates the event in place and `Message` reads it at
+    // render time: re-render this row alone on its own event's transitions
+    // instead of ticking the whole timeline. Decryption likewise rewrites the
+    // event's type and content in place; the `encrypted` variant re-renders
+    // through `EncryptedContent`, but an event that was already decrypted
+    // when `RoomTimeline` picked the `message` variant can still be decrypted
+    // again (shown as undecryptable until its keys arrive), so listen here
+    // for every event that was encrypted on the wire.
+    //
+    // Relations can also be aggregated onto this event without any parent
+    // render noticing: a back-paginated encrypted edit whose keys arrive later
+    // is applied by the SDK from its own `Decrypted` handler, which then emits
+    // `Replaced` (m.replace) on the target, and `RelationsCreated` the first
+    // time any relation type (edit, reaction) lands on it. Both change what
+    // `getEditedEvent` / the reactions read at render time, so re-render here.
+    const handleUpdate = () => forceUpdate();
+    const watchDecryption = mEvent.isEncrypted();
+    mEvent.on(MatrixEventEvent.Status, handleUpdate);
+    mEvent.on(MatrixEventEvent.Replaced, handleUpdate);
+    mEvent.on(MatrixEventEvent.RelationsCreated, handleUpdate);
+    if (watchDecryption) mEvent.on(MatrixEventEvent.Decrypted, handleUpdate);
+    return () => {
+      mEvent.removeListener(MatrixEventEvent.Status, handleUpdate);
+      mEvent.removeListener(MatrixEventEvent.Replaced, handleUpdate);
+      mEvent.removeListener(MatrixEventEvent.RelationsCreated, handleUpdate);
+      if (watchDecryption) mEvent.removeListener(MatrixEventEvent.Decrypted, handleUpdate);
+    };
+  }, [mEvent, forceUpdate]);
+
+  const { room, thread, mx } = ctx;
+  const senderId = mEvent.getSender() ?? '';
+  const redacted = mEvent.isRedacted();
+  const cached = redacted ? getCachedMessage(mEventId) : undefined;
+  const hasCachedContent = !!(cached?.body || cached?.msgtype);
+  const { replyEventId, threadRootId } = mEvent;
+  const showReply = variant !== 'sticker' && !!replyEventId && !isThreadFallbackRelation(mEvent);
+  const threadSummary = ctx.renderThreadSummary(mEventId);
+
+  let canToggleHiddenContent: boolean;
+  let content: ReactNode;
+  if (variant === 'message') {
+    const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
+    const previousBodies =
+      !redacted && editedEvent
+        ? getPreviousMessageBodies(
+            mEvent,
+            mEventId,
+            timelineSet,
+            getEditedContent(mEvent, editedEvent)?.body
+          )
+        : [];
+    canToggleHiddenContent = hasCachedContent || previousBodies.length > 0;
+    content = redacted
+      ? renderRedactedContent(mEvent, hiddenContentVisible, cached)
+      : renderRoomMessageContent({
+          mEvent,
+          mEventId,
+          editedEvent,
+          previousBodies,
+          hiddenContentVisible,
+          senderDisplayName,
+          ctx,
+        });
+  } else if (variant === 'encrypted') {
+    canToggleHiddenContent = hasCachedContent || !!mEvent.replacingEvent();
+    content = (
+      <EncryptedContent mEvent={mEvent}>
+        {() =>
+          renderDecryptedContent({
+            mEvent,
+            mEventId,
+            timelineSet,
+            hiddenContentVisible,
+            cached,
+            senderDisplayName,
+            ctx,
+          })
+        }
+      </EncryptedContent>
+    );
+  } else {
+    canToggleHiddenContent = hasCachedContent;
+    content = redacted
+      ? renderRedactedContent(mEvent, hiddenContentVisible, cached)
+      : renderStickerContent(mEvent, mEventId, ctx);
+  }
+
+  return (
+    <Message
+      data-message-item={item}
+      data-message-id={mEventId}
+      room={room}
+      thread={thread}
+      mEvent={mEvent}
+      messageSpacing={ctx.messageSpacing}
+      messageLayout={ctx.messageLayout}
+      collapse={collapse}
+      highlight={highlight}
+      edit={variant === 'sticker' ? undefined : edit}
+      canDelete={ctx.canRedact || (ctx.canDeleteOwn && mEvent.getSender() === mx.getUserId())}
+      canSendReaction={ctx.canSendReaction}
+      canPinEvent={ctx.canPinEvent}
+      imagePackRooms={ctx.imagePackRooms}
+      relations={hasReactions ? reactionRelations : undefined}
+      onUserClick={ctx.onUserClick}
+      onUsernameClick={ctx.onUsernameClick}
+      onReplyClick={ctx.onReplyClick}
+      onReactionToggle={ctx.onReactionToggle}
+      onEditId={variant === 'sticker' ? undefined : ctx.onEditId}
+      canToggleHiddenContent={canToggleHiddenContent}
+      hiddenContentVisible={hiddenContentVisible}
+      onToggleHiddenContent={ctx.onToggleHiddenContent}
+      reply={
+        showReply && (
+          <Reply
+            room={room}
+            timelineSet={timelineSet}
+            replyEventId={replyEventId}
+            threadRootId={threadRootId}
+            showThreadIndicator={!ctx.threadMode}
+            onClick={ctx.onOpenReply}
+            getMemberPowerTag={ctx.getMemberPowerTag}
+            accessibleTagColors={ctx.accessiblePowerTagColors}
+            legacyUsernameColor={ctx.legacyUsernameColor}
+          />
+        )
+      }
+      reactions={
+        reactionRelations && (
+          <Reactions
+            style={{ marginTop: config.space.S200 }}
+            room={room}
+            relations={reactionRelations}
+            mEventId={mEventId}
+            canSendReaction={ctx.canSendReaction}
+            onReactionToggle={ctx.onReactionToggle}
+          />
+        )
+      }
+      threadSummary={threadSummary}
+      hideReadReceipts={ctx.hideActivity}
+      showDeveloperTools={ctx.showDeveloperTools}
+      memberPowerTag={ctx.getMemberPowerTag(senderId)}
+      accessibleTagColors={ctx.accessiblePowerTagColors}
+      legacyUsernameColor={ctx.legacyUsernameColor}
+      hour24Clock={ctx.hour24Clock}
+      dateFormatString={ctx.dateFormatString}
+    >
+      {content}
+    </Message>
+  );
+}
+const TimelineMessageRow = memo(TimelineMessageRowInner);
+
 export function RoomTimeline({
   room,
   eventId,
@@ -854,9 +1370,16 @@ export function RoomTimeline({
     [threadMode, thread, room, activeTimelineSet]
   );
   const [unreadInfo, setUnreadInfo] = useState(() => getContextUnreadInfo(true));
+  // `getContextUnreadInfo` builds a fresh object on every call; most calls
+  // (receipt echoes, incoming events) describe the same read marker as the
+  // current state. Keep the current object then, so nothing keyed on its
+  // identity (effects, the live-event subscription) re-runs for nothing.
+  const setUnreadInfoIfChanged = useCallback((next: UnreadInfo | undefined) => {
+    setUnreadInfo((current) => (isSameUnreadInfo(current, next) ? current : next));
+  }, []);
   const readUptoEventIdRef = useRef<string>();
   const threadPreviewRefreshRafRef = useRef<number>();
-  const [, setThreadPreviewTick] = useState(0);
+  const [threadPreviewTick, setThreadPreviewTick] = useState(0);
   const refreshThreadPreviews = useCallback(() => {
     if (threadPreviewRefreshRafRef.current !== undefined) return;
     threadPreviewRefreshRafRef.current = requestAnimationFrame(() => {
@@ -939,10 +1462,23 @@ export function RoomTimeline({
   const imageViewerLoadingTimeoutRef = useRef<number>();
   const alive = useAlive();
   const previousImageCompactionRolesRef = useRef<Map<string, ImageCompactionRole>>(new Map());
-  // Bumped whenever a local echo resolves to its real event id, to force the
-  // image-compaction model (which is keyed by event id) to rebuild.
-  const [localEchoCompactionTick, setLocalEchoCompactionTick] = useState(0);
-  const [, forceUpdateOnEchoStatus] = useForceUpdate();
+  // Bumped whenever a rendered local echo resolves to its real event id (or is
+  // discarded): row keys, `data-message-id` and the image-compaction model are
+  // all keyed by event id and live in this component.
+  const [localEchoTick, setLocalEchoTick] = useState(0);
+  // Re-render once a live encrypted relation (edit, reaction) has been
+  // decrypted: the SDK only aggregates it then, and the memoized rows are
+  // keyed on the aggregated relations.
+  const [, forceUpdateOnDecrypt] = useForceUpdate();
+  const trackedRelationDecryptionListenersRef = useRef(
+    new Map<
+      string,
+      {
+        mEvent: MatrixEvent;
+        listener: () => void;
+      }
+    >()
+  );
   const timelineThumbnailPreference = useMemo(() => {
     if (!timelineImageThumbnails) return undefined;
     const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -996,6 +1532,25 @@ export function RoomTimeline({
     initialRenderLimit === undefined
       ? getEmptyTimeline()
       : getInitialTimeline(room, activeTimelineSet, initialRenderLimit)
+  );
+  const timelineStateRef = useRef(timeline);
+  timelineStateRef.current = timeline;
+  /**
+   * Whether an event is inside the rendered window. Answers `true` when the
+   * event cannot be located (not in the active timeline set), so callers that
+   * skip work outside the window err on the side of doing it.
+   */
+  const isEventInRenderedWindow = useCallback(
+    (targetEventId: string): boolean => {
+      const { linkedTimelines, range } = timelineStateRef.current;
+      const evtTimeline = getEventTimeline(room, targetEventId, activeTimelineSet);
+      if (!evtTimeline) return true;
+      if (!linkedTimelines.includes(evtTimeline)) return false;
+      const index = getEventIdAbsoluteIndex(linkedTimelines, evtTimeline, targetEventId);
+      if (index === undefined) return true;
+      return index >= range.start && index < range.end;
+    },
+    [room, activeTimelineSet]
   );
   const isHighlightedEvent = useCallback(
     (targetEventId: string) => !!focusItem?.highlight && focusItem.eventId === targetEventId,
@@ -1437,6 +1992,14 @@ export function RoomTimeline({
       resolveTimelineImageSource,
     ]
   );
+  // `openTimelineImageViewer` is rebuilt whenever the linked timelines change;
+  // rows get this identity-stable wrapper instead so pagination does not
+  // invalidate every memoized row.
+  const openTimelineImageViewerRef = useRef(openTimelineImageViewer);
+  openTimelineImageViewerRef.current = openTimelineImageViewer;
+  const requestImageViewer = useCallback((targetEventId: string, alt: string) => {
+    openTimelineImageViewerRef.current(targetEventId, alt);
+  }, []);
 
   const navigateTimelineImage = useCallback(
     async (direction: -1 | 1) => {
@@ -1849,6 +2412,34 @@ export function RoomTimeline({
           });
           mEvt.on(MatrixEventEvent.Decrypted, handleDecrypted);
         };
+        const trackRelationDecryption = () => {
+          const incomingEventId = mEvt.getId();
+          if (!incomingEventId) return;
+          if (mEvt.getType() !== MessageEvent.RoomMessageEncrypted) return;
+          if (!mEvt.getRelation()) return;
+          if (trackedRelationDecryptionListenersRef.current.has(incomingEventId)) return;
+
+          // Growth is bounded by the live encrypted relations whose keys never
+          // arrive: an entry removes itself on successful decryption and the
+          // unmount effect clears the rest. Pruning by "no longer in
+          // `activeTimelineSet`" is deliberately not done: an undecrypted
+          // relation may never have been in that set (the SDK cannot place it
+          // in a thread until it knows its target), so that test cannot tell
+          // a dropped event from a pending one.
+          const handleDecrypted = () => {
+            // Keys may still arrive later; the SDK re-aggregates on that
+            // decryption too, so keep listening until it succeeds.
+            if (mEvt.isDecryptionFailure()) return;
+            mEvt.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
+            trackedRelationDecryptionListenersRef.current.delete(incomingEventId);
+            if (alive()) forceUpdateOnDecrypt();
+          };
+          trackedRelationDecryptionListenersRef.current.set(incomingEventId, {
+            mEvent: mEvt,
+            listener: handleDecrypted,
+          });
+          mEvt.on(MatrixEventEvent.Decrypted, handleDecrypted);
+        };
 
         if (threadMode) {
           const incomingEventId = mEvt.getId();
@@ -1858,6 +2449,7 @@ export function RoomTimeline({
           if (!inActiveThreadTimeline) {
             return;
           }
+          trackRelationDecryption();
 
           if (
             thread?.id &&
@@ -1872,7 +2464,7 @@ export function RoomTimeline({
             );
           }
           if (!unreadInfo && mEvt.getSender() !== mx.getUserId()) {
-            setUnreadInfo(getContextUnreadInfo());
+            setUnreadInfoIfChanged(getContextUnreadInfo());
           }
           if (followingLiveRef.current) {
             trackLiveEncryptedEventDecryption();
@@ -1893,6 +2485,7 @@ export function RoomTimeline({
           refreshThreadPreviews();
           return;
         }
+        trackRelationDecryption();
         // if user is at bottom of timeline
         // keep paginating timeline and conditionally mark as read
         // otherwise we update timeline without paginating
@@ -1907,7 +2500,7 @@ export function RoomTimeline({
           }
 
           if (!document.hasFocus() && !unreadInfo) {
-            setUnreadInfo(getContextUnreadInfo());
+            setUnreadInfoIfChanged(getContextUnreadInfo());
           }
 
           scrollToBottomRef.current.count += 1;
@@ -1921,7 +2514,7 @@ export function RoomTimeline({
         }
         setTimeline((ct) => ({ ...ct }));
         if (!unreadInfo) {
-          setUnreadInfo(getContextUnreadInfo());
+          setUnreadInfoIfChanged(getContextUnreadInfo());
         }
       },
       [
@@ -1932,9 +2525,12 @@ export function RoomTimeline({
         threadMode,
         thread,
         getContextUnreadInfo,
+        setUnreadInfoIfChanged,
         activeTimelineSet,
         refreshThreadPreviews,
         scheduleTimelineDecryptFollow,
+        alive,
+        forceUpdateOnDecrypt,
       ]
     )
   );
@@ -2240,19 +2836,19 @@ export function RoomTimeline({
           thread.id,
           NotificationCountType.Highlight
         );
-        setUnreadInfo(
+        setUnreadInfoIfChanged(
           threadUnreadTotal > 0 || threadUnreadHighlight > 0 ? getContextUnreadInfo() : undefined
         );
         return;
       }
 
-      setUnreadInfo(unread ? getContextUnreadInfo() : undefined);
+      setUnreadInfoIfChanged(unread ? getContextUnreadInfo() : undefined);
     };
     room.on(RoomEvent.Receipt, handleReceipt);
     return () => {
       room.removeListener(RoomEvent.Receipt, handleReceipt);
     };
-  }, [mx, room, unread, threadMode, thread?.id, getContextUnreadInfo]);
+  }, [mx, room, unread, threadMode, thread?.id, getContextUnreadInfo, setUnreadInfoIfChanged]);
 
   useIntersectionObserver(
     useCallback(
@@ -2572,6 +3168,10 @@ export function RoomTimeline({
         mEvent.removeListener(MatrixEventEvent.Decrypted, listener);
       });
       trackedLiveDecryptionListenersRef.current.clear();
+      trackedRelationDecryptionListenersRef.current.forEach(({ mEvent, listener }) => {
+        mEvent.removeListener(MatrixEventEvent.Decrypted, listener);
+      });
+      trackedRelationDecryptionListenersRef.current.clear();
       clearAtBottomFalseTimeout();
       clearAutoFollowTimeout();
       if (autoFollowConfirmRafRef.current !== undefined) {
@@ -2657,14 +3257,15 @@ export function RoomTimeline({
     markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
   };
 
-  const handleOpenReply: MouseEventHandler = useCallback(
-    async (evt) => {
-      const targetId = evt.currentTarget.getAttribute('data-event-id');
-      if (!targetId) return;
-      handleOpenEvent(targetId);
-    },
-    [handleOpenEvent]
-  );
+  // `handleOpenEvent` is rebuilt on every timeline change; keep the handler
+  // handed to rows identity-stable so it does not invalidate their memo.
+  const handleOpenEventRef = useRef(handleOpenEvent);
+  handleOpenEventRef.current = handleOpenEvent;
+  const handleOpenReply: MouseEventHandler = useCallback((evt) => {
+    const targetId = evt.currentTarget.getAttribute('data-event-id');
+    if (!targetId) return;
+    handleOpenEventRef.current(targetId);
+  }, []);
 
   // Declared after `handleOpenReply` so parsed state events (pinned messages)
   // can embed previews that jump to the event they are about.
@@ -3188,7 +3789,7 @@ export function RoomTimeline({
     showHiddenEvents,
     room,
     threadMode,
-    localEchoCompactionTick,
+    localEchoTick,
   ]);
 
   useEffect(() => {
@@ -3198,66 +3799,59 @@ export function RoomTimeline({
   }, [compactImageAttachmentMessages, imageCompactionModel.roleByCompactionId]);
 
   useEffect(() => {
-    if (!compactImageAttachmentMessages) return undefined;
-
+    // Message rows subscribe to their own event's status, so a plain status
+    // transition (SENDING -> NOT_SENT and back on retry) re-renders just that
+    // row. Two transitions still need this component to re-render: the
+    // pending -> real event id swap, because row keys, `data-message-id` and
+    // the image-compaction model are keyed by event id here; and a discarded
+    // echo, which the SDK removes from the timeline without a live-event
+    // notification. Both are skipped when the event is outside the rendered
+    // window, where nothing on screen depends on it.
     const handleLocalEchoUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
       mEvent,
       eventRoom,
       oldEventId
     ) => {
+      // `addPendingEvent` fires this too, with no `oldEventId` — that is the
+      // echo being created, which the live-event path already renders.
       if (eventRoom?.roomId !== room.roomId || !oldEventId) return;
       const newEventId = mEvent.getId();
-      // Only the pending -> real id swap invalidates the compaction model,
-      // which is keyed by event id. Plain status transitions keep the same id.
-      if (!newEventId || newEventId === oldEventId) return;
+      if (!newEventId) return;
+      const idSwapped = newEventId !== oldEventId;
+      const cancelled = mEvent.status === EventStatus.CANCELLED;
+      if (!idSwapped && !cancelled) return;
 
-      // Carry the previous role across the id swap so the resolved image keeps
-      // its place in the group instead of briefly re-rendering as head/single.
-      const previousRoleMap = previousImageCompactionRolesRef.current;
-      const oldRole = previousRoleMap.get(getImageCompactionEventIdKey(oldEventId));
-      if (oldRole) {
-        const nextRoleMap = new Map(previousRoleMap);
-        nextRoleMap.set(getImageCompactionStableId(mEvent, newEventId), oldRole);
-        nextRoleMap.set(getImageCompactionEventIdKey(newEventId), oldRole);
-        previousImageCompactionRolesRef.current = nextRoleMap;
+      if (idSwapped && compactImageAttachmentMessages) {
+        // Carry the previous role across the id swap so the resolved image
+        // keeps its place in the group instead of briefly re-rendering as
+        // head/single.
+        const previousRoleMap = previousImageCompactionRolesRef.current;
+        const oldRole = previousRoleMap.get(getImageCompactionEventIdKey(oldEventId));
+        if (oldRole) {
+          const nextRoleMap = new Map(previousRoleMap);
+          nextRoleMap.set(getImageCompactionStableId(mEvent, newEventId), oldRole);
+          nextRoleMap.set(getImageCompactionEventIdKey(newEventId), oldRole);
+          previousImageCompactionRolesRef.current = nextRoleMap;
+        }
       }
 
-      // Rebuild the model so its event-id keyed member/head sets pick up the
-      // new id; otherwise the renderer fails to recognize the resolved event
-      // and renders it a second time as a standalone message below the group.
-      setLocalEchoCompactionTick((tick) => tick + 1);
+      // Thread replies are not rows of the room timeline; their previews
+      // refresh through the thread events.
+      if (!threadMode && mEvent.threadRootId) return;
+      if (!isEventInRenderedWindow(newEventId)) return;
+
+      // Re-render so row keys and the event-id keyed compaction model pick up
+      // the new id (or drop the discarded echo); otherwise the renderer fails
+      // to recognize the resolved event and renders it a second time as a
+      // standalone message below its group.
+      setLocalEchoTick((tick) => tick + 1);
     };
 
     room.on(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     return () => {
       room.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     };
-  }, [compactImageAttachmentMessages, room]);
-
-  useEffect(() => {
-    // SENDING -> NOT_SENT (and back on retry) mutates the MatrixEvent in place
-    // with no id swap, so nothing else invalidates the rows; the failed-send
-    // styling would only appear on the next unrelated render. Rows read
-    // `mEvent.status` at render time, so a bare tick is all that's needed.
-    const handleEchoStatusUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
-      mEvent,
-      _eventRoom,
-      _oldEventId,
-      oldStatus
-    ) => {
-      // `addPendingEvent` fires this too, with no `oldStatus` — that is the echo
-      // being created, which the live-event path already renders. Only real
-      // status transitions need a tick.
-      if (oldStatus == null) return;
-      if (mEvent.status === oldStatus) return;
-      forceUpdateOnEchoStatus();
-    };
-
-    room.on(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
-    return () => {
-      room.removeListener(RoomEvent.LocalEchoUpdated, handleEchoStatusUpdated);
-    };
-  }, [room, forceUpdateOnEchoStatus]);
+  }, [compactImageAttachmentMessages, room, threadMode, isEventInRenderedWindow]);
 
   const renderCompactedImageMessageGroup = useCallback(
     (
@@ -3445,31 +4039,34 @@ export function RoomTimeline({
   // Final-results card body for a poll-end event. Returns null (hidden) when the
   // end is unauthorized, superseded by an earlier valid end, or the poll start
   // isn't loaded — so a spoofed end can't fake a "poll closed" card.
-  const renderPollEndContent = (mEvent: MatrixEvent): ReactNode => {
-    const relation =
-      mEvent.getRelation() ??
-      (mEvent.getWireContent()['m.relates_to'] as { event_id?: string } | undefined);
-    const parentId = relation?.event_id;
-    if (!parentId) return null;
+  const renderPollEndContent = useCallback(
+    (mEvent: MatrixEvent): ReactNode => {
+      const relation =
+        mEvent.getRelation() ??
+        (mEvent.getWireContent()['m.relates_to'] as { event_id?: string } | undefined);
+      const parentId = relation?.event_id;
+      if (!parentId) return null;
 
-    const startEvent = room.findEventById(parentId);
-    if (!startEvent || startEvent.isRedacted()) return null;
+      const startEvent = room.findEventById(parentId);
+      if (!startEvent || startEvent.isRedacted()) return null;
 
-    // Authorization mirrors the SDK's Poll.validateEndEvent: only the poll
-    // creator or a redaction-capable user may end it.
-    const sender = mEvent.getSender();
-    if (!sender) return null;
-    const authorized =
-      sender === startEvent.getSender() ||
-      room.currentState.maySendRedactionForEvent(startEvent, sender);
-    if (!authorized) return null;
+      // Authorization mirrors the SDK's Poll.validateEndEvent: only the poll
+      // creator or a redaction-capable user may end it.
+      const sender = mEvent.getSender();
+      if (!sender) return null;
+      const authorized =
+        sender === startEvent.getSender() ||
+        room.currentState.maySendRedactionForEvent(startEvent, sender);
+      if (!authorized) return null;
 
-    // If the SDK accepted a different (earlier) end as canonical, hide duplicates.
-    const poll = room.polls.get(parentId);
-    if (poll?.endEventId && poll.endEventId !== mEvent.getId()) return null;
+      // If the SDK accepted a different (earlier) end as canonical, hide duplicates.
+      const poll = room.polls.get(parentId);
+      if (poll?.endEventId && poll.endEventId !== mEvent.getId()) return null;
 
-    return <PollContent mEvent={startEvent} mx={mx} roomId={room.roomId} closedCard />;
-  };
+      return <PollContent mEvent={startEvent} mx={mx} roomId={room.roomId} closedCard />;
+    },
+    [room, mx]
+  );
 
   const renderPollEnd = (
     mEventId: string,
@@ -3666,425 +4263,138 @@ export function RoomTimeline({
     );
   };
 
+  const rowContext = useMemo<TimelineRowContext>(
+    () => ({
+      mx,
+      room,
+      thread,
+      threadMode,
+      messageSpacing,
+      messageLayout,
+      canRedact,
+      canDeleteOwn,
+      canSendReaction,
+      canPinEvent,
+      imagePackRooms,
+      hideActivity,
+      showDeveloperTools,
+      mediaAutoLoad,
+      showUrlPreview,
+      htmlReactParserOptions,
+      linkifyOpts,
+      timelineThumbnailPreference,
+      getMemberPowerTag,
+      accessiblePowerTagColors,
+      legacyUsernameColor: legacyUsernameColor || direct,
+      hour24Clock,
+      dateFormatString,
+      onUserClick: handleUserClick,
+      onUsernameClick: handleUsernameClick,
+      onReplyClick: handleReplyClick,
+      onReactionToggle: handleReactionToggle,
+      onEditId: handleEdit,
+      onToggleHiddenContent: handleHiddenContentToggle,
+      onOpenReply: handleOpenReply,
+      onImageViewerRequest: requestImageViewer,
+      renderThreadSummary,
+      renderPollEndContent,
+    }),
+    [
+      mx,
+      room,
+      thread,
+      threadMode,
+      messageSpacing,
+      messageLayout,
+      canRedact,
+      canDeleteOwn,
+      canSendReaction,
+      canPinEvent,
+      imagePackRooms,
+      hideActivity,
+      showDeveloperTools,
+      mediaAutoLoad,
+      showUrlPreview,
+      htmlReactParserOptions,
+      linkifyOpts,
+      timelineThumbnailPreference,
+      getMemberPowerTag,
+      accessiblePowerTagColors,
+      legacyUsernameColor,
+      direct,
+      hour24Clock,
+      dateFormatString,
+      handleUserClick,
+      handleUsernameClick,
+      handleReplyClick,
+      handleReactionToggle,
+      handleEdit,
+      handleHiddenContentToggle,
+      handleOpenReply,
+      requestImageViewer,
+      renderThreadSummary,
+      renderPollEndContent,
+    ]
+  );
+
+  // Builds the memoized row for a message event. Everything a row reads from
+  // mutable SDK state is mirrored here as a primitive prop, so the row's memo
+  // comparison re-renders it when — and only when — that state changed; see
+  // `TimelineMessageRowProps`.
+  const renderMessageRow = (
+    variant: TimelineMessageRowVariant,
+    mEventId: string,
+    mEvent: MatrixEvent,
+    item: number,
+    timelineSet: EventTimelineSet,
+    collapse: boolean
+  ) => {
+    const reactionRelations = getEventReactions(timelineSet, mEventId);
+    const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
+    const hasReactions = !!(reactions && reactions.length > 0);
+    const senderId = mEvent.getSender() ?? '';
+
+    return (
+      <TimelineMessageRow
+        key={mEvent.getId()}
+        item={item}
+        mEventId={mEventId}
+        mEvent={mEvent}
+        timelineSet={timelineSet}
+        variant={variant}
+        collapse={collapse}
+        highlight={isHighlightedEvent(mEventId)}
+        edit={editId === mEventId}
+        hiddenContentVisible={isHiddenContentVisible(mEventId)}
+        reactionRelations={reactionRelations}
+        hasReactions={hasReactions}
+        senderDisplayName={
+          getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId
+        }
+        stateVersion={getMessageRowStateVersion(
+          room,
+          mEvent,
+          mEventId,
+          timelineSet,
+          variant,
+          threadMode,
+          threadPreviewTick
+        )}
+        ctx={rowContext}
+      />
+    );
+  };
+
   const renderMatrixEvent = useMatrixEventRenderer<
     [string, MatrixEvent, number, EventTimelineSet, boolean]
   >(
     {
-      [MessageEvent.RoomMessage]: (mEventId, mEvent, item, timelineSet, collapse) => {
-        const reactionRelations = getEventReactions(timelineSet, mEventId);
-        const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
-        const hasReactions = reactions && reactions.length > 0;
-        const { replyEventId, threadRootId } = mEvent;
-        const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = isHighlightedEvent(mEventId);
-
-        const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
-        const getContent = (() =>
-          editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent()) as GetContentCallback;
-
-        const senderId = mEvent.getSender() ?? '';
-        const senderDisplayName =
-          getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
-        const hiddenContentVisible = isHiddenContentVisible(mEventId);
-        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
-        const currentBody = getContent<IContent>()?.body;
-        const previousBodies =
-          !mEvent.isRedacted() && editedEvent
-            ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
-            : [];
-        const canToggleHiddenContent =
-          !!(cached?.body || cached?.msgtype) || previousBodies.length > 0;
-        const threadSummary = renderThreadSummary(mEventId);
-
-        return (
-          <Message
-            key={mEvent.getId()}
-            data-message-item={item}
-            data-message-id={mEventId}
-            room={room}
-            thread={thread}
-            mEvent={mEvent}
-            messageSpacing={messageSpacing}
-            messageLayout={messageLayout}
-            collapse={collapse}
-            highlight={highlighted}
-            edit={editId === mEventId}
-            canDelete={canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId())}
-            canSendReaction={canSendReaction}
-            canPinEvent={canPinEvent}
-            imagePackRooms={imagePackRooms}
-            relations={hasReactions ? reactionRelations : undefined}
-            onUserClick={handleUserClick}
-            onUsernameClick={handleUsernameClick}
-            onReplyClick={handleReplyClick}
-            onReactionToggle={handleReactionToggle}
-            onEditId={handleEdit}
-            canToggleHiddenContent={canToggleHiddenContent}
-            hiddenContentVisible={hiddenContentVisible}
-            onToggleHiddenContent={handleHiddenContentToggle}
-            reply={
-              showReply && (
-                <Reply
-                  room={room}
-                  timelineSet={timelineSet}
-                  replyEventId={replyEventId}
-                  threadRootId={threadRootId}
-                  showThreadIndicator={!threadMode}
-                  onClick={handleOpenReply}
-                  getMemberPowerTag={getMemberPowerTag}
-                  accessibleTagColors={accessiblePowerTagColors}
-                  legacyUsernameColor={legacyUsernameColor || direct}
-                />
-              )
-            }
-            reactions={
-              reactionRelations && (
-                <Reactions
-                  style={{ marginTop: config.space.S200 }}
-                  room={room}
-                  relations={reactionRelations}
-                  mEventId={mEventId}
-                  canSendReaction={canSendReaction}
-                  onReactionToggle={handleReactionToggle}
-                />
-              )
-            }
-            threadSummary={threadSummary}
-            hideReadReceipts={hideActivity}
-            showDeveloperTools={showDeveloperTools}
-            memberPowerTag={getMemberPowerTag(senderId)}
-            accessibleTagColors={accessiblePowerTagColors}
-            legacyUsernameColor={legacyUsernameColor || direct}
-            hour24Clock={hour24Clock}
-            dateFormatString={dateFormatString}
-          >
-            {(() => {
-              if (mEvent.isRedacted()) {
-                return (
-                  <RedactedContent
-                    reason={mEvent.getUnsigned().redacted_because?.content.reason}
-                    cachedBody={hiddenContentVisible ? cached?.body : undefined}
-                    cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
-                  />
-                );
-              }
-              const origContent = mEvent.getOriginalContent();
-              if (mEventId && origContent) {
-                cacheMessage(
-                  mEventId,
-                  origContent.body ?? '',
-                  mEvent.getSender() ?? '',
-                  mEvent.getTs(),
-                  origContent.msgtype
-                );
-              }
-              return (
-                <>
-                  {hiddenContentVisible &&
-                    previousBodies.map((body) => (
-                      <Text
-                        key={body}
-                        size="T300"
-                        style={{
-                          color: 'var(--color-text-300, gray)',
-                          textDecoration: 'line-through',
-                          opacity: 0.6,
-                          marginBottom: '2px',
-                        }}
-                      >
-                        {body}
-                      </Text>
-                    ))}
-                  <RenderMessageContent
-                    displayName={senderDisplayName}
-                    senderId={senderId}
-                    msgType={mEvent.getContent().msgtype ?? ''}
-                    ts={mEvent.getTs()}
-                    edited={!!editedEvent}
-                    decryptionFailureReason={mEvent.decryptionFailureReason}
-                    getContent={getContent}
-                    mediaAutoLoad={mediaAutoLoad}
-                    urlPreview={showUrlPreview}
-                    htmlReactParserOptions={htmlReactParserOptions}
-                    linkifyOpts={linkifyOpts}
-                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
-                    imageThumbnailPreference={timelineThumbnailPreference}
-                    showDeveloperTools={showDeveloperTools}
-                    outlineAttachment={messageLayout === MessageLayout.Bubble}
-                  />
-                </>
-              );
-            })()}
-          </Message>
-        );
-      },
-      [MessageEvent.RoomMessageEncrypted]: (mEventId, mEvent, item, timelineSet, collapse) => {
-        const reactionRelations = getEventReactions(timelineSet, mEventId);
-        const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
-        const hasReactions = reactions && reactions.length > 0;
-        const { replyEventId, threadRootId } = mEvent;
-        const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
-        const highlighted = isHighlightedEvent(mEventId);
-        const hiddenContentVisible = isHiddenContentVisible(mEventId);
-        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
-        const canToggleHiddenContent =
-          !!(cached?.body || cached?.msgtype) || !!mEvent.replacingEvent();
-        const threadSummary = renderThreadSummary(mEventId);
-
-        return (
-          <Message
-            key={mEvent.getId()}
-            data-message-item={item}
-            data-message-id={mEventId}
-            room={room}
-            thread={thread}
-            mEvent={mEvent}
-            messageSpacing={messageSpacing}
-            messageLayout={messageLayout}
-            collapse={collapse}
-            highlight={highlighted}
-            edit={editId === mEventId}
-            canDelete={canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId())}
-            canSendReaction={canSendReaction}
-            canPinEvent={canPinEvent}
-            imagePackRooms={imagePackRooms}
-            relations={hasReactions ? reactionRelations : undefined}
-            onUserClick={handleUserClick}
-            onUsernameClick={handleUsernameClick}
-            onReplyClick={handleReplyClick}
-            onReactionToggle={handleReactionToggle}
-            onEditId={handleEdit}
-            canToggleHiddenContent={canToggleHiddenContent}
-            hiddenContentVisible={hiddenContentVisible}
-            onToggleHiddenContent={handleHiddenContentToggle}
-            reply={
-              showReply && (
-                <Reply
-                  room={room}
-                  timelineSet={timelineSet}
-                  replyEventId={replyEventId}
-                  threadRootId={threadRootId}
-                  showThreadIndicator={!threadMode}
-                  onClick={handleOpenReply}
-                  getMemberPowerTag={getMemberPowerTag}
-                  accessibleTagColors={accessiblePowerTagColors}
-                  legacyUsernameColor={legacyUsernameColor || direct}
-                />
-              )
-            }
-            reactions={
-              reactionRelations && (
-                <Reactions
-                  style={{ marginTop: config.space.S200 }}
-                  room={room}
-                  relations={reactionRelations}
-                  mEventId={mEventId}
-                  canSendReaction={canSendReaction}
-                  onReactionToggle={handleReactionToggle}
-                />
-              )
-            }
-            threadSummary={threadSummary}
-            hideReadReceipts={hideActivity}
-            showDeveloperTools={showDeveloperTools}
-            memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
-            accessibleTagColors={accessiblePowerTagColors}
-            legacyUsernameColor={legacyUsernameColor || direct}
-            hour24Clock={hour24Clock}
-            dateFormatString={dateFormatString}
-          >
-            <EncryptedContent mEvent={mEvent}>
-              {() => {
-                if (mEvent.isRedacted()) {
-                  return (
-                    <RedactedContent
-                      reason={mEvent.getUnsigned().redacted_because?.content.reason}
-                      cachedBody={hiddenContentVisible ? cached?.body : undefined}
-                      cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
-                    />
-                  );
-                }
-                if (mEvent.getType() === MessageEvent.Sticker)
-                  return (
-                    <MSticker
-                      content={mEvent.getContent()}
-                      renderImageContent={(props) => (
-                        <ImageContent
-                          {...props}
-                          autoPlay={mediaAutoLoad}
-                          senderId={mEvent.getSender()}
-                          onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
-                          thumbnailPreference={timelineThumbnailPreference}
-                          showDeveloperTools={showDeveloperTools}
-                          renderImage={(p) => <Image {...p} />}
-                          renderViewer={(p) => <ImageViewer {...p} />}
-                        />
-                      )}
-                    />
-                  );
-                if (mEvent.getType() === MessageEvent.RoomMessage) {
-                  const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
-                  const getContent = (() =>
-                    editedEvent?.getContent()['m.new_content'] ??
-                    mEvent.getContent()) as GetContentCallback;
-
-                  const senderId = mEvent.getSender() ?? '';
-                  const senderDisplayName =
-                    getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
-                  const origContent = mEvent.getOriginalContent();
-                  if (mEventId && origContent) {
-                    cacheMessage(
-                      mEventId,
-                      origContent.body ?? '',
-                      mEvent.getSender() ?? '',
-                      mEvent.getTs(),
-                      origContent.msgtype
-                    );
-                  }
-                  const currentBody = getContent<IContent>()?.body;
-                  const previousBodies = editedEvent
-                    ? getPreviousMessageBodies(mEvent, mEventId, timelineSet, currentBody)
-                    : [];
-                  return (
-                    <>
-                      {hiddenContentVisible &&
-                        previousBodies.map((body) => (
-                          <Text
-                            key={body}
-                            size="T300"
-                            style={{
-                              color: 'var(--color-text-300, gray)',
-                              textDecoration: 'line-through',
-                              opacity: 0.6,
-                              marginBottom: '2px',
-                            }}
-                          >
-                            {body}
-                          </Text>
-                        ))}
-                      <RenderMessageContent
-                        displayName={senderDisplayName}
-                        senderId={senderId}
-                        msgType={mEvent.getContent().msgtype ?? ''}
-                        ts={mEvent.getTs()}
-                        edited={!!editedEvent}
-                        decryptionFailureReason={mEvent.decryptionFailureReason}
-                        getContent={getContent}
-                        mediaAutoLoad={mediaAutoLoad}
-                        urlPreview={showUrlPreview}
-                        htmlReactParserOptions={htmlReactParserOptions}
-                        linkifyOpts={linkifyOpts}
-                        onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
-                        imageThumbnailPreference={timelineThumbnailPreference}
-                        showDeveloperTools={showDeveloperTools}
-                        outlineAttachment={messageLayout === MessageLayout.Bubble}
-                      />
-                    </>
-                  );
-                }
-                if (
-                  mEvent.getType() === MessageEvent.PollStart ||
-                  mEvent.getType() === StablePollStart
-                )
-                  return <PollContent mEvent={mEvent} mx={mx} roomId={room.roomId} />;
-                if (mEvent.getType() === MessageEvent.PollEnd || mEvent.getType() === StablePollEnd)
-                  return renderPollEndContent(mEvent);
-                if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
-                  return (
-                    <Text>
-                      <MessageNotDecryptedContent reason={mEvent.decryptionFailureReason} />
-                    </Text>
-                  );
-                return (
-                  <Text>
-                    <MessageUnsupportedContent />
-                  </Text>
-                );
-              }}
-            </EncryptedContent>
-          </Message>
-        );
-      },
-      [MessageEvent.Sticker]: (mEventId, mEvent, item, timelineSet, collapse) => {
-        const reactionRelations = getEventReactions(timelineSet, mEventId);
-        const reactions = reactionRelations && reactionRelations.getSortedAnnotationsByKey();
-        const hasReactions = reactions && reactions.length > 0;
-        const highlighted = isHighlightedEvent(mEventId);
-        const hiddenContentVisible = isHiddenContentVisible(mEventId);
-        const cached = mEvent.isRedacted() ? getCachedMessage(mEventId) : undefined;
-        const threadSummary = renderThreadSummary(mEventId);
-
-        return (
-          <Message
-            key={mEvent.getId()}
-            data-message-item={item}
-            data-message-id={mEventId}
-            room={room}
-            thread={thread}
-            mEvent={mEvent}
-            messageSpacing={messageSpacing}
-            messageLayout={messageLayout}
-            collapse={collapse}
-            highlight={highlighted}
-            canDelete={canRedact || (canDeleteOwn && mEvent.getSender() === mx.getUserId())}
-            canSendReaction={canSendReaction}
-            canPinEvent={canPinEvent}
-            imagePackRooms={imagePackRooms}
-            relations={hasReactions ? reactionRelations : undefined}
-            onUserClick={handleUserClick}
-            onUsernameClick={handleUsernameClick}
-            onReplyClick={handleReplyClick}
-            onReactionToggle={handleReactionToggle}
-            canToggleHiddenContent={!!(cached?.body || cached?.msgtype)}
-            hiddenContentVisible={hiddenContentVisible}
-            onToggleHiddenContent={handleHiddenContentToggle}
-            reactions={
-              reactionRelations && (
-                <Reactions
-                  style={{ marginTop: config.space.S200 }}
-                  room={room}
-                  relations={reactionRelations}
-                  mEventId={mEventId}
-                  canSendReaction={canSendReaction}
-                  onReactionToggle={handleReactionToggle}
-                />
-              )
-            }
-            threadSummary={threadSummary}
-            hideReadReceipts={hideActivity}
-            showDeveloperTools={showDeveloperTools}
-            memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
-            accessibleTagColors={accessiblePowerTagColors}
-            legacyUsernameColor={legacyUsernameColor || direct}
-            hour24Clock={hour24Clock}
-            dateFormatString={dateFormatString}
-          >
-            {mEvent.isRedacted() ? (
-              <RedactedContent
-                reason={mEvent.getUnsigned().redacted_because?.content.reason}
-                cachedBody={hiddenContentVisible ? cached?.body : undefined}
-                cachedMsgtype={hiddenContentVisible ? cached?.msgtype : undefined}
-              />
-            ) : (
-              <MSticker
-                content={mEvent.getContent()}
-                renderImageContent={(props) => (
-                  <ImageContent
-                    {...props}
-                    autoPlay={mediaAutoLoad}
-                    senderId={mEvent.getSender()}
-                    onImageViewerRequest={(alt) => openTimelineImageViewer(mEventId, alt)}
-                    thumbnailPreference={timelineThumbnailPreference}
-                    showDeveloperTools={showDeveloperTools}
-                    renderImage={(p) => <Image {...p} />}
-                    renderViewer={(p) => <ImageViewer {...p} />}
-                  />
-                )}
-              />
-            )}
-          </Message>
-        );
-      },
+      [MessageEvent.RoomMessage]: (mEventId, mEvent, item, timelineSet, collapse) =>
+        renderMessageRow('message', mEventId, mEvent, item, timelineSet, collapse),
+      [MessageEvent.RoomMessageEncrypted]: (mEventId, mEvent, item, timelineSet, collapse) =>
+        renderMessageRow('encrypted', mEventId, mEvent, item, timelineSet, collapse),
+      [MessageEvent.Sticker]: (mEventId, mEvent, item, timelineSet, collapse) =>
+        renderMessageRow('sticker', mEventId, mEvent, item, timelineSet, collapse),
       [MessageEvent.PollStart]: renderPollStart,
       [StablePollStart]: renderPollStart,
       [MessageEvent.PollEnd]: renderPollEnd,

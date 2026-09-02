@@ -1,4 +1,4 @@
-import React, { CSSProperties, ReactNode } from 'react';
+import React, { CSSProperties, ReactNode, useMemo } from 'react';
 import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
 import { IContent } from 'matrix-js-sdk';
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
@@ -86,6 +86,31 @@ type RenderBodyProps = {
   body: string;
   customBody?: string;
 };
+
+type TextBodyInfo = {
+  trimmedBody: string;
+  jumboEmoji: boolean;
+  urls?: string[];
+};
+/**
+ * Reply trimming, the jumbo-emoji test and the URL scan are regex passes over
+ * the whole body; memoized on the body string so a re-render that does not
+ * change the message content (receipts, echo status, reactions) skips them.
+ * Returns `undefined` when the body is not a string.
+ */
+const useTextBodyInfo = (body: unknown, withUrls: boolean): TextBodyInfo | undefined =>
+  useMemo(() => {
+    if (typeof body !== 'string') return undefined;
+    const trimmedBody = trimReplyFromBody(body);
+    const urlsMatch = withUrls && trimmedBody.match(URL_REG);
+    const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+    return {
+      trimmedBody,
+      jumboEmoji: JUMBO_EMOJI_REG.test(trimmedBody),
+      urls,
+    };
+  }, [body, withUrls]);
+
 type MTextProps = {
   edited?: boolean;
   content: Record<string, unknown>;
@@ -95,17 +120,16 @@ type MTextProps = {
 };
 export function MText({ edited, content, renderBody, renderUrlsPreview, style }: MTextProps) {
   const { body, formatted_body: customBody } = content;
+  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
 
-  if (typeof body !== 'string') return <BrokenContent />;
-  const trimmedBody = trimReplyFromBody(body);
-  const urlsMatch = renderUrlsPreview && trimmedBody.match(URL_REG);
-  const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+  if (!bodyInfo) return <BrokenContent />;
+  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
 
   return (
     <>
       <MessageTextBody
         preWrap={typeof customBody !== 'string'}
-        jumboEmoji={JUMBO_EMOJI_REG.test(trimmedBody)}
+        jumboEmoji={jumboEmoji}
         style={style}
       >
         {renderBody({
@@ -134,19 +158,14 @@ export function MEmote({
   renderUrlsPreview,
 }: MEmoteProps) {
   const { body, formatted_body: customBody } = content;
+  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
 
-  if (typeof body !== 'string') return <BrokenContent />;
-  const trimmedBody = trimReplyFromBody(body);
-  const urlsMatch = renderUrlsPreview && trimmedBody.match(URL_REG);
-  const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+  if (!bodyInfo) return <BrokenContent />;
+  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
 
   return (
     <>
-      <MessageTextBody
-        emote
-        preWrap={typeof customBody !== 'string'}
-        jumboEmoji={JUMBO_EMOJI_REG.test(trimmedBody)}
-      >
+      <MessageTextBody emote preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
         <b>{`${displayName} `}</b>
         {renderBody({
           body: trimmedBody,
@@ -167,19 +186,14 @@ type MNoticeProps = {
 };
 export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNoticeProps) {
   const { body, formatted_body: customBody } = content;
+  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
 
-  if (typeof body !== 'string') return <BrokenContent />;
-  const trimmedBody = trimReplyFromBody(body);
-  const urlsMatch = renderUrlsPreview && trimmedBody.match(URL_REG);
-  const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+  if (!bodyInfo) return <BrokenContent />;
+  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
 
   return (
     <>
-      <MessageTextBody
-        notice
-        preWrap={typeof customBody !== 'string'}
-        jumboEmoji={JUMBO_EMOJI_REG.test(trimmedBody)}
-      >
+      <MessageTextBody notice preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
         {renderBody({
           body: trimmedBody,
           customBody: typeof customBody === 'string' ? customBody : undefined,
