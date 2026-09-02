@@ -119,8 +119,58 @@ function serverMatrixSdkCryptoWasm(wasmFilePath) {
   };
 }
 
-export default defineConfig({
+// Dev/preview only: accepts `__diracPerf.save(label)` uploads from the in-app perf
+// probe and writes them to perf/dumps/. The dump format carries no message content.
+function perfDumpEndpoint() {
+  const handler = (req, res, next) => {
+    if (!req.url?.startsWith('/__perf/dump')) {
+      next();
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const label = (new URL(req.url, 'http://x').searchParams.get('label') || 'dump').replace(
+        /[^a-zA-Z0-9_-]/g,
+        '_'
+      );
+      const dir = path.resolve('perf/dumps');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`);
+      fs.writeFileSync(file, Buffer.concat(chunks));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ file: path.relative(path.resolve(), file) }));
+    });
+  };
+  return {
+    name: 'vite-plugin-perf-dump',
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   appType: 'spa',
+  // `vite build --mode profiling`: production build with the React profiling
+  // bundle, so the perf probe's Profiler commits work at production speed.
+  resolve:
+    mode === 'profiling'
+      ? {
+          alias: [
+            { find: /^react-dom$/, replacement: 'react-dom/profiling' },
+            { find: /^react-dom\/client$/, replacement: 'react-dom/profiling' },
+          ],
+        }
+      : undefined,
   publicDir: false,
   base: buildConfig.base,
   define: {
@@ -139,6 +189,7 @@ export default defineConfig({
   },
   plugins: [
     serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
+    perfDumpEndpoint(),
     topLevelAwait({
       // The export name of top-level await promise for each chunk module
       promiseExportName: '__tla',
@@ -191,4 +242,4 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
-});
+}));

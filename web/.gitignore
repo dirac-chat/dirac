@@ -10,3 +10,5 @@ devAssets
 .DS_Store
 .idea
 tmp
+# perf probe dumps
+perf/dumps/

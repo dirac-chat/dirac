@@ -125,6 +125,7 @@ import {
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
+import { perfMark } from '../../perf/perf';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -762,6 +763,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // under the same id — the homeserver dedupes by (device, txnId), so a
       // retry of a send that did reach it cannot double-post (spec §4.1).
       const txnId = mx.makeTxnId();
+      perfMark('send:submit');
       persistTextSend(mx, { txnId, roomId, threadId, content });
       if (threadId) {
         mx.sendMessage(roomId, threadId, content as RoomMessageEventContent, txnId).catch(

@@ -22,6 +22,7 @@ import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { EncryptedRoomIndexer } from '../../features/message-index/EncryptedRoomIndexer';
+import { PerfProbe } from '../../perf/PerfProbe';
 import { mDirectAtom } from '../../state/mDirectList';
 import { resolveNotificationTarget, useNotificationSettings } from '../../hooks/useNotificationSettings';
 import { classifyNotificationEvent } from '../../notifications/classifier';
@@ -364,6 +365,7 @@ export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
       <InviteNotifications />
       <MessageNotifications />
       <EncryptedRoomIndexer />
+      <PerfProbe />
       {children}
     </>
   );

@@ -190,6 +190,7 @@ import {
   isHeicMimeType,
   maybeDecodeHeicForDisplay,
 } from '../../utils/media/codecs/heicCodec';
+import { perfHasMark, perfMeasure, perfSetContext } from '../../perf/perf';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -970,6 +971,13 @@ export function RoomTimeline({
     };
   }, [focusItem, getMessageElementById, getScrollElement]);
   const eventsLength = getTimelinesEventsCount(timeline.linkedTimelines);
+  // perf probe: first paint with items after a room switch, and window size.
+  useEffect(() => {
+    if (eventsLength > 0 && perfHasMark('nav')) perfMeasure('room-switch', 'nav', true);
+  }, [eventsLength]);
+  useEffect(() => {
+    perfSetContext('window', timeline.range.end - timeline.range.start);
+  }, [timeline.range.start, timeline.range.end]);
   const liveTimelineLinked =
     timeline.linkedTimelines[timeline.linkedTimelines.length - 1] ===
     getLiveTimeline(room, activeTimelineSet);
