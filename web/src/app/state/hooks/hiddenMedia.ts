@@ -9,6 +9,7 @@ import {
 } from '../hiddenMedia';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
+import { useMeteredConnection } from './meteredConnection';
 
 const HiddenMediaAtomContext = createContext<HiddenMediaAtom | null>(null);
 export const HiddenMediaProvider = HiddenMediaAtomContext.Provider;
@@ -39,15 +40,24 @@ export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
   useSetAtom(useHiddenMediaAtom());
 
 /**
- * Effective media auto-load for a room: the global "Disable Media Auto Load"
- * setting combined with the per-room kill switch (`room:` key). Use this
- * instead of reading the raw setting wherever a room is known — it is what
- * makes the per-room switch actually stop media from being fetched.
+ * Effective media auto-load for a room: the global "Media Auto Load" setting,
+ * resolved against the current network, combined with the per-room kill switch
+ * (`room:` key). Use this instead of reading the raw setting wherever a room is
+ * known — it is what makes the per-room switch actually stop media from being
+ * fetched.
+ *
+ * `unmetered` is the reason this reads the network: it auto-loads on Wi-Fi but
+ * not on mobile data. `useMeteredConnection` is a constant `false` off Android,
+ * so the mode degrades to `always` there rather than to something surprising.
+ * A metered flip mid-session flows out of here exactly like the user toggling
+ * the setting, which is what drives the re-gate in Image/VideoContent.
  */
 export const useRoomMediaAutoLoad = (roomId: string): boolean => {
   const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const metered = useMeteredConnection();
   const roomAutoLoadOff = useIsMediaHidden(hiddenRoomMediaKey(roomId));
-  return mediaAutoLoad && !roomAutoLoadOff;
+  const autoLoad = mediaAutoLoad === 'always' || (mediaAutoLoad === 'unmetered' && !metered);
+  return autoLoad && !roomAutoLoadOff;
 };
 
 /**

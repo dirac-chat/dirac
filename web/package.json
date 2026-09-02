@@ -12,6 +12,7 @@
     "build": "vite build",
     "postinstall": "patch-package",
     "test:message-index": "tsx --test src/app/features/message-index/*.test.ts",
+    "test:settings": "tsx --test src/app/state/*.test.ts",
     "lint": "yarn check:eslint && yarn check:prettier",
     "check:eslint": "eslint src/*",
     "check:prettier": "prettier --check .",

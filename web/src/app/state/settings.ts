@@ -24,6 +24,13 @@ export type DateFormat =
   | '';
 export type MessageSpacing = '0' | '100' | '200' | '300' | '400' | '500';
 export type ImageViewerMetadataPanelTab = 'metadata' | 'character-card' | 'generation-metadata';
+/**
+ * When media is fetched without being asked for. `unmetered` only means
+ * anything in the Android shell, which is the only place with a native
+ * metered-network signal (`tauri-plugin-connectivity`); elsewhere it is read
+ * as `always`.
+ */
+export type MediaAutoLoadMode = 'always' | 'unmetered' | 'never';
 export enum MessageLayout {
   Modern = 0,
   Compact = 1,
@@ -51,7 +58,11 @@ export interface Settings {
   messageSpacing: MessageSpacing;
   hideMembershipEvents: boolean;
   hideNickAvatarEvents: boolean;
-  mediaAutoLoad: boolean;
+  mediaAutoLoad: MediaAutoLoadMode;
+  // Whether the user has answered the one-time "load media on mobile data?"
+  // prompt. Only ever asked in the Android shell, where `unmetered` is a real
+  // answer. Per-device (localStorage), like the setting it guards.
+  mediaAutoLoadDecided: boolean;
   urlPreview: boolean;
   encUrlPreview: boolean;
   // Whether the user has been asked about (and made a choice on) encrypted-room
@@ -125,7 +136,8 @@ const defaultSettings: Settings = {
   messageSpacing: '400',
   hideMembershipEvents: false,
   hideNickAvatarEvents: true,
-  mediaAutoLoad: true,
+  mediaAutoLoad: 'always',
+  mediaAutoLoadDecided: false,
   urlPreview: true,
   encUrlPreview: false,
   encUrlPreviewDecided: false,
@@ -162,6 +174,26 @@ const defaultSettings: Settings = {
   developerTools: false,
 };
 
+const MEDIA_AUTO_LOAD_MODES: MediaAutoLoadMode[] = ['always', 'unmetered', 'never'];
+
+/**
+ * Read a stored `mediaAutoLoad` value, which may predate the enum.
+ *
+ * It used to be a boolean, and the third state ("only on unmetered networks")
+ * was grafted onto the ends of that scale: `true` was the default everyone-gets
+ * behavior, `false` an explicit opt-out. Anything unrecognizable — a value
+ * from a future version, or hand-edited storage — falls back to the default
+ * rather than to `never`: silently hiding every image is the worse surprise.
+ */
+export const migrateMediaAutoLoad = (stored: unknown): MediaAutoLoadMode => {
+  if (stored === true) return 'always';
+  if (stored === false) return 'never';
+  if (MEDIA_AUTO_LOAD_MODES.includes(stored as MediaAutoLoadMode)) {
+    return stored as MediaAutoLoadMode;
+  }
+  return defaultSettings.mediaAutoLoad;
+};
+
 export const getSettings = () => {
   const settings = localStorage.getItem(STORAGE_KEY);
   if (settings === null) return defaultSettings;
@@ -172,6 +204,16 @@ export const getSettings = () => {
   // the first-run prompt doesn't appear. (Explicit-off is indistinguishable from
   // never-set, so those users get prompted once, which is harmless.)
   const encUrlPreviewDecided = parsed.encUrlPreviewDecided ?? parsed.encUrlPreview === true;
+  // Migration: `mediaAutoLoad` was a boolean before it grew the unmetered
+  // state. Its `Partial<Settings>` type is a lie for storage written by an
+  // older build, so the raw value is what gets migrated.
+  const storedMediaAutoLoad: unknown = parsed.mediaAutoLoad;
+  const mediaAutoLoad = migrateMediaAutoLoad(storedMediaAutoLoad);
+  // A pre-enum install with auto-load turned off had already made the "never"
+  // choice by hand — prompting it again would only offer to undo that. `true`
+  // and absent are indistinguishable from the untouched default, so those
+  // upgraders get asked once.
+  const mediaAutoLoadDecided = parsed.mediaAutoLoadDecided ?? storedMediaAutoLoad === false;
   // Backfill the compression block so installs predating it (or predating any
   // individual category) get the full default shape without clobbering choices.
   const storedCompression = parsed.imageCompression;
@@ -195,6 +237,8 @@ export const getSettings = () => {
     ...defaultSettings,
     ...parsed,
     encUrlPreviewDecided,
+    mediaAutoLoad,
+    mediaAutoLoadDecided,
     imageCompression,
     notificationSettings: {
       ...DEFAULT_NOTIFICATION_SETTINGS,

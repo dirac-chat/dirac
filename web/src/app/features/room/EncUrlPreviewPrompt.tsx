@@ -1,11 +1,12 @@
 import React, { useCallback } from 'react';
-import { atom, useAtom } from 'jotai';
+import { atom, useAtom, useAtomValue } from 'jotai';
 import { Room } from 'matrix-js-sdk';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useSetSetting } from '../../state/hooks/settings';
+import { mediaAutoLoadPromptOpenAtom } from '../../state/firstRunPrompts';
 
 // Session-only "asked already" guard. Dismissing the prompt (back / overlay tap)
 // without choosing keeps the setting undecided so it can be raised again on the
@@ -31,8 +32,13 @@ export function EncUrlPreviewPrompt({ room }: EncUrlPreviewPromptProps) {
   const setEncUrlPreview = useSetSetting(settingsAtom, 'encUrlPreview');
   const [decided, setDecided] = useSetting(settingsAtom, 'encUrlPreviewDecided');
   const [dismissed, setDismissed] = useAtom(dismissedThisSessionAtom);
+  // The launch-time media auto-load prompt is the other first-run question.
+  // Two of these stacked would be a wall of dialogs on a fresh install whose
+  // first action is opening an encrypted room, so this one yields; it raises
+  // itself as soon as the other closes.
+  const mediaPromptOpen = useAtomValue(mediaAutoLoadPromptOpenAtom);
 
-  const open = room.hasEncryptionStateEvent() && !decided && !dismissed;
+  const open = room.hasEncryptionStateEvent() && !decided && !dismissed && !mediaPromptOpen;
 
   const choose = useCallback(
     (value: boolean) => {
