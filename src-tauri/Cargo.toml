@@ -58,6 +58,9 @@ tauri = { version = "2.10.3", features = ["macos-proxy"] }
 # read the shared content:// bytes. The sharetarget plugin is vendored (see
 # plugins/tauri-plugin-sharetarget/VENDOR.md for the local patches).
 tauri-plugin-sharetarget = { path = "plugins/tauri-plugin-sharetarget" }
+# Metered-network signal (ConnectivityManager). Groundwork for auto-loading
+# media only on unmetered networks; see plugins/tauri-plugin-connectivity.
+tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
 
 [features]
 # by default Tauri runs in production mode

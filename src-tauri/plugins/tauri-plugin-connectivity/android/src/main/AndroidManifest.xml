@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Redundant, best-effort declaration. The load-bearing one is in the app
+         manifest, injected by scripts/prepare-android-manifest.sh — that is the
+         path we actually verified in the merged manifest, and the merge blame
+         report attributes the permission solely to it, so this library
+         contribution is invisible there and must not be relied on. Kept only so
+         the module states its own requirement (ConnectivityManager queries and
+         registerDefaultNetworkCallback need ACCESS_NETWORK_STATE) for anyone
+         consuming the plugin outside this app. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+</manifest>

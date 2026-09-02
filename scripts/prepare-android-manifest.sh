@@ -7,6 +7,11 @@ set -euo pipefail
 #     bundled app over http://localhost)
 #   - resize the webview on soft-keyboard show (windowSoftInputMode=adjustResize)
 #   - register the app as a share target (ACTION_SEND / SEND_MULTIPLE)
+#   - ACCESS_NETWORK_STATE, for tauri-plugin-connectivity's metered-network
+#     signal. This is the load-bearing declaration: the merged manifest blames
+#     the permission on this injection. The plugin's own library manifest
+#     declares it too, but only redundantly/best-effort — do not drop this line
+#     expecting the library merge to cover it.
 #
 # `src-tauri/gen/android` is gitignored and recreated by `tauri android init`,
 # so these must run after init in every build/dev path. `tauri android dev`
@@ -46,6 +51,12 @@ fi
 # android:configChanges, which Tauri only emits on MainActivity.
 if ! grep -q 'windowSoftInputMode' "$MANIFEST"; then
   sed -i 's|\(android:configChanges="[^"]*"\)|\1\n            android:windowSoftInputMode="adjustResize"|' \
+    "$MANIFEST"
+fi
+
+# Network-state permission (ConnectivityManager + default-network callbacks).
+if ! grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST"; then
+  sed -i 's|\(<uses-permission android:name="android.permission.INTERNET" />\)|\1\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />|' \
     "$MANIFEST"
 fi
 

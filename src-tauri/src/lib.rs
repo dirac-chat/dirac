@@ -35,10 +35,13 @@ pub fn run() {
 
     // Android share-to-chat: the sharetarget plugin queues incoming share
     // intents; plugin-fs lets the webview read the shared content:// bytes.
+    // The connectivity plugin exposes the metered-network state (+ change
+    // events) to the webview.
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_sharetarget::init());
+        .plugin(tauri_plugin_sharetarget::init())
+        .plugin(tauri_plugin_connectivity::init());
 
     builder
         .run(context)

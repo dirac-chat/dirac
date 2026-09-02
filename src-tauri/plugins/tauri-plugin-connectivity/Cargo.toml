@@ -1,0 +1,32 @@
+# First-party (not vendored) plugin: exposes whether the device's current
+# default network is *metered*, plus live change events. Android-only; the
+# desktop build gets a stub that always reports "unmetered" and never emits.
+# See README.md.
+[package]
+name = "tauri-plugin-connectivity"
+description = "tauri apps: read the Android metered-network state and observe changes"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+keywords = [ "tauri-plugin", "connectivity", "network" ]
+categories = [ "gui", "web-programming" ]
+authors = [ "suzu-shii" ]
+edition = "2021"
+rust-version = "1.77.2"
+# Required: tauri-build reads DEP_<links>_ANDROID_LIBRARY_PATH to wire the
+# plugin's android/ project into gen/android/tauri.settings.gradle.
+links = "tauri-plugin-connectivity"
+repository = "https://github.com/dirac-chat/dirac"
+
+[package.metadata.docs.rs]
+rustc-args = ["--cfg", "docsrs"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+tauri = { version = "2" }
+serde = "1.0"
+serde_json = "1"
+thiserror = "1.0"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+tauri-build = "2"
