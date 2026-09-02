@@ -1,14 +1,18 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color } from 'folds';
+import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 
 /**
  * Mobile layered layout styles.
  *
  * Architecture:
  *   mobileLayoutRoot (relative, overflow hidden, fills parent)
- *     mobileNavLayer (absolute, z-0, always rendered behind content)
- *     mobileContentLayer (absolute, z-1, slides right via translateX)
- *       mobileContentOverlay (absolute, z-2, scrim for tap-to-close)
+ *     mobileNavLayer (absolute, z-0, always rendered behind content; stops
+ *                     MOBILE_NAV_PEEK_PX short of the right edge)
+ *     mobileContentLayer (absolute, z-1, slides right via translateX, leaving
+ *                         a MOBILE_NAV_PEEK_PX sliver of itself on screen)
+ *       mobileContentOverlay (absolute, z-2, scrim for tap-to-close; fades
+ *                             with drag progress while swiping)
  */
 
 export const mobileLayoutRoot = style({
@@ -25,7 +29,7 @@ export const mobileNavLayer = style({
   top: 0,
   left: 0,
   bottom: 0,
-  right: 0,
+  right: MOBILE_NAV_PEEK_PX,
   zIndex: 0,
   display: 'flex',
   flexDirection: 'row',

@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect } from 'react';
-import { useSetMobileNavOpen, useMobileNavOpenValue } from '../state/mobileNav';
+import { useSetMobileNavOpen, useMobileNavOpenValue, getMobileNavTravel } from '../state/mobileNav';
 
 interface SwipeConfig {
   /**
@@ -42,10 +42,15 @@ const SNAP_TRANSITION = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
  *                    content layer is translated fully off-screen while the nav
  *                    is open, so listening on it alone can never close the nav).
  *   - `contentRef` — the content layer that is translated by the gesture.
+ *   - `scrimRef`   — optional: the tap-to-close scrim over the content. While
+ *                    dragging, its opacity tracks the drag so the dim follows
+ *                    the finger; on settle the inline value is cleared and the
+ *                    CSS `data-visible` transition takes over again.
  */
 export function useSwipeToRevealNav(config: SwipeConfig = {}): {
   rootRef: React.RefCallback<HTMLElement>;
   contentRef: React.RefCallback<HTMLElement>;
+  scrimRef: React.RefCallback<HTMLElement>;
 } {
   const {
     threshold = 0.3,
@@ -65,6 +70,7 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
   const rootElementRef = useRef<HTMLElement | null>(null);
   const contentElementRef = useRef<HTMLElement | null>(null);
+  const scrimElementRef = useRef<HTMLElement | null>(null);
   const startTargetRef = useRef<Element | null>(null);
   const startXRef = useRef(0);
   const startYRef = useRef(0);
@@ -74,17 +80,26 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
   const startTimeRef = useRef(0);
   const touchActiveRef = useRef(false); // Whether touchstart was accepted (not bailed)
 
-  const getNavWidth = useCallback(() => window.innerWidth, []);
+  // Travel = viewport minus the peek sliver that stays visible on the right.
+  const getNavWidth = useCallback(() => getMobileNavTravel(), []);
+
+  // Hand the scrim back to its CSS transition (driven by data-visible).
+  const releaseScrim = useCallback(() => {
+    if (!scrimElementRef.current) return;
+    scrimElementRef.current.style.opacity = '';
+    scrimElementRef.current.style.transition = '';
+  }, []);
 
   // Settle the panel back to its committed open/closed position (no state change).
   const settleToCommitted = useCallback(() => {
+    releaseScrim();
     if (!contentElementRef.current) return;
     const navWidth = getNavWidth();
     contentElementRef.current.style.transition = SNAP_TRANSITION;
     contentElementRef.current.style.transform = isNavOpenRef.current
       ? `translateX(${navWidth}px)`
       : 'translateX(0)';
-  }, [getNavWidth]);
+  }, [getNavWidth, releaseScrim]);
 
   // Abort an in-flight gesture: snap back to the committed position and clear
   // all transient drag state so stray touchmove/touchend events are ignored.
@@ -200,9 +215,10 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
       const base = isNavOpenRef.current ? navWidth : 0;
       const translateX = Math.min(navWidth, Math.max(0, base + deltaX));
 
-      // First horizontal move: remove transition for immediate feedback
-      if (!isDraggingRef.current && contentElementRef.current) {
-        contentElementRef.current.style.transition = 'none';
+      // First horizontal move: remove transitions for immediate feedback
+      if (!isDraggingRef.current) {
+        if (contentElementRef.current) contentElementRef.current.style.transition = 'none';
+        if (scrimElementRef.current) scrimElementRef.current.style.transition = 'none';
       }
 
       isDraggingRef.current = true;
@@ -210,6 +226,9 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
 
       if (contentElementRef.current) {
         contentElementRef.current.style.transform = `translateX(${translateX}px)`;
+      }
+      if (scrimElementRef.current && navWidth > 0) {
+        scrimElementRef.current.style.opacity = String(translateX / navWidth);
       }
 
       currentXRef.current = touch.clientX;
@@ -255,12 +274,13 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
         ? `translateX(${navWidth}px)`
         : 'translateX(0)';
     }
+    releaseScrim();
 
     setNavOpen(shouldOpen);
     touchActiveRef.current = false;
     isDraggingRef.current = false;
     directionLockedRef.current = null;
-  }, [getNavWidth, threshold, setNavOpen, settleToCommitted]);
+  }, [getNavWidth, threshold, setNavOpen, settleToCommitted, releaseScrim]);
 
   // touchcancel means something else took the touch sequence over — most
   // importantly the Android system back gesture claiming an edge swipe, but
@@ -320,6 +340,10 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
     contentElementRef.current = node;
   }, []);
 
+  const scrimRef = useCallback((node: HTMLElement | null) => {
+    scrimElementRef.current = node;
+  }, []);
+
   // Sync transform when isNavOpen changes externally (e.g. back button, channel tap)
   useEffect(() => {
     if (!contentElementRef.current || isDraggingRef.current) return;
@@ -330,5 +354,5 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
       : 'translateX(0)';
   }, [isNavOpen, getNavWidth]);
 
-  return { rootRef, contentRef };
+  return { rootRef, contentRef, scrimRef };
 }
