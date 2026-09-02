@@ -17,6 +17,11 @@ type SyncAcrossDevicesTileProps = {
    * back press closes the sheet instead of popping the settings page under it.
    */
   scope: string;
+  /**
+   * Optional line under the description, for a feature that wants to say how
+   * much this switch covers — so the prompt's numbers are not a surprise.
+   */
+  footer?: ReactNode;
 };
 
 /**
@@ -35,6 +40,7 @@ export function SyncAcrossDevicesTile({
   controller,
   copy,
   scope,
+  footer,
 }: SyncAcrossDevicesTileProps) {
   const [prompt, setPrompt] = useState<'join' | 'leave' | null>(null);
   // `pending-join` means the switch is on and this device is waiting for an
@@ -88,7 +94,9 @@ export function SyncAcrossDevicesTile({
             disabled={!controller.ready && !enabled}
           />
         }
-      />
+      >
+        {footer}
+      </SettingTile>
       {prompt === 'join' && (
         <DrawerOrModal
           open

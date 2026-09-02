@@ -113,6 +113,10 @@ export interface Settings {
   // while leaving desktop unfiltered.
   syncHiddenMediaLists: boolean;
 
+  // Whether per-room notification overrides sync through account data.
+  // Deliberately per-device and NOT itself synced. Global levels never sync.
+  syncRoomNotificationOverrides: boolean;
+
   // Opt-in original-image compression + unconditional geo-strip. Per-device.
   imageCompression: ImageCompressionSettings;
 
@@ -172,6 +176,7 @@ const defaultSettings: Settings = {
   dateFormatString: 'D MMM YYYY',
 
   syncHiddenMediaLists: true,
+  syncRoomNotificationOverrides: true,
 
   imageCompression: DEFAULT_IMAGE_COMPRESSION_SETTINGS,
 

@@ -7,6 +7,7 @@ export enum AccountDataEvent {
   CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
   DiracHiddenMedia = 'chat.dirac.hidden_media',
+  DiracRoomNotifications = 'chat.dirac.room_notifications',
 
   ElementRecentEmoji = 'io.element.recent_emoji',
 
@@ -32,6 +33,25 @@ export type DiracHiddenMediaContent = {
   user_ids?: string[];
   // Rooms where media is not auto-loaded at all (per-room auto-load switch).
   room_ids?: string[];
+};
+
+// One room's dirac-only notification overrides, snake_case on the wire to
+// match `user_ids` / `room_ids`. `Mute Room` is deliberately absent: it travels
+// as the standard Matrix override push rule instead, so there is exactly one
+// source of truth for mute and no way for the two channels to disagree.
+export type DiracRoomNotificationOverrideContent = {
+  // RegularNotificationLevel, unvalidated: an unknown level from a newer
+  // client is sanitized back to "Default" on adopt rather than trusted here.
+  regular?: string;
+  // SpecialNotificationLevel, same.
+  special?: string;
+  // Only ever `true`; omitted when off.
+  suppress_at_room?: boolean;
+};
+
+export type DiracRoomNotificationsContent = {
+  // Keyed by room ID. An absent room means every control is "Default".
+  rooms?: Record<string, DiracRoomNotificationOverrideContent>;
 };
 
 export type SecretStorageDefaultKeyContent = {

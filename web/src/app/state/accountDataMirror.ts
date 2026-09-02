@@ -45,8 +45,15 @@ export type AccountDataMirrorConfig<TLocal> = {
    * Compose the remote picture out of every source it lives in, sanitized.
    * `undefined` means the account has never been seeded — not "seeded but
    * empty", which is a picture like any other and must not be clobbered.
+   *
+   * `joined` is the mirror's own marker, passed down because for some features
+   * the two cases are only distinguishable before the first reconcile: a
+   * feature whose sources can all disappear again (room notifications, where a
+   * mute-only account carries no event of its own) reads "neither source" as
+   * never-seeded while joining and as seeded-but-empty afterward. Features
+   * with a single source ignore it.
    */
-  readRemote: (mx: MatrixClient) => TLocal | undefined;
+  readRemote: (mx: MatrixClient, joined: boolean) => TLocal | undefined;
   /** Write the difference between `local` and `remote` up to the account. */
   pushRemote: (mx: MatrixClient, local: TLocal, remote: TLocal | undefined) => Promise<void>;
   equals: (a: TLocal, b: TLocal) => boolean;
@@ -217,7 +224,7 @@ export class AccountDataMirror<TLocal> {
   }
 
   counts(): MirrorCounts {
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
     return {
       local: this.config.count(this.config.local.read()),
       remote: remote === undefined ? 0 : this.config.count(remote),
@@ -226,7 +233,7 @@ export class AccountDataMirror<TLocal> {
 
   /** Only meaningful once `ready`; before that the remote picture may be stale. */
   needsJoinPrompt(): boolean {
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
     if (remote === undefined) return false;
     const local = this.config.local.read();
     return !this.config.isEmpty(local) && !this.config.equals(local, remote);
@@ -239,7 +246,7 @@ export class AccountDataMirror<TLocal> {
    * the prompt can show the error and stay open.
    */
   async join(keep: 'remote' | 'local'): Promise<void> {
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
 
     if (keep === 'local') {
       await this.config.pushRemote(this.mx, this.config.local.read(), remote);
@@ -250,6 +257,12 @@ export class AccountDataMirror<TLocal> {
       this.localDirty = true;
     } else if (remote !== undefined) {
       this.config.local.write(remote);
+    } else {
+      // Nothing to adopt: the account has never been seeded, so this device's
+      // picture seeds it. Dirty makes the reconcile below push rather than
+      // adopt — which matters for a reader that, once joined, reports
+      // "neither source" as an empty picture instead of as never-seeded.
+      this.localDirty = true;
     }
 
     this.setJoined();
@@ -295,7 +308,7 @@ export class AccountDataMirror<TLocal> {
     // Before the marker exists the startup table has not decided who wins yet,
     // so an early event must not be allowed to overwrite local behind its back.
     if (!this.isJoined()) return;
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
     if (remote === undefined) return;
     this.adopt(remote);
   };
@@ -343,7 +356,7 @@ export class AccountDataMirror<TLocal> {
 
   private push(): void {
     const local = this.config.local.read();
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
     if (remote !== undefined && this.config.equals(local, remote)) return;
     this.config.pushRemote(this.mx, local, remote).catch(() => {
       // Offline/transient failure: the picture stays locally applied; the next
@@ -376,7 +389,7 @@ export class AccountDataMirror<TLocal> {
   private reconcile(): void {
     if (!this.serverTruthReady || !this.syncEnabled) return;
 
-    const remote = this.config.readRemote(this.mx);
+    const remote = this.config.readRemote(this.mx, this.isJoined());
     const local = this.config.local.read();
 
     if (remote === undefined) {

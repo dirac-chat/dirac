@@ -68,13 +68,6 @@ export type MSpaceChildContent = {
   order?: string;
 };
 
-export enum NotificationType {
-  Default = 'default',
-  AllMessages = 'all_messages',
-  MentionsAndKeywords = 'mentions_and_keywords',
-  Mute = 'mute',
-}
-
 export type IRoomCreateContent = {
   creator?: string;
   ['m.federate']?: boolean;

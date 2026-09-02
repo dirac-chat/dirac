@@ -15,6 +15,7 @@ import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
+import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
 
 type ClientInitStorageAtomProps = {
   children: ReactNode;
@@ -45,7 +46,9 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
                 <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
-                  <HiddenMediaSync>{children}</HiddenMediaSync>
+                  <HiddenMediaSync>
+                    <RoomNotificationSync>{children}</RoomNotificationSync>
+                  </HiddenMediaSync>
                 </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </CallPreferencesProvider>
