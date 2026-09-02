@@ -103,6 +103,7 @@ const launch = async () => {
   );
   const page = context.pages()[0] ?? (await context.newPage());
   page.on('pageerror', (e) => log('pageerror', String(e.message).slice(0, 160)));
+  page.on('requestfailed', (r) => log('requestfailed', r.url().split('?')[0].slice(0, 140), r.failure()?.errorText));
   page.on('console', (m) => {
     if (m.type() === 'error') {
       const t = m.text();
