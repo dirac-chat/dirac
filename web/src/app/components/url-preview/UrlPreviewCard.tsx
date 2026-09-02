@@ -2350,11 +2350,11 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
       if (wrap) return undefined;
       const backAnchor = backAnchorRef.current;
       const frontAnchor = frontAnchorRef.current;
-      if (backAnchor) intersectionObserver?.observe(backAnchor);
-      if (frontAnchor) intersectionObserver?.observe(frontAnchor);
+      if (backAnchor) intersectionObserver.observe(backAnchor);
+      if (frontAnchor) intersectionObserver.observe(frontAnchor);
       return () => {
-        if (backAnchor) intersectionObserver?.unobserve(backAnchor);
-        if (frontAnchor) intersectionObserver?.unobserve(frontAnchor);
+        if (backAnchor) intersectionObserver.unobserve(backAnchor);
+        if (frontAnchor) intersectionObserver.unobserve(frontAnchor);
       };
     }, [intersectionObserver, wrap]);
 
