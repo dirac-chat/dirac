@@ -190,7 +190,7 @@ import {
   isHeicMimeType,
   maybeDecodeHeicForDisplay,
 } from '../../utils/media/codecs/heicCodec';
-import { perfHasMark, perfMeasure, perfSetContext } from '../../perf/perf';
+import { perfHasMark, perfMark, perfMeasure, perfSetContext } from '../../perf/perf';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -303,6 +303,13 @@ type RoomTimelineProps = {
 };
 
 const PAGINATION_LIMIT = 80;
+/**
+ * Number of events rendered by the very first commit after a room switch. The
+ * window is grown to `PAGINATION_LIMIT` right after the first paint, so the
+ * mount task (which is what the user waits on) renders fewer rows. Set equal to
+ * `PAGINATION_LIMIT` to disable the two-step mount.
+ */
+const INITIAL_RENDER_WINDOW = 30;
 const IMAGE_COMPACTION_WINDOW_MINUTES = 5;
 const LINKED_EVENT_RETRY_DELAY_MS = 400;
 const LINKED_EVENT_MAX_RETRIES = 10;
@@ -640,16 +647,49 @@ const useLiveTimelineRefresh = (room: Room, onRefresh: () => void) => {
   }, [room, onRefresh]);
 };
 
-const getInitialTimeline = (room: Room, timelineSet: EventTimelineSet) => {
+const getInitialTimeline = (
+  room: Room,
+  timelineSet: EventTimelineSet,
+  limit: number = PAGINATION_LIMIT
+) => {
   const linkedTimelines = getLinkedTimelines(getLiveTimeline(room, timelineSet));
   const evLength = getTimelinesEventsCount(linkedTimelines);
   return {
     linkedTimelines,
     range: {
-      start: Math.max(evLength - PAGINATION_LIMIT, 0),
+      start: Math.max(evLength - limit, 0),
       end: evLength,
     },
   };
+};
+
+/**
+ * Window size for the first commit of a freshly mounted timeline.
+ *
+ * On mount the timeline scrolls to the read marker when it is inside the
+ * rendered window, and asks the paginator for a range around it when it is
+ * not. Keep the full window when the marker falls between the small and the
+ * full window, so that mount-time scrolling behaves exactly as it does with a
+ * `PAGINATION_LIMIT` window. Everywhere else the small window either contains
+ * the marker as well, or is as far from it as the full window would be.
+ */
+const getInitialRenderLimit = (
+  room: Room,
+  timelineSet: EventTimelineSet,
+  readUptoEventId?: string
+): number => {
+  if (INITIAL_RENDER_WINDOW >= PAGINATION_LIMIT || !readUptoEventId) {
+    return INITIAL_RENDER_WINDOW;
+  }
+  const linkedTimelines = getLinkedTimelines(getLiveTimeline(room, timelineSet));
+  const evtTimeline = getEventTimeline(room, readUptoEventId, timelineSet);
+  const index =
+    evtTimeline && getEventIdAbsoluteIndex(linkedTimelines, evtTimeline, readUptoEventId);
+  if (typeof index !== 'number') return INITIAL_RENDER_WINDOW;
+  const evLength = getTimelinesEventsCount(linkedTimelines);
+  const inSmallWindow = index >= evLength - INITIAL_RENDER_WINDOW;
+  const inFullWindow = index >= evLength - PAGINATION_LIMIT;
+  return inFullWindow && !inSmallWindow ? PAGINATION_LIMIT : INITIAL_RENDER_WINDOW;
 };
 
 const getEmptyTimeline = () => ({
@@ -934,8 +974,28 @@ export function RoomTimeline({
   );
   const parseMemberEvent = useMemberEventParser();
 
+  // Window size of the first commit; `undefined` when the mount starts from an
+  // empty timeline (deep link), in which case there is nothing to grow later.
+  const [initialRenderLimit] = useState<number | undefined>(() =>
+    eventId
+      ? undefined
+      : getInitialRenderLimit(
+          room,
+          activeTimelineSet,
+          unreadInfo?.inLiveTimeline ? unreadInfo.readUptoEventId : undefined
+        )
+  );
+  // False while the first-commit window is still waiting to be grown (see the
+  // growth effect below). The back paginator anchor is only observed once this
+  // is true, so its first intersection is measured against the grown window
+  // rather than the short first-commit one.
+  const [initialWindowSettled, setInitialWindowSettled] = useState(
+    initialRenderLimit === undefined || initialRenderLimit >= PAGINATION_LIMIT
+  );
   const [timeline, setTimeline] = useState<Timeline>(() =>
-    eventId ? getEmptyTimeline() : getInitialTimeline(room, activeTimelineSet)
+    initialRenderLimit === undefined
+      ? getEmptyTimeline()
+      : getInitialTimeline(room, activeTimelineSet, initialRenderLimit)
   );
   const isHighlightedEvent = useCallback(
     (targetEventId: string) => !!focusItem?.highlight && focusItem.eventId === targetEventId,
@@ -972,8 +1032,13 @@ export function RoomTimeline({
   }, [focusItem, getMessageElementById, getScrollElement]);
   const eventsLength = getTimelinesEventsCount(timeline.linkedTimelines);
   // perf probe: first paint with items after a room switch, and window size.
+  // `nav-grow` starts the follow-up measure that ends when the first-commit
+  // window has grown to PAGINATION_LIMIT (see the growth effect below).
   useEffect(() => {
-    if (eventsLength > 0 && perfHasMark('nav')) perfMeasure('room-switch', 'nav', true);
+    if (eventsLength > 0 && perfHasMark('nav')) {
+      perfMark('nav-grow');
+      perfMeasure('room-switch', 'nav', true);
+    }
   }, [eventsLength]);
   useEffect(() => {
     perfSetContext('window', timeline.range.end - timeline.range.start);
@@ -1702,6 +1767,12 @@ export function RoomTimeline({
       }
       mx.decryptEventIfNeeded(mEvent)
         .then(() => {
+          // A decryption that completes here also emits `Decrypted`, which the
+          // listener above turns into a refresh. Only refresh when the event
+          // actually became readable: one that was already a decryption
+          // failure (or could not be attempted) is unchanged, and a refresh
+          // would just re-render the whole timeline for nothing.
+          if (mEvent.getType() === 'm.room.encrypted' || mEvent.isDecryptionFailure()) return;
           refreshThreadPreviews();
         })
         .catch(() => {
@@ -2329,6 +2400,55 @@ export function RoomTimeline({
       scheduleAutoFollowConfirmation(requestId);
     }
   }, [scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]);
+
+  // Grow the first-commit window (INITIAL_RENDER_WINDOW) to PAGINATION_LIMIT
+  // right after the first paint. Only done while the timeline still is that
+  // initial live-end window and the view is following the live end. If the
+  // mount scrolled up to the read marker instead, the paginator's back anchor
+  // grows the window with scroll restoration as the user scrolls, exactly as it
+  // does beyond PAGINATION_LIMIT. Either way the window is "settled" once this
+  // runs and the back anchor starts being observed.
+  //
+  // Scheduled on an animation frame so it lands after the first paint, with a
+  // timer fallback: a hidden or occluded window never runs animation frames,
+  // and without the fallback the back anchor would stay unobserved (no back
+  // pagination, no server fetch) until the window became visible.
+  useEffect(() => {
+    if (initialWindowSettled || initialRenderLimit === undefined) return undefined;
+    let frame: number | undefined;
+    let timer: number | undefined;
+    const cancel = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+      frame = undefined;
+      timer = undefined;
+    };
+    const settle = () => {
+      cancel();
+      setInitialWindowSettled(true);
+      if (!atLiveEndRef.current || !followingLiveRef.current) return;
+      setTimeline((ct) => {
+        const count = getTimelinesEventsCount(ct.linkedTimelines);
+        const grownStart = Math.max(count - PAGINATION_LIMIT, 0);
+        const stillInitialWindow =
+          ct.range.end === count && ct.range.start === Math.max(count - initialRenderLimit, 0);
+        if (!stillInitialWindow || ct.range.start === grownStart) return ct;
+        // Rows get prepended above the viewport, so re-pin to the bottom in the
+        // same commit. Bumped here rather than before dispatch so it happens
+        // only when the growth is actually applied to the latest state.
+        scrollToBottomRef.current.count += 1;
+        scrollToBottomRef.current.smooth = false;
+        perfMeasure('room-switch:grown', 'nav-grow', true);
+        return {
+          linkedTimelines: ct.linkedTimelines,
+          range: { start: grownStart, end: count },
+        };
+      });
+    };
+    frame = requestAnimationFrame(settle);
+    timer = window.setTimeout(settle, 300);
+    return cancel;
+  }, [initialRenderLimit, initialWindowSettled]);
 
   useEffect(() => {
     if (timeline.range.end <= eventsLength) {
@@ -4244,7 +4364,7 @@ export function RoomTimeline({
                 <MessageBase>
                   <CompactPlaceholder key={getItems().length} />
                 </MessageBase>
-                <MessageBase ref={observeBackAnchor}>
+                <MessageBase ref={initialWindowSettled ? observeBackAnchor : undefined}>
                   <CompactPlaceholder key={getItems().length} />
                 </MessageBase>
               </>
@@ -4256,7 +4376,7 @@ export function RoomTimeline({
                 <MessageBase>
                   <DefaultPlaceholder key={getItems().length} />
                 </MessageBase>
-                <MessageBase ref={observeBackAnchor}>
+                <MessageBase ref={initialWindowSettled ? observeBackAnchor : undefined}>
                   <DefaultPlaceholder key={getItems().length} />
                 </MessageBase>
               </>

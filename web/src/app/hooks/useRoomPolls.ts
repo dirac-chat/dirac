@@ -1,12 +1,23 @@
 import { useEffect } from 'react';
 import {
   EventTimelineSetHandlerMap,
+  EventType,
   MatrixEvent,
   Room,
   RoomEvent,
   isPollEvent,
 } from 'matrix-js-sdk';
 import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
+
+/**
+ * Events this hook has already handed to `room.processPollEvents`, so a
+ * re-mount (every room switch) does not feed the whole live timeline back into
+ * the SDK. Keyed by event object rather than id: the SDK keeps a single
+ * `MatrixEvent` instance per event in a room, and a new client (re-login)
+ * creates fresh instances, so entries can never go stale and nothing has to be
+ * cleared on logout.
+ */
+const processedEvents = new WeakSet<MatrixEvent>();
 
 /**
  * Feed poll events (start / response / end) into the room's native `Poll`
@@ -24,16 +35,41 @@ import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
  * already tracked. Poll-start redaction is handled by the SDK itself (it wires
  * a `BeforeRedaction` listener that deletes the poll from `room.polls`).
  */
+const isTrackedPollStart = (room: Room, ev: MatrixEvent): boolean =>
+  M_POLL_START.matches(ev.getType()) && room.polls.has(ev.getId() ?? '');
+
 const processPollEventsSafely = (room: Room, events: MatrixEvent[]): void => {
   const toProcess = events.filter((ev) => {
     if (!ev.isEncrypted() && !isPollEvent(ev)) return false;
     // Don't clobber a Poll the room already tracks.
-    if (M_POLL_START.matches(ev.getType()) && room.polls.has(ev.getId() ?? '')) return false;
+    if (isTrackedPollStart(room, ev)) return false;
     return true;
   });
   if (toProcess.length > 0) {
+    toProcess.forEach((ev) => processedEvents.add(ev));
     room.processPollEvents(toProcess);
   }
+};
+
+/**
+ * Mount-time backfill. `room.processPollEvents` awaits `decryptEventIfNeeded`
+ * for every event whose wire type is `m.room.encrypted` — in an encrypted room
+ * that is every message, already decrypted or not — so only hand it events
+ * that can still matter: poll events (clear type), and events that are not
+ * decrypted yet or failed to decrypt (they may turn out to be poll events).
+ * Skip anything a previous mount already passed on, decryption failures
+ * included: this hook never re-feeds a failure because the SDK owns the retry
+ * (`processPollEvent` registers `once(Decrypted)` and re-processes the event
+ * itself once it decrypts).
+ */
+const backfillPollEvents = (room: Room, events: MatrixEvent[]): void => {
+  const candidates = events.filter((ev) => {
+    if (processedEvents.has(ev)) return false;
+    if (isPollEvent(ev)) return true;
+    if (!ev.isEncrypted()) return false;
+    return ev.getType() === EventType.RoomMessageEncrypted || ev.isDecryptionFailure();
+  });
+  processPollEventsSafely(room, candidates);
 };
 
 export const useRoomPolls = (room: Room): void => {
@@ -41,7 +77,7 @@ export const useRoomPolls = (room: Room): void => {
     // One-time backfill of polls already present in the loaded timeline. Events
     // fetched via pagination are processed by the SDK already; events that
     // arrived via live sync before mount are not, so this closes that gap.
-    processPollEventsSafely(room, room.getLiveTimeline().getEvents());
+    backfillPollEvents(room, room.getLiveTimeline().getEvents());
 
     const handleTimelineEvent: EventTimelineSetHandlerMap[RoomEvent.Timeline] = (
       mEvent,
