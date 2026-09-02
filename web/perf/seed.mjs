@@ -182,7 +182,7 @@ const stopAll = () => {
   for (const c of clients.values()) c.stopClient();
 };
 
-const waitForMembers = async (client, roomId, userIds, timeoutMs = 60000) => {
+const waitForMembers = async (client, roomId, userIds, timeoutMs = 180000) => {
   const start = Date.now();
   for (;;) {
     const room = client.getRoom(roomId);
@@ -208,6 +208,7 @@ const setDirect = async (client, peerId, roomId) => {
 
 const createRoom = async (owner, spec) => {
   const inviteIds = spec.members.map((k) => sessions[k].userId);
+  await Promise.all(spec.members.map((k) => startClient(k)));
   const res = await owner.createRoom({
     visibility: 'private',
     preset: spec.direct ? 'trusted_private_chat' : 'private_chat',
@@ -410,9 +411,14 @@ const cmdSeed = async () => {
       saveRooms();
     }
     const roomId = rooms[spec.key];
-    const existing = owner.getRoom(roomId)?.getLiveTimeline().getEvents().length ?? 0;
-    console.log(`filling ${spec.key} (${existing} events already loaded locally)`);
+    if (rooms[`filled:${spec.key}`]) {
+      console.log(`skipping ${spec.key} (already filled)`);
+      continue;
+    }
+    console.log(`filling ${spec.key}`);
     await fillRoom(roomId, spec);
+    rooms[`filled:${spec.key}`] = true;
+    saveRooms();
   }
   if (!only) {
     for (const alias of PUBLIC_ROOMS) {

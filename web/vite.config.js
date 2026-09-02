@@ -234,6 +234,8 @@ export default defineConfig(({ mode }) => ({
   build: {
     outDir: 'dist',
     sourcemap: true,
+    // Keep function names readable in profiler attribution for profiling builds.
+    minify: mode === 'profiling' ? false : 'esbuild',
     copyPublicDir: false,
     rollupOptions: {
       plugins: [inject({ Buffer: ['buffer', 'Buffer'] })],

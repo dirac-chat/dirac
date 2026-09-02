@@ -14,6 +14,9 @@
  *
  * Flags: --url http://localhost:8080  --session client  --label name
  *        --cpuprofile (record a CDP CPU profile for the scenario)  --headed
+ *        --trace (record a devtools.timeline trace; analyze with perf/analyze.mjs trace)
+ *        --fullcache (pre-fill the 5000-entry localStorage message cache, as a long-used client has)
+ *        --emptycache (clear that cache before the run)
  *
  * The browser profile persists in ~/.dirac-perf/profile-<session> so the client's
  * sync and crypto stores survive between runs (a device must keep one Olm account).
@@ -75,7 +78,7 @@ const launch = async () => {
   });
   // First run only: put the session into localStorage before the app boots.
   await context.addInitScript(
-    ({ s, hs }) => {
+    ({ s, hs, cache }) => {
       if (!localStorage.getItem('cinny_access_token')) {
         localStorage.setItem('cinny_access_token', s.accessToken);
         localStorage.setItem('cinny_device_id', s.deviceId);
@@ -84,8 +87,19 @@ const launch = async () => {
       }
       localStorage.setItem('dirac_perf', '1');
       localStorage.setItem('dirac_perf_raw_ids', '1');
+      if (cache === 'empty') localStorage.removeItem('cinny_message_cache');
+      if (cache === 'full') {
+        // Simulate a long-used client: 5000 cached messages of realistic size.
+        const c = {};
+        const now = Date.now();
+        for (let i = 0; i < 5000; i += 1) {
+          const len = 40 + ((i * 7919) % 260);
+          c['$perfcache' + i] = { body: 'x'.repeat(len), sender: '@perf-cache-user:example.org', ts: now - (5000 - i) * 60000, msgtype: 'm.text' };
+        }
+        localStorage.setItem('cinny_message_cache', JSON.stringify(c));
+      }
     },
-    { s: session, hs: HS }
+    { s: session, hs: HS, cache: has('fullcache') ? 'full' : has('emptycache') ? 'empty' : 'keep' }
   );
   const page = context.pages()[0] ?? (await context.newPage());
   page.on('pageerror', (e) => log('pageerror', String(e.message).slice(0, 160)));
@@ -139,6 +153,30 @@ const printSummary = (s) => {
   );
 };
 
+let tracer = null;
+let traceEvents = [];
+const traceStart = async (page) => {
+  if (!has('trace')) return;
+  tracer = await page.context().newCDPSession(page);
+  traceEvents = [];
+  tracer.on('Tracing.dataCollected', (d) => traceEvents.push(...d.value));
+  await tracer.send('Tracing.start', {
+    categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing,latencyInfo,v8.execute,toplevel',
+    transferMode: 'ReportEvents',
+  });
+};
+const traceStop = async (label) => {
+  if (!tracer) return;
+  const done = new Promise((r) => tracer.once('Tracing.tracingComplete', r));
+  await tracer.send('Tracing.end');
+  await done;
+  const file = path.join(dumpsDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.trace.json`);
+  fs.writeFileSync(file, JSON.stringify({ traceEvents }));
+  log('trace', path.relative(process.cwd(), file), traceEvents.length, 'events');
+  await tracer.detach();
+  tracer = null;
+};
+
 let cdp = null;
 const cpuStart = async (page) => {
   if (!has('cpuprofile')) return;
@@ -160,6 +198,19 @@ const cpuStop = async (label) => {
 const openRoom = async (page, key) => {
   await page.goto(roomPath(key), { waitUntil: 'commit' });
   await page.waitForSelector('[data-message-id]', { timeout: 60000 });
+  await page.waitForFunction(() => !!window.__diracPerf, null, { timeout: 30000 });
+  await dismissPrompts(page);
+};
+
+// One-time prompts that would otherwise intercept clicks (link previews, setup nags).
+const dismissPrompts = async (page) => {
+  for (const name of ['Keep off', 'Not now', 'Later', 'Skip', 'Dismiss']) {
+    const btn = page.getByRole('button', { name, exact: true }).first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click().catch(() => undefined);
+      await sleep(300);
+    }
+  }
 };
 
 const composer = (page) => page.locator('[contenteditable="true"]').first();
@@ -218,9 +269,13 @@ const scenarios = {
     await openRoom(page, key);
     await sleep(3000);
     await perfClear(page);
-    const timeline = page.locator('[data-message-id]').first();
-    const box = await timeline.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + 10);
+    // Aim at the last (visible) row; clamp into the viewport.
+    const box = await page.locator('[data-message-id]').last().boundingBox();
+    const vp = page.viewportSize();
+    const x = Math.min(vp.width - 20, Math.max(20, box.x + box.width / 2));
+    const y = Math.min(vp.height - 20, Math.max(20, box.y + box.height / 2));
+    await page.mouse.move(x, y);
+    const rowsBefore = await page.locator('[data-message-id]').count();
     for (let i = 0; i < steps; i += 1) {
       await page.mouse.wheel(0, -400);
       await sleep(120);
@@ -231,6 +286,8 @@ const scenarios = {
       await sleep(120);
     }
     await sleep(2000);
+    const rowsAfter = await page.locator('[data-message-id]').count();
+    log('scroll rows before/after', rowsBefore, rowsAfter);
   },
   async idle(page) {
     const key = flag('room', 'dm-peer1');
@@ -254,7 +311,9 @@ const run = async () => {
       if (!fn) throw new Error(`unknown scenario ${name}`);
       log('scenario', name);
       await cpuStart(page);
+      await traceStart(page);
       await fn(page);
+      await traceStop(`${LABEL}-${name}`);
       await cpuStop(`${LABEL}-${name}`);
       const summary = await perfSave(page, `${LABEL}-${name}`);
       printSummary(summary);

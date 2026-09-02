@@ -198,7 +198,12 @@ type LoafScript = {
   invoker?: string;
   invokerType?: string;
 };
-type LoafEntry = PerformanceEntry & { blockingDuration?: number; scripts?: LoafScript[] };
+type LoafEntry = PerformanceEntry & {
+  blockingDuration?: number;
+  renderStart?: number;
+  styleAndLayoutStart?: number;
+  scripts?: LoafScript[];
+};
 
 const shortUrl = (url: string | undefined): string => {
   if (!url) return '';
@@ -209,10 +214,19 @@ const shortUrl = (url: string | undefined): string => {
 
 const attributeLoaf = (entry: LoafEntry): string[] => {
   const scripts = [...(entry.scripts ?? [])].sort((a, b) => b.duration - a.duration).slice(0, 4);
-  return scripts.map((s) => {
+  const attr = scripts.map((s) => {
     const fn = s.sourceFunctionName || s.invoker || s.invokerType || '?';
     return `${shortUrl(s.sourceURL)}#${fn}:${Math.round(s.duration)}`;
   });
+  // Rendering share of the frame (style/layout/paint on the main thread).
+  const end = entry.startTime + entry.duration;
+  if (typeof entry.renderStart === 'number' && entry.renderStart > 0) {
+    attr.push(`render:${Math.round(end - entry.renderStart)}`);
+  }
+  if (typeof entry.styleAndLayoutStart === 'number' && entry.styleAndLayoutStart > 0) {
+    attr.push(`layout:${Math.round(end - entry.styleAndLayoutStart)}`);
+  }
+  return attr;
 };
 
 let observersInstalled = false;
@@ -252,7 +266,19 @@ const installObservers = (): void => {
     const po = new PerformanceObserver((list) => {
       list.getEntries().forEach((e) => {
         if (e.duration < EVENT_THRESHOLD_MS) return;
-        push({ kind: 'event', name: e.name, dur: e.duration, t: e.startTime });
+        // Split the input latency: queueing before handlers, handler time, and
+        // the wait until the next paint (rendering / compositor).
+        const et = e as PerformanceEntry & { processingStart?: number; processingEnd?: number };
+        const delay = (et.processingStart ?? e.startTime) - e.startTime;
+        const proc = (et.processingEnd ?? et.processingStart ?? e.startTime) - (et.processingStart ?? e.startTime);
+        const present = e.startTime + e.duration - (et.processingEnd ?? e.startTime);
+        push({
+          kind: 'event',
+          name: e.name,
+          dur: e.duration,
+          t: e.startTime,
+          attr: [`delay:${Math.round(delay)}`, `proc:${Math.round(proc)}`, `present:${Math.round(present)}`],
+        });
       });
     });
     po.observe({ type: 'event', buffered: true, durationThreshold: 16 } as PerformanceObserverInit);

@@ -12,3 +12,4 @@ devAssets
 tmp
 # perf probe dumps
 perf/dumps/
+dist-*/
