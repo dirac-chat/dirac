@@ -24,9 +24,15 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
-import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
+import {
+  MediaAutoLoadMode,
+  MessageLayout,
+  MessageSpacing,
+  settingsAtom,
+} from '../../../state/settings';
 import { DownloadSuffixMode } from '../../../utils/downloadName';
 import { stopPropagation } from '../../../utils/keyboard';
+import { isMeteredSignalAvailable } from '../../../utils/connectivity';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
 
@@ -359,8 +365,135 @@ function SelectDownloadFilenameSuffix() {
   );
 }
 
-function MediaAndPreviews() {
+const MEDIA_AUTO_LOAD_ITEMS: { mode: MediaAutoLoadMode; name: string }[] = [
+  { mode: 'always', name: 'Always' },
+  { mode: 'unmetered', name: 'Wi-Fi only' },
+  { mode: 'never', name: 'Never' },
+];
+
+function SelectMediaAutoLoad() {
+  const [menuCords, setMenuCords] = useState<RectCords>();
   const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const setMediaAutoLoadDecided = useSetSetting(settingsAtom, 'mediaAutoLoadDecided');
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuCords(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSelect = (mode: MediaAutoLoadMode) => {
+    setMediaAutoLoad(mode);
+    // Choosing here is an explicit choice; suppress the first-run prompt.
+    setMediaAutoLoadDecided(true);
+    setMenuCords(undefined);
+  };
+
+  return (
+    <>
+      <Button
+        size="300"
+        variant="Secondary"
+        outlined
+        fill="Soft"
+        radii="300"
+        after={<Icon size="300" src={Icons.ChevronBottom} />}
+        onClick={handleMenu}
+      >
+        <Text size="T300">
+          {MEDIA_AUTO_LOAD_ITEMS.find((i) => i.mode === mediaAutoLoad)?.name ?? mediaAutoLoad}
+        </Text>
+      </Button>
+      <PopOut
+        anchor={menuCords}
+        offset={5}
+        position="Bottom"
+        align="End"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: () => setMenuCords(undefined),
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
+              isKeyForward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+              isKeyBackward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu>
+              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                {MEDIA_AUTO_LOAD_ITEMS.map((item) => (
+                  <MenuItem
+                    key={item.mode}
+                    size="300"
+                    variant={mediaAutoLoad === item.mode ? 'Primary' : 'Surface'}
+                    radii="300"
+                    onClick={() => handleSelect(item.mode)}
+                  >
+                    <Text size="T300">{item.name}</Text>
+                  </MenuItem>
+                ))}
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
+
+/**
+ * The two-state control kept for platforms without a metered-network signal.
+ * A stored `unmetered` there — carried in from a device that had one — shows as
+ * auto-load on, which is exactly how the choke point resolves it off Android.
+ */
+function ToggleMediaAutoLoad() {
+  const [mediaAutoLoad, setMediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const setMediaAutoLoadDecided = useSetSetting(settingsAtom, 'mediaAutoLoadDecided');
+
+  return (
+    <Switch
+      variant="Primary"
+      value={mediaAutoLoad === 'never'}
+      onChange={(value) => {
+        setMediaAutoLoad(value ? 'never' : 'always');
+        // Toggling here is an explicit choice; suppress the first-run prompt.
+        setMediaAutoLoadDecided(true);
+      }}
+    />
+  );
+}
+
+/**
+ * The auto-load control, in the shape the platform can honor.
+ *
+ * Only the Android shell has a metered-network signal, so it is the only place
+ * where "Wi-Fi only" is a real answer and the setting is worth a three-way
+ * select. Everywhere else it stays the switch it has always been, down to the
+ * inverted "Disable" phrasing people already know.
+ */
+function MediaAutoLoadTile() {
+  if (isMeteredSignalAvailable()) {
+    return (
+      <SettingTile
+        title="Media Auto Load"
+        description="When to fetch media without asking: attachments, stickers, preview images/videos and hotlinked images. When it is off they show a View button instead — link preview text still loads. Wi-Fi only holds media back on mobile data, and on any hotspot your phone counts as mobile data. Also available per room from the room menu."
+        after={<SelectMediaAutoLoad />}
+      />
+    );
+  }
+
+  return (
+    <SettingTile
+      title="Disable Media Auto Load"
+      description="Never fetch media automatically: attachments, stickers, preview images/videos and hotlinked images show a View button instead — link preview text still loads. Also available per room from the room menu."
+      after={<ToggleMediaAutoLoad />}
+    />
+  );
+}
+
+function MediaAndPreviews() {
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [encUrlPreview, setEncUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
   const setEncUrlPreviewDecided = useSetSetting(settingsAtom, 'encUrlPreviewDecided');
@@ -389,17 +522,7 @@ function MediaAndPreviews() {
     <Box direction="Column" gap="100">
       <Text size="L400">Media & Previews</Text>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
-        <SettingTile
-          title="Disable Media Auto Load"
-          description="Never fetch media automatically: attachments, stickers, preview images/videos and hotlinked images show a View button instead — link preview text still loads. Also available per room from the room menu."
-          after={
-            <Switch
-              variant="Primary"
-              value={!mediaAutoLoad}
-              onChange={(value) => setMediaAutoLoad(!value)}
-            />
-          }
-        />
+        <MediaAutoLoadTile />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile

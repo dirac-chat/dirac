@@ -13,6 +13,7 @@ import { createRouter } from './Router';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
 
@@ -57,6 +58,11 @@ function App() {
                           give components a different, private store. */}
                       <JotaiProvider store={getDefaultStore()}>
                         <DesktopExternalLinkManager />
+                        {/* Device-level, not session-level: the network is
+                            metered or not regardless of who is logged in, so
+                            the binder sits above the router with the other
+                            app-wide managers and seeds the atom once. */}
+                        <MeteredConnectionBinder />
                         <PWAInstallRenderer />
                         <RouterProvider router={createRouter(clientConfig, screenSize)} />
                       </JotaiProvider>

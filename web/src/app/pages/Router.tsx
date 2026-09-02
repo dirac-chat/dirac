@@ -68,6 +68,7 @@ import { Create } from './client/create';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { SearchModalRenderer } from '../features/search';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
+import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
 import { OutboxManager, OutboxPersistence } from '../features/outbox';
 import { ClientCryptoRecovery } from '../features/crypto/ClientCryptoRecovery';
 import { getFallbackMediaSession, getFallbackSession } from '../state/sessions';
@@ -145,6 +146,10 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
                       </CallEmbedProvider>
                       <SearchModalRenderer />
                       <ShareTargetManager />
+                      {/* Client-level, not per-room: the media auto-load
+                          question has to be asked before the first room is
+                          opened, and it is not about any one room. */}
+                      <MediaAutoLoadPrompt />
                       <OutboxManager />
                       {/* After the manager: its unmount clears the outbox, so
                           the restore must re-run behind it, never in front. */}
