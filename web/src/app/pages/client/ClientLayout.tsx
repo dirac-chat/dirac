@@ -45,9 +45,12 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   // Auto-open/close nav based on route
   const isIndexRoute = useCloseMobileNavOnRoute();
 
-  // Swipe right on the content reveals the nav; swipe left on the nav brings
-  // the content back — except on index routes, where there is no content.
-  const { rootRef, contentRef } = useSwipeToRevealNav({ canCloseNav: !isIndexRoute });
+  // Swipe right on the content reveals the nav; swipe left on the nav (or on
+  // the peeking content sliver) brings the content back — except on index
+  // routes, where there is no content.
+  const { rootRef, contentRef, scrimRef } = useSwipeToRevealNav({
+    canCloseNav: !isIndexRoute,
+  });
 
   // Set safe area background to match what's visually dominant.
   // Nav open → nav background color; nav closed → content/Surface color.
@@ -113,8 +116,10 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
           <Box grow="Yes" direction="Column">
             {children}
           </Box>
-          {/* Tap-to-close scrim overlay */}
+          {/* Tap-to-close scrim overlay — covers the content sliver that peeks
+              out beside the open nav */}
           <div
+            ref={scrimRef}
             className={css.mobileContentOverlay}
             data-visible={isNavOpen}
             onClick={handleOverlayTap}
