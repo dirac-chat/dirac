@@ -47,6 +47,15 @@ export type NotificationSettings = {
   roomOverrides: RoomNotificationOverrides;
 };
 
+/**
+ * The account-wide half of `NotificationSettings` — everything that is not a
+ * per-room override. This is what the device-local `settings` blob stores;
+ * the overrides live in their own per-account atom
+ * (`state/roomNotificationOverrides.ts`) and are composed back in by
+ * `useNotificationSettings`.
+ */
+export type GlobalNotificationSettings = Omit<NotificationSettings, 'roomOverrides'>;
+
 export type NotificationTraits = {
   isRegularMessage: boolean;
   userMention: boolean;

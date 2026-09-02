@@ -13,6 +13,8 @@ import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
+import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
+import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
 
 type ClientInitStorageAtomProps = {
   children: ReactNode;
@@ -30,6 +32,10 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
   const openedSidebarFolderAtom = useMemo(() => makeOpenedSidebarFolderAtom(userId), [userId]);
   const callPreferencesAtom = useMemo(() => makeCallPreferencesAtom(userId), [userId]);
   const hiddenMediaAtom = useMemo(() => makeHiddenMediaAtom(userId), [userId]);
+  const roomNotificationOverridesAtom = useMemo(
+    () => makeRoomNotificationOverridesAtom(userId),
+    [userId]
+  );
 
   return (
     <ClosedNavCategoriesProvider value={closedNavCategoriesAtom}>
@@ -38,8 +44,10 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
           <OpenedSidebarFolderProvider value={openedSidebarFolderAtom}>
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
-                <HiddenMediaSync />
-                {children}
+                <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
+                  <HiddenMediaSync />
+                  {children}
+                </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </CallPreferencesProvider>
           </OpenedSidebarFolderProvider>

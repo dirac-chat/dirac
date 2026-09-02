@@ -8,7 +8,7 @@ import { getMxIdLocalPart } from '../../../utils/matrix';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import {
   updateSpecialNotificationDefault,
-  useNotificationSettings,
+  useGlobalNotificationSettings,
   useSetNotificationSettings,
 } from '../../../hooks/useNotificationSettings';
 import { SpecialNotificationKind, SpecialNotificationLevel } from '../../../notifications/types';
@@ -26,7 +26,7 @@ type SpecialTileProps = {
   kind: SpecialNotificationKind;
 };
 function SpecialTile({ title, kind }: SpecialTileProps) {
-  const notificationSettings = useNotificationSettings();
+  const notificationSettings = useGlobalNotificationSettings();
   const setNotificationSettings = useSetNotificationSettings();
 
   return (

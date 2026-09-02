@@ -18,13 +18,11 @@ import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,
 } from '../hooks/useRoomsNotificationPreferences';
-import {
-  updateRoomNotificationSettings,
-  useRoomNotificationOverride,
-  useSetNotificationSettings,
-} from '../hooks/useNotificationSettings';
+import { useRoomNotificationOverride } from '../hooks/useNotificationSettings';
+import { useSetRoomNotificationOverrides } from '../state/hooks/roomNotificationOverrides';
 import {
   RegularNotificationLevel,
+  RoomNotificationOverride,
   SpecialNotificationLevel,
 } from '../notifications/types';
 
@@ -57,7 +55,7 @@ export function RoomNotificationModeSwitcher({
   roomId,
   children,
 }: NotificationModeSwitcherProps) {
-  const setNotificationSettings = useSetNotificationSettings();
+  const setRoomNotificationOverrides = useSetRoomNotificationOverrides();
   const roomOverride = useRoomNotificationOverride(roomId);
   const [menuCords, setMenuCords] = useState<RectCords>();
 
@@ -71,8 +69,10 @@ export function RoomNotificationModeSwitcher({
     setMenuCords(undefined);
   };
 
-  const updateOverride = (updater: Parameters<typeof updateRoomNotificationSettings>[2]) => {
-    setNotificationSettings((current) => updateRoomNotificationSettings(current, roomId, updater));
+  const updateOverride = (
+    updater: (current: RoomNotificationOverride) => RoomNotificationOverride
+  ) => {
+    setRoomNotificationOverrides({ type: 'UPDATE', roomId, updater });
   };
 
   const handleRegularChange = (regularMessages?: RegularNotificationLevel) => {

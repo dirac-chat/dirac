@@ -1,6 +1,6 @@
 import { atom } from 'jotai';
-import { DEFAULT_NOTIFICATION_SETTINGS } from '../notifications/settings';
-import { NotificationSettings } from '../notifications/types';
+import { DEFAULT_GLOBAL_NOTIFICATION_SETTINGS } from '../notifications/settings';
+import { GlobalNotificationSettings } from '../notifications/types';
 import { isAndroid } from '../utils/user-agent';
 import type { DownloadSuffixMode } from '../utils/downloadName';
 import type { DownloadSaveMode } from './downloads';
@@ -95,7 +95,11 @@ export interface Settings {
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
-  notificationSettings: NotificationSettings;
+  // Global levels and keywords only. Per-room overrides used to live in here
+  // too; they now have their own per-account atom
+  // (`state/roomNotificationOverrides.ts`), because this blob is shared by
+  // every account on the device and is on its way to being synced.
+  notificationSettings: GlobalNotificationSettings;
   confirmExternalLinks: boolean;
 
   encryptedSearchIndex: boolean;
@@ -159,7 +163,7 @@ const defaultSettings: Settings = {
 
   showNotifications: true,
   isNotificationSounds: true,
-  notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
+  notificationSettings: DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
   confirmExternalLinks: true,
 
   encryptedSearchIndex: true,
@@ -240,25 +244,86 @@ export const getSettings = () => {
     mediaAutoLoad,
     mediaAutoLoadDecided,
     imageCompression,
+    // Rebuilt field by field rather than spread wholesale, so unknown keys in
+    // the stored object are dropped — which is what strips `roomOverrides`
+    // from a blob written before the move. The value is not lost: it is
+    // snapshotted below and claimed once by
+    // `makeRoomNotificationOverridesAtom`.
     notificationSettings: {
-      ...DEFAULT_NOTIFICATION_SETTINGS,
-      ...parsed.notificationSettings,
+      ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
       defaults: {
-        ...DEFAULT_NOTIFICATION_SETTINGS.defaults,
+        ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS.defaults,
         ...parsed.notificationSettings?.defaults,
       },
       specials: {
-        ...DEFAULT_NOTIFICATION_SETTINGS.specials,
+        ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS.specials,
         ...parsed.notificationSettings?.specials,
       },
       keywords: [
-        ...(parsed.notificationSettings?.keywords ?? DEFAULT_NOTIFICATION_SETTINGS.keywords),
+        ...(parsed.notificationSettings?.keywords ?? DEFAULT_GLOBAL_NOTIFICATION_SETTINGS.keywords),
       ],
-      roomOverrides: {
-        ...parsed.notificationSettings?.roomOverrides,
-      },
     },
   };
+};
+
+type LegacyNotificationSettings = {
+  // Unvalidated: this is whatever an older build (or a hand edit) left behind.
+  roomOverrides?: unknown;
+};
+
+type LegacySettingsBlob = {
+  notificationSettings?: LegacyNotificationSettings;
+};
+
+const readSettingsBlob = (): LegacySettingsBlob | undefined => {
+  const settings = localStorage.getItem(STORAGE_KEY);
+  if (settings === null) return undefined;
+  try {
+    return JSON.parse(settings) as LegacySettingsBlob;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The legacy per-room overrides as they stood when this session started, read
+ * once at import — right where the settings atom itself is seeded.
+ *
+ * It has to be a snapshot rather than a fresh read: `setSettings` rewrites the
+ * whole blob from a `Settings` value that no longer carries the field, so the
+ * first settings write of the session erases the legacy copy. Nothing orders
+ * that write after `makeRoomNotificationOverridesAtom`, and a user who opens
+ * Settings before the atom is built must not lose their room overrides.
+ */
+let legacyRoomNotificationOverrides: unknown =
+  readSettingsBlob()?.notificationSettings?.roomOverrides;
+
+/**
+ * Take the per-room overrides written by builds that kept them inside this
+ * device-wide blob. Deliberately unvalidated — the one caller,
+ * `makeRoomNotificationOverridesAtom`, sanitizes what it gets.
+ *
+ * Claiming empties the snapshot, which is what makes the migration one-shot
+ * for the *session* as well as for storage: the blob is shared by every
+ * account on the device, so the second account to log in must not inherit the
+ * first one's rooms.
+ */
+export const claimLegacyRoomNotificationOverrides = (): unknown => {
+  const claimed = legacyRoomNotificationOverrides;
+  legacyRoomNotificationOverrides = undefined;
+  return claimed;
+};
+
+/**
+ * Drop the legacy overrides from the stored blob, so the next account to log in
+ * on this device does not inherit them. Rewrites storage directly: the settings
+ * atom's own value never carried the field, so it has nothing to say here.
+ */
+export const clearLegacyRoomNotificationOverrides = (): void => {
+  const blob = readSettingsBlob();
+  if (blob?.notificationSettings?.roomOverrides === undefined) return;
+  delete blob.notificationSettings.roomOverrides;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(blob));
 };
 
 export const setSettings = (settings: Settings) => {

@@ -51,3 +51,16 @@ test('counts an old explicit opt-out as the prompt already answered', async () =
     false
   );
 });
+
+test('loads a blob that still carries the legacy room overrides, without surfacing them', async () => {
+  // Per-room overrides moved to their own per-account atom; `getSettings` has
+  // to keep reading such a blob, it just must not carry the field forward.
+  const settings = await loadSettings({
+    notificationSettings: {
+      keywords: ['hello'],
+      roomOverrides: { '!room:example.org': { muted: true } },
+    },
+  });
+  assert.deepEqual(settings.notificationSettings.keywords, ['hello']);
+  assert.equal('roomOverrides' in settings.notificationSettings, false);
+});
