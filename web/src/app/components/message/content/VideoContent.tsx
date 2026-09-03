@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -34,10 +34,13 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { validBlurHash } from '../../../utils/blurHash';
 import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import { nextVideoVolume } from '../../../state/videoVolume';
+import { useVideoVolume } from '../../../state/hooks/videoVolume';
 
 type RenderVideoProps = {
   title: string;
   src: string;
+  ref: React.Ref<HTMLVideoElement>;
   onLoadedMetadata: () => void;
   onError: () => void;
   autoPlay: boolean;
@@ -98,6 +101,10 @@ export const VideoContent = as<'div', VideoContentProps>(
     const spoilered = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
     const blurred = spoilered || (senderFiltered && !filterRevealed);
     const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
+    const [videoVolume, setVideoVolume] = useVideoVolume();
+    // Only read when a fresh element attaches, which is a later commit than any
+    // change to the preference, so the ref is always current by then.
+    const videoVolumeRef = useRef(videoVolume);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<{ key: string; src: string }>();
@@ -119,6 +126,29 @@ export const VideoContent = as<'div', VideoContentProps>(
         return URL.createObjectURL(fileContent);
       }, [mx, url, useAuthentication, mimeType, encInfoKey])
     );
+
+    useEffect(() => {
+      videoVolumeRef.current = videoVolume;
+    }, [videoVolume]);
+
+    const applyStoredVolume = useCallback((element: HTMLVideoElement | null) => {
+      if (!element) return;
+      const stored = videoVolumeRef.current;
+      // React renders `volume` as an inert attribute, so the remembered level
+      // has to be put on the element itself. It has to happen here, as the
+      // element attaches, rather than once metadata loads: mounting a muted
+      // element queues a `volumechange`, and that handler would otherwise
+      // persist the element's default volume over the stored one.
+      // eslint-disable-next-line no-param-reassign
+      element.volume = stored.volume;
+      // Applied once, per element, instead of through a prop: the preference
+      // is what a newly opened video starts at, so reaching for the controls
+      // on one video must not reach into every other video on the timeline.
+      // Only ever mutes — an element starts unmuted, and the autoplay
+      // force-mute rides on the `muted` prop.
+      // eslint-disable-next-line no-param-reassign
+      if (stored.muted) element.muted = true;
+    }, []);
 
     const handleLoad = () => {
       setLoad(true);
@@ -234,14 +264,22 @@ export const VideoContent = as<'div', VideoContentProps>(
             {renderVideo({
               title: body,
               src: srcForCurrent,
+              ref: applyStoredVolume,
               onLoadedMetadata: handleLoad,
               onError: handleError,
               autoPlay: true,
               muted: autoPlayMuted,
               onVolumeChange: (evt) => {
-                if (autoPlayMuted && !evt.currentTarget.muted) {
+                const element = evt.currentTarget;
+                if (autoPlayMuted && !element.muted) {
                   setAutoPlayMuted(false);
                 }
+                const next = nextVideoVolume(
+                  videoVolume,
+                  { volume: element.volume, muted: element.muted },
+                  autoPlayMuted
+                );
+                if (next !== videoVolume) setVideoVolume(next);
               },
               loop: typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
               controls: true,
