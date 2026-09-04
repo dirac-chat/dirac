@@ -37,7 +37,7 @@ import {
   downloadMedia,
   mxcUrlToHttp,
 } from '../../../utils/matrix';
-import { buildMediaCacheKey, loadCachedMedia } from '../../../utils/media-cache';
+import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../../utils/media-cache';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
   decodeHeicToDisplayBlob,
@@ -230,6 +230,14 @@ export const ImageContent = as<'div', ImageContentProps>(
     }>();
     const [hovered, setHovered] = useState(false);
 
+    // Which in-memory pool (see ../../../utils/media-cache) this render's
+    // bytes belong to: a thumbnail_file/generated-thumbnail source is small
+    // and reused often (the gallery strip re-shows the same tile), so it
+    // gets the 'thumbnail' pool; a full/original source — the eventual
+    // viewer main image, or a tile with no usable thumbnail — gets 'full'.
+    // Kept as its own pool so a burst of one kind can never evict the other.
+    const mediaPool: MediaPool = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'full';
+
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
         const mediaUrl = mxcUrlToHttp(
@@ -250,7 +258,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             mimeType: preferredSource.mimeType,
             encInfo: parsedEncInfo,
           });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadEncryptedMedia(
               mediaUrl,
               (encBuf) =>
@@ -267,7 +275,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             url: mediaUrl,
             mimeType: preferredSource.mimeType,
           });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
@@ -280,14 +288,14 @@ export const ImageContent = as<'div', ImageContentProps>(
             url: mediaUrl,
             mimeType: preferredSource.mimeType,
           });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const response = await fetch(mediaUrl);
             return decodeHeicToDisplayBlob(await response.blob());
           });
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         return { src: mediaUrl, owned: false };
-      }, [mx, preferredSource, useAuthentication, encInfoKey])
+      }, [mx, preferredSource, useAuthentication, encInfoKey, mediaPool])
     );
 
     const handleLoad = () => {

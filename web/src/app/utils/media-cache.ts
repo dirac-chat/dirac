@@ -1,8 +1,10 @@
 // In-memory cache for decrypted/downloaded media Blobs, shared across every
 // consumer that displays the same underlying resource (a timeline image, the
-// image-viewer main view, and its thumbnail strip). Nothing here ever touches
-// disk: entries live only in this module's memory and are gone on reload or
-// on clearMediaCache() at logout.
+// image-viewer main view, its thumbnail strip, and the emoji/sticker board).
+// Nothing here ever touches disk: entries live only in this module's memory
+// and are gone on reload or on clearMediaCache() at logout. (Pack media also
+// gets an on-disk tier — see ./pack-media-store — but that sits *behind*
+// this module, not inside it.)
 //
 // Two problems solved together:
 //  - Duplicate work: opening the gallery on an image already shown in the
@@ -15,14 +17,67 @@
 //    caller, just not retained) so a handful of large originals can't blow
 //    the budget on their own.
 //
+// Partitioned pools: rather than one shared LRU, there are three independent
+// pools — each with its own byte budget, per-entry cap and eviction order —
+// so a burst of one kind of media (say, scrolling a big emoji pack) can never
+// evict a different kind (say, timeline image thumbnails) that has nothing to
+// do with it:
+//  - 'pack': emoji-board items, sticker items, pack avatar icons.
+//  - 'thumbnail': timeline tiles rendered from a thumbnail_file/server
+//    thumbnail, and the image-viewer's neighbor-thumbnail strip.
+//  - 'full': the image-viewer's main image, and timeline tiles that fall
+//    back to the original (no usable thumbnail).
+//
+// Coalescing is per *key*, across pools: two callers asking for the same key
+// from different pools (e.g. a timeline tile's thumbnail request and the
+// viewer's full-image request briefly overlapping) still share one in-flight
+// loader call — there's no reason to download the same bytes twice just
+// because the two callers categorize the result differently. The resolved
+// Blob is cached in whichever pool's call *started* the request (the one
+// that won the race to populate the in-flight map), not in every pool that
+// asked for it. This is the simpler of the two reasonable choices (the other
+// being "cache in both"): a request that loses the coalescing race and later
+// asks again for the same key, from a different pool, after the winner's
+// result already left the in-flight map, will simply re-run the loader. That
+// only happens for genuinely concurrent cross-pool requests for the same
+// key, which is rare, and re-fetching is cheap next to the complexity of
+// keeping two independent LRUs in sync for one shared entry.
+//
+// That in-flight coalescing only covers requests that overlap in time. Two
+// callers for the same key that are *not* concurrent — e.g. the viewer
+// decrypts an encrypted image into the 'full' pool, and only afterward does
+// the gallery strip ask for the identical key from the 'thumbnail' pool
+// because the image has no separate thumbnail — would otherwise each pay for
+// their own download/decrypt of byte-identical content. getCachedMedia (and
+// therefore loadCachedMedia, which calls it first) closes that gap: a miss
+// in the requested pool falls back to checking every other pool for the same
+// key before giving up. The fallback is read-only — found Blobs are returned
+// as-is and are *not* copied into the requesting pool, so each pool's byte
+// budget still only ever accounts for what it fetched itself; the tradeoff
+// is that the same bytes can be double-counted across two pools' budgets
+// (cheap: it's a shared reference to the same Blob, not a duplicate copy),
+// which is preferable to the complexity of splitting an entry's ownership
+// between pools or copying it (and thereby evicting unrelated entries) just
+// to make the accounting single-owner.
+//
 // There is deliberately no concurrency limiter here: loadCachedMedia() starts
 // its loader immediately. The browser's own per-origin connection scheduling
 // already handles parallelism for the underlying fetches; an application-level
 // cap on top of that only added latency (every load past the cap sat idle
 // behind others) without a demonstrated benefit.
 
-export const DEFAULT_MAX_CACHE_BYTES = 128 * 1024 * 1024;
-export const DEFAULT_MAX_ENTRY_BYTES = 24 * 1024 * 1024;
+export type MediaPool = 'pack' | 'thumbnail' | 'full';
+
+type PoolLimits = {
+  maxCacheBytes: number;
+  maxEntryBytes: number;
+};
+
+const DEFAULT_LIMITS: Record<MediaPool, PoolLimits> = {
+  pack: { maxCacheBytes: 32 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
+  thumbnail: { maxCacheBytes: 48 * 1024 * 1024, maxEntryBytes: 8 * 1024 * 1024 },
+  full: { maxCacheBytes: 96 * 1024 * 1024, maxEntryBytes: 24 * 1024 * 1024 },
+};
 
 export type MediaCacheKeyInput = {
   // The fully-resolved media URL (post mxcUrlToHttp) — this already encodes
@@ -48,12 +103,30 @@ type CacheEntry = {
   bytes: number;
 };
 
-// Map iteration order is insertion order; re-inserting a touched key (delete
-// then set) moves it to the most-recently-used end, so the least-recently
-// touched entry is always first when eviction walks from the front.
-const cache = new Map<string, CacheEntry>();
-let totalBytes = 0;
+type Pool = {
+  // Map iteration order is insertion order; re-inserting a touched key
+  // (delete then set) moves it to the most-recently-used end, so the least-
+  // recently touched entry is always first when eviction walks from the
+  // front.
+  cache: Map<string, CacheEntry>;
+  totalBytes: number;
+  limits: PoolLimits;
+};
 
+const makePool = (pool: MediaPool): Pool => ({
+  cache: new Map(),
+  totalBytes: 0,
+  limits: { ...DEFAULT_LIMITS[pool] },
+});
+
+const pools: Record<MediaPool, Pool> = {
+  pack: makePool('pack'),
+  thumbnail: makePool('thumbnail'),
+  full: makePool('full'),
+};
+
+// In-flight requests are keyed by cache key alone (not pool) — see the
+// cross-pool coalescing note above.
 const inFlight = new Map<string, Promise<Blob>>();
 
 // Bumped on every clearMediaCache() call. A loader started before a clear
@@ -61,74 +134,105 @@ const inFlight = new Map<string, Promise<Blob>>();
 // slow request that resolves after logout can't resurrect a cache entry.
 let generation = 0;
 
-let maxCacheBytes = DEFAULT_MAX_CACHE_BYTES;
-let maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES;
-
 // Test-only hook: production code should rely on the defaults above.
-export const __setMediaCacheLimitsForTesting = (limits: {
-  maxCacheBytes?: number;
-  maxEntryBytes?: number;
-}): void => {
-  if (typeof limits.maxCacheBytes === 'number') maxCacheBytes = limits.maxCacheBytes;
-  if (typeof limits.maxEntryBytes === 'number') maxEntryBytes = limits.maxEntryBytes;
+export const __setMediaCacheLimitsForTesting = (
+  pool: MediaPool,
+  limits: { maxCacheBytes?: number; maxEntryBytes?: number }
+): void => {
+  const p = pools[pool];
+  if (typeof limits.maxCacheBytes === 'number') p.limits.maxCacheBytes = limits.maxCacheBytes;
+  if (typeof limits.maxEntryBytes === 'number') p.limits.maxEntryBytes = limits.maxEntryBytes;
 };
 
-const touch = (key: string, entry: CacheEntry): void => {
-  cache.delete(key);
-  cache.set(key, entry);
+const touch = (pool: Pool, key: string, entry: CacheEntry): void => {
+  pool.cache.delete(key);
+  pool.cache.set(key, entry);
 };
 
-const evictIfNeeded = (): void => {
-  while (totalBytes > maxCacheBytes && cache.size > 0) {
-    const oldestKey = cache.keys().next().value as string | undefined;
+const evictIfNeeded = (pool: Pool): void => {
+  while (pool.totalBytes > pool.limits.maxCacheBytes && pool.cache.size > 0) {
+    const oldestKey = pool.cache.keys().next().value as string | undefined;
     if (oldestKey === undefined) break;
-    const entry = cache.get(oldestKey);
-    cache.delete(oldestKey);
-    if (entry) totalBytes -= entry.bytes;
+    const entry = pool.cache.get(oldestKey);
+    pool.cache.delete(oldestKey);
+    // eslint-disable-next-line no-param-reassign
+    if (entry) pool.totalBytes -= entry.bytes;
   }
 };
 
-const setCacheEntry = (key: string, blob: Blob): void => {
+const setCacheEntry = (pool: Pool, key: string, blob: Blob): void => {
   // Never cache anything above the per-entry cap — a handful of huge
   // originals would otherwise dominate (and constantly evict) the LRU.
-  if (blob.size > maxEntryBytes) return;
-  const existing = cache.get(key);
-  if (existing) totalBytes -= existing.bytes;
+  if (blob.size > pool.limits.maxEntryBytes) return;
+  const existing = pool.cache.get(key);
+  // eslint-disable-next-line no-param-reassign
+  if (existing) pool.totalBytes -= existing.bytes;
   const entry: CacheEntry = { blob, bytes: blob.size };
-  cache.set(key, entry);
-  totalBytes += entry.bytes;
-  evictIfNeeded();
+  pool.cache.set(key, entry);
+  // eslint-disable-next-line no-param-reassign
+  pool.totalBytes += entry.bytes;
+  evictIfNeeded(pool);
 };
 
-/** Peek at a cached Blob without triggering a load. Touches LRU order. */
-export const getCachedMedia = (key: string): Blob | undefined => {
-  const entry = cache.get(key);
-  if (!entry) return undefined;
-  touch(key, entry);
-  return entry.blob;
+// Search order for the cross-pool fallback in getCachedMedia below. The
+// order is arbitrary among pools other than the one actually requested —
+// there's exactly one entry for a given key across all pools at any time
+// (see the coalescing note above), so at most one of these ever matches.
+const ALL_POOLS: MediaPool[] = ['pack', 'thumbnail', 'full'];
+
+/**
+ * Peek at a cached Blob in `pool` without triggering a load. Touches LRU
+ * order. On a miss in `pool`, falls back to checking every other pool for
+ * the same key (see the cross-pool fallback note in the module header) —
+ * still without triggering a load, and without copying the Blob into `pool`.
+ */
+export const getCachedMedia = (pool: MediaPool, key: string): Blob | undefined => {
+  const p = pools[pool];
+  const entry = p.cache.get(key);
+  if (entry) {
+    touch(p, key, entry);
+    return entry.blob;
+  }
+
+  const hit = ALL_POOLS.filter((otherPool) => otherPool !== pool)
+    .map((otherPool) => ({ otherPool, entry: pools[otherPool].cache.get(key) }))
+    .find(
+      (candidate): candidate is { otherPool: MediaPool; entry: CacheEntry } => !!candidate.entry
+    );
+  if (!hit) return undefined;
+  touch(pools[hit.otherPool], key, hit.entry);
+  return hit.entry.blob;
 };
 
 /**
- * Resolve `key` to a Blob, using the cache when present and coalescing
- * concurrent callers for the same key into a single `loader()` call.
- * Otherwise `loader` is started immediately — there is no queue or
+ * Resolve `key` to a Blob from `pool`'s LRU, using the cache when present —
+ * including a hit in a *different* pool for the same key (see getCachedMedia
+ * above and the cross-pool fallback note in the module header) — and
+ * coalescing concurrent callers for the same key — across every pool, not
+ * just this one — into a single `loader()` call (see the module header for
+ * why). Otherwise `loader` is started immediately — there is no queue or
  * concurrency limit here; the browser's own connection scheduling handles
- * parallelism. The resolved Blob is cached (subject to the per-entry size
- * cap) for next time. `loader` is only ever invoked once per outstanding
- * request for a key; a rejected load is dropped from the in-flight map so
- * the next call retries.
+ * parallelism. The resolved Blob is cached in `pool` (subject to `pool`'s
+ * per-entry size cap) for next time. `loader` is only ever invoked once per
+ * outstanding request for a key across all pools; a rejected load is dropped
+ * from the in-flight map so the next call retries.
  *
  * `loader` is wrapped so a *synchronous* throw is treated the same as a
  * rejected promise: the caller still gets a rejection.
  */
-export const loadCachedMedia = (key: string, loader: () => Promise<Blob>): Promise<Blob> => {
-  const cached = getCachedMedia(key);
+export const loadCachedMedia = (
+  pool: MediaPool,
+  key: string,
+  loader: () => Promise<Blob>
+): Promise<Blob> => {
+  const cached = getCachedMedia(pool, key);
   if (cached) return Promise.resolve(cached);
 
   const existing = inFlight.get(key);
   if (existing) return existing;
 
   const startGeneration = generation;
+  const p = pools[pool];
 
   // `Promise.resolve().then(loader)` instead of calling `loader()` directly:
   // if `loader` throws synchronously (rather than returning a rejected
@@ -137,7 +241,7 @@ export const loadCachedMedia = (key: string, loader: () => Promise<Blob>): Promi
   const promise = Promise.resolve()
     .then(loader)
     .then((blob) => {
-      if (generation === startGeneration) setCacheEntry(key, blob);
+      if (generation === startGeneration) setCacheEntry(p, key, blob);
       return blob;
     });
 
@@ -152,15 +256,15 @@ export const loadCachedMedia = (key: string, loader: () => Promise<Blob>): Promi
   return promise;
 };
 
-export const getMediaCacheStats = (): { entries: number; bytes: number } => ({
-  entries: cache.size,
-  bytes: totalBytes,
-});
+export const getMediaCacheStats = (pool: MediaPool): { entries: number; bytes: number } => {
+  const p = pools[pool];
+  return { entries: p.cache.size, bytes: p.totalBytes };
+};
 
 /**
- * Drop every cached Blob and in-flight bookkeeping. Called from the same
- * logout/clear sites as clearMessageCache() — decrypted media must not
- * survive a logout in memory any longer than necessary.
+ * Drop every cached Blob (in every pool) and all in-flight bookkeeping.
+ * Called from the same logout/clear sites as clearMessageCache() — decrypted
+ * media must not survive a logout in memory any longer than necessary.
  *
  * Loads already running are left to finish rather than aborted mid-flight;
  * the generation check in loadCachedMedia() just stops their result from
@@ -168,7 +272,10 @@ export const getMediaCacheStats = (): { entries: number; bytes: number } => ({
  */
 export const clearMediaCache = (): void => {
   generation += 1;
-  cache.clear();
-  totalBytes = 0;
+  (Object.keys(pools) as MediaPool[]).forEach((pool) => {
+    const p = pools[pool];
+    p.cache.clear();
+    p.totalBytes = 0;
+  });
   inFlight.clear();
 };

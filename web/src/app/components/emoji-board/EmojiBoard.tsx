@@ -33,7 +33,15 @@ import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
 import { addRecentEmoji, addRecentCustomEmoji } from '../../plugins/recent-emoji';
 import { useCachedMediaSrc } from '../../hooks/useCachedMediaSrc';
-import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
+import {
+  getGlobalImagePacks,
+  getRoomImagePacks,
+  getUserImagePack,
+  ImagePack,
+  ImageUsage,
+  PackImageReader,
+} from '../../plugins/custom-emoji';
+import { sweepPackMedia } from '../../utils/pack-media-store';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
   SearchInput,
@@ -352,6 +360,12 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 
 const VIRTUAL_OVER_SCAN = 2;
 
+// How long the on-disk pack media sweep (see the useEffect below) is allowed
+// to wait for an idle period before running anyway.
+const SWEEP_IDLE_TIMEOUT_MS = 5000;
+// Used when requestIdleCallback is unavailable.
+const SWEEP_FALLBACK_DELAY_MS = 2000;
+
 type EmojiBoardProps = {
   tab?: EmojiBoardTab;
   onTabChange?: (tab: EmojiBoardTab) => void;
@@ -400,6 +414,64 @@ export function EmojiBoard({
   const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
   const renderItem = useItemRenderer(tab);
+
+  // Garbage-collect the on-disk pack media store (see ../../utils/pack-media-
+  // store) against every mxc URI referenced *anywhere* the client could
+  // render a pack from — the user pack, every global pack, and every pack of
+  // every joined room, not just this board's current room/tab — so opening
+  // the board in one room can never delete disk entries that only room B's
+  // (or another tab's) packs reference. Scheduled once per mount, idly, so it
+  // never competes with rendering; the referenced set itself is computed
+  // freshly at run time (not from a snapshot captured when the effect was
+  // scheduled) via the plain, non-hook pack readers below and mx.getRooms()
+  // — an in-memory read of already-synced room state, no network involved.
+  //
+  // The ref guard is reset on cleanup rather than left permanently set: a
+  // dependency change would otherwise never be able to reschedule, and
+  // (more importantly) React 18 StrictMode's dev-only mount -> cleanup ->
+  // remount would set the ref, cancel the not-yet-run callback, and then
+  // never schedule it again for the remount that actually sticks around.
+  const packSweepScheduledRef = useRef(false);
+  useEffect(() => {
+    if (packSweepScheduledRef.current) return undefined;
+    packSweepScheduledRef.current = true;
+
+    let cancelled = false;
+    let idleHandle: number | undefined;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+    const runSweep = () => {
+      if (cancelled) return;
+
+      const referencedMxcs = new Set<string>();
+      const addPack = (pack: ImagePack) => {
+        if (pack.meta.avatar) referencedMxcs.add(pack.meta.avatar);
+        pack.images.collection.forEach((image) => referencedMxcs.add(image.url));
+      };
+
+      const userPack = getUserImagePack(mx);
+      if (userPack) addPack(userPack);
+      getGlobalImagePacks(mx).forEach(addPack);
+      mx.getRooms().forEach((room) => getRoomImagePacks(room).forEach(addPack));
+
+      sweepPackMedia(referencedMxcs).catch(() => undefined);
+    };
+
+    if (typeof requestIdleCallback === 'function') {
+      idleHandle = requestIdleCallback(runSweep, { timeout: SWEEP_IDLE_TIMEOUT_MS });
+    } else {
+      timeoutHandle = setTimeout(runSweep, SWEEP_FALLBACK_DELAY_MS);
+    }
+
+    return () => {
+      cancelled = true;
+      packSweepScheduledRef.current = false;
+      if (idleHandle !== undefined && typeof cancelIdleCallback === 'function') {
+        cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+    };
+  }, [mx]);
 
   const searchList = useMemo(() => {
     let list: Array<PackImageReader | IEmoji> = [];

@@ -2,55 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { observeIntersection, selectCachedMediaSrc } from './useCachedMediaSrc';
 
-test('no http URL yields no src, regardless of auth/error/resolved state', () => {
-  assert.equal(
-    selectCachedMediaSrc({ httpUrl: undefined, useAuthentication: true, error: false }),
-    undefined
-  );
-  assert.equal(
-    selectCachedMediaSrc({ httpUrl: undefined, useAuthentication: false, error: true }),
-    undefined
-  );
+test('no http URL yields no src, regardless of error/resolved state', () => {
+  assert.equal(selectCachedMediaSrc({ httpUrl: undefined, error: false }), undefined);
+  assert.equal(selectCachedMediaSrc({ httpUrl: undefined, error: true }), undefined);
 });
 
-test('unauthenticated media returns the plain http URL without waiting on a resolved object URL', () => {
+test('a failed fetch falls back to the plain http URL, regardless of auth mode', () => {
+  // selectCachedMediaSrc no longer branches on auth mode: unauthenticated
+  // pack media is routed through the same disk-then-network fetch as
+  // authenticated media (see the hook doc in useCachedMediaSrc.ts), so a
+  // failure needs the same plain-URL fallback either way.
   assert.equal(
     selectCachedMediaSrc({
       httpUrl: 'https://example.org/media/abc',
-      useAuthentication: false,
-      error: false,
-    }),
-    'https://example.org/media/abc'
-  );
-});
-
-test('a failed authenticated fetch falls back to the plain http URL', () => {
-  assert.equal(
-    selectCachedMediaSrc({
-      httpUrl: 'https://example.org/media/abc',
-      useAuthentication: true,
       error: true,
     }),
     'https://example.org/media/abc'
   );
 });
 
-test('authenticated media with no resolved object URL yet returns nothing (still loading)', () => {
+test('no resolved object URL yet returns nothing (still loading)', () => {
   assert.equal(
     selectCachedMediaSrc({
       httpUrl: 'https://example.org/media/abc',
-      useAuthentication: true,
       error: false,
     }),
     undefined
   );
 });
 
-test('authenticated media returns the resolved object URL once it matches the current httpUrl', () => {
+test('returns the resolved object URL once it matches the current httpUrl', () => {
   assert.equal(
     selectCachedMediaSrc({
       httpUrl: 'https://example.org/media/abc',
-      useAuthentication: true,
       error: false,
       resolved: { key: 'https://example.org/media/abc', src: 'blob:abc' },
     }),
@@ -62,7 +46,6 @@ test('a resolved object URL for a stale (previous) httpUrl is not surfaced', () 
   assert.equal(
     selectCachedMediaSrc({
       httpUrl: 'https://example.org/media/new',
-      useAuthentication: true,
       error: false,
       resolved: { key: 'https://example.org/media/old', src: 'blob:old' },
     }),

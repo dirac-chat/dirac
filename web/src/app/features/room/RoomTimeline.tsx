@@ -1798,13 +1798,16 @@ export function RoomTimeline({
       const mediaUrl = mxcUrlToHttp(mx, imageEvent.url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
 
+      // The viewer's main image is always the 'full' pool — see
+      // ../../utils/media-cache's module doc for why originals and
+      // thumbnails are kept in independent pools.
       if (imageEvent.encInfo) {
         const cacheKey = buildMediaCacheKey({
           url: mediaUrl,
           mimeType: imageEvent.mimeType,
           encInfo: imageEvent.encInfo,
         });
-        const display = await loadCachedMedia(cacheKey, async () => {
+        const display = await loadCachedMedia('full', cacheKey, async () => {
           const fileContent = await downloadEncryptedMedia(
             mediaUrl,
             (encBuf) =>
@@ -1818,7 +1821,7 @@ export function RoomTimeline({
 
       if (useAuthentication) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
-        const display = await loadCachedMedia(cacheKey, async () => {
+        const display = await loadCachedMedia('full', cacheKey, async () => {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
           return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
         });
@@ -1827,7 +1830,7 @@ export function RoomTimeline({
 
       if (isHeicMimeType(imageEvent.mimeType)) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
-        const display = await loadCachedMedia(cacheKey, async () => {
+        const display = await loadCachedMedia('full', cacheKey, async () => {
           const response = await fetch(mediaUrl);
           return decodeHeicToDisplayBlob(await response.blob());
         });
@@ -1841,6 +1844,9 @@ export function RoomTimeline({
 
   const resolveTimelineImageThumbnail = useCallback(
     async (imageEvent: TimelineImageEvent): Promise<ImageViewerResolvedImage | null> => {
+      // The gallery-strip thumbnail always goes in the 'thumbnail' pool —
+      // see ../../utils/media-cache's module doc for why originals and
+      // thumbnails are kept in independent pools.
       const resolveMatrixImage = async (
         matrixUrl: string,
         encInfo?: IEncryptedFile,
@@ -1853,7 +1859,7 @@ export function RoomTimeline({
 
         if (encInfo) {
           const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType, encInfo });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia('thumbnail', cacheKey, async () => {
             const fileContent = await downloadEncryptedMedia(
               mediaUrl,
               (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, encInfo),
@@ -1866,7 +1872,7 @@ export function RoomTimeline({
 
         if (useAuthentication) {
           const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia('thumbnail', cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, mimeType);
           });
@@ -1875,7 +1881,7 @@ export function RoomTimeline({
 
         if (isHeicMimeType(mimeType)) {
           const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
-          const display = await loadCachedMedia(cacheKey, async () => {
+          const display = await loadCachedMedia('thumbnail', cacheKey, async () => {
             const response = await fetch(mediaUrl);
             return decodeHeicToDisplayBlob(await response.blob());
           });

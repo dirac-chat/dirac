@@ -8,6 +8,7 @@ import { getMessageIndexClient } from '../app/features/message-index/MessageInde
 import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
 import { clearMessageCache } from '../app/plugins/message-cache';
 import { clearMediaCache } from '../app/utils/media-cache';
+import { clearPackMediaStore } from '../app/utils/pack-media-store';
 
 type Session = {
   baseUrl: string;
@@ -85,6 +86,9 @@ export const logoutClient = async (mx: MatrixClient) => {
   window.localStorage.clear();
   clearMessageCache();
   clearMediaCache();
+  // Fire-and-forget: clearPackMediaStore() never throws (see its own module
+  // doc), but the reload below shouldn't wait on an IndexedDB round trip.
+  clearPackMediaStore().catch(() => undefined);
   window.location.reload();
 };
 
@@ -102,5 +106,9 @@ export const clearLoginData = async () => {
   window.localStorage.clear();
   clearMessageCache();
   clearMediaCache();
+  // The loop above already deletes every IndexedDB database (this one
+  // included), but call this too for symmetry with the other clear sites —
+  // see the fire-and-forget note in logoutClient above.
+  clearPackMediaStore().catch(() => undefined);
   window.location.reload();
 };

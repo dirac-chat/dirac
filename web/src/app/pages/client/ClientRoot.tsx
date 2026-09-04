@@ -43,6 +43,7 @@ import { getFallbackSession } from '../../state/sessions';
 import { syncSessionToSW } from '../../../sw-session';
 import { clearMessageCache } from '../../plugins/message-cache';
 import { clearMediaCache } from '../../utils/media-cache';
+import { clearPackMediaStore } from '../../utils/pack-media-store';
 import { AutoDiscovery } from './AutoDiscovery';
 import { PopOut } from '../../components/popout';
 
@@ -151,6 +152,10 @@ const useLogoutListener = (mx?: MatrixClient) => {
       window.localStorage.clear();
       clearMessageCache();
       clearMediaCache();
+      // Fire-and-forget: clearPackMediaStore() never throws (see its own
+      // module doc), but the reload below shouldn't wait on an IndexedDB
+      // round trip.
+      clearPackMediaStore().catch(() => undefined);
       window.location.reload();
     };
 

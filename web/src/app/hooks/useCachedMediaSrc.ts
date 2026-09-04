@@ -3,6 +3,7 @@ import { useMatrixClient } from './useMatrixClient';
 import { useMediaAuthentication } from './useMediaAuthentication';
 import { downloadMedia, mxcUrlToHttp } from '../utils/matrix';
 import { buildMediaCacheKey, loadCachedMedia } from '../utils/media-cache';
+import { getPackMedia, putPackMedia } from '../utils/pack-media-store';
 
 export type UseCachedMediaSrcOptions = {
   mimeType?: string;
@@ -25,14 +26,15 @@ export type UseCachedMediaSrcResult = {
   error: boolean;
   /**
    * Attach to the element that will display `src` (typically the `<img>`
-   * itself). The authenticated fetch is deferred until this element
-   * intersects the viewport (see ROOT_MARGIN below), so mounting hundreds of
-   * off-screen items at once (e.g. opening the emoji/sticker board on a
-   * large pack, which virtualizes by group and renders every item of every
-   * visible group) doesn't fire hundreds of authenticated fetches at once for
-   * items nowhere near the viewport. Not required for unauthenticated media:
-   * no JS-driven fetch happens for it, so it's already gated by the
-   * browser's own handling of `loading="lazy"` on the `<img>`.
+   * itself). The fetch (disk cache, then network — see the hook doc below)
+   * is deferred until this element intersects the viewport (see ROOT_MARGIN
+   * below), so mounting hundreds of off-screen items at once (e.g. opening
+   * the emoji/sticker board on a large pack, which virtualizes by group and
+   * renders every item of every visible group) doesn't fire hundreds of
+   * fetches at once for items nowhere near the viewport. This applies
+   * regardless of auth mode: unauthenticated pack media is still routed
+   * through the disk cache (see ../utils/pack-media-store), so it needs the
+   * same gating as authenticated media.
    */
   ref: (element: Element | null) => void;
 };
@@ -44,32 +46,29 @@ type ResolvedObjectUrl = {
 
 /**
  * Pure selection logic pulled out of the hook so it can be unit tested
- * without a MatrixClient or DOM: given the resolved http URL, whether
- * authentication is required, whether the cached fetch errored, and (if any)
- * the last successfully resolved object URL, decide what `src` to hand the
- * caller.
+ * without a MatrixClient or DOM: given the resolved http URL, whether the
+ * cached fetch errored, and (if any) the last successfully resolved object
+ * URL, decide what `src` to hand the caller.
  *
  * - No mxc URL yet -> no src.
- * - Unauthenticated media never needs a fetch -> the plain http URL.
- * - A failed fetch degrades to the plain http URL (today's uncached
- *   behavior) rather than a broken image.
- * - Authenticated media with no error shows the cached object URL once it
- *   matches the current httpUrl, otherwise nothing yet (still loading, not
- *   yet in view, or a stale object URL from a previous mxc URL).
+ * - A failed fetch degrades to the plain http URL rather than a broken
+ *   image — this applies regardless of auth mode; see the hook doc below for
+ *   why unauthenticated media is routed through the same fetch as
+ *   authenticated media these days.
+ * - Otherwise shows the cached object URL once it matches the current
+ *   httpUrl, or nothing yet (still loading, not yet in view, or a stale
+ *   object URL from a previous mxc URL).
  */
 export const selectCachedMediaSrc = ({
   httpUrl,
-  useAuthentication,
   error,
   resolved,
 }: {
   httpUrl: string | undefined;
-  useAuthentication: boolean;
   error: boolean;
   resolved?: ResolvedObjectUrl;
 }): string | undefined => {
   if (!httpUrl) return undefined;
-  if (!useAuthentication) return httpUrl;
   if (error) return httpUrl;
   if (resolved?.key === httpUrl) return resolved.src;
   return undefined;
@@ -159,20 +158,29 @@ export const observeIntersection = (
 };
 
 /**
- * Resolves an mxc URL to a displayable `src`, backed by the shared
- * media-cache LRU (see ../utils/media-cache) so the same mxc URL is only
- * ever fetched once regardless of how many components render it or how many
- * times they mount/unmount (e.g. the emoji/sticker board, which is unmounted
- * on close and remounted on every open).
+ * Resolves an mxc URL to a displayable `src`. This hook backs image-pack
+ * media only (emoji items, sticker items, pack avatar icons — see every call
+ * site in ../components/emoji-board), so its loads go through the 'pack'
+ * pool of the in-memory media cache (see ../utils/media-cache) *and*, in
+ * front of the network, the on-disk pack media store (see
+ * ../utils/pack-media-store): a load first checks disk, then falls back to
+ * the network via `downloadMedia`, then writes the freshly downloaded blob
+ * back to disk for next time. Together these mean the same mxc URL is only
+ * ever fetched from the network once per browser profile, not just once per
+ * session, regardless of how many components render it or how many times
+ * they mount/unmount (e.g. the emoji/sticker board, which is unmounted on
+ * close and remounted on every open).
  *
- * For unauthenticated media, `mxcUrlToHttp` alone is enough and no fetch
- * happens. For authenticated media, the bytes are downloaded through
- * `loadCachedMedia` (coalesced by cache key with every other caller asking
- * for the same URL) once the element attached via the returned `ref`
- * intersects the viewport (see `ref` above), and exposed as
- * an object URL, which is revoked when the component unmounts, the mxc URL
- * changes to a different one, or is cleared entirely. A fetch failure falls
- * back to the plain http URL rather than leaving a broken image.
+ * This applies the same way regardless of auth mode: unauthenticated pack
+ * media used to skip straight to a plain `<img src>` with no JS-driven
+ * fetch, but a plain `fetch()` (no Authorization header) works just as well
+ * for it, so it now goes through the same disk-then-network path as
+ * authenticated media — that's what gets it onto disk at all. The bytes are
+ * downloaded once the element attached via the returned `ref` intersects the
+ * viewport (see `ref` above) and exposed as an object URL, which is revoked
+ * when the component unmounts, the mxc URL changes to a different one, or is
+ * cleared entirely. A fetch failure falls back to the plain http URL rather
+ * than leaving a broken image.
  */
 export const useCachedMediaSrc = (
   mxcUrl: string | undefined,
@@ -224,7 +232,7 @@ export const useCachedMediaSrc = (
       return undefined;
     }
 
-    if (!useAuthentication || !intersecting) return undefined;
+    if (!intersecting) return undefined;
 
     let cancelled = false;
     // Pack images carry no mimeType, so this intentionally does not coalesce
@@ -232,7 +240,30 @@ export const useCachedMediaSrc = (
     // buildMediaCacheKey's `mimeType` field.
     const cacheKey = buildMediaCacheKey({ url: httpUrl, mimeType });
 
-    loadCachedMedia(cacheKey, () => downloadMedia(httpUrl, mx.getAccessToken()))
+    loadCachedMedia('pack', cacheKey, async () => {
+      // Disk first — see the hook doc above. `mxcUrl` is always set here
+      // (httpUrl is only derived from it), but the guard keeps this loader
+      // honest about what pack-media-store is keyed by.
+      if (mxcUrl) {
+        const onDisk = await getPackMedia(mxcUrl);
+        if (onDisk) return onDisk;
+      }
+      // No Authorization header is sent for unauthenticated media — passing
+      // `undefined` here is exactly what a plain, unauthenticated fetch
+      // needs.
+      const blob = await downloadMedia(
+        httpUrl,
+        useAuthentication ? mx.getAccessToken() : undefined
+      );
+      if (mxcUrl) {
+        // Write-through, best-effort: putPackMedia never throws (see its
+        // own module doc), and a failed write just means this entry isn't
+        // on disk yet for next time — never something this load should wait
+        // on or fail for.
+        putPackMedia(mxcUrl, blob).catch(() => undefined);
+      }
+      return blob;
+    })
       .then((blob) => {
         if (cancelled) return;
         const objectUrl = URL.createObjectURL(blob);
@@ -246,7 +277,7 @@ export const useCachedMediaSrc = (
     return () => {
       cancelled = true;
     };
-  }, [httpUrl, useAuthentication, mimeType, mx, intersecting]);
+  }, [httpUrl, useAuthentication, mimeType, mx, intersecting, mxcUrl]);
 
   // Revoke the previous object URL whenever a new one replaces it (including
   // being cleared to undefined above), and revoke the last one on final
@@ -266,8 +297,8 @@ export const useCachedMediaSrc = (
   );
 
   const src = useMemo(
-    () => selectCachedMediaSrc({ httpUrl, useAuthentication, error, resolved }),
-    [httpUrl, useAuthentication, error, resolved]
+    () => selectCachedMediaSrc({ httpUrl, error, resolved }),
+    [httpUrl, error, resolved]
   );
 
   return { src, error, ref };
