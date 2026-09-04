@@ -82,6 +82,15 @@ const printConsoleStats = () => {
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Percentile helper for node-side stats over PerfRecord.dur arrays pulled back
+// via window.__diracPerf.records() (mirrors the `pct` used inside perf.ts's
+// own summarize(), which only runs in-page).
+const pct = (arr, p) => {
+  if (arr.length === 0) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+};
+
 // Count of /messages (back-pagination) requests seen so far this run, tallied
 // by the page.on('request') listener installed in launch().
 let paginationRequests = 0;
@@ -621,6 +630,79 @@ const scenarios = {
       '| per-open main load ms',
       opens.map((o) => o.mainLoadMs)
     );
+  },
+  // Hover the pointer down and back up over every currently-rendered timeline
+  // row, one pass at a time, to measure the cost of the CSS-driven hover
+  // toolbar reveal (Message.tsx / styles.css.ts): React commits it triggers
+  // (via PerfProfiler, >4ms), long animation frames, and slow pointer events
+  // (Event Timing API, >48ms) - all already threshold-filtered on push by
+  // perf.ts, so no re-filtering is needed here.
+  async hover(page) {
+    const key = flag('room', 'group-7');
+    const passes = Number(flag('passes', '3'));
+    await openRoom(page, key);
+    await sleep(3000);
+    await perfClear(page);
+
+    // Bounding boxes of every row currently rendered AND on-screen (a
+    // virtualized timeline keeps some rows mounted just outside the
+    // viewport; hovering those wouldn't exercise the reveal at all).
+    const getRowCenters = () =>
+      page.evaluate(() => {
+        const vh = window.innerHeight;
+        return [...document.querySelectorAll('[data-message-id]')]
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return { y: r.y, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+          })
+          .filter((r) => r.cy >= 0 && r.cy <= vh)
+          .sort((a, b) => a.y - b.y);
+      });
+
+    let rowsHovered = 0;
+    for (let p = 0; p < passes; p += 1) {
+      const rows = await getRowCenters();
+      for (const r of rows) {
+        await page.mouse.move(r.cx, r.cy);
+        rowsHovered += 1;
+        await sleep(60);
+      }
+      for (const r of [...rows].reverse()) {
+        await page.mouse.move(r.cx, r.cy);
+        rowsHovered += 1;
+        await sleep(60);
+      }
+      log(`hover pass ${p + 1}/${passes}: rows`, rows.length);
+      await sleep(1500);
+    }
+
+    const records = await page.evaluate(() => window.__diracPerf.records());
+    const byKind = (kind) => records.filter((r) => r.kind === kind);
+    const sumMs = (arr) => Math.round(arr.reduce((a, b) => a + b.dur, 0));
+    const maxMs = (arr) => (arr.length ? Math.round(Math.max(...arr.map((r) => r.dur))) : 0);
+
+    const commits = byKind('commit');
+    const loafs = byKind('loaf');
+    const events = byKind('event');
+
+    log(
+      'hover commits (React Profiler, >4ms)',
+      commits.length,
+      '| totalMs',
+      sumMs(commits),
+      '| maxMs',
+      maxMs(commits)
+    );
+    log('hover loaf (long animation frames)', loafs.length, '| totalMs', sumMs(loafs));
+    log(
+      'hover slow pointer events (Event Timing, >48ms)',
+      events.length,
+      '| p50Ms',
+      Math.round(pct(events.map((r) => r.dur), 50)),
+      '| maxMs',
+      maxMs(events)
+    );
+    log('hover rows hovered (across all passes, both directions)', rowsHovered);
   },
   // Enable continuous backfetching (encrypted search indexer) for rooms, then idle.
   async backfill(page) {
