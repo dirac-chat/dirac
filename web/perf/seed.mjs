@@ -423,6 +423,7 @@ const flag = (name, def) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : def;
 };
+const has = (name) => args.includes(`--${name}`);
 
 const cmdSeed = async () => {
   const only = flag('only');
@@ -497,7 +498,12 @@ const cmdBurst = async () => {
   const count = Number(flag('count', '50'));
   const roomId = rooms[key];
   const spec = SPECS.find((s) => s.key === key);
-  await fillRoom(roomId, { ...spec, count, imageRatio: 0.05 });
+  // Default burst traffic is mostly text (imageRatio 0.05), which for a
+  // small --count sends ~0-1 images regardless of the room's own spec. Pass
+  // --images to burst at the room's own imageRatio instead (e.g. 0.5 for
+  // group-media-heavy, so a 30-event burst is ~50% large encrypted images).
+  const imageRatio = has('images') ? spec.imageRatio : 0.05;
+  await fillRoom(roomId, { ...spec, count, imageRatio });
 };
 
 // Many small encrypted rooms, to make sidebar/room-list costs measurable.
