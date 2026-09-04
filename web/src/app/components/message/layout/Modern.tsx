@@ -11,7 +11,7 @@ export const ModernLayout = as<'div', ModernLayoutProps>(({ before, children, ..
     <Box className={css.ModernBefore} shrink="No">
       {before}
     </Box>
-    <Box grow="Yes" direction="Column">
+    <Box grow="Yes" direction="Column" className={css.RowContentContain}>
       {children}
     </Box>
   </Box>
