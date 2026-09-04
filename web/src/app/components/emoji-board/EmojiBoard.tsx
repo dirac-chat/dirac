@@ -26,13 +26,13 @@ import { preventScrollWithArrowKey, stopPropagation } from '../../utils/keyboard
 import { useRelevantImagePacks } from '../../hooks/useImagePacks';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../hooks/useRecentEmoji';
-import { isUserId, mxcUrlToHttp } from '../../utils/matrix';
+import { isUserId } from '../../utils/matrix';
 import { editableActiveElement, targetFromEvent } from '../../utils/dom';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
 import { addRecentEmoji, addRecentCustomEmoji } from '../../plugins/recent-emoji';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useCachedMediaSrc } from '../../hooks/useCachedMediaSrc';
 import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
@@ -139,35 +139,39 @@ const useGroups = (
 };
 
 const useItemRenderer = (tab: EmojiBoardTab) => {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-
   const renderItem = (emoji: IEmoji | PackImageReader, index: number) => {
     if ('unicode' in emoji) {
       return <EmojiItem key={emoji.unicode + index} emoji={emoji} />;
     }
     if (tab === EmojiBoardTab.Sticker) {
-      return (
-        <StickerItem
-          key={emoji.shortcode + index}
-          mx={mx}
-          useAuthentication={useAuthentication}
-          image={emoji}
-        />
-      );
+      return <StickerItem key={emoji.shortcode + index} image={emoji} />;
     }
-    return (
-      <CustomEmojiItem
-        key={emoji.shortcode + index}
-        mx={mx}
-        useAuthentication={useAuthentication}
-        image={emoji}
-      />
-    );
+    return <CustomEmojiItem key={emoji.shortcode + index} image={emoji} />;
   };
 
   return renderItem;
 };
+
+// Resolves a pack's avatar mxc URL to a cached src. Split out from
+// EmojiSidebar/StickerSidebar because useCachedMediaSrc is a hook and can't
+// be called from inside their packs.map() callbacks.
+//
+// `eager: true`: there are only ever a couple dozen packs at most, always
+// visible in the sidebar (never virtualized away), so unlike the board's
+// item grid there's no flood to gate against here — and ImageGroupIcon only
+// renders an `<img>` once `url` is already set, so there'd be nothing for
+// the intersection-gated `ref` to observe until it's already too late.
+type PackAvatarIconProps = {
+  active: boolean;
+  id: string;
+  label: string;
+  avatarMxcUrl?: string;
+  onClick: (id: string) => void;
+};
+function PackAvatarIcon({ active, id, label, avatarMxcUrl, onClick }: PackAvatarIconProps) {
+  const { src } = useCachedMediaSrc(avatarMxcUrl, { eager: true });
+  return <ImageGroupIcon active={active} id={id} label={label} url={src} onClick={onClick} />;
+}
 
 type EmojiSidebarProps = {
   activeGroupAtom: PrimitiveAtom<string | undefined>;
@@ -176,7 +180,6 @@ type EmojiSidebarProps = {
 };
 function EmojiSidebar({ activeGroupAtom, packs, onScrollToGroup }: EmojiSidebarProps) {
   const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
 
   const [activeGroupId, setActiveGroupId] = useAtom(activeGroupAtom);
   const usage = ImageUsage.Emoticon;
@@ -206,16 +209,13 @@ function EmojiSidebar({ activeGroupAtom, packs, onScrollToGroup }: EmojiSidebarP
             let label = pack.meta.name;
             if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
 
-            const url =
-              mxcUrlToHttp(mx, pack.getAvatarUrl(usage) ?? '', useAuthentication) ?? undefined;
-
             return (
-              <ImageGroupIcon
+              <PackAvatarIcon
                 key={pack.id}
                 active={activeGroupId === pack.id}
                 id={pack.id}
                 label={label ?? 'Unknown Pack'}
-                url={url}
+                avatarMxcUrl={pack.getAvatarUrl(usage)}
                 onClick={handleScrollToGroup}
               />
             );
@@ -252,7 +252,6 @@ type StickerSidebarProps = {
 };
 function StickerSidebar({ activeGroupAtom, packs, onScrollToGroup }: StickerSidebarProps) {
   const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
 
   const [activeGroupId, setActiveGroupId] = useAtom(activeGroupAtom);
   const usage = ImageUsage.Sticker;
@@ -269,16 +268,13 @@ function StickerSidebar({ activeGroupAtom, packs, onScrollToGroup }: StickerSide
           let label = pack.meta.name;
           if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
 
-          const url =
-            mxcUrlToHttp(mx, pack.getAvatarUrl(usage) ?? '', useAuthentication) ?? undefined;
-
           return (
-            <ImageGroupIcon
+            <PackAvatarIcon
               key={pack.id}
               active={activeGroupId === pack.id}
               id={pack.id}
               label={label ?? 'Unknown Pack'}
-              url={url}
+              avatarMxcUrl={pack.getAvatarUrl(usage)}
               onClick={handleScrollToGroup}
             />
           );
