@@ -62,14 +62,20 @@ export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
       data-emoji-data={image.url}
       data-emoji-shortcode={image.shortcode}
     >
-      <img
-        ref={ref}
-        loading="lazy"
-        decoding="async"
-        className={css.CustomEmojiImg}
-        alt={image.body || image.shortcode}
-        src={src}
-      />
+      {/* The wrapper is what the viewport observer watches; the <img> only
+          mounts once a source exists, because an <img> without src shows the
+          browser's broken-image glyph. */}
+      <span ref={ref} className={`${css.MediaSlot} ${css.CustomEmojiImg}`} aria-hidden={!src}>
+        {src && (
+          <img
+            loading="lazy"
+            decoding="async"
+            className={css.CustomEmojiImg}
+            alt={image.body || image.shortcode}
+            src={src}
+          />
+        )}
+      </span>
     </Box>
   );
 }
@@ -93,14 +99,20 @@ export function StickerItem({ image }: StickerItemProps) {
       data-emoji-data={image.url}
       data-emoji-shortcode={image.shortcode}
     >
-      <img
-        ref={ref}
-        loading="lazy"
-        decoding="async"
-        className={css.StickerImg}
-        alt={image.body || image.shortcode}
-        src={src}
-      />
+      {/* The wrapper is what the viewport observer watches; the <img> only
+          mounts once a source exists, because an <img> without src shows the
+          browser's broken-image glyph. */}
+      <span ref={ref} className={`${css.MediaSlot} ${css.StickerImg}`} aria-hidden={!src}>
+        {src && (
+          <img
+            loading="lazy"
+            decoding="async"
+            className={css.StickerImg}
+            alt={image.body || image.shortcode}
+            src={src}
+          />
+        )}
+      </span>
     </Box>
   );
 }
