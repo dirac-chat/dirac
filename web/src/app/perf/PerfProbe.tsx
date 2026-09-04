@@ -7,7 +7,15 @@ import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { outboxAtom } from '../state/outbox';
 import { mDirectAtom } from '../state/mDirectList';
 import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
-import { perfCommit, perfEnabled, perfInstall, perfMark, perfMeasure, perfSetContext } from './perf';
+import {
+  perfCommit,
+  perfEnabled,
+  perfInstall,
+  perfMark,
+  perfMeasure,
+  perfSetContext,
+  SEND_SENT_MAX_AGE_MS,
+} from './perf';
 
 const onRender: ProfilerOnRenderCallback = (id, phase, actualDuration) => {
   perfCommit(id, phase, actualDuration);
@@ -78,11 +86,15 @@ function PerfProbeInner() {
         perfMark(`send:inflight:${mEvent.getTxnId() ?? ''}`);
       }
     };
-    // Echo confirmed by the server: encryption + network time.
+    // Echo confirmed by the server: encryption + network time. A message can
+    // sit in the offline outbox well past the default mark cap, so this
+    // measure gets a longer allowance instead of the 60 s default.
     const handleLocalEcho = (mEvent: MatrixEvent) => {
       if (mEvent.getSender() !== myUserId) return;
       if (mEvent.status === EventStatus.SENT || mEvent.status === null) {
-        perfMeasure('send:sent', `send:inflight:${mEvent.getTxnId() ?? ''}`);
+        perfMeasure('send:sent', `send:inflight:${mEvent.getTxnId() ?? ''}`, false, {
+          maxAgeMs: SEND_SENT_MAX_AGE_MS,
+        });
       }
     };
     mx.on(ClientEvent.Sync, handleSync);
