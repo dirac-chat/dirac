@@ -101,9 +101,6 @@ import { mobileOrTablet } from '../../../utils/user-agent';
 import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 
-const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
-  '(min-width: 751px) and (hover: hover) and (pointer: fine)';
-
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
 type MessageQuickReactionsProps = {
@@ -1053,17 +1050,21 @@ export const Message = as<'div', MessageProps>(
       return body.includes(myUserId);
     })();
 
-    const autoRevealToolbar = useMediaQuery(MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
-    const [hover, setHover] = useState(false);
+    const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
+    // One-way latch: has the hover toolbar ever been revealed for this row?
+    // Once true, MessageOptionsBase (below) stays mounted for the rest of
+    // the row's lifetime and CSS alone (`:hover`/`:focus-within` in
+    // styles.css.ts, gated by the same media query as `autoRevealToolbar`)
+    // drives showing/hiding it. That keeps the common pointerenter/leave
+    // case from re-rendering this component or re-mounting the reaction
+    // bar's custom-emoji <img>s on every hover.
+    const [everInteracted, setEverInteracted] = useState(false);
     const touchAutoRevealBlockRef = useRef(false);
     const touchAutoRevealTimeoutRef = useRef<number>();
     const handleAutoRevealChange = useCallback(
       (nextHover: boolean) => {
-        if (touchAutoRevealBlockRef.current) {
-          if (!nextHover) setHover(false);
-          return;
-        }
-        setHover(autoRevealToolbar && nextHover);
+        if (touchAutoRevealBlockRef.current) return;
+        if (nextHover && autoRevealToolbar) setEverInteracted(true);
       },
       [autoRevealToolbar]
     );
@@ -1071,10 +1072,6 @@ export const Message = as<'div', MessageProps>(
     const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: handleAutoRevealChange });
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
-
-    useEffect(() => {
-      if (!autoRevealToolbar) setHover(false);
-    }, [autoRevealToolbar]);
 
     useEffect(
       () => () => {
@@ -1087,7 +1084,6 @@ export const Message = as<'div', MessageProps>(
 
     const handleTouchStart = useCallback(() => {
       touchAutoRevealBlockRef.current = true;
-      setHover(false);
 
       if (touchAutoRevealTimeoutRef.current) {
         window.clearTimeout(touchAutoRevealTimeoutRef.current);
@@ -1157,15 +1153,15 @@ export const Message = as<'div', MessageProps>(
           {tagIconSrc && <PowerIcon size="100" iconSrc={tagIconSrc} />}
         </Box>
         <Box shrink="No" gap="100">
-          {messageLayout === MessageLayout.Modern && hover && (
-            <>
+          {messageLayout === MessageLayout.Modern && (
+            <span className={css.MessageHoverSenderId}>
               <Text as="span" size="T200" priority="300">
                 {senderId}
               </Text>
               <Text as="span" size="T200" priority="300">
                 |
               </Text>
-            </>
+            </span>
           )}
           <Time
             ts={mEvent.getTs()}
@@ -1313,8 +1309,13 @@ export const Message = as<'div', MessageProps>(
         onDoubleClick={handleDoubleClick}
         ref={ref}
       >
-        {!edit && (hover || !!menuAnchor || !!emojiBoardAnchor) && (
-          <div className={css.MessageOptionsBase} hidden={menuOpenedByTouchRef.current}>
+        {!edit && (everInteracted || !!menuAnchor || !!emojiBoardAnchor) && (
+          <div
+            className={classNames(css.MessageOptionsBase, {
+              [css.MessageOptionsBaseActive]: !!menuAnchor || !!emojiBoardAnchor,
+            })}
+            hidden={menuOpenedByTouchRef.current}
+          >
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 {echoCanSendReaction &&
@@ -1339,6 +1340,7 @@ export const Message = as<'div', MessageProps>(
                           <img
                             src={customUrl}
                             alt={emoji.shortcode}
+                            loading="lazy"
                             style={{ width: '1em', height: '1em', objectFit: 'contain' }}
                           />
                         ) : (
