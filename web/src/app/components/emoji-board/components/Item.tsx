@@ -68,7 +68,7 @@ export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
         decoding="async"
         className={css.CustomEmojiImg}
         alt={image.body || image.shortcode}
-        src={src ?? ''}
+        src={src}
       />
     </Box>
   );
@@ -99,7 +99,7 @@ export function StickerItem({ image }: StickerItemProps) {
         decoding="async"
         className={css.StickerImg}
         alt={image.body || image.shortcode}
-        src={src ?? ''}
+        src={src}
       />
     </Box>
   );

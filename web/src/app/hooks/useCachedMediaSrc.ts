@@ -29,9 +29,9 @@ export type UseCachedMediaSrcResult = {
    * intersects the viewport (see ROOT_MARGIN below), so mounting hundreds of
    * off-screen items at once (e.g. opening the emoji/sticker board on a
    * large pack, which virtualizes by group and renders every item of every
-   * visible group) doesn't flood the shared media-cache queue and starve
-   * on-screen images and the timeline. Not required for unauthenticated
-   * media: no JS-driven fetch happens for it, so it's already gated by the
+   * visible group) doesn't fire hundreds of authenticated fetches at once for
+   * items nowhere near the viewport. Not required for unauthenticated media:
+   * no JS-driven fetch happens for it, so it's already gated by the
    * browser's own handling of `loading="lazy"` on the `<img>`.
    */
   ref: (element: Element | null) => void;
@@ -82,10 +82,12 @@ type ObserverEntry = {
   subscribers: Map<Element, IntersectionSubscriber>;
 };
 
-// Vertical-only margin: start loading an item ~200px before it scrolls into
+// Vertical-only margin: start loading an item ~600px before it scrolls into
 // view, but don't bother expanding the horizontal edges (the board scrolls
-// vertically).
-const ROOT_MARGIN = '200px 0px';
+// vertically). Wide enough that, combined with the browser's own connection
+// scheduling (see ../utils/media-cache), items are typically already loaded
+// by the time they scroll into view.
+const ROOT_MARGIN = '600px 0px';
 
 // One IntersectionObserver per root, shared by every subscriber that asks
 // for that root, rather than one observer per `<img>`. The emoji/sticker
@@ -165,9 +167,9 @@ export const observeIntersection = (
  *
  * For unauthenticated media, `mxcUrlToHttp` alone is enough and no fetch
  * happens. For authenticated media, the bytes are downloaded through
- * `loadCachedMedia` (normal priority, coalesced by cache key with every
- * other caller asking for the same URL) once the element attached via the
- * returned `ref` intersects the viewport (see `ref` above), and exposed as
+ * `loadCachedMedia` (coalesced by cache key with every other caller asking
+ * for the same URL) once the element attached via the returned `ref`
+ * intersects the viewport (see `ref` above), and exposed as
  * an object URL, which is revoked when the component unmounts, the mxc URL
  * changes to a different one, or is cleared entirely. A fetch failure falls
  * back to the plain http URL rather than leaving a broken image.

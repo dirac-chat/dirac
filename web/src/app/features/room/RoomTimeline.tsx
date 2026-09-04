@@ -1804,48 +1804,33 @@ export function RoomTimeline({
           mimeType: imageEvent.mimeType,
           encInfo: imageEvent.encInfo,
         });
-        // This is the main viewer's own image — the user is looking at it
-        // right now, so it must not wait behind background gallery-strip
-        // thumbnails or timeline autoloads.
-        const display = await loadCachedMedia(
-          cacheKey,
-          async () => {
-            const fileContent = await downloadEncryptedMedia(
-              mediaUrl,
-              (encBuf) =>
-                decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
-              mx.getAccessToken()
-            );
-            return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
-          },
-          { priority: 'high' }
-        );
+        const display = await loadCachedMedia(cacheKey, async () => {
+          const fileContent = await downloadEncryptedMedia(
+            mediaUrl,
+            (encBuf) =>
+              decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
+            mx.getAccessToken()
+          );
+          return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+        });
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       if (useAuthentication) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
-        const display = await loadCachedMedia(
-          cacheKey,
-          async () => {
-            const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-            return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
-          },
-          { priority: 'high' }
-        );
+        const display = await loadCachedMedia(cacheKey, async () => {
+          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+          return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+        });
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       if (isHeicMimeType(imageEvent.mimeType)) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
-        const display = await loadCachedMedia(
-          cacheKey,
-          async () => {
-            const response = await fetch(mediaUrl);
-            return decodeHeicToDisplayBlob(await response.blob());
-          },
-          { priority: 'high' }
-        );
+        const display = await loadCachedMedia(cacheKey, async () => {
+          const response = await fetch(mediaUrl);
+          return decodeHeicToDisplayBlob(await response.blob());
+        });
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
