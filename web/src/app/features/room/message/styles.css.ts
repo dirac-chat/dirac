@@ -1,14 +1,6 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
 
-// Gate for the hover-revealed message toolbar: desktop viewport with a real
-// (non-touch) pointer that supports hover. Shared between this file's CSS
-// `:hover`/`:focus-within` reveal rules and the `useMediaQuery` check in
-// Message.tsx that decides whether a hover/focus event is allowed to mount
-// the toolbar in the first place — both must agree on the same breakpoint.
-export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
-  '(min-width: 751px) and (hover: hover) and (pointer: fine)';
-
 export const MessageBase = style({
   position: 'relative',
   '@media': {
@@ -38,66 +30,14 @@ export const MessageOptionsBase = style([
     top: toRem(-30),
     right: 0,
     zIndex: 1,
-    // Mounted lazily (once, on first hover/focus — see Message.tsx's
-    // `everInteracted`) and then kept mounted for the row's lifetime; from
-    // then on CSS alone drives show/hide so an ordinary pointerenter/leave
-    // costs no React re-render. `visibility` (not `display`) so hidden
-    // buttons drop out of tab order/AT the same as when unmounted.
-    visibility: 'hidden',
-    pointerEvents: 'none',
-    '@media': {
-      [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
-        selectors: {
-          [`${MessageBase}:hover &`]: {
-            visibility: 'visible',
-            pointerEvents: 'auto',
-          },
-          [`${MessageBase}:focus-within &`]: {
-            visibility: 'visible',
-            pointerEvents: 'auto',
-          },
-        },
-      },
-    },
   },
 ]);
-
-// Forces the toolbar visible regardless of hover/focus. Its own "..." menu
-// and emoji-board popouts are portaled outside this row (folds' PopOut), so
-// moving the pointer onto them would otherwise drop `:hover` and hide the
-// toolbar out from under an open menu; applied only while `menuAnchor` /
-// `emojiBoardAnchor` is set, which is already a real (infrequent) re-render.
-export const MessageOptionsBaseActive = style({
-  visibility: 'visible',
-  pointerEvents: 'auto',
-});
-
 export const MessageOptionsBar = style([
   DefaultReset,
   {
     padding: config.space.S100,
   },
 ]);
-
-// Sender-id-on-hover text in the Modern layout header (next to the
-// timestamp). Always rendered now instead of being gated on React hover
-// state; shown only via the same CSS reveal rule as MessageOptionsBase so it
-// never forces a Message re-render either. `display: none` (not
-// `visibility`) so it takes no space in the flex row when hidden, matching
-// the previous not-rendered-at-all behavior.
-export const MessageHoverSenderId = style({
-  display: 'none',
-  alignItems: 'baseline',
-  gap: config.space.S100,
-  '@media': {
-    [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
-      selectors: {
-        [`${MessageBase}:hover &`]: { display: 'inline-flex' },
-        [`${MessageBase}:focus-within &`]: { display: 'inline-flex' },
-      },
-    },
-  },
-});
 
 export const BubbleAvatarBase = style({
   paddingTop: 0,

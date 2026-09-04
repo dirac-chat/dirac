@@ -10,10 +10,6 @@ export const Attachment = recipe({
     overflow: 'hidden',
     maxWidth: '100%',
     width: toRem(300),
-    // Dimensions are fixed (width) or capped (maxHeight below) from
-    // info.w/h, and overflow is already clipped, so nothing here relies on
-    // painting or laying out beyond this box — safe to isolate.
-    contain: 'layout paint',
   },
   variants: {
     outlined: {
@@ -37,7 +33,6 @@ export const AttachmentBox = style([
     maxHeight: toRem(400),
     width: toRem(300),
     overflow: 'hidden',
-    contain: 'layout paint',
   },
 ]);
 

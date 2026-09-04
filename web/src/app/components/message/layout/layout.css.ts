@@ -90,13 +90,6 @@ export const MessageBase = recipe({
   base: [
     DefaultReset,
     {
-      // Layout-only containment: this row's internal layout can't leak into
-      // (or be affected by) siblings, so the browser can skip recalculating
-      // the rest of a tall timeline when one row's content changes size.
-      // Paint containment is deliberately left out here — MessageOptionsBase
-      // (a child of this element, see styles.css.ts) overhangs the row's top
-      // edge by design, and `paint` would clip it.
-      contain: 'layout',
       marginTop: SpacingVar,
       padding: `${config.space.S100} ${config.space.S200} ${config.space.S100} ${config.space.S400}`,
       borderRadius: `0 ${config.radii.R400} ${config.radii.R400} 0`,
@@ -151,24 +144,6 @@ export const ModernBefore = style({
 
 export const BubbleBefore = style({
   minWidth: toRem(36),
-});
-
-// Paint containment for the header/body/reactions column: this is where the
-// image-heavy, hover-paint-affecting content (Attachment, media.css.ts's
-// object-fit swap) actually lives, so scoping the clip here — rather than to
-// the whole row — limits repaint fallout without touching the "before"
-// avatar column, whose hover lift (AvatarBase, translateY(-2px)) sits flush
-// against this column's edge and would otherwise get clipped.
-export const RowContentContain = style({
-  contain: 'layout paint',
-});
-
-// Bubble layout's content column also carries BubbleLeftArrow, which pokes
-// left of BubbleContent into the flex `gap` before the avatar — outside any
-// paint-containment box drawn around this column. Layout-only containment
-// still isolates layout cost without clipping it.
-export const RowLayoutContain = style({
-  contain: 'layout',
 });
 
 export const BubbleContent = style({

@@ -38,12 +38,7 @@ export const BubbleLayout = as<'div', BubbleLayoutProps>(
       <Box className={css.BubbleBefore} shrink="No">
         {before}
       </Box>
-      {/*
-        Layout-only containment: BubbleLeftArrow below pokes left of
-        BubbleContent into the flex `gap` before the avatar, which paint
-        containment on this column would clip. See layout.css.ts.
-      */}
-      <Box grow="Yes" direction="Column" className={css.RowLayoutContain}>
+      <Box grow="Yes" direction="Column">
         {header}
         {hideBubble ? (
           children
