@@ -1130,14 +1130,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       virtualItems.forEach((virtualItem) => {
         const item = galleryList[virtualItem.index];
         if (!item) return;
-        // Spoilered items stay blurred until revealed — don't spend a
-        // request decrypting a thumbnail nobody has asked to see yet. Once
-        // `revealedIds` gains the id (see revealCurrentSpoiler), this effect
-        // re-runs and picks it up.
-        if (item.spoiler && !revealedIds.has(item.id)) return;
+        // Spoilered items still get their thumbnail loaded — it's rendered
+        // blurred (see thumbSpoilered below) until revealed. Skipping the
+        // load here would leave the strip with no image at all.
         ensureGalleryThumbnail(item);
       });
-    }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail, revealedIds]);
+    }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail]);
 
     useEffect(() => {
       if (!galleryVisible || galleryCurrentIndex < 0) return;
