@@ -199,6 +199,7 @@ import {
   maybeDecodeHeicForDisplay,
 } from '../../utils/media/codecs/heicCodec';
 import { perfHasMark, perfMark, perfMeasure, perfSetContext } from '../../perf/perf';
+import { buildMediaCacheKey, loadCachedMedia } from '../../utils/media-cache';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -1798,25 +1799,53 @@ export function RoomTimeline({
       if (!mediaUrl) throw new Error('Invalid media URL');
 
       if (imageEvent.encInfo) {
-        const fileContent = await downloadEncryptedMedia(
-          mediaUrl,
-          (encBuf) =>
-            decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
-          mx.getAccessToken()
+        const cacheKey = buildMediaCacheKey({
+          url: mediaUrl,
+          mimeType: imageEvent.mimeType,
+          encInfo: imageEvent.encInfo,
+        });
+        // This is the main viewer's own image — the user is looking at it
+        // right now, so it must not wait behind background gallery-strip
+        // thumbnails or timeline autoloads.
+        const display = await loadCachedMedia(
+          cacheKey,
+          async () => {
+            const fileContent = await downloadEncryptedMedia(
+              mediaUrl,
+              (encBuf) =>
+                decryptFile(encBuf, imageEvent.mimeType ?? FALLBACK_MIMETYPE, imageEvent.encInfo!),
+              mx.getAccessToken()
+            );
+            return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+          },
+          { priority: 'high' }
         );
-        const display = await maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       if (useAuthentication) {
-        const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        const display = await maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+        const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
+        const display = await loadCachedMedia(
+          cacheKey,
+          async () => {
+            const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+            return maybeDecodeHeicForDisplay(fileContent, imageEvent.mimeType);
+          },
+          { priority: 'high' }
+        );
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
       if (isHeicMimeType(imageEvent.mimeType)) {
-        const response = await fetch(mediaUrl);
-        const display = await decodeHeicToDisplayBlob(await response.blob());
+        const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType: imageEvent.mimeType });
+        const display = await loadCachedMedia(
+          cacheKey,
+          async () => {
+            const response = await fetch(mediaUrl);
+            return decodeHeicToDisplayBlob(await response.blob());
+          },
+          { priority: 'high' }
+        );
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
 
@@ -1838,24 +1867,33 @@ export function RoomTimeline({
         if (!mediaUrl) return null;
 
         if (encInfo) {
-          const fileContent = await downloadEncryptedMedia(
-            mediaUrl,
-            (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, encInfo),
-            mx.getAccessToken()
-          );
-          const display = await maybeDecodeHeicForDisplay(fileContent, mimeType);
+          const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType, encInfo });
+          const display = await loadCachedMedia(cacheKey, async () => {
+            const fileContent = await downloadEncryptedMedia(
+              mediaUrl,
+              (encBuf) => decryptFile(encBuf, mimeType ?? FALLBACK_MIMETYPE, encInfo),
+              mx.getAccessToken()
+            );
+            return maybeDecodeHeicForDisplay(fileContent, mimeType);
+          });
           return { src: URL.createObjectURL(display), ownedSrc: true };
         }
 
         if (useAuthentication) {
-          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          const display = await maybeDecodeHeicForDisplay(fileContent, mimeType);
+          const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
+          const display = await loadCachedMedia(cacheKey, async () => {
+            const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+            return maybeDecodeHeicForDisplay(fileContent, mimeType);
+          });
           return { src: URL.createObjectURL(display), ownedSrc: true };
         }
 
         if (isHeicMimeType(mimeType)) {
-          const response = await fetch(mediaUrl);
-          const display = await decodeHeicToDisplayBlob(await response.blob());
+          const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
+          const display = await loadCachedMedia(cacheKey, async () => {
+            const response = await fetch(mediaUrl);
+            return decodeHeicToDisplayBlob(await response.blob());
+          });
           return { src: URL.createObjectURL(display), ownedSrc: true };
         }
 
@@ -2101,10 +2139,15 @@ export function RoomTimeline({
   }, []);
 
   const getHiddenMediaSnapshot = useHiddenMediaSnapshot();
+  // Only whether the viewer is open matters here, not which image it shows —
+  // `imageViewer` gets a new object on every navigation/src update, and
+  // depending on it directly used to re-walk the whole timeline 3-4x per
+  // open (once per state change during the open sequence).
+  const imageViewerOpen = imageViewer !== null;
   const timelineImageGalleryEntries = useMemo<
     { index: number; item: ImageViewerGalleryItem; eventId: string }[]
   >(() => {
-    if (!imageViewer) return [];
+    if (!imageViewerOpen) return [];
 
     // Read the hidden-media set once, here, at viewer-open time — never
     // subscribed reactively, so the timeline isn't re-rendered on toggles.
@@ -2132,7 +2175,7 @@ export function RoomTimeline({
     }
     return entries;
   }, [
-    imageViewer,
+    imageViewerOpen,
     eventsLength,
     getTimelineImageEventByIndex,
     resolveTimelineImageThumbnail,

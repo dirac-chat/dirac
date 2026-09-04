@@ -1028,7 +1028,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       horizontal: true,
       getScrollElement: () => galleryScrollRef.current,
       estimateSize: () => GALLERY_ITEM_SIZE,
-      overscan: 6,
+      overscan: 3,
     });
     const virtualItems = galleryVirtualizer.getVirtualItems();
 
@@ -1129,9 +1129,15 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (!galleryVisible) return;
       virtualItems.forEach((virtualItem) => {
         const item = galleryList[virtualItem.index];
-        if (item) ensureGalleryThumbnail(item);
+        if (!item) return;
+        // Spoilered items stay blurred until revealed — don't spend a
+        // request decrypting a thumbnail nobody has asked to see yet. Once
+        // `revealedIds` gains the id (see revealCurrentSpoiler), this effect
+        // re-runs and picks it up.
+        if (item.spoiler && !revealedIds.has(item.id)) return;
+        ensureGalleryThumbnail(item);
       });
-    }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail]);
+    }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail, revealedIds]);
 
     useEffect(() => {
       if (!galleryVisible || galleryCurrentIndex < 0) return;
@@ -1877,10 +1883,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         </Box>
         {galleryVisible && (
           <Box className={css.ImageViewerGallery}>
-            <div
-              ref={galleryScrollRef}
-              className={css.ImageViewerGalleryScroll}
-            >
+            <div ref={galleryScrollRef} className={css.ImageViewerGalleryScroll}>
               <div
                 className={css.ImageViewerGalleryTrack}
                 style={{

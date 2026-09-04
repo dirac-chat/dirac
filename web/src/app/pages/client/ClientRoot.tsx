@@ -14,7 +14,10 @@ import {
 } from 'folds';
 import { HttpApiEvent, HttpApiEventHandlerMap, MatrixClient } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import React, { MouseEventHandler, ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   clearCacheAndReload,
@@ -39,6 +42,7 @@ import { AuthMetadataProvider } from '../../hooks/useAuthMetadata';
 import { getFallbackSession } from '../../state/sessions';
 import { syncSessionToSW } from '../../../sw-session';
 import { clearMessageCache } from '../../plugins/message-cache';
+import { clearMediaCache } from '../../utils/media-cache';
 import { AutoDiscovery } from './AutoDiscovery';
 import { PopOut } from '../../components/popout';
 
@@ -146,6 +150,7 @@ const useLogoutListener = (mx?: MatrixClient) => {
       await mx?.clearStores();
       window.localStorage.clear();
       clearMessageCache();
+      clearMediaCache();
       window.location.reload();
     };
 

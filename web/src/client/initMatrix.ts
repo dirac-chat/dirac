@@ -7,6 +7,7 @@ import { syncSessionToSW } from '../sw-session';
 import { getMessageIndexClient } from '../app/features/message-index/MessageIndexClient';
 import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
 import { clearMessageCache } from '../app/plugins/message-cache';
+import { clearMediaCache } from '../app/utils/media-cache';
 
 type Session = {
   baseUrl: string;
@@ -83,6 +84,7 @@ export const logoutClient = async (mx: MatrixClient) => {
   await mx.clearStores();
   window.localStorage.clear();
   clearMessageCache();
+  clearMediaCache();
   window.location.reload();
 };
 
@@ -99,5 +101,6 @@ export const clearLoginData = async () => {
 
   window.localStorage.clear();
   clearMessageCache();
+  clearMediaCache();
   window.location.reload();
 };
