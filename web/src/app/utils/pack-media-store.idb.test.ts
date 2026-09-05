@@ -1,0 +1,126 @@
+// fake-indexeddb/auto installs a global IndexedDB implementation before
+// anything else in this file runs, so the module under test's real
+// `indexedDB.open`/transaction/cursor code paths execute against it — this
+// file complements pack-media-store.test.ts, which only exercises the pure
+// decision logic and the "IndexedDB unavailable" degradation path (there is
+// no `indexedDB` global at all in that file's environment).
+import 'fake-indexeddb/auto';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+type PackMediaStoreModule = typeof import('./pack-media-store');
+
+// Same cache-busting-import approach as media-cache.test.ts, so each test
+// gets a fresh module instance (fresh dbPromise/mutex state). The underlying
+// fake-indexeddb database itself is a real global, though, and persists
+// across those fresh imports — so every fresh module clears it immediately,
+// keeping tests isolated from each other regardless of import order.
+let moduleCase = 0;
+async function loadFresh(): Promise<PackMediaStoreModule> {
+  moduleCase += 1;
+  const mod: PackMediaStoreModule = await import(`./pack-media-store.ts?idbcase=${moduleCase}`);
+  await mod.clearPackMediaStore();
+  return mod;
+}
+
+function makeBlob(bytes: number, tag = 'x'): Blob {
+  return new Blob([tag.repeat(bytes)]);
+}
+
+test('put then get round-trips a blob through the real store', async () => {
+  const { putPackMedia, getPackMedia } = await loadFresh();
+  const blob = makeBlob(10, 'a');
+  await putPackMedia('mxc://server/1', blob);
+
+  const result = await getPackMedia('mxc://server/1');
+  assert.notEqual(result, undefined);
+  assert.equal(result?.size, blob.size);
+});
+
+test('a miss resolves undefined instead of throwing', async () => {
+  const { getPackMedia } = await loadFresh();
+  assert.equal(await getPackMedia('mxc://server/missing'), undefined);
+});
+
+test('an oversized blob is never written, so a later get still misses', async () => {
+  const { putPackMedia, getPackMedia, MAX_ENTRY_BYTES } = await loadFresh();
+  const oversized = makeBlob(MAX_ENTRY_BYTES + 1);
+  await putPackMedia('mxc://server/big', oversized);
+  assert.equal(await getPackMedia('mxc://server/big'), undefined);
+});
+
+test('budget eviction removes the oldest entries first with the real store', async () => {
+  const { putPackMedia, getPackMedia, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES } = await loadFresh();
+
+  // Entries just under the per-entry cap, enough of them to push the store
+  // past the total budget by a couple of entries' worth.
+  const entryBytes = MAX_ENTRY_BYTES - 1024;
+  const entryCount = Math.ceil(MAX_TOTAL_BYTES / entryBytes) + 2;
+
+  // eslint-disable-next-line no-restricted-syntax
+  for (let i = 0; i < entryCount; i += 1) {
+    // Sequential on purpose: this test is about eviction order, not
+    // concurrency (see the dedicated concurrency test below).
+    // eslint-disable-next-line no-await-in-loop
+    await putPackMedia(`mxc://server/evict-${i}`, makeBlob(entryBytes));
+  }
+
+  // The earliest-written entries were the least-recently-used and should
+  // have been evicted; the most recently written ones survive.
+  assert.equal(await getPackMedia('mxc://server/evict-0'), undefined);
+  assert.equal(await getPackMedia('mxc://server/evict-1'), undefined);
+  assert.notEqual(await getPackMedia(`mxc://server/evict-${entryCount - 1}`), undefined);
+});
+
+test('concurrent puts (20 at once) all land and none evicts a fresh entry', async () => {
+  // This is the scenario the mutex fix targets directly: the emoji board
+  // fires one putPackMedia call per intersecting item, all around the same
+  // time. Without serializing the read-decide-write cycle, some of these 20
+  // could race each other's byte-total accounting and wrongly evict a
+  // sibling that was just written.
+  const { putPackMedia, getPackMedia } = await loadFresh();
+  const keys = Array.from({ length: 20 }, (_, i) => `mxc://server/concurrent-${i}`);
+
+  await Promise.all(keys.map((key) => putPackMedia(key, makeBlob(1024, key))));
+
+  const results = await Promise.all(keys.map((key) => getPackMedia(key)));
+  results.forEach((blob, i) => {
+    assert.notEqual(blob, undefined, `expected ${keys[i]} to have survived`);
+  });
+});
+
+test('sweepPackMedia deletes unreferenced entries and keeps referenced ones with the real store', async () => {
+  const { putPackMedia, getPackMedia, sweepPackMedia } = await loadFresh();
+  await putPackMedia('mxc://server/keep', makeBlob(10));
+  await putPackMedia('mxc://server/drop', makeBlob(10));
+
+  // minAgeMs: 0 disables the age floor so this integration test isolates
+  // the referenced-vs-unreferenced wiring against the real store; the age
+  // floor itself is exhaustively covered by the pure computeSweepDeletions
+  // fixtures in pack-media-store.test.ts (it needs synthetic `now`/`lastUsed`
+  // values that don't require real elapsed time).
+  await sweepPackMedia(new Set(['mxc://server/keep']), Date.now(), 0);
+
+  assert.notEqual(await getPackMedia('mxc://server/keep'), undefined);
+  assert.equal(await getPackMedia('mxc://server/drop'), undefined);
+});
+
+test('sweepPackMedia is a no-op against the real store when the reference set is empty', async () => {
+  const { putPackMedia, getPackMedia, sweepPackMedia } = await loadFresh();
+  await putPackMedia('mxc://server/survivor', makeBlob(10));
+
+  await sweepPackMedia(new Set(), Date.now(), 0);
+
+  assert.notEqual(await getPackMedia('mxc://server/survivor'), undefined);
+});
+
+test('clearPackMediaStore removes every entry from the real store', async () => {
+  const { putPackMedia, getPackMedia, clearPackMediaStore } = await loadFresh();
+  await putPackMedia('mxc://server/a', makeBlob(10));
+  await putPackMedia('mxc://server/b', makeBlob(10));
+
+  await clearPackMediaStore();
+
+  assert.equal(await getPackMedia('mxc://server/a'), undefined);
+  assert.equal(await getPackMedia('mxc://server/b'), undefined);
+});

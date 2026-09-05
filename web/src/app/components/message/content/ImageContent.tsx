@@ -37,6 +37,7 @@ import {
   downloadMedia,
   mxcUrlToHttp,
 } from '../../../utils/matrix';
+import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../../utils/media-cache';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
   decodeHeicToDisplayBlob,
@@ -58,6 +59,7 @@ type RenderImageProps = {
   title: string;
   src: string;
   loading?: 'eager' | 'lazy';
+  decoding?: 'async' | 'sync' | 'auto';
   onLoad: () => void;
   onError: () => void;
   onClick: () => void;
@@ -138,7 +140,8 @@ export const ImageContent = as<'div', ImageContentProps>(
     );
     const originalImageIsSmallEnoughToAnimate = useMemo(() => {
       if (!originalImageIsAnimated) return false;
-      if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT) return false;
+      if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT)
+        return false;
       if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
       return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
     }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
@@ -154,9 +157,7 @@ export const ImageContent = as<'div', ImageContentProps>(
         originalImageIsAnimated &&
         originalImageIsSmallEnoughToAnimate;
       const shouldUseOriginalInsteadOfGeneratedThumbnail =
-        !hasExplicitThumbnail &&
-        originalImageIsAnimated &&
-        originalImageIsSmallEnoughToAnimate;
+        !hasExplicitThumbnail && originalImageIsAnimated && originalImageIsSmallEnoughToAnimate;
 
       if (thumbnailPreference) {
         if (hasExplicitThumbnail) {
@@ -198,9 +199,11 @@ export const ImageContent = as<'div', ImageContentProps>(
       () => (preferredSource.encInfo ? JSON.stringify(preferredSource.encInfo) : ''),
       [preferredSource.encInfo]
     );
-    const requestKey = `${preferredSource.kind}|${preferredSource.url}|${preferredSource.mimeType ?? FALLBACK_MIMETYPE
-      }|${preferredSource.width ?? ''}|${preferredSource.height ?? ''}|${preferredSource.resizeMethod ?? ''}|${useAuthentication ? 'auth' : 'anon'
-      }|${encInfoKey}`;
+    const requestKey = `${preferredSource.kind}|${preferredSource.url}|${
+      preferredSource.mimeType ?? FALLBACK_MIMETYPE
+    }|${preferredSource.width ?? ''}|${preferredSource.height ?? ''}|${
+      preferredSource.resizeMethod ?? ''
+    }|${useAuthentication ? 'auth' : 'anon'}|${encInfoKey}`;
 
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
@@ -219,10 +222,21 @@ export const ImageContent = as<'div', ImageContentProps>(
     const blurred = spoilered || (senderFiltered && !filterRevealed);
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
-    const [resolved, setResolved] = useState<
-      { key: string; src: string; owned: boolean; bytes?: number }
-    >();
+    const [resolved, setResolved] = useState<{
+      key: string;
+      src: string;
+      owned: boolean;
+      bytes?: number;
+    }>();
     const [hovered, setHovered] = useState(false);
+
+    // Which in-memory pool (see ../../../utils/media-cache) this render's
+    // bytes belong to: a thumbnail_file/generated-thumbnail source is small
+    // and reused often (the gallery strip re-shows the same tile), so it
+    // gets the 'thumbnail' pool; a full/original source — the eventual
+    // viewer main image, or a tile with no usable thumbnail — gets 'full'.
+    // Kept as its own pool so a burst of one kind can never evict the other.
+    const mediaPool: MediaPool = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'full';
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
@@ -239,30 +253,49 @@ export const ImageContent = as<'div', ImageContentProps>(
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         if (parsedEncInfo) {
-          const fileContent = await downloadEncryptedMedia(
-            mediaUrl,
-            (encBuf) =>
-              decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
-            mx.getAccessToken()
-          );
-          // The webview can't render image/heic; transcode to JPEG for display.
-          const display = await maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          const cacheKey = buildMediaCacheKey({
+            url: mediaUrl,
+            mimeType: preferredSource.mimeType,
+            encInfo: parsedEncInfo,
+          });
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+            const fileContent = await downloadEncryptedMedia(
+              mediaUrl,
+              (encBuf) =>
+                decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
+              mx.getAccessToken()
+            );
+            // The webview can't render image/heic; transcode to JPEG for display.
+            return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          });
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         if (useAuthentication) {
-          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          const display = await maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          const cacheKey = buildMediaCacheKey({
+            url: mediaUrl,
+            mimeType: preferredSource.mimeType,
+          });
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+            const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+            return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          });
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
         // otherwise hand the plain URL straight to the <img>.
         if (isHeicMimeType(preferredSource.mimeType)) {
-          const response = await fetch(mediaUrl);
-          const display = await decodeHeicToDisplayBlob(await response.blob());
+          const cacheKey = buildMediaCacheKey({
+            url: mediaUrl,
+            mimeType: preferredSource.mimeType,
+          });
+          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+            const response = await fetch(mediaUrl);
+            return decodeHeicToDisplayBlob(await response.blob());
+          });
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         return { src: mediaUrl, owned: false };
-      }, [mx, preferredSource, useAuthentication, encInfoKey])
+      }, [mx, preferredSource, useAuthentication, encInfoKey, mediaPool])
     );
 
     const handleLoad = () => {
@@ -447,6 +480,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               title: body,
               src: srcForCurrent,
               loading: 'lazy',
+              decoding: 'async',
               onLoad: handleLoad,
               onError: handleError,
               onClick: () => {

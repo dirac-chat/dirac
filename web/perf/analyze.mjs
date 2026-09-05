@@ -237,41 +237,86 @@ const compare = (a, b) => {
 };
 
 /* ---------- devtools.timeline traces ---------- */
+// Bookkeeping/scheduler events that just wrap other events already counted
+// (the task loop itself) - noise if shown alongside real work.
+const TRACE_NOISE = /^(RunTask|ThreadControllerImpl::RunTask|Edge_RunTask|MessageLoop::RunTask|ProfileChunk|Profile)$/;
+// Work that Chromium runs off the main thread (image decode/raster happens on
+// ThreadPool worker threads, not on CrRendererMain) but that we still want to
+// surface, since it's exactly the cost this fixture exists to reproduce.
+const OFFTHREAD_NAMES = ['Decode Image', 'ImageDecodeTask', 'Decode LazyPixelRef', 'RasterTask', 'GPURasterTask'];
+
 const summarizeTrace = (file) => {
   const { traceEvents } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  // main renderer thread = the one with the most 'X' (complete) events named RunTask
-  const byThread = new Map();
-  traceEvents.forEach((e) => {
-    if (e.ph !== 'X' || !e.dur) return;
-    const k = `${e.pid}/${e.tid}`;
-    const t = byThread.get(k) ?? { n: 0, byName: new Map(), total: 0 };
-    t.n += e.name === 'RunTask' ? 1 : 0;
-    if (e.name !== 'RunTask' && e.name !== 'ThreadControllerImpl::RunTask') {
-      const cur = t.byName.get(e.name) ?? { n: 0, ms: 0, max: 0 };
-      cur.n += 1;
-      cur.ms += e.dur / 1000;
-      cur.max = Math.max(cur.max, e.dur / 1000);
-      t.byName.set(e.name, cur);
-    }
-    byThread.set(k, t);
-  });
-  const main = [...byThread.entries()].sort((a, b) => b[1].n - a[1].n)[0];
-  if (!main) {
-    console.log('no complete events');
+  // The renderer main thread is the one whose 'thread_name' metadata event
+  // names it CrRendererMain (there can be several renderer processes - pick
+  // the busiest one by total 'X' duration, i.e. the foreground tab).
+  const rendererMains = traceEvents.filter(
+    (e) => e.name === 'thread_name' && e.args?.name === 'CrRendererMain'
+  );
+  if (!rendererMains.length) {
+    console.log('no CrRendererMain thread found in trace');
     return;
   }
-  console.log(`
-== ${path.basename(file)} == main thread ${main[0]} (${main[1].n} tasks)`);
+  const busyOf = (pid, tid) =>
+    traceEvents.reduce(
+      (sum, e) => (e.pid === pid && e.tid === tid && e.ph === 'X' && e.dur ? sum + e.dur : sum),
+      0
+    );
+  const { pid, tid } = rendererMains
+    .map((e) => ({ pid: e.pid, tid: e.tid, busy: busyOf(e.pid, e.tid) }))
+    .sort((a, b) => b.busy - a.busy)[0];
+
+  const mainEvents = traceEvents.filter((e) => e.pid === pid && e.tid === tid && e.ph === 'X' && e.dur);
+  const taskCount = mainEvents.filter((e) => e.name === 'RunTask').length;
+  const byName = new Map();
+  mainEvents.forEach((e) => {
+    if (TRACE_NOISE.test(e.name)) return;
+    const cur = byName.get(e.name) ?? { n: 0, ms: 0, max: 0 };
+    cur.n += 1;
+    cur.ms += e.dur / 1000;
+    cur.max = Math.max(cur.max, e.dur / 1000);
+    byName.set(e.name, cur);
+  });
+
+  console.log(`\n== ${path.basename(file)} == renderer main thread ${pid}/${tid} (${taskCount} tasks)`);
   console.log('event name                              n     total    max');
-  const skip = /^(MessageLoop|ThreadController|TaskQueue|ScheduledAction|Timer|EventDispatch|v8.|V8.|FunctionCall|ProfileChunk|Profile)$/;
-  [...main[1].byName.entries()]
-    .filter(([k]) => !skip.test(k))
+  [...byName.entries()]
     .sort((a, b) => b[1].ms - a[1].ms)
     .slice(0, Number(flag('top', '25')))
     .forEach(([k, v]) => console.log(`${pad(k.slice(0, 38), 38)} ${padl(v.n, 5)} ${padl(Math.round(v.ms), 8)} ${padl(Math.round(v.max), 6)}`));
+
+  const nInst = Number(flag('longest', '10'));
+  console.log(`\nlongest ${nInst} individual events on the main thread (t s, dur ms, name)`);
+  [...mainEvents]
+    .filter((e) => !TRACE_NOISE.test(e.name))
+    .sort((a, b) => b.dur - a.dur)
+    .slice(0, nInst)
+    .forEach((e) => console.log(`${padl(r1(e.ts / 1e6), 8)} ${padl(Math.round(e.dur / 1000), 7)}  ${e.name}`));
+
+  // Image decode/raster runs on ThreadPool worker threads, not the main
+  // thread - report it separately (across every thread in the trace) so it
+  // isn't silently missing from the picture above.
+  const offthread = traceEvents.filter(
+    (e) => e.ph === 'X' && e.dur && OFFTHREAD_NAMES.includes(e.name) && !(e.pid === pid && e.tid === tid)
+  );
+  if (offthread.length) {
+    const byOff = new Map();
+    offthread.forEach((e) => {
+      const cur = byOff.get(e.name) ?? { n: 0, ms: 0, max: 0 };
+      cur.n += 1;
+      cur.ms += e.dur / 1000;
+      cur.max = Math.max(cur.max, e.dur / 1000);
+      byOff.set(e.name, cur);
+    });
+    console.log('\noff-main-thread image decode/raster (ThreadPool workers)  n     total    max');
+    [...byOff.entries()]
+      .sort((a, b) => b[1].ms - a[1].ms)
+      .forEach(([k, v]) => console.log(`${pad(k, 56)} ${padl(v.n, 5)} ${padl(Math.round(v.ms), 8)} ${padl(Math.round(v.max), 6)}`));
+  }
+
   // frames: count long ones from the frame events if present
   const frames = traceEvents.filter((e) => e.name === 'DrawFrame' || e.name === 'BeginFrame');
-  console.log(`frame events: ${frames.length}`);
+  console.log(`\nframe events: ${frames.length}`);
 };
 
 if (cmd === 'dump') summarizeDump(args[1]);

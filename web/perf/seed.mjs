@@ -105,9 +105,9 @@ const mdToHtml = (body) => {
 };
 
 /* ---------- images ---------- */
-const makePng = () => {
-  const w = between(320, 1280);
-  const h = between(240, 960);
+const makePng = (big = false) => {
+  const w = big ? between(1600, 3200) : between(320, 1280);
+  const h = big ? between(1200, 2400) : between(240, 960);
   const rgba = new Uint8Array(w * h * 4);
   const r0 = between(20, 235);
   const g0 = between(20, 235);
@@ -258,8 +258,8 @@ const sendText = async (client, roomId, body, opts = {}) => {
   return r.event_id;
 };
 
-const sendImage = async (client, roomId, encrypted) => {
-  const { buffer, w, h, blurhash } = makePng();
+const sendImage = async (client, roomId, encrypted, big = false) => {
+  const { buffer, w, h, blurhash } = makePng(big);
   const name = `photo-${between(1000, 9999)}.png`;
   const info = { mimetype: 'image/png', w, h, size: buffer.byteLength, 'xyz.amorgan.blurhash': blurhash };
   let content;
@@ -312,7 +312,7 @@ const fillRoom = async (roomId, spec) => {
       try {
         let eventId;
         if (rand() < spec.imageRatio) {
-          eventId = await sendImage(client, roomId, spec.encrypted);
+          eventId = await sendImage(client, roomId, spec.encrypted, !!spec.bigImages);
           images += 1;
         } else {
           const replyTo = rand() < 0.12 && recent.length ? pick(recent) : undefined;
@@ -394,6 +394,16 @@ const SPECS = [
     imageRatio: 0.03,
   },
   {
+    key: 'group-media-heavy',
+    name: 'Perf Media Heavy (encrypted)',
+    encrypted: true,
+    members: ['perf-peer-2/dev-a', 'perf-peer-3/dev-a', 'perf-peer-4/dev-a'],
+    senders: ['seed', 'perf-peer-2/dev-a', 'perf-peer-3/dev-a', 'perf-peer-4/dev-a'],
+    count: 400,
+    imageRatio: 0.5,
+    bigImages: true,
+  },
+  {
     key: 'control-plain',
     name: 'Perf Control (unencrypted)',
     encrypted: false,
@@ -413,6 +423,7 @@ const flag = (name, def) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : def;
 };
+const has = (name) => args.includes(`--${name}`);
 
 const cmdSeed = async () => {
   const only = flag('only');
@@ -487,7 +498,12 @@ const cmdBurst = async () => {
   const count = Number(flag('count', '50'));
   const roomId = rooms[key];
   const spec = SPECS.find((s) => s.key === key);
-  await fillRoom(roomId, { ...spec, count, imageRatio: 0.05 });
+  // Default burst traffic is mostly text (imageRatio 0.05), which for a
+  // small --count sends ~0-1 images regardless of the room's own spec. Pass
+  // --images to burst at the room's own imageRatio instead (e.g. 0.5 for
+  // group-media-heavy, so a 30-event burst is ~50% large encrypted images).
+  const imageRatio = has('images') ? spec.imageRatio : 0.05;
+  await fillRoom(roomId, { ...spec, count, imageRatio });
 };
 
 // Many small encrypted rooms, to make sidebar/room-list costs measurable.

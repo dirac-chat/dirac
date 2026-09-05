@@ -1028,7 +1028,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       horizontal: true,
       getScrollElement: () => galleryScrollRef.current,
       estimateSize: () => GALLERY_ITEM_SIZE,
-      overscan: 6,
+      overscan: 3,
     });
     const virtualItems = galleryVirtualizer.getVirtualItems();
 
@@ -1129,7 +1129,11 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (!galleryVisible) return;
       virtualItems.forEach((virtualItem) => {
         const item = galleryList[virtualItem.index];
-        if (item) ensureGalleryThumbnail(item);
+        if (!item) return;
+        // Spoilered items still get their thumbnail loaded — it's rendered
+        // blurred (see thumbSpoilered below) until revealed. Skipping the
+        // load here would leave the strip with no image at all.
+        ensureGalleryThumbnail(item);
       });
     }, [galleryVisible, virtualItems, galleryList, ensureGalleryThumbnail]);
 
@@ -1877,10 +1881,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         </Box>
         {galleryVisible && (
           <Box className={css.ImageViewerGallery}>
-            <div
-              ref={galleryScrollRef}
-              className={css.ImageViewerGalleryScroll}
-            >
+            <div ref={galleryScrollRef} className={css.ImageViewerGalleryScroll}>
               <div
                 className={css.ImageViewerGalleryTrack}
                 style={{

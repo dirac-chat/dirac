@@ -423,20 +423,84 @@ export const perfSetContext = <K extends keyof PerfContext>(
   ctx[key] = value;
 };
 
+/**
+ * A start mark older than this is stale and its measure is discarded rather
+ * than recorded. This is not about reuse: a mark is single-use (see
+ * `takeMark`), so an abandoned start can never feed a later, unrelated end.
+ * The actual failure mode is the SAME end firing far later than expected — a
+ * backgrounded or OS-suspended tab can leave a mark waiting for minutes, and
+ * a `room-switch` end once fired 728 s after its own start that way in a
+ * production capture. Without this cap that gap gets recorded as if it were a
+ * real duration. This is the default cap; a caller with a legitimately longer
+ * window (see `SEND_SENT_MAX_AGE_MS`) passes its own via `perfMeasure`'s
+ * `maxAgeMs` option.
+ */
+export const MAX_MARK_AGE_MS = 60000;
+
+/**
+ * `send:sent` measures from the local echo to the server ack, which can sit in
+ * the offline outbox far longer than `MAX_MARK_AGE_MS` while disconnected.
+ * This is the longest per-call cap in use, so `pruneMarks` uses it too — a
+ * mark still within this window must survive pruning no matter which measure
+ * will eventually consume it.
+ */
+export const SEND_SENT_MAX_AGE_MS = 15 * 60 * 1000;
+
+/**
+ * Consume `name` from `store`. A mark is single-use: it is removed whether or
+ * not it is still fresh, so the same start can never end two measures. Returns
+ * the start time, or undefined when the mark is missing or older than
+ * `maxAgeMs` (default `MAX_MARK_AGE_MS`).
+ */
+export const takeMark = (
+  store: Map<string, number>,
+  name: string,
+  at: number,
+  maxAgeMs: number = MAX_MARK_AGE_MS
+): number | undefined => {
+  const start = store.get(name);
+  if (start === undefined) return undefined;
+  store.delete(name);
+  if (!isFiniteNumber(start) || at - start > maxAgeMs) return undefined;
+  return start;
+};
+
+/**
+ * Drop marks whose end never fired, so abandoned starts cannot accumulate (the
+ * per-transaction `send:inflight:*` marks would otherwise grow without
+ * bound). Prunes at `SEND_SENT_MAX_AGE_MS`, the longest cap any caller uses,
+ * so a mark is never pruned out from under a measure that is still entitled
+ * to read it — a per-call cap shorter than that is enforced by `takeMark` at
+ * measure time instead.
+ */
+export const pruneMarks = (store: Map<string, number>, at: number): void => {
+  store.forEach((start, name) => {
+    if (!isFiniteNumber(start) || at - start > SEND_SENT_MAX_AGE_MS) store.delete(name);
+  });
+};
+
 export const perfMark = (name: string): void => {
   if (!enabled) return;
-  marks.set(name, now());
+  const at = now();
+  pruneMarks(marks, at);
+  marks.set(name, at);
 };
 
 /**
  * Record a measure from a previous mark. When `afterPaint` is set the end time
- * is taken after two animation frames, approximating the next paint.
+ * is taken after two animation frames, approximating the next paint. The mark
+ * is consumed here; a mark older than `options.maxAgeMs` (default
+ * `MAX_MARK_AGE_MS`) is discarded and nothing is recorded.
  */
-export const perfMeasure = (name: string, startMark: string, afterPaint = false): void => {
+export const perfMeasure = (
+  name: string,
+  startMark: string,
+  afterPaint = false,
+  options: { maxAgeMs?: number } = {}
+): void => {
   if (!enabled) return;
-  const start = marks.get(startMark);
+  const start = takeMark(marks, startMark, now(), options.maxAgeMs ?? MAX_MARK_AGE_MS);
   if (start === undefined) return;
-  marks.delete(startMark);
   let done = false;
   const finish = (suffix = '') => {
     if (done) return;
@@ -457,7 +521,16 @@ export const perfMeasure = (name: string, startMark: string, afterPaint = false)
   );
 };
 
-export const perfHasMark = (name: string): boolean => marks.has(name);
+/**
+ * True only for a mark that is still fresh enough to end a measure. Accepts
+ * an optional `maxAgeMs` (default `MAX_MARK_AGE_MS`) for symmetry with
+ * `perfMeasure`'s own `maxAgeMs` option — a caller checking a mark ahead of a
+ * longer-lived measure (e.g. `send:sent`) should use the same cap here.
+ */
+export const perfHasMark = (name: string, maxAgeMs: number = MAX_MARK_AGE_MS): boolean => {
+  const start = marks.get(name);
+  return start !== undefined && now() - start <= maxAgeMs;
+};
 
 export const perfCommit = (id: string, phase: string, actualDuration: number): void => {
   if (!enabled || actualDuration < COMMIT_THRESHOLD_MS) return;
@@ -480,6 +553,200 @@ export type LoafEntry = PerformanceEntry & {
 
 const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|blob:|javascript:)/i;
 
+/**
+ * Threat model for everything below. LoAF free text is composed of: (a) JS
+ * function names from our own bundle, (b) Chromium invoker strings built from
+ * element tag/attribute selectors and handler names, (c) script URLs. User
+ * content can reach this text only through DOM attribute values, element
+ * ids/classes, and URLs (including percent-encoded ones) — never as a bare
+ * identifier we happen to print. Function names are not attacker-controlled,
+ * so we do not try to detect arbitrary "secret-looking" identifiers; we only
+ * collapse the structural shapes (URLs, attribute values, ids) user content
+ * actually arrives in.
+ */
+
+/**
+ * Hard cap on the raw input to every regex below, applied before any of them
+ * run. An unterminated bracket (`IMG[src=` followed by thousands of spaces,
+ * never closed) drove `ATTR_SELECTOR`'s old unquoted-value branch into
+ * catastrophic backtracking; clipping first bounds every regex here to a
+ * fixed, small amount of work regardless of what a LoAF entry contains.
+ */
+const RAW_INPUT_CAP = 512;
+const clipRaw = (s: string): string => (s.length > RAW_INPUT_CAP ? s.slice(0, RAW_INPUT_CAP) : s);
+
+/**
+ * Codepoints decoded by `decodeEscapes` below: only the characters that give
+ * structural regexes (`URL_LIKE`, `URL_AUTHORITY`, `OPAQUE_SCHEME`,
+ * `ATTR_SELECTOR`, `SELECTOR_ID`, `ID_LIKE`) something to recognize. Nothing
+ * else is decoded — this is not a general entity/escape decoder.
+ */
+const ESCAPED_CODEPOINTS: ReadonlyMap<number, string> = new Map([
+  [0x3a, ':'],
+  [0x2f, '/'],
+  [0x2e, '.'],
+  [0x40, '@'],
+]);
+const HTML_OR_JS_ESCAPE = /&#(\d+);|&#x([0-9A-Fa-f]+);|\\u00([0-9A-Fa-f]{2})|\\x([0-9A-Fa-f]{2})/gi;
+
+/**
+ * Decode HTML numeric character references (`&#58;`, `&#x3a;`) and JS-style
+ * `:` / `\x3a` escapes for `:`, `/`, `.` and `@` — the characters that
+ * make a URL or Matrix id recognizable. An escape for any other codepoint is
+ * left untouched.
+ */
+const decodeEscapes = (s: string): string =>
+  s.replace(HTML_OR_JS_ESCAPE, (m, dec, hex, uEsc, xEsc) => {
+    const codepoint = dec !== undefined ? Number(dec) : parseInt(hex ?? uEsc ?? xEsc, 16);
+    return ESCAPED_CODEPOINTS.get(codepoint) ?? m;
+  });
+
+const MAX_DECODE_ITERATIONS = 3;
+
+/**
+ * Percent-decode (and decode the escapes `decodeEscapes` covers) to a fixed
+ * point, so nested encoding (`%2532F` etc.) cannot smuggle a scheme, host or
+ * attribute syntax past regexes that only look for the literal characters.
+ * Bounded to `MAX_DECODE_ITERATIONS` passes: a real value settles in one or
+ * two, and the bound keeps a pathological input from spinning forever without
+ * needing its own timing test. `decodeURIComponent` already treats hex digits
+ * case-insensitively. Malformed `%` sequences (a lone `%`, a truncated pair)
+ * throw; fall back to blanking only the well-formed `%XX` triples so the rest
+ * of the string still goes through the checks below rather than aborting.
+ */
+const percentDecode = (s: string): string => {
+  let out = s;
+  for (let i = 0; i < MAX_DECODE_ITERATIONS; i += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(out);
+    } catch {
+      next = out.replace(/%[0-9A-Fa-f]{2}/g, ' ');
+    }
+    next = decodeEscapes(next);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+};
+
+/**
+ * `[attr="value"]`, `[attr='value']`, `[attr=value]` and bare `[attr]`. Chromium
+ * builds invoker names from element attributes, so a LoAF invoker can read
+ * `IMG[src="blob:https://host/uuid"].onload`. Only the attribute *name* is kept.
+ * The unquoted-value branch excludes whitespace (`[^\]\s]*` rather than
+ * `[^\]]*`) so it can never compete with the surrounding `\s*` for the same
+ * characters — that overlap was the source of the backtracking blowup on an
+ * unterminated bracket.
+ */
+const ATTR_SELECTOR =
+  /\[\s*([A-Za-z_][\w:.-]*)\s*(?:[~|^$*]?=\s*(?:"[^"]*"|'[^']*'|[^\]\s]*))?\s*\]/g;
+/** Any remaining quoted run, quotes included: an attribute value never survives. */
+const QUOTED = /"[^"]*"|'[^']*'|`[^`]*`/g;
+/**
+ * `scheme://rest` collapses to the scheme name, like `safeScriptRef` does. No
+ * leading `\b`: a percent-decoded value can leave the scheme glued to an
+ * arbitrary prefix (`handler_https://evil.example.com/...`), and since the
+ * match requires the literal `://` immediately after the captured scheme
+ * letters, matching it wherever it occurs — boundary or not — cannot fire on
+ * ordinary identifiers.
+ */
+const URL_AUTHORITY = /([a-z][a-z0-9+.-]*):\/\/[^\s'"`)\]]*/gi;
+/** Opaque and fetchable schemes collapse to the scheme name. Same no-`\b` reasoning as `URL_AUTHORITY`. */
+const OPAQUE_SCHEME =
+  /(data|blob|javascript|filesystem|file|about|https?|wss?|ftp|chrome-extension|moz-extension|resource)\s*:[^\s'"`)\]]*/gi;
+/** Everything outside this set is dropped: no quotes, spaces, `?`, `&` or `%`. `@` is not
+ *  whitelisted: it is exactly the character that makes a Matrix user id or an email-shaped
+ *  string readable, and nothing legitimate here needs it. */
+const UNSAFE_CHARS = /[^A-Za-z0-9_.:#/$<>[\]-]/g;
+
+/** Fixed stand-in for anything collapsed by `ID_LIKE`, an IP literal or a long token below. */
+const ID_PLACEHOLDER = '<id>';
+
+/**
+ * A Matrix identifier: `!room:server`, `@user:server`, `#alias:server`,
+ * `+group:server`. `UNSAFE_CHARS` alone does not touch these because `@`, `:`
+ * and `.` are all otherwise-legitimate characters (email-shaped strings,
+ * `TimerHandler:setTimeout`, `Window.foo`) — a leading sigil followed by a
+ * `:`-delimited server name is specific enough to collapse outright. Case
+ * folding (`i`) is not load-bearing today (nothing in the pattern is a letter
+ * literal) but is kept so a future tweak here does not silently regain a
+ * case-sensitivity bug like the one `HOSTNAME` had.
+ */
+const ID_LIKE = /[!@#$+][^\s:]+:[^\s]+/gi;
+
+/**
+ * There is deliberately no bare-hostname rule. A bare hostname like
+ * `matrix.example.org` is structurally identical to a dotted property-access
+ * chain like `window.matrixcs.crypto` or `foo.bar.baz` — nothing distinguishes
+ * them by shape, and per the threat model above a hostname can only actually
+ * reach this text inside a URL or attribute value, both of which are already
+ * collapsed structurally (`URL_AUTHORITY`, `OPAQUE_SCHEME`, `ATTR_SELECTOR`)
+ * before this ever runs. Guessing at "looks like a domain" cost more in
+ * over-collapsed identifiers (`window.matrixcs.crypto`) than it ever
+ * prevented, and still missed plenty (`MATRIX.EXAMPLE.ORG`).
+ */
+
+/** IPv4 literal: four dot-separated 1-3 digit groups. */
+const IPV4_LITERAL = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
+/**
+ * IPv6-ish literal: two or more `hex:` groups followed by trailing hex/colons.
+ * Requires at least two colon-delimited groups so a single `word:word` pair
+ * (`TimerHandler:setTimeout`, `foo:bar`) can never match — those also fail on
+ * shape alone since neither side is hex-only.
+ */
+const IPV6_LITERAL = /(?:[0-9A-Fa-f]{1,4}:){2,}[0-9A-Fa-f:]+/g;
+
+/**
+ * Two independent thresholds for opaque tokens (hashes, ids, access tokens),
+ * replacing the old single 16-char-plus-digit rule (which both collapsed
+ * ordinary names like `useVirtualPaginator2`/`base64ToUint8Array` and missed
+ * digit-free secrets):
+ *  (a) `LONG_TOKEN_HARD` — a run of 40+ identifier characters collapses
+ *      unconditionally. No plausible function or handler name in our bundle
+ *      reaches that length, digits or not.
+ *  (b) `LONG_TOKEN_SOFT` — a shorter run (24-39 chars, base64-ish alphabet
+ *      including `+`, `/`, `=`) collapses only when it contains 2+ digits.
+ * Ordinary identifiers (`requestAnimationFrame`, `onreadystatechange`,
+ * `sha256Digest`, `ipv6Format`) are either too short for both rules or
+ * digit-free, so they survive; a 24+ char, digit-bearing token collapses.
+ */
+const LONG_TOKEN_HARD = /[A-Za-z0-9_-]{40,}/g;
+const LONG_TOKEN_SOFT = /[A-Za-z0-9+/=_-]{24,}/g;
+const countDigits = (s: string): number => (s.match(/\d/g) ?? []).length;
+
+/** Collapse Matrix ids, IP literals and long opaque tokens to a fixed placeholder. */
+const collapseIdentifiers = (s: string): string =>
+  s
+    .replace(ID_LIKE, ID_PLACEHOLDER)
+    .replace(IPV4_LITERAL, ID_PLACEHOLDER)
+    .replace(IPV6_LITERAL, ID_PLACEHOLDER)
+    .replace(LONG_TOKEN_HARD, ID_PLACEHOLDER)
+    .replace(LONG_TOKEN_SOFT, (m) => (countDigits(m) >= 2 ? ID_PLACEHOLDER : m));
+
+/**
+ * `TAG#id.class.class...last` (Chromium's shape for an element-targeted
+ * invoker, e.g. `DIV#!room:server.foo.onclick`): the id value and every class
+ * but the last dot-segment carry page state and are dropped; the final
+ * segment (the event/handler name, e.g. `onclick`) survives. Anchored to a
+ * leading `TAG#` so it cannot fire on an unrelated `#` (a URL fragment is
+ * already gone by the time this runs; see call order in `safeLoafText`).
+ */
+const SELECTOR_ID = /\b([A-Za-z][\w-]*)#[^\s.#\]"'`)]*((?:\.[^\s.#\]"'`)]+)*)/g;
+const collapseSelectorId = (s: string): string =>
+  s.replace(SELECTOR_ID, (_m, tag: string, chain: string) => {
+    if (!chain) return `${tag}#`;
+    const segments = chain.split('.').filter(Boolean);
+    return `${tag}#.${segments[segments.length - 1]}`;
+  });
+
+/**
+ * Last line of defense for any string taken from a LoAF entry: drop quoted
+ * runs, make `://` unrepresentable and keep only identifier-ish characters.
+ */
+const scrubText = (s: string): string =>
+  s.replace(QUOTED, '').replace(/:\/+/g, ':').replace(UNSAFE_CHARS, '');
+
 const stripQueryAndHash = (url: string): string => url.split(/[?#]/, 1)[0];
 
 /**
@@ -491,27 +758,83 @@ const stripQueryAndHash = (url: string): string => url.split(/[?#]/, 1)[0];
  */
 export const safeScriptRef = (url: string | undefined, docUrl?: string): string => {
   if (!url) return 'inline';
-  const clean = stripQueryAndHash(url);
-  if (docUrl && clean === stripQueryAndHash(docUrl)) return 'inline';
+  const decodedUrl = percentDecode(clipRaw(url));
+  const decodedDoc = docUrl ? percentDecode(clipRaw(docUrl)) : undefined;
+  const clean = stripQueryAndHash(decodedUrl);
+  if (decodedDoc && clean === stripQueryAndHash(decodedDoc)) return 'inline';
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean)?.[1]?.toLowerCase();
   if (scheme && scheme !== 'http' && scheme !== 'https' && scheme !== 'file') return scheme;
   const idx = clean.lastIndexOf('/');
   const base = idx >= 0 ? clean.slice(idx + 1) : clean;
-  return base || 'inline';
+  return scrubText(base) || 'inline';
+};
+
+/**
+ * Collapse a value that is *itself* a URL down to just its scheme (or
+ * `inline` when it matches `docUrl`). Deliberately not `safeScriptRef`:
+ * `safeScriptRef` keeps an http(s)/file basename because a real `sourceURL`
+ * legitimately names one of our own bundle files, but nothing in a free-text
+ * field (`invoker`, `sourceFunctionName`) legitimately needs a fetchable
+ * path — if one of those fields is itself URL-shaped it is either the
+ * document URL or untrusted content, so even an http(s) URL loses its path
+ * here (this is what fixes the double-encoded
+ * `https%253A%252F%252Fevil.example.com%252Fsecrettoken` case: the whole
+ * thing collapses to `https`, not just its host).
+ */
+const collapseUrlValue = (url: string, docUrl?: string): string => {
+  const decodedDoc = docUrl ? percentDecode(clipRaw(docUrl)) : undefined;
+  const clean = stripQueryAndHash(url);
+  if (decodedDoc && clean === stripQueryAndHash(decodedDoc)) return 'inline';
+  return /^([a-z][a-z0-9+.-]*):/i.exec(clean)?.[1]?.toLowerCase() ?? 'inline';
+};
+
+/**
+ * Reduce any free-text LoAF field (`sourceFunctionName`, `invoker`,
+ * `invokerType`) to something that cannot carry state. The raw value is
+ * clipped, then percent/entity-decoded to a fixed point before anything else
+ * runs, so a `%2F%2F`-style or double-encoded URL or attribute cannot dodge
+ * the checks below by hiding its `://` or `=`. A field that is (now) a URL
+ * collapses to just its scheme via `collapseUrlValue`; otherwise, in order:
+ * CSS-selector attribute values are replaced by their attribute name
+ * (`IMG[src="blob:…"].onload` becomes `IMG[src].onload`), embedded URLs
+ * collapse to their scheme, an element-targeted invoker's id/class chain
+ * collapses to just its last segment (`DIV#id.class.onclick` becomes
+ * `DIV#.onclick`), and any remaining Matrix id, IP literal or long opaque
+ * token collapses to a fixed placeholder. The tag name, attribute name,
+ * event/handler name and ordinary function name — including a dotted access
+ * chain like `window.matrixcs.crypto` — survive.
+ */
+export const safeLoafText = (value: string | undefined, docUrl?: string): string => {
+  if (!value) return '';
+  const decoded = percentDecode(clipRaw(value));
+  if (URL_LIKE.test(decoded)) return collapseUrlValue(decoded, docUrl);
+  return clip(
+    scrubText(
+      collapseIdentifiers(
+        collapseSelectorId(
+          decoded
+            .replace(ATTR_SELECTOR, '[$1]')
+            .replace(URL_AUTHORITY, '$1')
+            .replace(OPAQUE_SCHEME, '$1')
+        )
+      )
+    )
+  );
 };
 
 /**
  * One attribution string for a LoAF script entry: `file#function:ms`. When the
- * function name is missing the invoker type and the invoker stand in; an
- * invoker that is a URL goes through `safeScriptRef` like the source URL does.
+ * function name is missing the invoker type and the invoker stand in. Every
+ * free-text part goes through `safeLoafText`, so no URL, quoted attribute value
+ * or other page state can reach the attribution.
  */
 export const formatLoafScript = (s: LoafScript, docUrl?: string): string => {
   const file = safeScriptRef(s.sourceURL, docUrl);
-  let fn = s.sourceFunctionName;
+  let fn = safeLoafText(s.sourceFunctionName, docUrl);
   if (!fn) {
-    let invoker = s.invoker ?? '';
-    if (URL_LIKE.test(invoker)) invoker = safeScriptRef(invoker, docUrl);
-    fn = [s.invokerType, invoker].filter(Boolean).join('/') || '?';
+    const type = safeLoafText(s.invokerType, docUrl);
+    const invoker = safeLoafText(s.invoker, docUrl);
+    fn = [type, invoker].filter(Boolean).join('/') || '?';
   }
   return clip(`${file}#${fn}:${Math.round(s.duration)}`);
 };

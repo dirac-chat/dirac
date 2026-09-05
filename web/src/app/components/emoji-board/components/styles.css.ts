@@ -171,3 +171,11 @@ export const StickerImg = style([
     objectFit: 'contain',
   },
 ]);
+
+// Sized wrapper around a lazily-sourced <img>: a bare <span> is inline and
+// ignores width/height, so give it a box for the viewport observer to see.
+export const MediaSlot = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+});
