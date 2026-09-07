@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { as, Box, Text, config, Button, Menu, Spinner } from 'folds';
 import {
   ImagePack,
@@ -9,38 +9,46 @@ import {
   packMetaEqual,
   PackMetaReader,
 } from '../../plugins/custom-emoji';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { SequenceCard } from '../sequence-card';
-import { ImageTile, ImageTileEdit, ImageTileUpload } from './ImageTile';
+import { ImageTile, ImageTileEdit } from './ImageTile';
 import { SettingTile } from '../setting-tile';
 import { UsageSwitcher } from './UsageSwitcher';
 import { ImagePackProfile, ImagePackProfileEdit } from './PackMeta';
 import * as css from './style.css';
 import { useFilePicker } from '../../hooks/useFilePicker';
-import { CompactUploadCardRenderer } from '../upload-card';
-import { UploadSuccess } from '../../state/upload';
-import { getImageInfo, TUploadContent } from '../../utils/matrix';
-import { getImageFileUrl, loadImageElement, renameFile } from '../../utils/dom';
-import { replaceSpaceWithDash, suffixRename } from '../../utils/common';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
+import {
+  PackUpload,
+  PackUploadItem,
+  PackOptimizationSwitch,
+  packOptimizationLabel,
+} from './PackUpload';
+import { PreparedPackMedia } from '../../utils/media/preparePackMedia';
+import { PackUploadSession } from '../../utils/media/uploadPackMedia';
+import { useOptimizePack } from './useOptimizePack';
+import { suffixRename, replaceSpaceWithDash } from '../../utils/common';
 import { getFileNameWithoutExt } from '../../utils/mimeTypes';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 
 export type ImagePackContentProps = {
   imagePack: ImagePack;
   canEdit?: boolean;
-  onUpdate?: (packContent: PackContent) => Promise<void>;
+  onUpdate?: (packContent: PackContent, base: PackContent) => Promise<void>;
 };
 
 export const ImagePackContent = as<'div', ImagePackContentProps>(
   ({ imagePack, canEdit, onUpdate, ...props }, ref) => {
-    const useAuthentication = useMediaAuthentication();
-
     const [metaEditing, setMetaEditing] = useState(false);
     const [savedMeta, setSavedMeta] = useState<PackMetaReader>();
     const currentMeta = savedMeta ?? imagePack.meta;
 
     const images = useMemo(() => Array.from(imagePack.images.collection.values()), [imagePack]);
-    const [files, setFiles] = useState<File[]>([]);
+    const [files, setFiles] = useState<PackUploadItem[]>([]);
+    const [optimizeUploads] = useSetting(settingsAtom, 'optimizePackImages');
+    const [uploadSession] = useState(() => new PackUploadSession());
+    const editBase = useRef(imagePack.content);
+    const [results, setResults] = useState<Map<string, string>>(new Map());
     const [uploadedImages, setUploadedImages] = useState<PackImageReader[]>([]);
     const [imagesEditing, setImagesEditing] = useState<Set<string>>(new Set());
     const [savedImages, setSavedImages] = useState<Map<string, PackImageReader>>(new Map());
@@ -63,18 +71,25 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
     const pickFiles = useFilePicker(
       useCallback(
         (pickedFiles: File[]) => {
-          const uniqueFiles = pickedFiles.map((file) => {
-            const fileName = replaceSpaceWithDash(file.name);
-            if (hasImageWithShortcode(fileName)) {
-              const uniqueName = suffixRename(fileName, hasImageWithShortcode);
-              return renameFile(file, uniqueName);
-            }
-            return fileName !== file.name ? renameFile(file, fileName) : file;
+          setFiles((pending) => {
+            const names = new Set(pending.map((item) => getFileNameWithoutExt(item.file.name)));
+            const items = pickedFiles.map((file) => {
+              const base = replaceSpaceWithDash(getFileNameWithoutExt(file.name)) || 'image';
+              const taken = (name: string) => names.has(name) || hasImageWithShortcode(name);
+              const shortcode = taken(base) ? suffixRename(base, taken) : base;
+              names.add(shortcode);
+              const ext = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
+              return {
+                id: crypto.randomUUID(),
+                file: new File([file], shortcode + ext, { type: file.type }),
+                optimize: optimizeUploads,
+                usage: currentMeta.usage,
+              };
+            });
+            return [...pending, ...items];
           });
-
-          setFiles((f) => [...f, ...uniqueFiles]);
         },
-        [hasImageWithShortcode]
+        [hasImageWithShortcode, optimizeUploads, currentMeta]
       ),
       true
     );
@@ -110,27 +125,30 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
       [imagePack.meta]
     );
 
-    const handleUploadRemove = useCallback((file: TUploadContent) => {
-      setFiles((fs) => fs.filter((f) => f !== file));
+    const handleUploadRemove = useCallback((id: string) => {
+      setFiles((fs) => fs.filter((f) => f.id !== id));
     }, []);
 
     const handleUploadComplete = useCallback(
-      async (data: UploadSuccess) => {
-        const imgEl = await loadImageElement(getImageFileUrl(data.file));
-        const packImage: PackImage = {
-          url: data.mxc,
-          info: getImageInfo(imgEl, data.file),
-        };
-        const image = PackImageReader.fromPackImage(
-          getFileNameWithoutExt(data.file.name),
-          packImage
-        );
+      (id: string, content: PackImage, media: PreparedPackMedia) => {
+        const item = files.find((f) => f.id === id);
+        if (!item) return;
+        const image = PackImageReader.fromPackImage(getFileNameWithoutExt(item.file.name), content);
         if (!image) return;
-        handleUploadRemove(data.file);
+        handleUploadRemove(id);
         setUploadedImages((imgs) => [image, ...imgs]);
+        setResults((current) =>
+          new Map(current).set(image.shortcode, packOptimizationLabel(media))
+        );
       },
-      [handleUploadRemove]
+      [files, handleUploadRemove]
     );
+
+    const optimizer = useOptimizePack(!!canEdit, uploadSession, (shortcode, image, label) => {
+      setResults((current) => new Map(current).set(shortcode, label));
+      if (!label.startsWith('Failed:'))
+        setSavedImages((current) => new Map(current).set(shortcode, image));
+    });
 
     const handleImageEdit = (shortcode: string) => {
       setImagesEditing((shortcodes) => {
@@ -176,6 +194,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
     };
 
     const handleResetSavedChanges = () => {
+      setResults(new Map());
       setSavedMeta(undefined);
       setFiles([]);
       setUploadedImages([]);
@@ -185,21 +204,29 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
 
     const [applyState, applyChanges] = useAsyncCallback(
       useCallback(async () => {
+        if (!canEdit) throw new Error('You no longer have permission to edit this pack.');
+        const base = editBase.current;
+        const packImages = { ...base.images };
         const pack: PackContent = {
-          pack: savedMeta?.content ?? imagePack.meta.content,
-          images: {},
+          ...base,
+          pack: savedMeta?.content ?? base.pack,
+          images: packImages,
         };
-        const pushImage = (img: PackImageReader) => {
-          if (deleteImages.has(img.shortcode)) return;
-          if (!pack.images) return;
-          const imgToPush = savedImages.get(img.shortcode) ?? img;
-          pack.images[imgToPush.shortcode] = imgToPush.content;
-        };
-        uploadedImages.forEach((img) => pushImage(img));
-        images.forEach((img) => pushImage(img));
-
-        return onUpdate?.(pack);
-      }, [imagePack, images, savedMeta, uploadedImages, savedImages, deleteImages, onUpdate])
+        savedImages.forEach((image, shortcode) => {
+          delete packImages[shortcode];
+          packImages[image.shortcode] = image.content;
+        });
+        uploadedImages.forEach((image) => {
+          const updated = savedImages.get(image.shortcode) ?? image;
+          packImages[updated.shortcode] = updated.content;
+        });
+        deleteImages.forEach((shortcode) => {
+          delete packImages[shortcode];
+          const renamed = savedImages.get(shortcode)?.shortcode;
+          if (renamed) delete packImages[renamed];
+        });
+        await onUpdate?.(pack, base);
+      }, [canEdit, savedMeta, uploadedImages, savedImages, deleteImages, onUpdate])
     );
 
     useEffect(() => {
@@ -213,7 +240,22 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
       uploadedImages.length > 0 ||
       savedImages.size > 0 ||
       deleteImages.size > 0;
-    const canApplyChanges = !metaEditing && imagesEditing.size === 0 && files.length === 0;
+    useEffect(() => {
+      if (
+        !savedChanges &&
+        !metaEditing &&
+        imagesEditing.size === 0 &&
+        files.length === 0 &&
+        !optimizer.running
+      )
+        editBase.current = imagePack.content;
+    }, [imagePack, savedChanges, metaEditing, imagesEditing.size, files.length, optimizer.running]);
+    const canApplyChanges =
+      !!canEdit &&
+      !optimizer.running &&
+      !metaEditing &&
+      imagesEditing.size === 0 &&
+      files.length === 0;
     const applying = applyState.status === AsyncStatus.Loading;
 
     const renderImage = (image: PackImageReader) => (
@@ -229,7 +271,6 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             defaultShortcode={image.shortcode}
             image={savedImages.get(image.shortcode) ?? image}
             packUsage={currentMeta.usage}
-            useAuthentication={useAuthentication}
             onCancel={handleImageEditCancel}
             onSave={handleImageEditSave}
           />
@@ -238,8 +279,16 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             defaultShortcode={image.shortcode}
             image={savedImages.get(image.shortcode) ?? image}
             packUsage={currentMeta.usage}
-            useAuthentication={useAuthentication}
-            canEdit={canEdit}
+            canEdit={canEdit && !optimizer.running && !applying}
+            onOptimize={() =>
+              canApplyChanges &&
+              !applying &&
+              optimizer.start(
+                [{ key: image.shortcode, image: savedImages.get(image.shortcode) ?? image }],
+                currentMeta.usage
+              )
+            }
+            result={results.get(image.shortcode)}
             onEdit={handleImageEdit}
             deleted={deleteImages.has(image.shortcode)}
             onDeleteToggle={handleDeleteToggle}
@@ -256,7 +305,11 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
               <Box grow="Yes" direction="Column">
                 {applyState.status === AsyncStatus.Error ? (
                   <Text size="T200">
-                    <b>Failed to apply changes! Please try again.</b>
+                    <b>
+                      {applyState.error instanceof Error
+                        ? applyState.error.message
+                        : 'Failed to apply changes. Please try again.'}
+                    </b>
                   </Text>
                 ) : (
                   <Text size="T200">
@@ -281,7 +334,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
                   radii="300"
                   disabled={!canApplyChanges || applying}
                   before={applying && <Spinner variant="Success" fill="Solid" size="100" />}
-                  onClick={applyChanges}
+                  onClick={() => applyChanges().catch(() => undefined)}
                 >
                   <Text size="B300">Apply Changes</Text>
                 </Button>
@@ -306,7 +359,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             ) : (
               <ImagePackProfile
                 meta={currentMeta}
-                canEdit={canEdit}
+                canEdit={canEdit && !optimizer.running && !applying}
                 onEdit={() => setMetaEditing(true)}
               />
             )}
@@ -323,7 +376,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
               after={
                 <UsageSwitcher
                   usage={currentMeta.usage}
-                  canEdit={canEdit}
+                  canEdit={canEdit && !optimizer.running && !applying}
                   onChange={handlePackUsageChange}
                 />
               }
@@ -333,6 +386,16 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
         {images.length === 0 && !canEdit ? null : (
           <Box direction="Column" gap="100">
             <Text size="L400">Images</Text>
+            {optimizer.status && (
+              <Text size="T200" role="status">
+                {optimizer.status}
+              </Text>
+            )}
+            {optimizer.running && (
+              <Button size="300" onClick={optimizer.cancel}>
+                <Text size="B300">Cancel optimization</Text>
+              </Button>
+            )}
             {canEdit && (
               <SequenceCard
                 style={{ padding: config.space.S300 }}
@@ -340,6 +403,27 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
                 direction="Column"
                 gap="400"
               >
+                <PackOptimizationSwitch />
+                {images.length > 0 && (
+                  <Button
+                    size="300"
+                    variant="Secondary"
+                    disabled={optimizer.running || !canApplyChanges || applying}
+                    onClick={() =>
+                      optimizer.start(
+                        images
+                          .filter((image) => !deleteImages.has(image.shortcode))
+                          .map((image) => ({
+                            key: image.shortcode,
+                            image: savedImages.get(image.shortcode) ?? image,
+                          })),
+                        currentMeta.usage
+                      )
+                    }
+                  >
+                    <Text size="B300">Optimize existing pack</Text>
+                  </Button>
+                )}
                 <SettingTile
                   title="Upload Images"
                   description="Select images from your storage to upload them in pack."
@@ -351,6 +435,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
                       radii="300"
                       type="button"
                       outlined
+                      disabled={optimizer.running || applying}
                       onClick={() => pickFiles('image/*')}
                     >
                       <Text size="B300">Select</Text>
@@ -361,21 +446,18 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             )}
             {files.map((file) => (
               <SequenceCard
-                key={file.name}
+                key={file.id}
                 style={{ padding: config.space.S300 }}
                 variant="SurfaceVariant"
                 direction="Column"
                 gap="400"
               >
-                <ImageTileUpload file={file}>
-                  {(uploadAtom) => (
-                    <CompactUploadCardRenderer
-                      uploadAtom={uploadAtom}
-                      onRemove={handleUploadRemove}
-                      onComplete={handleUploadComplete}
-                    />
-                  )}
-                </ImageTileUpload>
+                <PackUpload
+                  item={file}
+                  session={uploadSession}
+                  onRemove={handleUploadRemove}
+                  onComplete={handleUploadComplete}
+                />
               </SequenceCard>
             ))}
             {uploadedImages.map(renderImage)}

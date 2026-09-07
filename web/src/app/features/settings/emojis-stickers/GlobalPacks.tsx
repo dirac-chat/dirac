@@ -7,7 +7,6 @@ import {
   Icons,
   IconButton,
   Avatar,
-  AvatarImage,
   AvatarFallback,
   config,
   Spinner,
@@ -21,9 +20,13 @@ import {
   Chip,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { Room } from 'matrix-js-sdk';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import { PackMedia } from '../../../components/PackMedia';
 import { useGlobalImagePacks, useRoomsImagePacks } from '../../../hooks/useImagePacks';
 import { SequenceCardStyle } from '../styles.css';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -191,7 +194,13 @@ function GlobalPackSelector({
                             <Box alignItems="Center" gap="300">
                               <Avatar size="300" radii="300">
                                 {avatarUrl ? (
-                                  <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
+                                  <PackMedia
+                                    mxc={avatarMxc!}
+                                    persist
+                                    size={32}
+                                    alt={pack.meta.name ?? 'Pack'}
+                                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                                  />
                                 ) : (
                                   <AvatarFallback>
                                     <Icon size="400" src={Icons.Sticker} filled />
@@ -304,7 +313,9 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
   const [applyState, applyChanges] = useAsyncCallback(
     useCallback(async () => {
       const content =
-        mx.getAccountData(AccountDataEvent.PoniesEmoteRooms as any)?.getContent<EmoteRoomsContent>() ?? {};
+        mx
+          .getAccountData(AccountDataEvent.PoniesEmoteRooms as any)
+          ?.getContent<EmoteRoomsContent>() ?? {};
       const updatedContent: EmoteRoomsContent = JSON.parse(JSON.stringify(content));
 
       selectedPacks.forEach((addr) => {
@@ -390,7 +401,13 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
               )}
               <Avatar size="300" radii="300">
                 {avatarUrl ? (
-                  <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
+                  <PackMedia
+                    mxc={avatarMxc!}
+                    persist
+                    size={32}
+                    alt={pack.meta.name ?? 'Pack'}
+                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                  />
                 ) : (
                   <AvatarFallback>
                     <Icon size="400" src={Icons.Sticker} filled />

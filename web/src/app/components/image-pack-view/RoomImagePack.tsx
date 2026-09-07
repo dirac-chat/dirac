@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import { Room } from 'matrix-js-sdk';
+import { mergePackChanges, assertPackEventSize } from '../../utils/media/mergePackChanges';
 import { usePowerLevels } from '../../hooks/usePowerLevels';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { ImagePackContent } from './ImagePackContent';
@@ -38,18 +39,32 @@ export function RoomImagePack({ room, stateKey }: RoomImagePackProps) {
   const imagePack = useRoomImagePack(room, stateKey) ?? fallbackPack;
 
   const handleUpdate = useCallback(
-    async (packContent: PackContent) => {
+    async (packContent: PackContent, base: PackContent) => {
       const { address } = imagePack;
       if (!address) return;
 
+      if (!permissions.stateEvent(StateEvent.PoniesRoomEmotes, userId))
+        throw new Error('You no longer have permission to edit this pack.');
+      let current: PackContent = {};
+      try {
+        current = await mx.getStateEvent(
+          address.roomId,
+          StateEvent.PoniesRoomEmotes,
+          address.stateKey
+        );
+      } catch (error) {
+        if ((error as { errcode?: string }).errcode !== 'M_NOT_FOUND') throw error;
+      }
+      const merged = mergePackChanges(base, packContent, current);
+      assertPackEventSize(merged);
       await mx.sendStateEvent(
         address.roomId,
         StateEvent.PoniesRoomEmotes as any,
-        packContent as any,
+        merged as any,
         address.stateKey
       );
     },
-    [mx, imagePack]
+    [mx, imagePack, permissions, userId]
   );
 
   return (

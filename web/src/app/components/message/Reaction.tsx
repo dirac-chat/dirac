@@ -1,21 +1,22 @@
 import React from 'react';
 import { Box, Text, as } from 'folds';
 import classNames from 'classnames';
-import { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk';
+import { MatrixEvent, Room } from 'matrix-js-sdk';
+import { PackMedia } from '../PackMedia';
 import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
 import { getMemberDisplayName } from '../../utils/room';
-import { eventWithShortcode, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
+import { eventWithShortcode, getMxIdLocalPart } from '../../utils/matrix';
 
 export const Reaction = as<
   'button',
   {
-    mx: MatrixClient;
     count: number;
     reaction: string;
-    useAuthentication?: boolean;
+    shortcode?: string;
+    roomId?: string;
   }
->(({ className, mx, count, reaction, useAuthentication, ...props }, ref) => (
+>(({ className, count, reaction, shortcode, roomId, ...props }, ref) => (
   <Box
     as="button"
     className={classNames(css.Reaction, className)}
@@ -27,11 +28,13 @@ export const Reaction = as<
   >
     <Text className={css.ReactionText} as="span" size="T400">
       {reaction.startsWith('mxc://') ? (
-        <img
+        <PackMedia
+          interactive={false}
           className={css.ReactionImg}
-          src={mxcUrlToHttp(mx, reaction, useAuthentication) ?? reaction
-          }
-          alt={reaction}
+          mxc={reaction}
+          roomId={roomId}
+          size={32}
+          alt={shortcode ?? 'emoji'}
         />
       ) : (
         <Text as="span" size="Inherit" truncate>

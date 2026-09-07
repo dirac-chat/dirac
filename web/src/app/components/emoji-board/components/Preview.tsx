@@ -1,10 +1,8 @@
 import { Box, Text } from 'folds';
 import React from 'react';
 import { Atom, atom, useAtomValue } from 'jotai';
+import { PackMedia } from '../../PackMedia';
 import * as css from './styles.css';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { mxcUrlToHttp } from '../../../utils/matrix';
 
 export type PreviewData = {
   key: string;
@@ -18,9 +16,6 @@ type PreviewProps = {
   previewAtom: Atom<PreviewData | undefined>;
 };
 export function Preview({ previewAtom }: PreviewProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-
   const { key, shortcode } = useAtomValue(previewAtom) ?? {};
 
   if (!shortcode) return null;
@@ -35,11 +30,7 @@ export function Preview({ previewAtom }: PreviewProps) {
           justifyContent="Center"
         >
           {key.startsWith('mxc://') ? (
-            <img
-              className={css.PreviewImg}
-              src={mxcUrlToHttp(mx, key, useAuthentication) ?? key}
-              alt={shortcode}
-            />
+            <PackMedia className={css.PreviewImg} mxc={key} size={32} alt={shortcode} />
           ) : (
             key
           )}

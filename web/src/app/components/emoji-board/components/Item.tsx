@@ -4,7 +4,7 @@ import { EmojiItemInfo, EmojiType } from '../types';
 import * as css from './styles.css';
 import { PackImageReader } from '../../../plugins/custom-emoji';
 import { IEmoji } from '../../../plugins/emoji';
-import { useCachedMediaSrc } from '../../../hooks/useCachedMediaSrc';
+import { PackMedia } from '../../PackMedia';
 
 export const getEmojiItemInfo = (element: Element): EmojiItemInfo | undefined => {
   const label = element.getAttribute('title');
@@ -48,7 +48,6 @@ type CustomEmojiItemProps = {
   image: PackImageReader;
 };
 export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
-  const { src, ref } = useCachedMediaSrc(image.url);
   return (
     <Box
       as="button"
@@ -62,20 +61,15 @@ export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
       data-emoji-data={image.url}
       data-emoji-shortcode={image.shortcode}
     >
-      {/* The wrapper is what the viewport observer watches; the <img> only
-          mounts once a source exists, because an <img> without src shows the
-          browser's broken-image glyph. */}
-      <span ref={ref} className={`${css.MediaSlot} ${css.CustomEmojiImg}`} aria-hidden={!src}>
-        {src && (
-          <img
-            loading="lazy"
-            decoding="async"
-            className={css.CustomEmojiImg}
-            alt={image.body || image.shortcode}
-            src={src}
-          />
-        )}
-      </span>
+      <PackMedia
+        interactive={false}
+        mxc={image.url}
+        info={image.info}
+        persist
+        size={32}
+        className={css.CustomEmojiImg}
+        alt={image.body || image.shortcode}
+      />
     </Box>
   );
 }
@@ -85,7 +79,6 @@ type StickerItemProps = {
 };
 
 export function StickerItem({ image }: StickerItemProps) {
-  const { src, ref } = useCachedMediaSrc(image.url);
   return (
     <Box
       as="button"
@@ -99,20 +92,15 @@ export function StickerItem({ image }: StickerItemProps) {
       data-emoji-data={image.url}
       data-emoji-shortcode={image.shortcode}
     >
-      {/* The wrapper is what the viewport observer watches; the <img> only
-          mounts once a source exists, because an <img> without src shows the
-          browser's broken-image glyph. */}
-      <span ref={ref} className={`${css.MediaSlot} ${css.StickerImg}`} aria-hidden={!src}>
-        {src && (
-          <img
-            loading="lazy"
-            decoding="async"
-            className={css.StickerImg}
-            alt={image.body || image.shortcode}
-            src={src}
-          />
-        )}
-      </span>
+      <PackMedia
+        interactive={false}
+        mxc={image.url}
+        info={image.info}
+        persist
+        size={96}
+        className={css.StickerImg}
+        alt={image.body || image.shortcode}
+      />
     </Box>
   );
 }

@@ -1,3 +1,4 @@
+import { packVariantOwner, clearPackMediaRegistry } from './media/packMediaRegistry';
 // On-disk (IndexedDB) cache for image-pack media only — emoji items, sticker
 // items, and pack avatar icons (everything that goes through
 // useCachedMediaSrc). Nothing else — never message attachments, never
@@ -101,7 +102,10 @@ export const computeSweepDeletions = (
   referencedMxcs.size === 0
     ? []
     : entries
-        .filter((entry) => !referencedMxcs.has(entry.key) && now - entry.lastUsed >= minAgeMs)
+        .filter(
+          (entry) =>
+            !referencedMxcs.has(packVariantOwner(entry.key)) && now - entry.lastUsed >= minAgeMs
+        )
         .map((entry) => entry.key);
 
 /** Whether a read should pay for a `lastUsed` write given the throttle window. */
@@ -359,6 +363,7 @@ export const sweepPackMedia = async (
 
 /** Delete every entry. Called from the same logout/clear sites as clearMediaCache(). */
 export const clearPackMediaStore = async (): Promise<void> => {
+  clearPackMediaRegistry();
   try {
     await withMutex(() => runRequest('readwrite', (store) => store.clear()));
   } catch {

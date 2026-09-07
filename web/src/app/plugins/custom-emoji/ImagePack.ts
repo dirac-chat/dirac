@@ -1,4 +1,5 @@
 import { MatrixEvent } from 'matrix-js-sdk';
+import { registerPackMedia } from '../../utils/media/packMediaRegistry';
 import { PackAddress } from './PackAddress';
 import { PackImageReader } from './PackImageReader';
 import { PackImagesReader } from './PackImagesReader';
@@ -6,6 +7,8 @@ import { PackMetaReader } from './PackMetaReader';
 import { ImageUsage, PackContent } from './types';
 
 export class ImagePack {
+  public readonly content: PackContent;
+
   public readonly id: string;
 
   public readonly deleted: boolean;
@@ -22,6 +25,7 @@ export class ImagePack {
 
   constructor(id: string, content: PackContent, address: PackAddress | undefined) {
     this.id = id;
+    this.content = content;
 
     this.address = address;
 
@@ -29,6 +33,10 @@ export class ImagePack {
 
     this.meta = new PackMetaReader(content.pack ?? {});
     this.images = new PackImagesReader(content.images ?? {});
+    Object.values(content.images ?? {}).forEach((image) => {
+      if (typeof image?.url === 'string') registerPackMedia(image.url, image.info);
+    });
+    if (typeof content.pack?.avatar_url === 'string') registerPackMedia(content.pack.avatar_url);
   }
 
   static fromMatrixEvent(id: string, matrixEvent: MatrixEvent) {

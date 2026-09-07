@@ -16,6 +16,7 @@ import {
 import classNames from 'classnames';
 import { BlurhashCanvas } from 'react-blurhash';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
+import { useCachedMediaSrc } from '../../../hooks/useCachedMediaSrc';
 import {
   IImageInfo,
   IThumbnailContent,
@@ -88,6 +89,7 @@ type ImageContentSource = {
 };
 
 export type ImageContentProps = {
+  packMedia?: boolean;
   body: string;
   mimeType?: string;
   url: string;
@@ -114,6 +116,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       className,
       body,
       mimeType,
+      packMedia = false,
       url,
       info,
       encInfo,
@@ -133,9 +136,32 @@ export const ImageContent = as<'div', ImageContentProps>(
   ) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
+    const [hovered, setHovered] = useState(false);
+    const cachedPack = packMedia && !encInfo;
+    const packDisplay = useCachedMediaSrc(cachedPack ? url : undefined, {
+      info,
+      size: 160,
+      previewAnimation: hovered,
+      autoLoad: autoPlay,
+    });
+    const packRef = packDisplay.ref;
+    const loadPackDisplay = packDisplay.load;
+    const elementRef = useCallback(
+      (node: HTMLDivElement | null) => {
+        packRef(node);
+        if (typeof ref === 'function') ref(node);
+        else if (ref) {
+          const forwarded = ref as React.MutableRefObject<HTMLDivElement | null>;
+          forwarded.current = node;
+        }
+      },
+      [ref, packRef]
+    );
     const blurHash = validBlurHash(info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
     const originalImageIsAnimated = useMemo(
-      () => !!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType),
+      () =>
+        info?.is_animated ??
+        (!!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType)),
       [body, info, mimeType]
     );
     const originalImageIsSmallEnoughToAnimate = useMemo(() => {
@@ -228,7 +254,6 @@ export const ImageContent = as<'div', ImageContentProps>(
       owned: boolean;
       bytes?: number;
     }>();
-    const [hovered, setHovered] = useState(false);
 
     // Which in-memory pool (see ../../../utils/media-cache) this render's
     // bytes belong to: a thumbnail_file/generated-thumbnail source is small
@@ -307,15 +332,23 @@ export const ImageContent = as<'div', ImageContentProps>(
     };
 
     const handleRetry = () => {
+      if (cachedPack) {
+        loadPackDisplay();
+        return;
+      }
       setError(false);
       setPendingKey(requestKey);
-      loadSrc();
+      loadSrc().catch(() => undefined);
     };
 
     const loadCurrentSrc = useCallback(() => {
+      if (cachedPack) {
+        loadPackDisplay();
+        return;
+      }
       setPendingKey(requestKey);
-      loadSrc();
-    }, [requestKey, loadSrc]);
+      loadSrc().catch(() => undefined);
+    }, [requestKey, loadSrc, cachedPack, loadPackDisplay]);
 
     useEffect(() => {
       setLoad(false);
@@ -323,11 +356,11 @@ export const ImageContent = as<'div', ImageContentProps>(
     }, [requestKey]);
 
     useEffect(() => {
-      if (!autoPlay) return;
+      if (!autoPlay || cachedPack) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
       loadCurrentSrc();
-    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
+    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc, cachedPack]);
 
     // Auto-load flipped off mid-session (the per-room switch arriving via
     // account-data sync, or the user toggling the setting): re-gate content
@@ -379,9 +412,12 @@ export const ImageContent = as<'div', ImageContentProps>(
       pendingKey === requestKey && srcState.status === AsyncStatus.Success
         ? srcState.data.src
         : undefined;
-    const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
-    const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
-    const srcForCurrent = successForCurrent ?? resolvedForCurrent;
+    const requestInFlight =
+      !cachedPack && pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
+    const requestFailed = cachedPack
+      ? packDisplay.error
+      : pendingKey === requestKey && srcState.status === AsyncStatus.Error;
+    const srcForCurrent = cachedPack ? packDisplay.src : successForCurrent ?? resolvedForCurrent;
     const resolvedBytesForCurrent =
       resolved?.key === requestKey && typeof resolved.bytes === 'number'
         ? resolved.bytes
@@ -438,8 +474,10 @@ export const ImageContent = as<'div', ImageContentProps>(
         className={classNames(css.RelativeBase, className)}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
         {...props}
-        ref={ref}
+        ref={elementRef}
       >
         {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
           <AttachmentViewerOverlay open={viewer} requestClose={() => setViewer(false)}>
@@ -459,20 +497,24 @@ export const ImageContent = as<'div', ImageContentProps>(
             punch={1}
           />
         )}
-        {!autoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
-          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
-            <Button
-              variant="Secondary"
-              fill="Solid"
-              radii="300"
-              size="300"
-              onClick={loadCurrentSrc}
-              before={<Icon size="Inherit" src={Icons.Photo} filled />}
-            >
-              <Text size="B300">View</Text>
-            </Button>
-          </Box>
-        )}
+        {(cachedPack || !autoPlay) &&
+          !blurred &&
+          !srcForCurrent &&
+          !requestInFlight &&
+          !requestFailed && (
+            <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+              <Button
+                variant="Secondary"
+                fill="Solid"
+                radii="300"
+                size="300"
+                onClick={loadCurrentSrc}
+                before={<Icon size="Inherit" src={Icons.Photo} filled />}
+              >
+                <Text size="B300">View</Text>
+              </Button>
+            </Box>
+          )}
         {typeof srcForCurrent === 'string' && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
             {renderImage({

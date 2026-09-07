@@ -313,12 +313,16 @@ export const tokenForSameOrigin = (
   }
 };
 
-export const downloadMedia = async (src: string, accessToken?: string | null): Promise<Blob> => {
+export const downloadMedia = async (
+  src: string,
+  accessToken?: string | null,
+  signal?: AbortSignal
+): Promise<Blob> => {
   const headers: Record<string, string> = {};
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const res = await fetch(src, { method: 'GET', headers });
+  const res = await fetch(src, { method: 'GET', headers, signal });
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
   const blob = await res.blob();
   return blob;

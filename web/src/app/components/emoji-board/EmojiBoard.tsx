@@ -11,14 +11,14 @@ import React, {
 } from 'react';
 import { Box, config, Icons, Scroll } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../drawer/focusTrap';
 import { isKeyHotkey } from 'is-hotkey';
 import { Room } from 'matrix-js-sdk';
 import { atom, PrimitiveAtom, useAtom, useSetAtom } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
 import { IEmoji, emojiGroups, emojis } from '../../plugins/emoji';
 import { useEmojiGroupLabels } from './useEmojiGroupLabels';
 import { useEmojiGroupIcons } from './useEmojiGroupIcons';
@@ -32,7 +32,6 @@ import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearc
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
 import { addRecentEmoji, addRecentCustomEmoji } from '../../plugins/recent-emoji';
-import { useCachedMediaSrc } from '../../hooks/useCachedMediaSrc';
 import {
   getGlobalImagePacks,
   getRoomImagePacks,
@@ -160,15 +159,7 @@ const useItemRenderer = (tab: EmojiBoardTab) => {
   return renderItem;
 };
 
-// Resolves a pack's avatar mxc URL to a cached src. Split out from
-// EmojiSidebar/StickerSidebar because useCachedMediaSrc is a hook and can't
-// be called from inside their packs.map() callbacks.
-//
-// `eager: true`: there are only ever a couple dozen packs at most, always
-// visible in the sidebar (never virtualized away), so unlike the board's
-// item grid there's no flood to gate against here — and ImageGroupIcon only
-// renders an `<img>` once `url` is already set, so there'd be nothing for
-// the intersection-gated `ref` to observe until it's already too late.
+// Sidebar avatars share the same visibility, animation and cache policy as items.
 type PackAvatarIconProps = {
   active: boolean;
   id: string;
@@ -177,8 +168,9 @@ type PackAvatarIconProps = {
   onClick: (id: string) => void;
 };
 function PackAvatarIcon({ active, id, label, avatarMxcUrl, onClick }: PackAvatarIconProps) {
-  const { src } = useCachedMediaSrc(avatarMxcUrl, { eager: true });
-  return <ImageGroupIcon active={active} id={id} label={label} url={src} onClick={onClick} />;
+  return (
+    <ImageGroupIcon active={active} id={id} label={label} mxc={avatarMxcUrl} onClick={onClick} />
+  );
 }
 
 type EmojiSidebarProps = {
@@ -374,7 +366,12 @@ type EmojiBoardProps = {
   returnFocusOnDeactivate?: boolean;
   onEmojiSelect?: (unicode: string, shortcode: string) => void;
   onCustomEmojiSelect?: (mxc: string, shortcode: string) => void;
-  onStickerSelect?: (mxc: string, shortcode: string, label: string) => void;
+  onStickerSelect?: (
+    mxc: string,
+    shortcode: string,
+    label: string,
+    image?: PackImageReader
+  ) => void;
   allowTextCustomEmoji?: boolean;
   addToRecentEmoji?: boolean;
   /**
@@ -446,7 +443,10 @@ export function EmojiBoard({
       const referencedMxcs = new Set<string>();
       const addPack = (pack: ImagePack) => {
         if (pack.meta.avatar) referencedMxcs.add(pack.meta.avatar);
-        pack.images.collection.forEach((image) => referencedMxcs.add(image.url));
+        pack.images.collection.forEach((image) => {
+          referencedMxcs.add(image.url);
+          if (image.info?.thumbnail_url) referencedMxcs.add(image.info.thumbnail_url);
+        });
       };
 
       const userPack = getUserImagePack(mx);
@@ -528,7 +528,10 @@ export function EmojiBoard({
       }
     }
     if (emojiInfo.type === EmojiType.Sticker) {
-      onStickerSelect?.(emojiInfo.data, emojiInfo.shortcode, emojiInfo.label);
+      const image = imagePacks
+        .flatMap((pack) => pack.getImages(ImageUsage.Sticker))
+        .find((entry) => entry.url === emojiInfo.data && entry.shortcode === emojiInfo.shortcode);
+      onStickerSelect?.(emojiInfo.data, emojiInfo.shortcode, emojiInfo.label, image);
     }
     // Inline (mobile keyboard-swap) keeps the board open after picking an emoji
     // so you can add several without it collapsing and dropping the composer.

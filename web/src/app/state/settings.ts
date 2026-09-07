@@ -119,6 +119,7 @@ export interface Settings {
 
   // Opt-in original-image compression + unconditional geo-strip. Per-device.
   imageCompression: ImageCompressionSettings;
+  optimizePackImages: boolean;
 
   developerTools: boolean;
 }
@@ -179,6 +180,7 @@ const defaultSettings: Settings = {
   syncRoomNotificationOverrides: true,
 
   imageCompression: DEFAULT_IMAGE_COMPRESSION_SETTINGS,
+  optimizePackImages: true,
 
   developerTools: false,
 };

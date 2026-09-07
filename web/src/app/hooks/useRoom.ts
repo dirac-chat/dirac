@@ -5,6 +5,8 @@ const RoomContext = createContext<Room | null>(null);
 
 export const RoomProvider = RoomContext.Provider;
 
+export const useOptionalRoom = () => useContext(RoomContext);
+
 export function useRoom(): Room {
   const room = useContext(RoomContext);
   if (!room) throw new Error('Room not provided!');

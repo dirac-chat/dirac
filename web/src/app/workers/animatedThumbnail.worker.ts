@@ -2,6 +2,7 @@
 
 import { ParsedFrame, decompressFrames, parseGIF } from 'gifuct-js';
 import * as UPNG from 'upng-js';
+import { gifRepeatsToWebpPlays, preservedFrameDuration } from '../utils/media/packMediaPolicy';
 
 import {
   inspectAnimatedImageBytes,
@@ -9,6 +10,7 @@ import {
 } from '../utils/media/animatedImage';
 import { animatedWebpCodec, AnimatedWebpFrame } from '../utils/media/codecs/animatedWebpCodec';
 import { getAnimatedWebpLoopCount } from '../utils/media/codecs/webpContainer';
+import { preserveWebpTiming } from '../utils/media/codecs/preserveWebpTiming';
 import {
   ANIMATED_THUMBNAIL_HARD_TARGET_BYTES,
   ANIMATED_THUMBNAIL_MAX_ACCEPTABLE_BYTES,
@@ -214,7 +216,8 @@ const blendGifPatch = (
 const decodeWithGifuct = (
   data: Uint8Array,
   targetWidth: number,
-  targetHeight: number
+  targetHeight: number,
+  preserveAnimation = false
 ): PreparedAnimation => {
   const parsed = parseGIF(
     data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
@@ -222,7 +225,12 @@ const decodeWithGifuct = (
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
-  const loopCount = extractGifLoopCount(parsed.frames as any);
+  // gifuct substitutes 100 ms for zero/missing delays. Those ambiguous files
+  // stay original rather than silently acquiring new timing on upload.
+  if (preserveAnimation && parsed.frames.some((frame: any) => frame.image && !frame.gce?.delay))
+    throw new Error('GIF frame timing cannot be preserved');
+  const repeats = extractGifLoopCount(parsed.frames as any);
+  const loopCount = preserveAnimation ? gifRepeatsToWebpPlays(repeats) : repeats;
   const scaler = createFrameScaler(targetWidth, targetHeight);
 
   let pixels: Uint8ClampedArray = new Uint8ClampedArray(width * height * 4);
@@ -242,7 +250,7 @@ const decodeWithGifuct = (
       rgba: scaler.scaleRgba(new Uint8Array(pixels), width, height),
       width: targetWidth,
       height: targetHeight,
-      durationMs: normalizeDuration(frame.delay),
+      durationMs: (preserveAnimation ? preservedFrameDuration : normalizeDuration)(frame.delay),
     });
 
     previousFrame = frame;
@@ -262,11 +270,14 @@ const decodeWithGifuct = (
 const decodeWithUpng = (
   data: Uint8Array,
   targetWidth: number,
-  targetHeight: number
+  targetHeight: number,
+  preserveAnimation = false
 ): PreparedAnimation => {
   const decoded = UPNG.decode(
     data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
   );
+  if (preserveAnimation && (decoded.tabs.acTL?.num_plays ?? 0) > 65535)
+    throw new Error('Loop count cannot be preserved');
   const scaler = createFrameScaler(targetWidth, targetHeight);
   const decodedFrames = UPNG.toRGBA8(decoded);
   const frames = decodedFrames.map((frame, index) => {
@@ -276,7 +287,9 @@ const decodeWithUpng = (
       rgba: scaled,
       width: targetWidth,
       height: targetHeight,
-      durationMs: normalizeDuration(decoded.frames[index]?.delay),
+      durationMs: (preserveAnimation ? preservedFrameDuration : normalizeDuration)(
+        decoded.frames[index]?.delay
+      ),
     };
   });
 
@@ -294,7 +307,8 @@ const decodeWithUpng = (
 const decodeWithAnimatedWebp = async (
   data: Uint8Array,
   targetWidth: number,
-  targetHeight: number
+  targetHeight: number,
+  preserveAnimation = false
 ): Promise<PreparedAnimation> => {
   const decodedFrames = await animatedWebpCodec.decodeAnimation?.(data);
   if (!decodedFrames || decodedFrames.length === 0) {
@@ -306,7 +320,7 @@ const decodeWithAnimatedWebp = async (
     rgba: scaler.scaleRgba(frame.rgba, frame.width, frame.height),
     width: targetWidth,
     height: targetHeight,
-    durationMs: normalizeDuration(frame.durationMs),
+    durationMs: (preserveAnimation ? preservedFrameDuration : normalizeDuration)(frame.durationMs),
   }));
 
   return {
@@ -404,21 +418,24 @@ const decodeAnimation = async (
   mimeType: string,
   format: ReturnType<typeof inspectAnimatedImageBytes>['format'],
   targetWidth: number,
-  targetHeight: number
+  targetHeight: number,
+  preserveAnimation = false
 ): Promise<PreparedAnimation> => {
   throwIfCancelled(jobId);
 
-  const nativeDecoded = await decodeWithImageDecoder(data, mimeType, targetWidth, targetHeight);
+  const nativeDecoded = preserveAnimation
+    ? undefined
+    : await decodeWithImageDecoder(data, mimeType, targetWidth, targetHeight);
   if (nativeDecoded) return nativeDecoded;
 
   if (format === 'gif') {
-    return decodeWithGifuct(data, targetWidth, targetHeight);
+    return decodeWithGifuct(data, targetWidth, targetHeight, preserveAnimation);
   }
   if (format === 'apng') {
-    return decodeWithUpng(data, targetWidth, targetHeight);
+    return decodeWithUpng(data, targetWidth, targetHeight, preserveAnimation);
   }
   if (format === 'webp') {
-    return decodeWithAnimatedWebp(data, targetWidth, targetHeight);
+    return decodeWithAnimatedWebp(data, targetWidth, targetHeight, preserveAnimation);
   }
 
   throw new Error(`Unsupported animated image format: ${format}`);
@@ -711,7 +728,7 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
 const handleCompress = async (
   jobId: string,
   file: Blob,
-  options: { maxLongEdge: number; quality: number }
+  options: { maxLongEdge: number; quality: number; preserveAnimation?: boolean }
 ): Promise<void> => {
   const startedAt = now();
   try {
@@ -759,7 +776,8 @@ const handleCompress = async (
       inspection.mimeType,
       inspection.format,
       targetWidth,
-      targetHeight
+      targetHeight,
+      options.preserveAnimation
     );
     throwIfCancelled(jobId);
 
@@ -775,12 +793,17 @@ const handleCompress = async (
       inspection
     );
 
-    const encodedBytes = await animatedWebpCodec.encodeAnimation(
+    let encodedBytes = await animatedWebpCodec.encodeAnimation(
       decoded.frames,
       decoded.width,
       decoded.height,
       { quality: options.quality, loopCount: decoded.loopCount }
     );
+    if (options.preserveAnimation)
+      encodedBytes = preserveWebpTiming(
+        encodedBytes,
+        decoded.frames.map((frame) => frame.durationMs)
+      );
     throwIfCancelled(jobId);
 
     const blob = new Blob([encodedBytes as BlobPart], { type: ANIMATED_THUMBNAIL_MIME_TYPE });

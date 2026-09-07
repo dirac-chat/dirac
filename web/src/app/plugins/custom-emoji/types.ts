@@ -1,4 +1,4 @@
-import { IImageInfo } from '../../../types/matrix/common';
+import { IImageInfo, IThumbnailContent } from '../../../types/matrix/common';
 
 // https://github.com/Sorunome/matrix-doc/blob/soru/emotes/proposals/2545-emotes.md
 
@@ -20,15 +20,17 @@ export enum ImageUsage {
 }
 
 export type PackImage = {
+  [key: string]: unknown;
   url: string;
   body?: string;
   usage?: ImageUsage[];
-  info?: IImageInfo;
+  info?: IImageInfo & IThumbnailContent;
 };
 
 export type PackImages = Record<string, PackImage>;
 
 export type PackMeta = {
+  [key: string]: unknown;
   display_name?: string;
   avatar_url?: string;
   attribution?: string;
@@ -36,6 +38,7 @@ export type PackMeta = {
 };
 
 export type PackContent = {
+  [key: string]: unknown;
   pack?: PackMeta;
   images?: PackImages;
 };
