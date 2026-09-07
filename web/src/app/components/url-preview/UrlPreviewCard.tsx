@@ -31,6 +31,12 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
+import {
+  getPreviewUrl,
+  getTwitterProfileHandle,
+  getTwitterStatusApiUrl,
+  isTwitterUrl,
+} from './twitterUrl';
 
 const linkStyles = { color: color.Success.Main };
 // Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
@@ -164,66 +170,6 @@ function renderMultilinePreviewText(value: string): React.ReactNode {
   }, []);
 }
 
-// Returns the canonical `/<user>/status/<id>` portion of a tweet path, dropping any
-// trailing segments such as `/photo/1` or `/video/1`. fxTwitter's API 404s on those
-// suffixes, so we normalize before building API/preview URLs (the displayed link keeps
-// the original URL).
-function getTwitterStatusPath(pathname: string): string | null {
-  const match =
-    pathname.match(/^\/(?:i\/web\/)?status\/\d+/i) || pathname.match(/^\/[^/]+\/status\/\d+/i);
-  return match ? match[0] : null;
-}
-
-function isTwitterStatusPath(pathname: string): boolean {
-  return getTwitterStatusPath(pathname) !== null;
-}
-
-function isTwitterHost(hostname: string): boolean {
-  return (
-    hostname === 'x.com' ||
-    hostname === 'www.x.com' ||
-    hostname === 'twitter.com' ||
-    hostname === 'www.twitter.com'
-  );
-}
-
-function getTwitterProfileHandle(url: string): string | null {
-  try {
-    const u = new URL(url);
-    if (!isTwitterHost(u.hostname)) return null;
-
-    const pathname = u.pathname.replace(/\/+$/, '');
-    if (!pathname || pathname === '/' || isTwitterStatusPath(pathname)) return null;
-
-    const firstSegment = pathname.split('/').filter(Boolean)[0];
-    if (!firstSegment) return null;
-
-    const cleaned = firstSegment.replace(/^@/, '');
-    if (!/^[A-Za-z0-9_]{1,15}$/.test(cleaned)) return null;
-
-    const reservedRoutes = new Set([
-      'compose',
-      'explore',
-      'hashtag',
-      'home',
-      'i',
-      'intent',
-      'login',
-      'messages',
-      'notifications',
-      'search',
-      'settings',
-      'share',
-      'signup',
-    ]);
-
-    if (reservedRoutes.has(cleaned.toLowerCase())) return null;
-    return cleaned;
-  } catch {
-    return null;
-  }
-}
-
 function asObject(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'object' || value === null) return null;
   return value as Record<string, unknown>;
@@ -293,22 +239,6 @@ function buildTranslationLabel(translation: TwitterTranslation): string {
   return label;
 }
 
-function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
-  try {
-    const u = new URL(url);
-    const statusPath = getTwitterStatusPath(u.pathname);
-    if (!isTwitterHost(u.hostname) || !statusPath) return null;
-    u.hostname = 'api.fxtwitter.com';
-    // Appending a language code asks fxTwitter for a translation alongside the original.
-    u.pathname = targetLang ? `${statusPath}/${targetLang}` : statusPath;
-    u.search = '';
-    u.hash = '';
-    return u.href;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
@@ -356,28 +286,6 @@ function useAuthenticatedImgSrc(
   }, [httpUrl, useAuthentication, accessToken, baseUrl]);
 
   return blobUrl;
-}
-
-/**
- * Rewrite URLs to alternative frontends that provide better embed metadata.
- * Only affects the URL sent to the preview API, not the displayed link.
- */
-function getPreviewUrl(url: string): string {
-  try {
-    const u = new URL(url);
-    // Use fxTwitter only for status URLs; profile pages can return unresolved placeholders.
-    const statusPath = getTwitterStatusPath(u.pathname);
-    if (isTwitterHost(u.hostname) && statusPath) {
-      u.hostname = 'fxtwitter.com';
-      u.pathname = statusPath;
-      u.search = '';
-      u.hash = '';
-      return u.href;
-    }
-  } catch {
-    // invalid URL, return as-is
-  }
-  return url;
 }
 
 /**
@@ -437,10 +345,6 @@ function getYouTubeStartSeconds(url: string): number | null {
   if (!match || (!match[1] && !match[2] && !match[3])) return null;
   const seconds = Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
   return seconds > 0 ? seconds : null;
-}
-
-function isTwitterUrl(url: string): boolean {
-  return /^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i.test(url);
 }
 
 function normalizeUrlLike(value: string): string {
