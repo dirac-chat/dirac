@@ -16,6 +16,7 @@ const graphic = await readFile(fixture);
 const animation = await readFile(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
 let requests = [];
 let failThumbnail = false;
+let corruptThumbnail = false;
 let animatedResponses = false;
 await page.route('**/__media/**', async (route) => {
   const request = route.request();
@@ -26,6 +27,8 @@ await page.route('**/__media/**', async (route) => {
   });
   const thumbnail = new URL(request.url()).searchParams.get('width');
   if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
+  else if (corruptThumbnail && thumbnail)
+    await route.fulfill({ contentType: 'image/png', body: 'broken' });
   else
     await route.fulfill({
       contentType: animatedResponses ? 'image/gif' : 'image/png',
@@ -58,6 +61,7 @@ try {
   console.log('Codec fixtures:', JSON.stringify(codecs));
   await run('reset');
   console.log('Upload checks:', await run('uploadChecks'));
+  assert.deepEqual(await run('orientation'), { w: 60, h: 120 });
   await run('reset');
   await run('mountPack');
   assert.equal(
@@ -112,6 +116,7 @@ try {
   saved = (await run('applied'))[0].draft;
   assert.equal(saved.images.smile.body, 'Original description');
   assert.equal(saved.images.smile.vendor, 'preserved');
+  assert.equal(saved.images.smile.info['vendor.license'], 'CC0');
   const count = (await run('uploads')).length;
   await page.getByRole('button', { name: 'Optimize existing pack' }).click();
   await ready();
@@ -137,6 +142,35 @@ try {
   assert.equal(requests.length, failedRequests, 'failed thumbnail retried immediately');
   assert.ok(await run('resolve', { manual: true }));
   failThumbnail = false;
+  await run('reset');
+  requests = [];
+  corruptThumbnail = true;
+  const staticInfo = { size: graphic.length, w: 768, h: 512, is_animated: false };
+  assert.equal((await run('resolve', { info: staticInfo, persist: true })).size, graphic.length);
+  assert.equal(await run('thumbnailOnDisk'), false, 'undecodable thumbnail persisted');
+  assert.ok(
+    requests.some((request) => !new URL(request.url).searchParams.get('width')),
+    'valid original was not tried after corrupt thumbnail'
+  );
+  assert.equal((await run('resolve', { info: staticInfo, manual: true })).size, graphic.length);
+  await run('reset');
+  requests = [];
+  await run('seedInvalidThumbnail');
+  assert.equal((await run('resolve', { info: staticInfo, persist: true })).size, graphic.length);
+  assert.equal(await run('thumbnailOnDisk'), false, 'old corrupt thumbnail was not evicted');
+  await run('reset');
+  requests = [];
+  assert.equal(
+    await run('resolve'),
+    undefined,
+    'corrupt thumbnail bypassed unknown-original download limit'
+  );
+  assert.ok(requests.every((request) => new URL(request.url).searchParams.get('width')));
+  await run('reset');
+  requests = [];
+  assert.equal(await run('resolve', { info: staticInfo, allowNetwork: false }), undefined);
+  assert.equal(requests.length, 0, 'corrupt thumbnail fallback bypassed data saver');
+  corruptThumbnail = false;
   await run('reset');
   requests = [];
   await run('setting', 'mediaAutoLoad', 'always');

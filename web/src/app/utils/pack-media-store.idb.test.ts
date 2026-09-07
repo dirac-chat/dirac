@@ -27,6 +27,16 @@ function makeBlob(bytes: number, tag = 'x'): Blob {
   return new Blob([tag.repeat(bytes)]);
 }
 
+test('removing an invalid representation keeps unrelated persisted media', async () => {
+  const { putPackMedia, getPackMedia, removePackMedia } = await loadFresh();
+  await putPackMedia('invalid', makeBlob(6));
+  await putPackMedia('valid', makeBlob(10));
+  await removePackMedia('invalid');
+  await removePackMedia('missing');
+  assert.equal(await getPackMedia('invalid'), undefined);
+  assert.equal((await getPackMedia('valid'))?.size, 10);
+});
+
 test('put then get round-trips a blob through the real store', async () => {
   const { putPackMedia, getPackMedia } = await loadFresh();
   const blob = makeBlob(10, 'a');

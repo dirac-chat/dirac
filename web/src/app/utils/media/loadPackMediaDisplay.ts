@@ -3,10 +3,16 @@ import { MatrixClient } from 'matrix-js-sdk';
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { packMediaSources, packIsAnimated } from './packMediaSource';
 import { inspectAnimatedImageBytes } from './animatedImage';
-import { getPackMedia, putPackMedia } from '../pack-media-store';
-import { getCachedMedia, loadCachedMedia, buildMediaCacheKey } from '../media-cache';
+import { getPackMedia, putPackMedia, removePackMedia } from '../pack-media-store';
+import {
+  getCachedMedia,
+  loadCachedMedia,
+  buildMediaCacheKey,
+  invalidateCachedMedia,
+} from '../media-cache';
 import { downloadMedia, mxcUrlToHttp } from '../matrix';
 import { packMediaGeneration } from './packMediaRegistry';
+import { validatePackMedia, InvalidPackMediaError } from './validatePackMedia';
 // Negative cache avoids retry storms for unsupported thumbnail endpoints.
 const failedSources = new Map<string, number>();
 let failedGeneration = packMediaGeneration();
@@ -77,12 +83,14 @@ export const loadPackMediaDisplay = async (
             mediaUrl,
             authentication ? mx.getAccessToken() : undefined
           );
+          await validatePackMedia(downloaded);
           if (persist && generation === packMediaGeneration())
             await putPackMedia(source.diskKey, downloaded);
           return downloaded;
         });
       }
       if (isCancelled()) return undefined;
+      await validatePackMedia(blob);
       let animated = animationChecks.get(blob);
       if (animated === undefined) {
         animated = inspectAnimatedImageBytes(new Uint8Array(await blob.arrayBuffer())).animated;
@@ -93,7 +101,11 @@ export const loadPackMediaDisplay = async (
       if (animate && packIsAnimated(currentInfo) === true && !animated && !source.original)
         continue;
       return blob;
-    } catch {
+    } catch (error) {
+      if (error instanceof InvalidPackMediaError) {
+        invalidateCachedMedia(cacheKey);
+        if (persist) await removePackMedia(source.diskKey);
+      }
       failedSources.set(url, Date.now() + 30_000);
       while (failedSources.size > 512) failedSources.delete(failedSources.keys().next().value!);
     }

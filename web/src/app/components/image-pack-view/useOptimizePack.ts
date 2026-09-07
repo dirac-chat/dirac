@@ -9,6 +9,7 @@ import { buildMediaCacheKey, getCachedMedia } from '../../utils/media-cache';
 import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { preparePackMedia } from '../../utils/media/preparePackMedia';
 import { PackUploadSession } from '../../utils/media/uploadPackMedia';
+import { mergePackMediaInfo } from '../../utils/media/mergePackMediaInfo';
 import { packOptimizationLabel } from './PackUpload';
 
 export function useOptimizePack(
@@ -94,7 +95,7 @@ export function useOptimizePack(
           }
           controller.signal.throwIfAborted();
           const retained = result.image.url === image.url;
-          const info = retained ? { ...image.info, ...result.image.info } : result.image.info;
+          const info = mergePackMediaInfo(image.info, result.image.info, retained);
           callback.current(
             shortcode,
             new PackImageReader(image.shortcode, result.image.url, { ...image.content, info }),

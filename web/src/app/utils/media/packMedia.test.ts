@@ -18,6 +18,7 @@ import {
   clearPackMediaRegistry,
 } from './packMediaRegistry';
 import { inspectPackMedia } from './inspectPackMedia';
+import { mergePackMediaInfo } from './mergePackMediaInfo';
 import { MATRIX_IMAGE_ANIMATED_PROPERTY_NAME } from '../../../types/matrix/common';
 
 test('pack targets respect overrides, both usage, and bounded DPR', () => {
@@ -114,4 +115,49 @@ test('avatar registration does not erase image metadata; logout clears registry'
   assert.equal(getRegisteredPackMedia('mxc://s/test')?.w, 128);
   clearPackMediaRegistry();
   assert.equal(getRegisteredPackMedia('mxc://s/test'), undefined);
+});
+
+test('JPEG dimensions honor all EXIF orientations and bound TIFF offsets to the APP1 segment', () => {
+  [true, false].forEach((little) => {
+    [1, 2, 3, 4, 5, 6, 7, 8].forEach((orientation) => {
+      const app1 = new Uint8Array(36);
+      app1.set([255, 225, 0, 34, 69, 120, 105, 102, 0, 0]);
+      app1.set(little ? [73, 73] : [77, 77], 10);
+      const view = new DataView(app1.buffer);
+      view.setUint16(12, 42, little);
+      view.setUint32(14, 8, little);
+      view.setUint16(18, 1, little);
+      view.setUint16(20, 0x0112, little);
+      view.setUint16(22, 3, little);
+      view.setUint32(24, 1, little);
+      view.setUint16(28, orientation, little);
+      const sof = [255, 192, 0, 11, 8, 0, 60, 0, 120, 1, 1, 0x11, 0];
+      const inspect = () =>
+        inspectPackMedia(Uint8Array.from([255, 216, ...app1, ...sof, 255, 217]), 'image/jpeg');
+      assert.equal(inspect().width, orientation >= 5 ? 60 : 120);
+      assert.equal(inspect().height, orientation >= 5 ? 120 : 60);
+      // A directory outside its EXIF segment must not borrow bytes from SOF.
+      view.setUint32(14, 0xffffffff, little);
+      assert.equal(inspect().width, 120);
+      view.setUint32(14, 24, little);
+      assert.equal(inspect().width, 120);
+    });
+  });
+});
+
+test('optimization keeps extension metadata while replacing media-derived info', () => {
+  const existing = {
+    w: 1024,
+    mimetype: 'image/gif',
+    thumbnail_url: 'mxc://s/old-thumb',
+    thumbnail_info: { w: 128 },
+    'xyz.amorgan.blurhash': 'old',
+    'vendor.license': { id: 'CC0' },
+  };
+  const replacement = { w: 256, h: 256, mimetype: 'image/webp', is_animated: true };
+  const replaced = mergePackMediaInfo(existing, replacement, false);
+  assert.deepEqual(replaced, { ...replacement, 'vendor.license': { id: 'CC0' } });
+  const retained = mergePackMediaInfo(existing, replacement, true);
+  assert.equal(retained?.thumbnail_url, existing.thumbnail_url);
+  assert.equal(existing.w, 1024);
 });

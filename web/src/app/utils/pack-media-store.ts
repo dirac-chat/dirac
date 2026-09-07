@@ -361,6 +361,15 @@ export const sweepPackMedia = async (
   }
 };
 
+/** Remove a cached representation that the browser could not decode. */
+export const removePackMedia = async (key: string): Promise<void> => {
+  try {
+    await withMutex(() => deleteKeys([key]));
+  } catch {
+    // A failed cache eviction must not prevent the next display fallback.
+  }
+};
+
 /** Delete every entry. Called from the same logout/clear sites as clearMediaCache(). */
 export const clearPackMediaStore = async (): Promise<void> => {
   clearPackMediaRegistry();
