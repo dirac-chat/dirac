@@ -180,6 +180,17 @@ const setCacheEntry = (pool: Pool, key: string, blob: Blob): void => {
 // (see the coalescing note above), so at most one of these ever matches.
 const ALL_POOLS: MediaPool[] = ['pack', 'thumbnail', 'full'];
 
+/** Remove a representation that the browser could not decode. */
+export const invalidateCachedMedia = (key: string): void => {
+  ALL_POOLS.forEach((pool) => {
+    const entry = pools[pool].cache.get(key);
+    if (entry) {
+      pools[pool].cache.delete(key);
+      pools[pool].totalBytes -= entry.bytes;
+    }
+  });
+};
+
 /**
  * Peek at a cached Blob in `pool` without triggering a load. Touches LRU
  * order. On a miss in `pool`, falls back to checking every other pool for

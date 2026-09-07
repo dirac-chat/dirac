@@ -24,16 +24,12 @@ const readUint24LE = (bytes: Uint8Array, start: number): number =>
   bytes[start] | (bytes[start + 1] << 8) | (bytes[start + 2] << 16);
 
 const readUint32LE = (bytes: Uint8Array, start: number): number =>
-  bytes[start] |
-  (bytes[start + 1] << 8) |
-  (bytes[start + 2] << 16) |
-  (bytes[start + 3] << 24);
+  (bytes[start] | (bytes[start + 1] << 8) | (bytes[start + 2] << 16) | (bytes[start + 3] << 24)) >>>
+  0;
 
 const readUint32BE = (bytes: Uint8Array, start: number): number =>
-  (bytes[start] << 24) |
-  (bytes[start + 1] << 16) |
-  (bytes[start + 2] << 8) |
-  bytes[start + 3];
+  ((bytes[start] << 24) | (bytes[start + 1] << 16) | (bytes[start + 2] << 8) | bytes[start + 3]) >>>
+  0;
 
 const isPathologicalResolution = (width?: number, height?: number): boolean => {
   if (!width || !height) return false;
@@ -52,7 +48,7 @@ const inspectGif = (bytes: Uint8Array, size: number): AnimatedImageInspection | 
   let offset = 13;
   const packed = bytes[10];
   if ((packed & 0x80) !== 0) {
-    offset += 3 * (2 ** ((packed & 0x07) + 1));
+    offset += 3 * 2 ** ((packed & 0x07) + 1);
   }
 
   let frameCount = 0;
@@ -87,7 +83,7 @@ const inspectGif = (bytes: Uint8Array, size: number): AnimatedImageInspection | 
       const imagePacked = bytes[offset];
       offset += 1;
       if ((imagePacked & 0x80) !== 0) {
-        offset += 3 * (2 ** ((imagePacked & 0x07) + 1));
+        offset += 3 * 2 ** ((imagePacked & 0x07) + 1);
       }
       offset += 1;
       while (offset < bytes.length) {
@@ -130,7 +126,9 @@ const inspectPng = (bytes: Uint8Array, size: number): AnimatedImageInspection | 
     offset += 4;
     const chunkType = readAscii(bytes, offset, 4);
     offset += 4;
-    if (offset + chunkLength + 4 > bytes.length) break;
+    // Lengths are unsigned; every accepted chunk must fit and advance past
+    // its header/CRC. Never let malformed remote bytes move the cursor back.
+    if (chunkLength > bytes.length - offset - 4) break;
 
     if (chunkType === 'IHDR' && chunkLength >= 8) {
       width = readUint32BE(bytes, offset);
@@ -176,7 +174,7 @@ const inspectWebp = (bytes: Uint8Array, size: number): AnimatedImageInspection |
     const chunkLength = readUint32LE(bytes, offset + 4);
     const chunkStart = offset + 8;
     const chunkEnd = chunkStart + chunkLength;
-    if (chunkEnd > bytes.length) break;
+    if (chunkLength > bytes.length - chunkStart) break;
 
     if (chunkType === 'VP8X' && chunkLength >= 10) {
       const flags = bytes[chunkStart];

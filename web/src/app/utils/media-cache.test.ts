@@ -27,6 +27,19 @@ function makeBlob(bytes: number, tag = 'x'): Blob {
   return new Blob([tag.repeat(bytes)]);
 }
 
+test('invalidating a representation removes it across pools and preserves byte accounting', async () => {
+  const { loadCachedMedia, getCachedMedia, invalidateCachedMedia, getMediaCacheStats } =
+    await loadFresh();
+  await loadCachedMedia('thumbnail', 'invalid', async () => makeBlob(6));
+  const valid = await loadCachedMedia('pack', 'valid', async () => makeBlob(10));
+  invalidateCachedMedia('invalid');
+  invalidateCachedMedia('missing');
+  assert.equal(getCachedMedia('pack', 'invalid'), undefined);
+  assert.equal(getCachedMedia('pack', 'valid'), valid);
+  assert.equal(getMediaCacheStats('thumbnail').bytes, 0);
+  assert.equal(getMediaCacheStats('pack').bytes, 10);
+});
+
 // A promise a test can resolve/reject from outside, to control exactly when a
 // loader "finishes" its fake download.
 function deferred<T>(): {

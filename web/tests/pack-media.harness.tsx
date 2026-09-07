@@ -18,7 +18,8 @@ import { inspectAnimatedImageBytes } from '../src/app/utils/media/animatedImage'
 import { getAnimatedWebpLoopCount } from '../src/app/utils/media/codecs/webpContainer';
 import { loadPackMediaDisplay } from '../src/app/utils/media/loadPackMediaDisplay';
 import { clearMediaCache, getMediaCacheStats } from '../src/app/utils/media-cache';
-import { clearPackMediaStore, getPackMedia } from '../src/app/utils/pack-media-store';
+import { clearPackMediaStore, getPackMedia, putPackMedia } from '../src/app/utils/pack-media-store';
+import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
 
 const root = createRoot(document.getElementById('root')!);
 const store = createStore();
@@ -142,7 +143,7 @@ const api = {
           ? {
               smile: {
                 url: 'mxc://fixture/graphic',
-                info: { mimetype: 'image/png', w: 768, h: 512 },
+                info: { mimetype: 'image/png', w: 768, h: 512, 'vendor.license': 'CC0' },
                 body: 'Original description',
                 vendor: 'preserved',
               },
@@ -313,6 +314,36 @@ const api = {
     assert(result.url && !result.info?.thumbnail_url, 'thumbnail failure lost original');
     return { deduplicated: true, limit: true, thumbnailFallback: true };
   },
+  async orientation() {
+    const source = await file('rotated.jpg');
+    const url = URL.createObjectURL(source);
+    const image = new Image();
+    image.src = url;
+    try {
+      await image.decode();
+      for (const optimize of [false, true]) {
+        const prepared = await preparePackMedia(source, {
+          optimize,
+          signal: new AbortController().signal,
+        });
+        assert(prepared.file === source, 'efficient JPEG should retain original bytes');
+        assert(
+          prepared.info.w === image.naturalWidth && prepared.info.h === image.naturalHeight,
+          'JPEG dimensions disagree with displayed orientation'
+        );
+      }
+      return { w: image.naturalWidth, h: image.naturalHeight };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  },
+  seedInvalidThumbnail: () =>
+    putPackMedia(
+      packVariantKey('mxc://fixture/graphic', 64, true),
+      new Blob(['broken'], { type: 'image/png' })
+    ),
+  thumbnailOnDisk: () =>
+    getPackMedia(packVariantKey('mxc://fixture/graphic', 64, true)).then(Boolean),
   async resolve(options: any = {}) {
     const blob = await loadPackMediaDisplay(mx, 'mxc://fixture/graphic', {
       size: 64,
