@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState } from 'react';
 import {
   Box,
   Text,
@@ -13,17 +13,22 @@ import {
   Chip,
 } from 'folds';
 import Linkify from 'linkify-react';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { PackMedia } from '../PackMedia';
 import { nameInitials } from '../../utils/common';
 import { BreakWord } from '../../styles/Text.css';
 import { LINKIFY_OPTS } from '../../plugins/react-custom-html-parser';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useObjectURL } from '../../hooks/useObjectURL';
-import { createUploadAtom, UploadSuccess } from '../../state/upload';
-import { CompactUploadCardRenderer } from '../upload-card';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import {
+  PackUpload,
+  PackUploadItem,
+  PackOptimizationSwitch,
+  packOptimizationLabel,
+} from './PackUpload';
+import { PackUploadSession } from '../../utils/media/uploadPackMedia';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { PackMetaReader } from '../../plugins/custom-emoji';
 
 type ImagePackAvatarProps = {
@@ -31,15 +36,25 @@ type ImagePackAvatarProps = {
   name?: string;
 };
 function ImagePackAvatar({ url, name }: ImagePackAvatarProps) {
+  let content = (
+    <AvatarFallback>
+      <Text size="H2">{nameInitials(name ?? 'Unknown')}</Text>
+    </AvatarFallback>
+  );
+  if (url?.startsWith('mxc://'))
+    content = (
+      <PackMedia
+        mxc={url}
+        size={64}
+        persist
+        alt={name ?? 'Unknown'}
+        style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+      />
+    );
+  else if (url) content = <AvatarImage src={url} alt={name ?? 'Unknown'} />;
   return (
     <Avatar size="500" className={ContainerColor({ variant: 'Secondary' })}>
-      {url ? (
-        <AvatarImage src={url} alt={name ?? 'Unknown'} />
-      ) : (
-        <AvatarFallback>
-          <Text size="H2">{nameInitials(name ?? 'Unknown')}</Text>
-        </AvatarFallback>
-      )}
+      {content}
     </Avatar>
   );
 }
@@ -50,11 +65,7 @@ type ImagePackProfileProps = {
   onEdit?: () => void;
 };
 export function ImagePackProfile({ meta, canEdit, onEdit }: ImagePackProfileProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const avatarUrl = meta.avatar
-    ? mxcUrlToHttp(mx, meta.avatar, useAuthentication) ?? undefined
-    : undefined;
+  const avatarUrl = meta.avatar;
 
   return (
     <Box gap="400">
@@ -97,29 +108,28 @@ type ImagePackProfileEditProps = {
   onSave: (meta: PackMetaReader) => void;
 };
 export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfileEditProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
   const [avatar, setAvatar] = useState(meta.avatar);
 
-  const avatarUrl = avatar ? mxcUrlToHttp(mx, avatar, useAuthentication) ?? undefined : undefined;
+  const avatarUrl = avatar;
 
-  const [imageFile, setImageFile] = useState<File>();
-  const avatarFileUrl = useObjectURL(imageFile);
-  const uploadingAvatar = avatarFileUrl ? avatar === meta.avatar : false;
-  const uploadAtom = useMemo(() => {
-    if (imageFile) return createUploadAtom(imageFile);
-    return undefined;
-  }, [imageFile]);
-
-  const pickFile = useFilePicker(setImageFile, false);
+  const [imageItem, setImageItem] = useState<PackUploadItem>();
+  const [session] = useState(() => new PackUploadSession());
+  const [optimize] = useSetting(settingsAtom, 'optimizePackImages');
+  const [result, setResult] = useState('');
+  const avatarFileUrl = useObjectURL(imageItem?.file);
+  const uploadingAvatar = !!imageItem;
+  const pickFile = useFilePicker(
+    useCallback(
+      (file: File) => {
+        setImageItem({ id: crypto.randomUUID(), file, optimize, usage: 'avatar' });
+      },
+      [optimize]
+    ),
+    false
+  );
 
   const handleRemoveUpload = useCallback(() => {
-    setImageFile(undefined);
-    setAvatar(meta.avatar);
-  }, [meta.avatar]);
-
-  const handleUploaded = useCallback((upload: UploadSuccess) => {
-    setAvatar(upload.mxc);
+    setImageItem(undefined);
   }, []);
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -136,6 +146,7 @@ export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfil
     if (!name) return;
 
     const metaReader = new PackMetaReader({
+      ...meta.content,
       avatar_url: avatar,
       display_name: name,
       attribution,
@@ -145,15 +156,27 @@ export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfil
 
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <PackOptimizationSwitch />
+      {result && (
+        <Text size="T200" role="status">
+          {result}
+        </Text>
+      )}
       <Box gap="400">
         <Box grow="Yes" direction="Column" gap="100">
           <Text size="L400">Pack Avatar</Text>
-          {uploadAtom ? (
+          {imageItem ? (
             <Box gap="200" direction="Column">
-              <CompactUploadCardRenderer
-                uploadAtom={uploadAtom}
+              <PackUpload
+                item={imageItem}
+                session={session}
                 onRemove={handleRemoveUpload}
-                onComplete={handleUploaded}
+                onComplete={(id, image, media) => {
+                  if (imageItem.id !== id) return;
+                  setAvatar(image.url);
+                  setResult(packOptimizationLabel(media));
+                  setImageItem(undefined);
+                }}
               />
             </Box>
           ) : (

@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
+import { mergePackChanges } from '../../utils/media/mergePackChanges';
 import { ImagePackContent } from './ImagePackContent';
 import { ImagePack, PackContent } from '../../plugins/custom-emoji';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -12,8 +13,12 @@ export function UserImagePack() {
   const imagePack = useUserImagePack();
 
   const handleUpdate = useCallback(
-    async (packContent: PackContent) => {
-      await mx.setAccountData(AccountDataEvent.PoniesUserEmotes as any, packContent as any);
+    async (packContent: PackContent, base: PackContent) => {
+      const current = (await mx.getAccountDataFromServer(
+        AccountDataEvent.PoniesUserEmotes as any
+      )) as unknown as PackContent | undefined;
+      const merged = mergePackChanges(base, packContent, current ?? {});
+      await mx.setAccountData(AccountDataEvent.PoniesUserEmotes as any, merged as any);
     },
     [mx]
   );

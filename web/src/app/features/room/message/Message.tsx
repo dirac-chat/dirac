@@ -38,6 +38,7 @@ import { EventStatus, MatrixClient, MatrixEvent, MsgType, Room, Thread } from 'm
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
 import { RoomPinnedEventsEventContent } from 'matrix-js-sdk/lib/types';
+import { useSetAtom } from 'jotai';
 import {
   AvatarBase,
   BubbleLayout,
@@ -62,7 +63,7 @@ import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/sett
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import * as css from './styles.css';
-import { useSetAtom } from 'jotai';
+import { PackMedia } from '../../../components/PackMedia';
 import { messageViewerAtom } from './messageViewer';
 import { TextViewer } from '../../../components/text-viewer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -104,10 +105,11 @@ import { useMediaDownload } from '../../../hooks/useMediaDownload';
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
 type MessageQuickReactionsProps = {
+  roomId?: string;
   onReaction: ReactionHandler;
 };
 export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
-  ({ onReaction, ...props }, ref) => {
+  ({ onReaction, roomId, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
     const recentEmojis = useRecentEmoji(mx, 4);
@@ -139,8 +141,11 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
                 onClick={() => onReaction(key, emoji.shortcode)}
               >
                 {isCustom && customUrl ? (
-                  <img
-                    src={customUrl}
+                  <PackMedia
+                    interactive={false}
+                    roomId={roomId}
+                    mxc={key}
+                    size={32}
                     alt={emoji.shortcode}
                     style={{ width: '1em', height: '1em', objectFit: 'contain' }}
                   />
@@ -1337,8 +1342,11 @@ export const Message = as<'div', MessageProps>(
                         onClick={() => onReactionToggle(mEvent.getId()!, key, emoji.shortcode)}
                       >
                         {isCustom && customUrl ? (
-                          <img
-                            src={customUrl}
+                          <PackMedia
+                            interactive={false}
+                            roomId={room.roomId}
+                            mxc={key}
+                            size={32}
                             alt={emoji.shortcode}
                             loading="lazy"
                             style={{ width: '1em', height: '1em', objectFit: 'contain' }}
@@ -1447,6 +1455,7 @@ export const Message = as<'div', MessageProps>(
                         )}
                         {echoCanSendReaction && (
                           <MessageQuickReactions
+                            roomId={room.roomId}
                             onReaction={(key, shortcode) => {
                               onReactionToggle(mEvent.getId()!, key, shortcode);
                               closeMenu();
@@ -1650,12 +1659,21 @@ export const Message = as<'div', MessageProps>(
           </div>
         )}
         {messageLayout === MessageLayout.Compact && (
-          <CompactLayout before={headerJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
+          <CompactLayout
+            before={headerJSX}
+            onContextMenu={handleContextMenu}
+            {...longPressHandlers}
+          >
             {msgContentJSX}
           </CompactLayout>
         )}
         {messageLayout === MessageLayout.Bubble && (
-          <BubbleLayout before={avatarJSX} header={headerJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
+          <BubbleLayout
+            before={avatarJSX}
+            header={headerJSX}
+            onContextMenu={handleContextMenu}
+            {...longPressHandlers}
+          >
             {msgContentJSX}
           </BubbleLayout>
         )}
@@ -1719,18 +1737,15 @@ export const Event = as<'div', EventProps>(
 
     const menuOpenedByTouchRef = useRef(false);
     const longPressHandlers = useLongPress(
-      useCallback(
-        (point) => {
-          menuOpenedByTouchRef.current = true;
-          setMenuAnchor({
-            x: point.x,
-            y: point.y,
-            width: 0,
-            height: 0,
-          });
-        },
-        []
-      )
+      useCallback((point) => {
+        menuOpenedByTouchRef.current = true;
+        setMenuAnchor({
+          x: point.x,
+          y: point.y,
+          width: 0,
+          height: 0,
+        });
+      }, [])
     );
 
     const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -1838,7 +1853,9 @@ export const Event = as<'div', EventProps>(
             </Menu>
           </div>
         )}
-        <div onContextMenu={handleContextMenu} {...longPressHandlers}>{children}</div>
+        <div onContextMenu={handleContextMenu} {...longPressHandlers}>
+          {children}
+        </div>
       </MessageBase>
     );
   }

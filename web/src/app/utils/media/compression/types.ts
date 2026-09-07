@@ -68,6 +68,8 @@ export type ImageClassification = {
 export type TransparentMode = 'png' | 'quantize' | 'webp';
 
 export type CompressionOptions = {
+  // Optional caller-specific size target; attachment defaults are unchanged.
+  maxLongEdge?: number;
   preset: CompressionQualityPreset;
   resolutionRedFlag: boolean;
   // Transparent-only knobs (ignored for other categories).

@@ -28,6 +28,15 @@ test('migrates the pre-enum boolean mediaAutoLoad onto the ends of the scale', a
   assert.equal((await loadSettings({ mediaAutoLoad: false })).mediaAutoLoad, 'never');
 });
 
+test('pack optimization defaults on independently of attachment compression and remembers opt-out', async () => {
+  assert.equal((await loadSettings()).optimizePackImages, true);
+  assert.equal(
+    (await loadSettings({ imageCompression: { enabled: false } })).optimizePackImages,
+    true
+  );
+  assert.equal((await loadSettings({ optimizePackImages: false })).optimizePackImages, false);
+});
+
 test('keeps a stored mediaAutoLoad mode and falls back to always for anything else', async () => {
   assert.equal((await loadSettings({ mediaAutoLoad: 'unmetered' })).mediaAutoLoad, 'unmetered');
   assert.equal((await loadSettings({ mediaAutoLoad: 'never' })).mediaAutoLoad, 'never');

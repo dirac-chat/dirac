@@ -49,9 +49,10 @@ type RedactedContentProps = {
   cachedMsgtype?: string;
 };
 export function RedactedContent({ reason, cachedBody, cachedMsgtype }: RedactedContentProps) {
-  const label = cachedMsgtype && cachedMsgtype !== 'm.text'
-    ? `[${cachedMsgtype.replace('m.', '')}] ${cachedBody ?? ''}`
-    : cachedBody;
+  const label =
+    cachedMsgtype && cachedMsgtype !== 'm.text'
+      ? `[${cachedMsgtype.replace('m.', '')}] ${cachedBody ?? ''}`
+      : cachedBody;
   return (
     <Box direction="Column" gap="100">
       {label && (
@@ -206,6 +207,7 @@ export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNot
 }
 
 type RenderImageContentProps = {
+  packMedia?: boolean;
   body: string;
   filename?: string;
   info?: IImageInfo & IThumbnailContent;
@@ -461,6 +463,7 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
       }}
     >
       {renderImageContent({
+        packMedia: true,
         body: content.body || 'Sticker',
         info: imgInfo,
         mimeType: imgInfo?.mimetype,

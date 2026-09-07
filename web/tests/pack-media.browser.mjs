@@ -1,0 +1,189 @@
+// Run with a local Vite server: PACK_TEST_URL=http://127.0.0.1:8082 npm run test:pack-media:browser
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({
+  channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
+  headless: true,
+});
+const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+const base = process.env.PACK_TEST_URL ?? 'http://127.0.0.1:8082';
+const fixture = new URL('./fixtures/pack-media/graphic.png', import.meta.url);
+const graphic = await readFile(fixture);
+const animation = await readFile(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
+let requests = [];
+let failThumbnail = false;
+let animatedResponses = false;
+await page.route('**/__media/**', async (route) => {
+  const request = route.request();
+  requests.push({
+    url: request.url(),
+    authorization: request.headers().authorization,
+    bytes: graphic.length,
+  });
+  const thumbnail = new URL(request.url()).searchParams.get('width');
+  if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
+  else
+    await route.fulfill({
+      contentType: animatedResponses ? 'image/gif' : 'image/png',
+      body: animatedResponses ? animation : graphic,
+    });
+});
+const run = (method, ...args) =>
+  page.evaluate(({ method, args }) => window.packTests[method](...args), { method, args });
+const selectFile = async (path) => {
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await (await chooser).setFiles(path);
+};
+const ready = () => page.getByRole('button', { name: 'Apply Changes', exact: true }).waitFor();
+try {
+  await page.goto(`${base}/tests/pack-media.html`);
+  await page.waitForFunction(() => window.packTests);
+  // Vite can discover the animation worker's dependencies on its first run.
+  let codecs;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      codecs = await run('codecs');
+      break;
+    } catch (error) {
+      if (!String(error).includes('Execution context was destroyed')) throw error;
+      await page.waitForFunction(() => window.packTests);
+    }
+  }
+  assert.ok(codecs);
+  console.log('Codec fixtures:', JSON.stringify(codecs));
+  await run('reset');
+  console.log('Upload checks:', await run('uploadChecks'));
+  await run('reset');
+  await run('mountPack');
+  assert.equal(
+    await page
+      .getByRole('switch', { name: 'Optimize emojis & stickers' })
+      .getAttribute('aria-checked'),
+    'true'
+  );
+  await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
+  await ready();
+  assert.ok((await run('uploads'))[0].size < graphic.length);
+  assert.equal((await run('applied')).length, 0);
+  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await page.waitForFunction(() => window.packTests.applied().length === 1);
+  let saved = (await run('applied'))[0].draft;
+  assert.equal(saved.images.graphic.info.w, 256);
+  assert.equal(saved.images.graphic.info.is_animated, false);
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await run('reset');
+  await run('setting', 'optimizePackImages', false);
+  await run('mountPack');
+  await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
+  await ready();
+  assert.equal((await run('uploads'))[0].size, graphic.length);
+  await run('reset');
+  await run('failUploads', true);
+  await run('mountPack');
+  await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
+  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  assert.equal((await run('applied')).length, 0);
+  await run('failUploads', false);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await ready();
+  await run('reset');
+  await run('delayUploads', 1000);
+  await run('mountPack');
+  await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
+  await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.waitForFunction(() => window.packTests.abortedUploads() > 0);
+  assert.equal((await run('uploads')).length, 0);
+  assert.equal(await page.getByRole('button', { name: 'Apply Changes', exact: true }).count(), 0);
+  await run('reset');
+  await run('mountPack', false, true);
+  assert.equal(await page.getByRole('button', { name: 'Optimize', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Optimize existing pack' }).count(), 0);
+  await run('mountPack', true, true);
+  await page.getByRole('button', { name: 'Optimize existing pack' }).click();
+  await ready();
+  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await page.waitForFunction(() => window.packTests.applied().length === 1);
+  saved = (await run('applied'))[0].draft;
+  assert.equal(saved.images.smile.body, 'Original description');
+  assert.equal(saved.images.smile.vendor, 'preserved');
+  const count = (await run('uploads')).length;
+  await page.getByRole('button', { name: 'Optimize existing pack' }).click();
+  await ready();
+  assert.equal((await run('uploads')).length, count);
+  await run('reset');
+  requests = [];
+  const results = await Promise.all(Array.from({ length: 12 }, () => run('resolve')));
+  assert.ok(results.every(Boolean));
+  assert.equal(requests.length, 1, 'cross-surface requests should deduplicate');
+  assert.equal(requests[0].authorization, 'Bearer test-token');
+  assert.equal(await run('disk'), false, 'unknown emoji persisted');
+  const coldBytes = requests.reduce((sum, r) => sum + r.bytes, 0);
+  await run('resolve', { allowNetwork: false });
+  assert.equal(requests.length, 1, 'warm load should use cache');
+  await run('reset');
+  requests = [];
+  assert.equal(await run('resolve', { allowNetwork: false }), undefined);
+  assert.equal(requests.length, 0);
+  failThumbnail = true;
+  assert.equal(await run('resolve'), undefined, 'unknown full original fetched automatically');
+  const failedRequests = requests.length;
+  await run('resolve');
+  assert.equal(requests.length, failedRequests, 'failed thumbnail retried immediately');
+  assert.ok(await run('resolve', { manual: true }));
+  failThumbnail = false;
+  await run('reset');
+  requests = [];
+  await run('setting', 'mediaAutoLoad', 'always');
+  await run('mountMedia', 400);
+  await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
+  assert.ok((await page.locator('img').count()) < 25, 'offscreen images are decoding');
+  assert.equal(requests.length, 1);
+  await page.evaluate(() => window.scrollTo(0, 15000));
+  await page.waitForFunction(() => !document.querySelector('#root > div > div:first-child img'));
+  await run('setting', 'mediaAutoLoad', 'never');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
+  assert.equal(requests.length, 1, 'cached media should remain available with auto-load disabled');
+  await run('reset');
+  requests = [];
+  await run('mountMedia');
+  await page.getByRole('button', { name: 'Load smile' }).waitFor();
+  assert.equal(requests.length, 0);
+  await page.getByRole('button', { name: 'Load smile' }).click();
+  await page.locator('img').waitFor();
+  assert.ok(requests.length > 0);
+  await run('reset');
+  requests = [];
+  animatedResponses = true;
+  const animatedInfo = { is_animated: true, size: animation.length, w: 768, h: 512 };
+  assert.equal(await run('resolve', { animate: false, info: animatedInfo }), undefined);
+  assert.equal(requests.length, 1, 'static policy must not download a known animated original');
+  assert.ok(await run('resolve', { animate: true, manual: true, info: animatedInfo }));
+  await run('reset');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.mouse.move(900, 700);
+  await run('setting', 'mediaAutoLoad', 'always');
+  await run('mountMedia');
+  await page.getByRole('button', { name: 'Load smile' }).waitFor();
+  assert.equal(await page.locator('img').count(), 0, 'reduced-motion renderer started animation');
+  await page.locator('#root span[data-mxc]').first().hover();
+  await page.locator('img').waitFor();
+  animatedResponses = false;
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await run('reset');
+  await run('mountPack');
+  assert.ok(await page.getByRole('switch', { name: 'Optimize emojis & stickers' }).isVisible());
+  assert.deepEqual(errors, []);
+  console.log(
+    JSON.stringify({ passed: true, coldBytes, warmBytes: 0, largePack: 400, responsiveWidth: 390 })
+  );
+} finally {
+  await browser.close();
+}

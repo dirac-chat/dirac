@@ -4,6 +4,7 @@ import {
 } from '../utils/media/animatedThumbnailTypes';
 
 export type AnimatedCompressOptions = {
+  preserveAnimation?: boolean;
   maxLongEdge: number;
   quality: number;
 };

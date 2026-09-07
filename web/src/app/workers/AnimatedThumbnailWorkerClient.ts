@@ -68,7 +68,7 @@ export class AnimatedThumbnailWorkerClient {
   compress(
     jobId: string,
     file: Blob,
-    options: { maxLongEdge: number; quality: number }
+    options: { maxLongEdge: number; quality: number; preserveAnimation?: boolean }
   ): Promise<AnimatedThumbnailPrepResult> {
     return this.enqueue(jobId, { type: 'start', jobId, file, mode: 'compress', compress: options });
   }

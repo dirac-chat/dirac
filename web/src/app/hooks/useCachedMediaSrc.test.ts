@@ -1,23 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeIntersection, selectCachedMediaSrc } from './useCachedMediaSrc';
+import { observeIntersection, selectCachedMediaSrc } from '../utils/media/packMediaVisibility';
 
 test('no http URL yields no src, regardless of error/resolved state', () => {
   assert.equal(selectCachedMediaSrc({ httpUrl: undefined, error: false }), undefined);
   assert.equal(selectCachedMediaSrc({ httpUrl: undefined, error: true }), undefined);
 });
 
-test('a failed fetch falls back to the plain http URL, regardless of auth mode', () => {
-  // selectCachedMediaSrc no longer branches on auth mode: unauthenticated
-  // pack media is routed through the same disk-then-network fetch as
-  // authenticated media (see the hook doc in useCachedMediaSrc.ts), so a
-  // failure needs the same plain-URL fallback either way.
+test('a failed fetch never bypasses authentication or loading policy', () => {
   assert.equal(
     selectCachedMediaSrc({
       httpUrl: 'https://example.org/media/abc',
       error: true,
     }),
-    'https://example.org/media/abc'
+    undefined
   );
 });
 

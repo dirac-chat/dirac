@@ -1,10 +1,13 @@
 import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import classNames from 'classnames';
 import { Box, Icon, IconButton, Icons, Line, Menu, MenuItem, RectCords, Text } from 'folds';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { IImageContent } from '../../../../types/matrix/common';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { canEditEvent } from '../../../utils/room';
@@ -198,6 +201,7 @@ function CompactedImageTile({
               <Menu>
                 {canSendReaction && (
                   <MessageQuickReactions
+                    roomId={room.roomId}
                     onReaction={(key, shortcode) => {
                       onReactionToggle(eventId, key, shortcode);
                       closeMenu();

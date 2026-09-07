@@ -13,6 +13,7 @@ import {
   Icons,
 } from 'folds';
 import classNames from 'classnames';
+import { PackMedia } from '../../PackMedia';
 import * as css from './styles.css';
 
 export function Sidebar({ children }: { children: ReactNode }) {
@@ -108,20 +109,27 @@ type ImageGroupIconProps<T extends string> = {
   active: boolean;
   id: T;
   label: string;
-  url?: string;
+  mxc?: string;
   onClick: (id: T) => void;
 };
 export function ImageGroupIcon<T extends string>({
   active,
   id,
   label,
-  url,
+  mxc,
   onClick,
 }: ImageGroupIconProps<T>) {
   return (
     <SidebarBtn active={active} id={id} label={label} onClick={onClick}>
-      {url ? (
-        <img className={css.SidebarBtnImg} src={url} alt={label} />
+      {mxc ? (
+        <PackMedia
+          interactive={false}
+          className={css.SidebarBtnImg}
+          mxc={mxc}
+          persist
+          size={24}
+          alt={label}
+        />
       ) : (
         <Icon src={Icons.Photo} filled={active} />
       )}

@@ -1,4 +1,3 @@
-import { IImageInfo } from '../../../types/matrix/common';
 import { ImageUsage, PackImage } from './types';
 
 export class PackImageReader {
@@ -28,8 +27,8 @@ export class PackImageReader {
     return typeof body === 'string' ? body : undefined;
   }
 
-  get info(): IImageInfo | undefined {
-    return this.image.info;
+  get info(): PackImage['info'] {
+    return this.image.info as PackImage['info'];
   }
 
   get usage(): ImageUsage[] | undefined {
@@ -43,10 +42,8 @@ export class PackImageReader {
 
   get content(): PackImage {
     return {
+      ...this.image,
       url: this.url,
-      body: this.image.body,
-      usage: this.image.usage,
-      info: this.image.info,
     };
   }
 }

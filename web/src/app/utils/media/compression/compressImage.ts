@@ -113,9 +113,7 @@ export const compressStillImage = async (
   // route it through the libheif worker; every downstream step (downscale, JPEG
   // encode, canvas metadata drop) is identical to any other lossy image.
   const bitmap =
-    classification.format === 'heic'
-      ? await decodeHeicToImageBitmap(file)
-      : await loadBitmap(file);
+    classification.format === 'heic' ? await decodeHeicToImageBitmap(file) : await loadBitmap(file);
   const { width: sourceWidth, height: sourceHeight } = bitmap;
   const { preset } = options;
 
@@ -126,7 +124,11 @@ export const compressStillImage = async (
       const preserve = classification.preserveMetadata === true;
       const requestedMode = options.transparentMode ?? 'png';
       const mode = preserve && requestedMode === 'webp' ? 'png' : requestedMode;
-      const fit = fitWithin(sourceWidth, sourceHeight, TRANSPARENT_TARGET_LONG_EDGE);
+      const fit = fitWithin(
+        sourceWidth,
+        sourceHeight,
+        options.maxLongEdge ?? TRANSPARENT_TARGET_LONG_EDGE
+      );
       const canvas = drawToCanvas(bitmap, fit.width, fit.height);
       const action: CompressionAction = {
         category,
@@ -177,7 +179,11 @@ export const compressStillImage = async (
     }
 
     // lossy / lossless → JPEG
-    const fit = fitWithin(sourceWidth, sourceHeight, JPEG_DOWNSCALE_LONG_EDGE);
+    const fit = fitWithin(
+      sourceWidth,
+      sourceHeight,
+      options.maxLongEdge ?? JPEG_DOWNSCALE_LONG_EDGE
+    );
     const canvas = drawToCanvas(bitmap, fit.width, fit.height, '#ffffff');
     const qualityPct =
       category === 'lossy'

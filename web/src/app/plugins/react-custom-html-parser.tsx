@@ -23,6 +23,7 @@ import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyj
 import Linkify from 'linkify-react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
+import { PackMedia } from '../components/PackMedia';
 import * as css from '../styles/CustomHtml.css';
 import {
   getMxIdLocalPart,
@@ -62,17 +63,18 @@ export const LINKIFY_OPTS: LinkifyOpts = {
 export const makeMentionCustomProps = (
   handleMentionClick?: ReactEventHandler<HTMLElement>,
   content?: string
-): ComponentPropsWithoutRef<'a'> => ({
-  style: { cursor: 'pointer' },
-  target: '_blank',
-  rel: 'noreferrer noopener',
-  role: 'link',
-  'data-internal-mention': handleMentionClick ? 'true' : undefined,
-  tabIndex: handleMentionClick ? 0 : -1,
-  onKeyDown: handleMentionClick ? onEnterOrSpace(handleMentionClick) : undefined,
-  onClick: handleMentionClick,
-  children: content,
-} as ComponentPropsWithoutRef<'a'>);
+): ComponentPropsWithoutRef<'a'> =>
+  ({
+    style: { cursor: 'pointer' },
+    target: '_blank',
+    rel: 'noreferrer noopener',
+    role: 'link',
+    'data-internal-mention': handleMentionClick ? 'true' : undefined,
+    tabIndex: handleMentionClick ? 0 : -1,
+    onKeyDown: handleMentionClick ? onEnterOrSpace(handleMentionClick) : undefined,
+    onClick: handleMentionClick,
+    children: content,
+  } as ComponentPropsWithoutRef<'a'>);
 
 export const renderMatrixMention = (
   mx: MatrixClient,
@@ -530,7 +532,13 @@ export const getReactCustomHtmlParser = (
             return (
               <span className={css.EmoticonBase}>
                 <span className={css.Emoticon()}>
-                  <img {...props} className={css.EmoticonImg} src={htmlSrc} />
+                  <PackMedia
+                    {...props}
+                    className={css.EmoticonImg}
+                    mxc={props.src}
+                    size={64}
+                    roomId={roomId}
+                  />
                 </span>
               </span>
             );

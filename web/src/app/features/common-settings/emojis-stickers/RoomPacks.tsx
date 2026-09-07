@@ -6,7 +6,6 @@ import {
   Icon,
   Icons,
   Avatar,
-  AvatarImage,
   AvatarFallback,
   toRem,
   config,
@@ -17,6 +16,7 @@ import {
   Menu,
 } from 'folds';
 import { MatrixError } from 'matrix-js-sdk';
+import { PackMedia } from '../../../components/PackMedia';
 import { SequenceCard } from '../../../components/sequence-card';
 import {
   ImagePack,
@@ -236,7 +236,13 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
                 ))}
               <Avatar size="300" radii="300">
                 {avatarUrl ? (
-                  <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
+                  <PackMedia
+                    mxc={avatarMxc!}
+                    persist
+                    size={32}
+                    alt={pack.meta.name ?? 'Pack'}
+                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                  />
                 ) : (
                   <AvatarFallback>
                     <Icon size="400" src={Icons.Sticker} filled />

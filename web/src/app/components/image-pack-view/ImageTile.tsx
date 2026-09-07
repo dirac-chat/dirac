@@ -1,22 +1,20 @@
-import React, { FormEventHandler, ReactNode, useMemo, useState } from 'react';
+import React, { FormEventHandler, useState } from 'react';
 import { Badge, Box, Button, Chip, Icon, Icons, Input, Text } from 'folds';
+import { PackMedia } from '../PackMedia';
 import { UsageSwitcher, useUsageStr } from './UsageSwitcher';
-import { mxcUrlToHttp } from '../../utils/matrix';
 import * as css from './style.css';
 import { ImageUsage, imageUsageEqual, PackImageReader } from '../../plugins/custom-emoji';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { SettingTile } from '../setting-tile';
-import { useObjectURL } from '../../hooks/useObjectURL';
-import { createUploadAtom, TUploadAtom } from '../../state/upload';
 import { replaceSpaceWithDash } from '../../utils/common';
 
 type ImageTileProps = {
   defaultShortcode: string;
-  useAuthentication: boolean;
   packUsage: ImageUsage[];
   image: PackImageReader;
   canEdit?: boolean;
   onEdit?: (defaultShortcode: string, image: PackImageReader) => void;
+  onOptimize?: () => void;
+  result?: string;
   deleted?: boolean;
   onDeleteToggle?: (defaultShortcode: string) => void;
 };
@@ -24,21 +22,24 @@ export function ImageTile({
   defaultShortcode,
   image,
   packUsage,
-  useAuthentication,
   canEdit,
   onEdit,
   onDeleteToggle,
   deleted,
+  onOptimize,
+  result,
 }: ImageTileProps) {
-  const mx = useMatrixClient();
   const getUsageStr = useUsageStr();
 
   return (
     <SettingTile
       before={
-        <img
+        <PackMedia
           className={css.ImagePackImage}
-          src={mxcUrlToHttp(mx, image.url, useAuthentication) ?? ''}
+          mxc={image.url}
+          info={image.info}
+          size={48}
+          persist
           alt={image.shortcode}
           loading="lazy"
         />
@@ -60,11 +61,21 @@ export function ImageTile({
             </Badge>
           )}
           {image.body}
+          {result && (
+            <Text as="span" size="T200">
+              {result}
+            </Text>
+          )}
         </Box>
       }
       after={
         canEdit ? (
           <Box shrink="No" alignItems="Center" gap="200">
+            {!deleted && onOptimize && (
+              <Chip variant="Secondary" radii="Pill" onClick={onOptimize}>
+                <Text size="B300">Optimize</Text>
+              </Chip>
+            )}
             <Chip
               variant={deleted ? 'Critical' : 'Secondary'}
               fill="None"
@@ -89,24 +100,8 @@ export function ImageTile({
   );
 }
 
-type ImageTileUploadProps = {
-  file: File;
-  children: (uploadAtom: TUploadAtom) => ReactNode;
-};
-export function ImageTileUpload({ file, children }: ImageTileUploadProps) {
-  const url = useObjectURL(file);
-  const uploadAtom = useMemo(() => createUploadAtom(file), [file]);
-
-  return (
-    <SettingTile before={<img className={css.ImagePackImage} src={url} alt={file.name} />}>
-      {children(uploadAtom)}
-    </SettingTile>
-  );
-}
-
 type ImageTileEditProps = {
   defaultShortcode: string;
-  useAuthentication: boolean;
   packUsage: ImageUsage[];
   image: PackImageReader;
   onCancel: (shortcode: string) => void;
@@ -114,13 +109,11 @@ type ImageTileEditProps = {
 };
 export function ImageTileEdit({
   defaultShortcode,
-  useAuthentication,
   packUsage,
   image,
   onCancel,
   onSave,
 }: ImageTileEditProps) {
-  const mx = useMatrixClient();
   const defaultUsage = image.usage ?? packUsage;
 
   const [unsavedUsage, setUnsavedUsages] = useState(defaultUsage);
@@ -149,6 +142,7 @@ export function ImageTileEdit({
     }
 
     const imageReader = new PackImageReader(shortcode, image.url, {
+      ...image.content,
       info: image.info,
       body,
       usage: imageUsageEqual(usage, packUsage) ? undefined : usage,
@@ -160,9 +154,12 @@ export function ImageTileEdit({
   return (
     <SettingTile
       before={
-        <img
+        <PackMedia
           className={css.ImagePackImage}
-          src={mxcUrlToHttp(mx, image.url, useAuthentication) ?? ''}
+          mxc={image.url}
+          info={image.info}
+          size={48}
+          persist
           alt={image.shortcode}
           loading="lazy"
         />

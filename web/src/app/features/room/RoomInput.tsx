@@ -30,6 +30,7 @@ import {
   config,
   toRem,
 } from 'folds';
+import { PackImageReader } from '../../plugins/custom-emoji';
 
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import {
@@ -61,7 +62,7 @@ import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
-import { TUploadContent, getImageInfo, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
+import { TUploadContent, getMxIdLocalPart } from '../../utils/matrix';
 import { useTypingStatusUpdater } from '../../hooks/useTypingStatusUpdater';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
@@ -78,7 +79,6 @@ import {
 import { UploadCardRenderer } from '../../components/upload-card';
 import { UploadBoard, UploadBoardContent, UploadBoardHeader } from '../../components/upload-board';
 import { Upload, UploadStatus, createUploadFamilyObserverAtom } from '../../state/upload';
-import { getImageUrlBlob, loadImageElement } from '../../utils/dom';
 import { useImageCompression } from './useImageCompression';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -93,7 +93,6 @@ import { mobileOrTablet } from '../../utils/user-agent';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useImagePackRooms } from '../../hooks/useImagePackRooms';
 import { usePowerLevelsContext } from '../../hooks/usePowerLevels';
 import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
@@ -167,7 +166,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     ref
   ) => {
     const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -415,11 +413,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       () => () => {
         // When unmounting mid-edit, persist the stashed draft, not the edit body.
         const editingNow = composerEdit && editIdRef.current;
-        const draftToSave = editingNow
-          ? editStateRef.current.stashed ?? []
-          : isEmptyEditor(editor)
+        const currentDraft = isEmptyEditor(editor)
           ? []
           : JSON.parse(JSON.stringify(editor.children));
+        const draftToSave = editingNow ? editStateRef.current.stashed ?? [] : currentDraft;
         setMsgDraft(draftToSave);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -882,20 +879,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       moveCursor(editor);
     };
 
-    const handleStickerSelect = async (mxc: string, shortcode: string, label: string) => {
+    const handleStickerSelect = (
+      mxc: string,
+      shortcode: string,
+      label: string,
+      image?: PackImageReader
+    ) => {
       if (!connected) return;
-      const stickerUrl = mxcUrlToHttp(mx, mxc, useAuthentication);
-      if (!stickerUrl) return;
-
-      const info = await getImageInfo(
-        await loadImageElement(stickerUrl),
-        await getImageUrlBlob(stickerUrl)
-      );
-
       const content = {
-        body: label,
+        body: image?.body || label || shortcode,
         url: mxc,
-        info,
+        info: image?.info ?? {},
       };
       const txnId = mx.makeTxnId();
       persistTextSend(mx, { txnId, roomId, content, eventType: EventType.Sticker });

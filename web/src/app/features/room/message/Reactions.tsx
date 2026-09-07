@@ -16,13 +16,12 @@ import { Room } from 'matrix-js-sdk';
 import { type Relations } from 'matrix-js-sdk/lib/models/relations';
 import FocusTrap from 'focus-trap-react';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { factoryEventSentBy } from '../../../utils/matrix';
+import { eventWithShortcode, factoryEventSentBy } from '../../../utils/matrix';
 import { Reaction, ReactionTooltipMsg } from '../../../components/message';
 import { useRelations } from '../../../hooks/useRelations';
 import * as css from './styles.css';
 import { ReactionViewer } from '../reaction-viewer';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
@@ -36,7 +35,6 @@ export type ReactionsProps = {
 export const Reactions = as<'div', ReactionsProps>(
   ({ className, room, relations, mEventId, canSendReaction, onReactionToggle, ...props }, ref) => {
     const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
     const [viewer, setViewer] = useState<boolean | string>(false);
     useModalHistoryClose('reaction-viewer', () => setViewer(false), !!viewer);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
@@ -71,16 +69,16 @@ export const Reactions = as<'div', ReactionsProps>(
           if (!showTooltips) {
             return (
               <Reaction
+                roomId={room.roomId}
                 key={key}
                 data-reaction-key={key}
                 aria-pressed={isPressed}
-                mx={mx}
                 reaction={key}
+                shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
                 count={events.size}
                 onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
                 onContextMenu={handleViewReaction}
                 aria-disabled={!canSendReaction}
-                useAuthentication={useAuthentication}
               />
             );
           }
@@ -99,17 +97,17 @@ export const Reactions = as<'div', ReactionsProps>(
             >
               {(targetRef) => (
                 <Reaction
+                  roomId={room.roomId}
                   ref={targetRef}
                   data-reaction-key={key}
                   aria-pressed={isPressed}
                   key={key}
-                  mx={mx}
                   reaction={key}
+                  shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
                   count={events.size}
                   onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
                   onContextMenu={handleViewReaction}
                   aria-disabled={!canSendReaction}
-                  useAuthentication={useAuthentication}
                 />
               )}
             </TooltipProvider>
