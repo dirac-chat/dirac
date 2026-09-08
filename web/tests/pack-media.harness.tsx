@@ -20,6 +20,8 @@ import { loadPackMediaDisplay } from '../src/app/utils/media/loadPackMediaDispla
 import { clearMediaCache, getMediaCacheStats } from '../src/app/utils/media-cache';
 import { clearPackMediaStore, getPackMedia, putPackMedia } from '../src/app/utils/pack-media-store';
 import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
+import { ImageContent } from '../src/app/components/message/content/ImageContent';
+import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
 
 const root = createRoot(document.getElementById('root')!);
 const store = createStore();
@@ -164,7 +166,7 @@ const api = {
       )
     );
   },
-  mountMedia: (count = 1, interactive = true) =>
+  mountMedia: (count = 1, interactive = true, info: any = undefined) =>
     root.render(
       providers(
         <div>
@@ -175,12 +177,83 @@ const api = {
                 alt="smile"
                 size={32}
                 interactive={interactive}
+                info={info}
               />
             </div>
           ))}
         </div>
       )
     ),
+  mountSticker: (info?: any) =>
+    root.render(
+      providers(
+        <MSticker
+          content={{ body: 'Sticker', url: 'mxc://fixture/graphic', info }}
+          renderImageContent={(props) => (
+            <ImageContent
+              {...props}
+              autoPlay
+              renderImage={(imageProps) => <img {...imageProps} alt={imageProps.alt} />}
+              renderViewer={() => null}
+            />
+          )}
+        />
+      )
+    ),
+  async gifTiming() {
+    // The generated fixture has exactly three GCE blocks. Alter only timing,
+    // leaving its alpha, disposal, compositing and loop extension intact.
+    const source = await file('animation.gif');
+    const bytes = new Uint8Array(await source.arrayBuffer());
+    const controls: number[] = [];
+    for (let i = 0; i + 7 < bytes.length; i += 1) {
+      if (bytes[i] === 0x21 && bytes[i + 1] === 0xf9 && bytes[i + 2] === 4 && bytes[i + 7] === 0)
+        controls.push(i);
+    }
+    assert(controls.length === 3, 'GIF fixture layout changed');
+    bytes[controls[0] + 4] = 0;
+    bytes[controls[0] + 5] = 0;
+    bytes[controls[1] + 4] = 1;
+    bytes[controls[1] + 5] = 0;
+    const variants = [
+      new File([bytes], 'short-delays.gif', { type: 'image/gif' }),
+      new File([bytes.slice(0, controls[0]), bytes.slice(controls[0] + 8)], 'missing-delay.gif', {
+        type: 'image/gif',
+      }),
+    ];
+    const reports = [];
+    for (const variant of variants) {
+      const prepared = await preparePackMedia(variant, {
+        optimize: true,
+        usage: [ImageUsage.Emoticon],
+        signal: new AbortController().signal,
+      });
+      assert(prepared.outcome === 'optimized', `${variant.name}: ${prepared.reason}`);
+      const decoded = await frames(prepared.file);
+      const reference = await frames(variant);
+      assert(
+        JSON.stringify(decoded.map((frame) => frame.duration)) === '[100,100,170]',
+        'GIF browser playback timing changed'
+      );
+      assert(
+        getAnimatedWebpLoopCount(new Uint8Array(await prepared.file.arrayBuffer())) === 3,
+        'GIF loop count changed'
+      );
+      decoded.forEach((frame, index) =>
+        frame.samples.forEach((sample, position) => {
+          const original = reference[index].samples[position];
+          assert(Math.abs(sample[3] - original[3]) < 10, 'GIF alpha changed');
+          if (sample[3] > 240)
+            assert(
+              sample.slice(0, 3).every((channel, c) => Math.abs(channel - original[c]) < 35),
+              'GIF compositing changed'
+            );
+        })
+      );
+      reports.push({ name: variant.name, before: variant.size, after: prepared.file.size });
+    }
+    return reports;
+  },
   async codecs() {
     const reports = [];
     for (const name of [

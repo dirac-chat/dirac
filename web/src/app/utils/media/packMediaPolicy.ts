@@ -37,3 +37,12 @@ export const preservedFrameDuration = (duration?: number): number => {
   }
   return Math.round(duration);
 };
+
+// Preserve GIF playback as seen in the browser, including implicit delays.
+// Blink's DeferredImageDecoder::FrameDurationAtIndex (matching Firefox) displays
+// zero/missing and 10 ms delays for 100 ms. gifuct already defaults zero to 100,
+// but leaves missing GCE delays undefined and explicit 10 ms delays unchanged.
+export const displayedGifFrameDuration = (duration?: number): number => {
+  if (duration === undefined || (duration >= 0 && duration <= 10)) return 100;
+  return preservedFrameDuration(duration);
+};

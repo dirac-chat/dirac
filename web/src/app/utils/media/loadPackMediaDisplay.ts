@@ -47,6 +47,7 @@ export const loadPackMediaDisplay = async (
     failedGeneration = generation;
   }
   const sources = packMediaSources(mxcUrl, currentInfo, size, animate);
+  let stillFallback: Blob | undefined;
   for (const source of sources) {
     if (isCancelled()) return undefined;
     let url = mxcUrlToHttp(
@@ -70,9 +71,12 @@ export const loadPackMediaDisplay = async (
         (persist ? await getPackMedia(source.diskKey) : undefined);
       if (!blob) {
         if (!allowNetwork || isCancelled()) continue;
+        // Prefer a still preview to automatically downloading a large original.
+        // Without a usable preview, honor auto-load instead of requiring a click.
         if (
           source.original &&
           !manual &&
+          stillFallback &&
           (currentInfo?.size === undefined || currentInfo.size > 2 * 1024 * 1024)
         )
           continue;
@@ -98,8 +102,12 @@ export const loadPackMediaDisplay = async (
       }
       if (isCancelled()) return undefined;
       if (!animate && animated) continue;
-      if (animate && packIsAnimated(currentInfo) === true && !animated && !source.original)
+      if (animate && packIsAnimated(currentInfo) === true && !animated && !source.original) {
+        // Some homeservers can only produce a still thumbnail. Prefer a usable
+        // animation when permitted, but do not discard the only valid preview.
+        stillFallback ??= blob;
         continue;
+      }
       return blob;
     } catch (error) {
       if (error instanceof InvalidPackMediaError) {
@@ -110,5 +118,5 @@ export const loadPackMediaDisplay = async (
       while (failedSources.size > 512) failedSources.delete(failedSources.keys().next().value!);
     }
   }
-  return undefined;
+  return isCancelled() ? undefined : stillFallback;
 };

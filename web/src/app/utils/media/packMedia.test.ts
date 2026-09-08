@@ -4,6 +4,7 @@ import { ImageUsage } from '../../plugins/custom-emoji/types';
 import { PackImageReader } from '../../plugins/custom-emoji/PackImageReader';
 import {
   acceptPackCandidate,
+  displayedGifFrameDuration,
   gifRepeatsToWebpPlays,
   packMediaTargets,
   preservedFrameDuration,
@@ -66,6 +67,14 @@ test('source identity, static policy, metadata and size buckets remain distinct'
   assert.notEqual(packVariantKey(mxc, 64, true), packVariantKey(mxc, 128, true));
   assert.equal(packVariantOwner(packVariantKey(mxc, 64, true)), mxc);
   assert.equal(packVariantOwner(mxc), mxc);
+});
+
+test('GIF timing preserves browser playback for implicit and short delays', () => {
+  [undefined, 0, 10].forEach((delay) => assert.equal(displayedGifFrameDuration(delay), 100));
+  [20, 40, 100, 170, 655350].forEach((delay) =>
+    assert.equal(displayedGifFrameDuration(delay), delay)
+  );
+  [-1, NaN, Infinity].forEach((delay) => assert.throws(() => displayedGifFrameDuration(delay)));
 });
 test('pack editing preserves unknown metadata and unrelated concurrent changes', () => {
   const original = {
