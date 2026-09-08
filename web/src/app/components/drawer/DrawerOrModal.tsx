@@ -1,18 +1,28 @@
 import React, { ComponentProps, ReactNode } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
+import { Dialog, Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 
 import { Drawer } from './Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { stopPropagation } from '../../utils/keyboard';
+import { FullScreenView } from '../FullScreenView';
 
 type DrawerOrModalProps = {
   open: boolean;
   requestClose: () => void;
-  /** Scope for the Android back-button history integration (mobile drawer). */
+  /** Scope for the Android back-button history integration. */
   scope: string;
   children: ReactNode;
+  /** The content already supplies its desktop Dialog or Modal frame. */
+  desktopContent?: boolean;
+  /** Use a compact Dialog frame on desktop. */
+  dialog?: boolean;
+  /** Longer workflows use a full-screen mobile page; contextual dialogs use a drawer. */
+  mobilePresentation?: 'drawer' | 'fullscreen';
+  /** Preserve specialized desktop focus behavior, e.g. verification flows. */
+  focusTrapOptions?: ComponentProps<typeof FocusTrap>['focusTrapOptions'];
+  label?: string;
   modalSize?: ComponentProps<typeof Modal>['size'];
   modalVariant?: ComponentProps<typeof Modal>['variant'];
   /**
@@ -24,16 +34,19 @@ type DrawerOrModalProps = {
 };
 
 /**
- * Renders a bottom-sheet `Drawer` on mobile/touch and the classic centered
- * `Overlay` + `Modal` on desktop. Use for surfaces that should feel like a
- * drawer on phones (e.g. the reactions / read-receipts viewers) but keep the
- * desktop modal presentation.
+ * Adapts desktop dialogs to mobile. Contextual dialogs default to a drawer;
+ * reading, editing, and multi-step workflows can opt into a full-screen page.
  */
 export function DrawerOrModal({
   open,
   requestClose,
   scope,
   children,
+  desktopContent = false,
+  dialog = false,
+  mobilePresentation = 'drawer',
+  focusTrapOptions,
+  label,
   modalSize = '300',
   modalVariant = 'Surface',
   modalFlexHeight = false,
@@ -42,10 +55,32 @@ export function DrawerOrModal({
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   if (useDrawer) {
+    if (mobilePresentation === 'fullscreen') {
+      return open ? (
+        <FullScreenView
+          scope={scope}
+          requestClose={requestClose}
+          focusTrapOptions={focusTrapOptions}
+        >
+          {children}
+        </FullScreenView>
+      ) : null;
+    }
     return (
-      <Drawer open={open} requestClose={requestClose} scope={scope}>
+      <Drawer open={open} requestClose={requestClose} scope={scope} label={label}>
         {children}
       </Drawer>
+    );
+  }
+
+  let desktopView = children;
+  if (!desktopContent) {
+    desktopView = dialog ? (
+      <Dialog variant={modalVariant}>{children}</Dialog>
+    ) : (
+      <Modal variant={modalVariant} size={modalSize} flexHeight={modalFlexHeight}>
+        {children}
+      </Modal>
     );
   }
 
@@ -59,11 +94,10 @@ export function DrawerOrModal({
             onDeactivate: requestClose,
             clickOutsideDeactivates: true,
             escapeDeactivates: stopPropagation,
+            ...focusTrapOptions,
           }}
         >
-          <Modal variant={modalVariant} size={modalSize} flexHeight={modalFlexHeight}>
-            {children}
-          </Modal>
+          {desktopView}
         </FocusTrap>
       </OverlayCenter>
     </Overlay>

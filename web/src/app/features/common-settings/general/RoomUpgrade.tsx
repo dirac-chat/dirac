@@ -4,9 +4,6 @@ import {
   color,
   Spinner,
   Text,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Dialog,
   Header,
   config,
@@ -15,9 +12,9 @@ import {
   Icon,
   Icons,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
 import { MatrixError, Method } from 'matrix-js-sdk';
 import { RoomTombstoneEventContent } from 'matrix-js-sdk/lib/types';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -83,78 +80,78 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
   };
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: requestClose,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
+    <DrawerOrModal
+      open
+      desktopContent
+      scope="room-upgrade"
+      requestClose={requestClose}
+      focusTrapOptions={{
+        initialFocus: false,
+        onDeactivate: requestClose,
+        clickOutsideDeactivates: true,
+        escapeDeactivates: stopPropagation,
+      }}
+    >
+      <Dialog variant="Surface">
+        <Header
+          style={{
+            padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
+            borderBottomWidth: config.borderWidth.B300,
           }}
+          variant="Surface"
+          size="500"
         >
-          <Dialog variant="Surface">
-            <Header
-              style={{
-                padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-                borderBottomWidth: config.borderWidth.B300,
-              }}
-              variant="Surface"
-              size="500"
-            >
-              <Box grow="Yes">
-                <Text size="H4">{room.isSpaceRoom() ? 'Space Upgrade' : 'Room Upgrade'}</Text>
-              </Box>
-              <IconButton size="300" onClick={requestClose} radii="300">
-                <Icon src={Icons.Cross} />
-              </IconButton>
-            </Header>
-            <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-              <Text priority="400" style={{ color: color.Critical.Main }}>
-                <b>This action is irreversible!</b>
-              </Text>
-              <Box direction="Column" gap="100">
-                <Text size="L400">Options</Text>
-                <RoomVersionSelector
-                  versions={roomVersions?.available ? Object.keys(roomVersions.available) : ['1']}
-                  value={selectedRoomVersion}
-                  onChange={selectRoomVersion}
+          <Box grow="Yes">
+            <Text size="H4">{room.isSpaceRoom() ? 'Space Upgrade' : 'Room Upgrade'}</Text>
+          </Box>
+          <IconButton size="300" onClick={requestClose} radii="300">
+            <Icon src={Icons.Cross} />
+          </IconButton>
+        </Header>
+        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+          <Text priority="400" style={{ color: color.Critical.Main }}>
+            <b>This action is irreversible!</b>
+          </Text>
+          <Box direction="Column" gap="100">
+            <Text size="L400">Options</Text>
+            <RoomVersionSelector
+              versions={roomVersions?.available ? Object.keys(roomVersions.available) : ['1']}
+              value={selectedRoomVersion}
+              onChange={selectRoomVersion}
+              disabled={upgrading}
+            />
+            {allowAdditionalCreators && (
+              <SequenceCard
+                style={{ padding: config.space.S300 }}
+                variant="SurfaceVariant"
+                direction="Column"
+                gap="500"
+              >
+                <AdditionalCreatorInput
+                  additionalCreators={additionalCreators}
+                  onSelect={addAdditionalCreator}
+                  onRemove={removeAdditionalCreator}
                   disabled={upgrading}
                 />
-                {allowAdditionalCreators && (
-                  <SequenceCard
-                    style={{ padding: config.space.S300 }}
-                    variant="SurfaceVariant"
-                    direction="Column"
-                    gap="500"
-                  >
-                    <AdditionalCreatorInput
-                      additionalCreators={additionalCreators}
-                      onSelect={addAdditionalCreator}
-                      onRemove={removeAdditionalCreator}
-                      disabled={upgrading}
-                    />
-                  </SequenceCard>
-                )}
-              </Box>
-              {upgradeState.status === AsyncStatus.Error && (
-                <Text className={BreakWord} style={{ color: color.Critical.Main }} size="T200">
-                  {(upgradeState.error as MatrixError).message}
-                </Text>
-              )}
-              <Button
-                onClick={handleUpgradeRoom}
-                variant="Secondary"
-                disabled={upgrading}
-                before={upgrading && <Spinner size="200" variant="Secondary" fill="Solid" />}
-              >
-                <Text size="B400">{room.isSpaceRoom() ? 'Upgrade Space' : 'Upgrade Room'}</Text>
-              </Button>
-            </Box>
-          </Dialog>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+              </SequenceCard>
+            )}
+          </Box>
+          {upgradeState.status === AsyncStatus.Error && (
+            <Text className={BreakWord} style={{ color: color.Critical.Main }} size="T200">
+              {(upgradeState.error as MatrixError).message}
+            </Text>
+          )}
+          <Button
+            onClick={handleUpgradeRoom}
+            variant="Secondary"
+            disabled={upgrading}
+            before={upgrading && <Spinner size="200" variant="Secondary" fill="Solid" />}
+          >
+            <Text size="B400">{room.isSpaceRoom() ? 'Upgrade Space' : 'Upgrade Room'}</Text>
+          </Button>
+        </Box>
+      </Dialog>
+    </DrawerOrModal>
   );
 }
 

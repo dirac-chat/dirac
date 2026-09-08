@@ -4,6 +4,11 @@ import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { stopPropagation } from '../utils/keyboard';
 import { ModalFullScreen } from '../styles/Modal.css';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from './drawer/focusTrap';
+import { useHasOpenDrawer } from './drawer/useHasOpenDrawer';
 
 type SettingsModalProps = {
   requestClose: () => void;
@@ -22,6 +27,7 @@ type SettingsModalProps = {
  * is purely presentational.
  */
 export function SettingsModal({ requestClose, children }: SettingsModalProps) {
+  const hasOpenDrawer = useHasOpenDrawer();
   const screenSize = useScreenSizeContext();
   const fullScreen = screenSize === ScreenSize.Mobile;
 
@@ -29,9 +35,11 @@ export function SettingsModal({ requestClose, children }: SettingsModalProps) {
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
         <FocusTrap
+          paused={hasOpenDrawer}
           focusTrapOptions={{
             initialFocus: false,
-            clickOutsideDeactivates: true,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
             onDeactivate: requestClose,
             escapeDeactivates: stopPropagation,
           }}

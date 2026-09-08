@@ -1,6 +1,6 @@
 import React from 'react';
-import { Avatar, Overlay, OverlayBackdrop, OverlayCenter, Text } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { Avatar, Text } from 'folds';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useRoomAvatar, useRoomName, useRoomTopic } from '../../hooks/useRoomMeta';
 import { useSpace } from '../../hooks/useSpace';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -22,7 +22,9 @@ export function LobbyHero() {
   const name = useRoomName(space);
   const topic = useRoomTopic(space);
   const avatarMxc = useRoomAvatar(space);
-  const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined : undefined;
+  const avatarUrl = avatarMxc
+    ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
+    : undefined;
 
   return (
     <PageHero
@@ -42,24 +44,24 @@ export function LobbyHero() {
           <UseStateProvider initial={false}>
             {(viewTopic, setViewTopic) => (
               <>
-                <Overlay open={viewTopic} backdrop={<OverlayBackdrop />}>
-                  <OverlayCenter>
-                    <FocusTrap
-                      focusTrapOptions={{
-                        initialFocus: false,
-                        clickOutsideDeactivates: true,
-                        onDeactivate: () => setViewTopic(false),
-                        escapeDeactivates: stopPropagation,
-                      }}
-                    >
-                      <RoomTopicViewer
-                        name={name}
-                        topic={topic}
-                        requestClose={() => setViewTopic(false)}
-                      />
-                    </FocusTrap>
-                  </OverlayCenter>
-                </Overlay>
+                <DrawerOrModal
+                  open={viewTopic}
+                  desktopContent
+                  scope="space-topic"
+                  requestClose={() => setViewTopic(false)}
+                  focusTrapOptions={{
+                    initialFocus: false,
+                    clickOutsideDeactivates: true,
+                    onDeactivate: () => setViewTopic(false),
+                    escapeDeactivates: stopPropagation,
+                  }}
+                >
+                  <RoomTopicViewer
+                    name={name}
+                    topic={topic}
+                    requestClose={() => setViewTopic(false)}
+                  />
+                </DrawerOrModal>
                 <Text
                   as="span"
                   onClick={() => setViewTopic(true)}

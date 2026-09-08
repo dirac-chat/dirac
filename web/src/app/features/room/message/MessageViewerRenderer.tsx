@@ -7,6 +7,7 @@ import { ReactionViewer } from '../reaction-viewer';
 import { EventReaders } from '../../../components/event-readers';
 import { TextViewer } from '../../../components/text-viewer';
 import { MessageDeleteViewer } from './MessageDeleteViewer';
+import { MessageReportViewer } from './MessageReportViewer';
 
 /**
  * Single host for the message reactions / read-receipts viewers. Mounted once
@@ -30,6 +31,35 @@ export function MessageViewerRenderer() {
           initialKey={viewer.initialKey}
           requestClose={close}
         />
+      </DrawerOrModal>
+    );
+  }
+
+  if (viewer.kind === 'source') {
+    return (
+      <DrawerOrModal
+        open
+        requestClose={close}
+        scope="message-source"
+        mobilePresentation="fullscreen"
+        modalSize="500"
+        label="Source Code"
+      >
+        <TextViewer
+          data-vaul-no-drag
+          name="Source Code"
+          text={viewer.text}
+          langName="json"
+          requestClose={close}
+        />
+      </DrawerOrModal>
+    );
+  }
+
+  if (viewer.kind === 'report') {
+    return (
+      <DrawerOrModal open requestClose={close} scope="message-report" dialog label="Report Message">
+        <MessageReportViewer room={viewer.room} mEvent={viewer.mEvent} requestClose={close} />
       </DrawerOrModal>
     );
   }

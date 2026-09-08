@@ -18,7 +18,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { SearchOrderBy } from 'matrix-js-sdk';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
-import { Modal500 } from '../../components/Modal500';
+import { SettingsModal } from '../../components/SettingsModal';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSyncState } from '../../hooks/useSyncState';
 import { _SearchPathSearchParams } from '../../pages/paths';
@@ -780,12 +780,12 @@ export function MessageSearch({
   return (
     <Box direction="Column" gap="700">
       {settingsOpen && (
-        <Modal500 requestClose={() => setSettingsOpen(false)}>
+        <SettingsModal requestClose={() => setSettingsOpen(false)}>
           <Settings
             initialPage={SettingsPages.SearchPage}
             requestClose={() => setSettingsOpen(false)}
           />
-        </Modal500>
+        </SettingsModal>
       )}
       <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
         <IconButton

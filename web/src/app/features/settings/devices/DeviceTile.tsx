@@ -11,13 +11,10 @@ import {
   color,
   Spinner,
   toRem,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
 } from 'folds';
 import { CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
-import FocusTrap from 'focus-trap-react';
 import { IMyDevice, MatrixError } from 'matrix-js-sdk';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingTile } from '../../../components/setting-tile';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../../utils/time';
@@ -206,19 +203,19 @@ export function DeviceLogoutBtn() {
         <Text size="B300">Logout</Text>
       </Chip>
       {prompt && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                onDeactivate: handleClose,
-                clickOutsideDeactivates: true,
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <LogoutDialog handleClose={handleClose} />
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+        <DrawerOrModal
+          open
+          desktopContent
+          scope="device-logout"
+          requestClose={handleClose}
+          focusTrapOptions={{
+            onDeactivate: handleClose,
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <LogoutDialog handleClose={handleClose} />
+        </DrawerOrModal>
       )}
     </>
   );
