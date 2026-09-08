@@ -103,6 +103,7 @@ export interface Settings {
   confirmExternalLinks: boolean;
 
   encryptedSearchIndex: boolean;
+  recentMentionsIncludeNames: boolean;
 
   hour24Clock: boolean;
   dateFormatString: string;
@@ -172,6 +173,7 @@ const defaultSettings: Settings = {
   confirmExternalLinks: true,
 
   encryptedSearchIndex: true,
+  recentMentionsIncludeNames: false,
 
   hour24Clock: false,
   dateFormatString: 'D MMM YYYY',
@@ -269,6 +271,10 @@ export const getSettings = () => {
       keywords: [
         ...(parsed.notificationSettings?.keywords ?? DEFAULT_GLOBAL_NOTIFICATION_SETTINGS.keywords),
       ],
+      keywordMatchMode:
+        parsed.notificationSettings?.keywordMatchMode === 'substring'
+          ? ('substring' as const)
+          : ('whole_word' as const),
     },
   };
 };

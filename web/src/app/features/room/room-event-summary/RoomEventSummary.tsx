@@ -166,6 +166,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
 
         return (
           <RenderMessageContent
+            roomId={room.roomId}
             displayName={displayName}
             senderId={event.getSender()}
             msgType={event.getContent().msgtype ?? ''}
@@ -235,6 +236,7 @@ export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRend
 
                 return (
                   <RenderMessageContent
+            roomId={room.roomId}
                     displayName={displayName}
                     senderId={mEvent.getSender()}
                     msgType={mEvent.getContent().msgtype ?? ''}

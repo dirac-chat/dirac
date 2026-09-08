@@ -1,6 +1,15 @@
-import React, { MutableRefObject, ReactNode, useEffect, useRef } from 'react';
+import parse, { Text as DomText } from 'html-react-parser';
+import React, {
+  ComponentProps,
+  MutableRefObject,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react';
 
 import Prism from 'prismjs';
+import { NotificationText } from '../../components/NotificationText';
 
 import 'prismjs/components/prism-abap.js';
 import 'prismjs/components/prism-abnf.js';
@@ -320,4 +329,28 @@ export default function ReactPrism({
   }, []);
 
   return <>{children(codeRef as MutableRefObject<null>)}</>;
+}
+
+/** Render syntax and notification emphasis together without mutating React-owned text. */
+export function NotificationPrism({
+  code,
+  codeProps,
+  renderText,
+}: {
+  code: string;
+  codeProps: ComponentProps<'code'>;
+  renderText: (text: string) => ReactNode;
+}) {
+  const language = codeProps.className?.replace(/^language-/, '') ?? '';
+  const content = useMemo(() => {
+    const grammar = Prism.languages[language];
+    if (!grammar) return <NotificationText text={code} render={renderText} />;
+    return parse(Prism.highlight(code, grammar, language), {
+      replace: (node) =>
+        node instanceof DomText ? (
+          <NotificationText text={node.data} node={node} render={renderText} />
+        ) : undefined,
+    });
+  }, [code, language, renderText]);
+  return <code {...codeProps}>{content}</code>;
 }

@@ -24,10 +24,10 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { EncryptedRoomIndexer } from '../../features/message-index/EncryptedRoomIndexer';
 import { PerfProbe } from '../../perf/PerfProbe';
 import { mDirectAtom } from '../../state/mDirectList';
-import { resolveNotificationTarget, useNotificationSettings } from '../../hooks/useNotificationSettings';
-import { classifyNotificationEvent } from '../../notifications/classifier';
+import { useNotificationSettings } from '../../hooks/useNotificationSettings';
+import { classifyMatrixNotification } from '../../notifications/local';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
-import { getNotificationTraits, isNotificationEdit, shouldTrackNotificationEvent } from '../../notifications/matrix';
+import { shouldTrackNotificationEvent } from '../../notifications/matrix';
 
 function SystemEmojiFeature() {
   const [twitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
@@ -246,8 +246,6 @@ function MessageNotifications() {
 
   useEffect(() => {
     const myUserId = mx.getUserId();
-    const username = getMxIdLocalPart(myUserId ?? '') ?? undefined;
-    const displayName = myUserId ? mx.getUser(myUserId)?.displayName ?? undefined : undefined;
 
     const deliverForEvent = (event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0], room: Room) => {
       if (!shouldTrackNotificationEvent(event, myUserId)) return;
@@ -261,21 +259,10 @@ function MessageNotifications() {
         (selectedRoomIdRef.current === room.roomId || notificationSelectedRef.current);
       if (isFocusedInRoom) return;
 
-      const content = event.getContent<Record<string, unknown>>();
-      const outcome = classifyNotificationEvent(
-        notificationSettingsRef.current,
-        room.roomId,
-        resolveNotificationTarget(room, directRoomsRef.current),
-        getNotificationTraits({
-          content,
-          myUserId,
-          displayName,
-          username,
-          keywords: notificationSettingsRef.current.keywords,
-          isRegularMessage: true,
-          isEdit: isNotificationEdit(event),
-        })
+      const outcome = classifyMatrixNotification(
+        mx, room, event, notificationSettingsRef.current, directRoomsRef.current
       );
+      if (!outcome) return;
 
       const avatarMxc =
         room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();

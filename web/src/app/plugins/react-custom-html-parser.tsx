@@ -20,10 +20,10 @@ import { MatrixClient } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
-import Linkify from 'linkify-react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
 import { PackMedia } from '../components/PackMedia';
+import { NotificationText } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
 import {
   getMxIdLocalPart,
@@ -45,7 +45,7 @@ import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
 
-const ReactPrism = lazy(() => import('./react-prism/ReactPrism'));
+const ReactPrism = lazy(() => import('./react-prism/ReactPrism').then((module) => ({ default: module.NotificationPrism })));
 
 const EMOJI_REG_G = new RegExp(`${URL_NEG_LB}(${EMOJI_PATTERN})`, 'g');
 
@@ -458,33 +458,25 @@ export const getReactCustomHtmlParser = (
 
         if (name === 'code') {
           if (parent && 'name' in parent && parent.name === 'pre') {
-            const codeReact = domToReact(children, opts);
-            if (typeof codeReact === 'string') {
-              let lang = props.className;
-              if (lang === 'language-rs') lang = 'language-rust';
-              else if (lang === 'language-js') lang = 'language-javascript';
-              else if (lang === 'language-ts') lang = 'language-typescript';
-              return (
-                <ErrorBoundary fallback={<code {...props}>{codeReact}</code>}>
-                  <Suspense fallback={<code {...props}>{codeReact}</code>}>
-                    <ReactPrism>
-                      {(ref) => (
-                        <code ref={ref} {...props} className={lang}>
-                          {codeReact}
-                        </code>
-                      )}
-                    </ReactPrism>
-                  </Suspense>
-                </ErrorBoundary>
-              );
-            }
-          } else {
-            return (
-              <Text as="code" size="T300" className={css.Code} {...props}>
-                {domToReact(children, opts)}
-              </Text>
-            );
+            const code = extractTextFromChildren(children);
+            let lang = props.className;
+            if (lang === 'language-rs') lang = 'language-rust';
+            else if (lang === 'language-js') lang = 'language-javascript';
+            else if (lang === 'language-ts') lang = 'language-typescript';
+            const renderText = (text: string) => params.highlightRegex
+              ? highlightText(params.highlightRegex, [text]) : text;
+            const fallback = <code {...props}><NotificationText text={code} render={renderText} /></code>;
+            return <ErrorBoundary fallback={fallback}>
+              <Suspense fallback={fallback}>
+                <ReactPrism code={code} codeProps={{ ...props, className: lang }} renderText={renderText} />
+              </Suspense>
+            </ErrorBoundary>;
           }
+          return (
+            <Text as="code" size="T300" className={css.Code} {...props}>
+              {domToReact(children, opts)}
+            </Text>
+          );
         }
 
         if (name === 'a' && testMatrixTo(tryDecodeURIComponent(props.href))) {
@@ -552,15 +544,12 @@ export const getReactCustomHtmlParser = (
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'code') &&
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'a');
 
-        let jsx = scaleSystemEmoji(domNode.data);
+        const jsx = <NotificationText text={domNode.data} node={domNode} linkifyOpts={linkify ? params.linkifyOpts : undefined} render={(text) =>
+          params.highlightRegex
+            ? highlightText(params.highlightRegex, scaleSystemEmoji(text))
+            : scaleSystemEmoji(text)
+        } />;
 
-        if (params.highlightRegex) {
-          jsx = highlightText(params.highlightRegex, jsx);
-        }
-
-        if (linkify) {
-          return <Linkify options={params.linkifyOpts}>{jsx}</Linkify>;
-        }
         return jsx;
       }
       return undefined;

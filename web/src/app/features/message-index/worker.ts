@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
 
 import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
-
+import { mentionCandidateFilter } from './nameMentionsQuery';
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -1362,29 +1362,18 @@ function searchUrlDomains(roomIds: string[], domainQuery: string | undefined, li
 function listMentions(
   roomId: string,
   limit: number,
-  offset: number
+  offset: number,
+  names: string[] = []
 ): { results: StoredMessage[]; total: number } {
-  const countRows = query(
-    `SELECT COUNT(*)
-     FROM events
-     WHERE room_id = ? AND mentions_user = 1;`,
-    [roomId]
-  );
-  const total = (countRows[0]?.[0] as number) ?? 0;
-
+  // The default path uses the partial mention-column index; names opt into FTS.
+  const { where, bind } = mentionCandidateFilter(roomId, names);
+  const total = (query(`SELECT COUNT(*) FROM events WHERE ${where};`, bind)[0]?.[0] as number) ?? 0;
   const rows = query(
-    `SELECT ${getStoredMessageSelect()}
-     FROM events
-     WHERE room_id = ? AND mentions_user = 1
-     ORDER BY origin_server_ts DESC
-     LIMIT ? OFFSET ?;`,
-    [roomId, limit, offset]
+    `SELECT ${getStoredMessageSelect()} FROM events WHERE ${where}
+     ORDER BY origin_server_ts DESC, event_id DESC LIMIT ? OFFSET ?;`,
+    [...bind, limit, offset]
   );
-
-  return {
-    results: rows.map((row) => mapStoredMessageRow(row)),
-    total,
-  };
+  return { results: rows.map((row) => mapStoredMessageRow(row)), total };
 }
 
 function lookupCustomEmoji(shortcodeQuery: string, limit: number): CustomEmojiAlias[] {
@@ -2082,7 +2071,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         });
         break;
       case 'listMentions': {
-        const mentionResult = listMentions(msg.roomId, msg.limit, msg.offset);
+        const mentionResult = listMentions(msg.roomId, msg.limit, msg.offset, msg.names);
         send({
           id: msg.id,
           type: 'mentionResults',

@@ -19,6 +19,7 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -66,6 +67,9 @@ import { getViaServers } from '../../../plugins/via-servers';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useRoomPinnedEvents } from '../../../hooks/useRoomPinnedEvents';
 import { useSetting } from '../../../state/hooks/settings';
+import { useNotificationSettings } from '../../../hooks/useNotificationSettings';
+import { getNotificationTraits } from '../../../notifications/matrix';
+import { shouldHighlightMessage } from '../../../notifications/policy';
 import { IImageContent } from '../../../../types/matrix/common';
 import {
   HIDE_USER_MEDIA_TITLE,
@@ -903,13 +907,23 @@ export const Message = as<'div', MessageProps>(
     const editInline =
       !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
     const myUserId = mx.getUserId();
-    const isMentioned = (() => {
-      if (!myUserId || senderId === myUserId) return false;
-      const content = mEvent.getContent();
-      if (content['m.mentions']?.user_ids?.includes(myUserId)) return true;
-      const body = content.formatted_body || content.body || '';
-      return body.includes(myUserId);
-    })();
+    const notificationSettings = useNotificationSettings();
+    const content = mEvent.getContent();
+    const displayName = myUserId ? mx.getUser(myUserId)?.displayName : undefined;
+    const notificationTraits = useMemo(
+      () => getNotificationTraits({
+        content,
+        myUserId,
+        displayName,
+        username: getMxIdLocalPart(myUserId ?? ''),
+        keywords: notificationSettings.keywords,
+        keywordMatchMode: notificationSettings.keywordMatchMode,
+        isRegularMessage: true,
+      }),
+      [content, myUserId, displayName, notificationSettings.keywords, notificationSettings.keywordMatchMode]
+    );
+    const isMentioned = !!myUserId && senderId !== myUserId && !mEvent.isRedacted() &&
+      shouldHighlightMessage(notificationSettings, room.roomId, notificationTraits);
 
     const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
     // One-way latch: has the hover toolbar ever been revealed for this row?

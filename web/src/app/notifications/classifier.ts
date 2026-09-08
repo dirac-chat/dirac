@@ -55,6 +55,11 @@ export const classifyNotificationEvent = (
     };
   }
 
-  return createRegularNotificationOutcome(policy.regularMessages);
+  const outcome = createRegularNotificationOutcome(policy.regularMessages);
+  if (outcome.sound || ((target === 'dm' || target === 'encrypted_dm') && outcome.showRoomBadge)) {
+    // A DM is directed at the recipient even without an explicit mention.
+    outcome.showRoomPing = true;
+  }
+  return outcome;
 };
 

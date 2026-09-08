@@ -1,5 +1,5 @@
 import React from 'react';
-import { Badge, Box, Text } from 'folds';
+import { Box, Text } from 'folds';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
@@ -47,13 +47,11 @@ export function AllMessagesNotifications() {
     <Box direction="Column" gap="100">
       <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
         <Text size="L400">All Messages</Text>
-        <Box gap="100">
-          <Text size="T200">Badge: </Text>
-          <Badge radii="300" variant="Secondary" fill="Solid">
-            <Text size="L400">1</Text>
-          </Badge>
-        </Box>
       </Box>
+      <Text size="T200" priority="300">
+        Notify Loud uses red badges. Notify Silent uses red badges for 1-to-1 chats and gray badges
+        for rooms.
+      </Text>
       <SequenceCard
         className={SequenceCardStyle}
         variant="SurfaceVariant"

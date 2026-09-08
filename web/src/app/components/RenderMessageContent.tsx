@@ -33,8 +33,10 @@ import { PdfViewer } from './Pdf-viewer';
 import { TextViewer } from './text-viewer';
 import { testMatrixTo } from '../plugins/matrix-to';
 import { IImageContent } from '../../types/matrix/common';
+import { NotificationTextProvider } from './NotificationText';
 
 type RenderMessageContentProps = {
+  roomId: string;
   displayName: string;
   senderId?: string;
   msgType: string;
@@ -56,7 +58,7 @@ type RenderMessageContentProps = {
 
 const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
 
-export function RenderMessageContent({
+function MessageContent({
   displayName,
   senderId,
   msgType,
@@ -115,9 +117,7 @@ export function RenderMessageContent({
     return null;
   };
   const shouldAutoPlayVideo = (duration?: number): boolean =>
-    !!mediaAutoLoad &&
-    typeof duration === 'number' &&
-    duration < VIDEO_AUTOPLAY_LIMIT_MS;
+    !!mediaAutoLoad && typeof duration === 'number' && duration < VIDEO_AUTOPLAY_LIMIT_MS;
 
   const renderFile = () => (
     <>
@@ -251,13 +251,13 @@ export function RenderMessageContent({
               renderThumbnail={
                 mediaAutoLoad
                   ? () => (
-                    <ThumbnailContent
-                      info={info}
-                      renderImage={(src) => (
-                        <Image alt={body} title={body} src={src} loading="lazy" />
-                      )}
-                    />
-                  )
+                      <ThumbnailContent
+                        info={info}
+                        renderImage={(src) => (
+                          <Image alt={body} title={body} src={src} loading="lazy" />
+                        )}
+                      />
+                    )
                   : undefined
               }
               renderVideo={(p) => <Video {...p} />}
@@ -299,4 +299,12 @@ export function RenderMessageContent({
   }
 
   return <UnsupportedContent />;
+}
+
+export function RenderMessageContent({ roomId, senderId, ...props }: RenderMessageContentProps) {
+  return (
+    <NotificationTextProvider roomId={roomId} senderId={senderId}>
+      <MessageContent {...props} roomId={roomId} senderId={senderId} />
+    </NotificationTextProvider>
+  );
 }

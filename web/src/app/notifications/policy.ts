@@ -71,6 +71,19 @@ export const getDefaultNotificationSettings = (): NotificationSettings => ({
   roomOverrides: {},
 });
 
+/** Visual emphasis follows enabled special matches, independently of sound/focus/mute. */
+export const shouldHighlightMessage = (
+  settings: NotificationSettings,
+  roomId: string,
+  traits: NotificationTraits
+): boolean => {
+  // Preserve direct-mention emphasis even when its notifications are disabled.
+  if (traits.userMention) return true;
+  const policy = resolveNotificationPolicy(settings, roomId, 'room');
+  const kinds = getSpecialKinds(traits, policy.suppressAtRoom);
+  return kinds.length > 0 && resolveSpecialNotificationLevel(settings, policy, kinds) !== 'disable';
+};
+
 export const createRegularNotificationOutcome = (
   level: ResolvedNotificationPolicy['regularMessages']
 ): EventNotificationOutcome => {
