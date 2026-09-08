@@ -11,13 +11,13 @@ import {
 import {
   customHtmlEqualsPlainText,
   getMentions,
-  htmlToEditorInput,
-  plainToEditorInput,
   toMatrixCustomHTML,
   toPlainText,
   trimCustomHtml,
-} from '../../../components/editor';
+} from '../../../components/editor/output';
+import { htmlToEditorInput, plainToEditorInput } from '../../../components/editor/input';
 import { getEditedEvent, getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
+import { getCachedMessage } from '../../../plugins/message-cache';
 
 const MEDIA_MSGTYPES: ReadonlySet<string> = new Set([
   MsgType.Image,
@@ -135,10 +135,23 @@ export const getMessageEditContent = (
   }
 
   const mentionData = getMentions(mx, roomId, editor);
-  prevMentions?.user_ids?.forEach((prevMentionId) => {
-    mentionData.users.add(prevMentionId);
-  });
+  // The reply relation survives an edit, but its implicit recipient has no
+  // mention node in the editor. Preserve an existing reply mention without
+  // turning a previously silent reply into a ping.
+  const replyEventId = mEvent.getWireContent()['m.relates_to']?.['m.in_reply_to']?.event_id;
+  const replySender = replyEventId
+    ? room.findEventById(replyEventId)?.getSender() ?? getCachedMessage(replyEventId)?.sender
+    : undefined;
+  if (replySender && prevMentions?.user_ids?.includes(replySender)) {
+    mentionData.users.add(replySender);
+  }
   const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
+  // The replacement describes all current mentions; the edit itself only
+  // notifies newly mentioned users (or a newly added room mention).
+  const editMentions = getMentionContent(
+    Array.from(mentionData.users).filter((userId) => !prevMentions?.user_ids?.includes(userId)),
+    mentionData.room && prevMentions?.room !== true
+  );
 
   let newContent: IContent;
   if (isMedia) {
@@ -179,6 +192,7 @@ export const getMessageEditContent = (
 
   return {
     ...newContent,
+    'm.mentions': editMentions,
     body: `* ${newContent.body}`,
     'm.new_content': newContent,
     'm.relates_to': {

@@ -1,4 +1,4 @@
-import { MatrixEvent } from 'matrix-js-sdk';
+import { EventType, MatrixEvent, RelationType } from 'matrix-js-sdk';
 import { NotificationTraits } from './types';
 import { isNotificationEvent } from '../utils/room';
 
@@ -17,6 +17,7 @@ export const getNotificationTraits = ({
   username,
   keywords,
   isRegularMessage,
+  isEdit = false,
 }: {
   content: Record<string, unknown>;
   myUserId?: string | null;
@@ -24,8 +25,12 @@ export const getNotificationTraits = ({
   username?: string | null;
   keywords: string[];
   isRegularMessage: boolean;
+  isEdit?: boolean;
 }): NotificationTraits => {
-  const body = getLowercaseBody(content);
+  // An edit's body contains the whole revised message. Matching names/keywords
+  // there would re-notify on every typo fix; only its explicit mention delta
+  // is eligible to trigger an alert.
+  const body = isEdit ? '' : getLowercaseBody(content);
   const mentions = content['m.mentions'];
   const mentionUserIds =
     typeof mentions === 'object' &&
@@ -42,7 +47,7 @@ export const getNotificationTraits = ({
   const normalizedUsername = username?.trim().toLowerCase();
 
   return {
-    isRegularMessage,
+    isRegularMessage: isRegularMessage && !isEdit,
     userMention: !!myUserId && mentionUserIds.includes(myUserId),
     displayNameMention: !!normalizedDisplayName && normalizedDisplayName.length > 0
       ? body.includes(normalizedDisplayName)
@@ -59,8 +64,24 @@ export const getNotificationTraits = ({
   };
 };
 
+export const isNotificationEdit = (event: MatrixEvent): boolean =>
+  (event.getRelation()?.rel_type ?? event.getWireContent()['m.relates_to']?.rel_type) ===
+  RelationType.Replace;
+
 export const shouldTrackNotificationEvent = (event: MatrixEvent, myUserId: string | null): boolean => {
   const sender = event.getSender();
-  return !!sender && sender !== myUserId && isNotificationEvent(event);
+  if (!sender || sender === myUserId || event.isRedacted()) return false;
+  if (isNotificationEvent(event)) return true;
+  if (!isNotificationEdit(event)) return false;
+  // Encrypted edits must reach the decryption listener before their mentions
+  // can be inspected. Keep edits out of the shared room-unread event filter.
+  if (event.getType() === EventType.RoomMessageEncrypted) return true;
+  const newContent = event.getContent()['m.new_content'];
+  return (
+    event.getType() === EventType.RoomMessage &&
+    typeof newContent === 'object' &&
+    newContent !== null &&
+    !Array.isArray(newContent)
+  );
 };
 
