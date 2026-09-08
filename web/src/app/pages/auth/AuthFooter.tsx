@@ -1,5 +1,3 @@
-/* global __APP_VERSION__ */
-
 import React from 'react';
 import { Box, Text } from 'folds';
 import * as css from './styles.css';
