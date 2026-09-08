@@ -8,3 +8,4 @@ src-tauri/gen/apple/
 
 .DS_Store
 /tmp
+/.android-tools/

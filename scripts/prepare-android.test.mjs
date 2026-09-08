@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { prepareAndroid } from './prepare-android.mjs';
+import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
+
+function fixture(t, identity = 'chat.dirac.dev') {
+  const tempRoot = realpathSync(tmpdir());
+  const root = mkdtempSync(join(tempRoot, 'dirac-android-'));
+  t.after(() => {
+    assert.equal(dirname(realpathSync(root)), tempRoot);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const main = join(root, 'app/src/main');
+  const java = join(main, 'java', ...identity.split('.'));
+  mkdirSync(java, { recursive: true });
+  const manifest = join(main, 'AndroidManifest.xml');
+  const activity = join(java, 'MainActivity.kt');
+  const tooling = {
+    'build.gradle.kts': 'classpath("com.android.tools.build:gradle:8.11.0")\nclasspath("org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.25")\n// local customization\n',
+    'buildSrc/build.gradle.kts': 'implementation("com.android.tools.build:gradle:8.11.0")\n',
+    'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n',
+    'gradle.properties': 'kotlin.incremental=false\norg.gradle.jvmargs=-Xmx2048m\n',
+    'settings.gradle': "include ':app'\napply from: 'tauri.settings.gradle'\n",
+    'app/build.gradle.kts': `plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\nandroid {\n    namespace = "${identity}"\n    kotlinOptions {\n        jvmTarget = "1.8"\n    }\n}\n// custom signing configuration\n`,
+    'buildSrc/src/main/java/BuildTask.kt': 'open class BuildTask : DefaultTask() {\n fun run() { project.exec { executable("npm") } }\n}\n',
+  };
+  for (const [relative, text] of Object.entries(tooling)) {
+    const path = join(root, relative);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text.replaceAll('\n', '\r\n'));
+  }
+  writeFileSync(join(root, 'app/build.gradle.kts'), `${tooling['app/build.gradle.kts']}apply(from = "tauri.build.gradle.kts")\n`);
+  writeFileSync(activity, `package ${identity}\n\nclass MainActivity : TauriActivity() {}\n`);
+  writeFileSync(manifest, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:icon="@mipmap/ic_launcher">
+    <activity android:name=".OtherActivity"><intent-filter><action android:name="OTHER" /></intent-filter></activity>
+    <activity android:name=".MainActivity" android:configChanges="orientation" android:launchMode="singleTask">
+      <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+    </activity>
+  </application>
+</manifest>`.replaceAll('\n', '\r\n'));
+  return { root, main, manifest, activity, tooling };
+}
+
+for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
+  test(`prepares ${identity}, preserves package, and is idempotent with CRLF input`, (t) => {
+    const f = fixture(t, identity);
+    prepareAndroid(f.root);
+    const manifest = readFileSync(f.manifest, 'utf8');
+    const activity = readFileSync(f.activity, 'utf8');
+    assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
+    assert.equal(manifest.match(/android.permission.ACCESS_NETWORK_STATE/g).length, 1);
+    const main = manifest.match(/<activity[^>]*android:name="\.MainActivity"[\s\S]*?<\/activity>/)[0];
+    assert.match(main, /windowSoftInputMode="adjustResize"/);
+    for (const action of ['SEND', 'SEND_MULTIPLE']) assert.equal(main.split(`android.intent.action.${action}"`).length, 2);
+    assert.ok(activity.startsWith(`package ${identity}\n`));
+    assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+    const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
+    assert.match(security, />localhost<\/domain>/);
+    assert.match(security, />127\.0\.0\.1<\/domain>/);
+    assert.ok(!security.includes('base-config'));
+    for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+      const icon = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher.png`));
+      assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      assert.deepEqual(readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher_round.png`)), icon);
+    }
+    prepareAndroid(f.root);
+    assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
+    assert.equal(readFileSync(f.activity, 'utf8'), activity);
+  });
+}
+
+test('legacy CI preparation entry points match the Windows preparation', (t) => {
+  const windows = fixture(t);
+  const linux = fixture(t);
+  prepareAndroid(windows.root);
+  prepareAndroid(linux.root, 'manifest');
+  prepareAndroid(linux.root, 'icons');
+  prepareAndroid(linux.manifest, 'share');
+  prepareAndroid(linux.root, 'activity');
+  assert.equal(readFileSync(linux.manifest, 'utf8'), readFileSync(windows.manifest, 'utf8'));
+  assert.equal(readFileSync(linux.activity, 'utf8'), readFileSync(windows.activity, 'utf8'));
+  for (const relative of Object.keys(linux.tooling)) {
+    assert.equal(readFileSync(join(linux.root, relative), 'utf8'), readFileSync(join(windows.root, relative), 'utf8'));
+  }
+});
+
+test('upgrades both AGP dependencies and the Rust task, retaining local configuration', (t) => {
+  const f = fixture(t);
+  const manifest = readFileSync(f.manifest, 'utf8');
+  prepareAndroidToolchain(f.root);
+  const updated = Object.fromEntries(Object.keys(f.tooling).map((path) => [path, readFileSync(join(f.root, path), 'utf8')]));
+  for (const path of ['build.gradle.kts', 'buildSrc/build.gradle.kts']) assert.ok(updated[path].includes(`com.android.tools.build:gradle:${versions.agp}`));
+  assert.ok(updated['build.gradle.kts'].includes('// local customization'));
+  assert.ok(updated['gradle/wrapper/gradle-wrapper.properties'].includes(`gradle-${versions.gradle}-bin.zip`));
+  assert.match(updated['gradle/wrapper/gradle-wrapper.properties'], /distributionSha256Sum=[a-f0-9]{64}/);
+  assert.match(updated['buildSrc/src/main/java/BuildTask.kt'], /execOperations.exec/);
+  assert.ok(!updated['buildSrc/src/main/java/BuildTask.kt'].includes('project.exec'));
+  assert.match(updated['gradle.properties'], /kotlin.incremental=false/);
+  assert.ok(!updated['gradle.properties'].includes('android.builtInKotlin=false'));
+  assert.ok(!updated['app/build.gradle.kts'].includes('kotlinOptions'));
+  assert.ok(!updated['app/build.gradle.kts'].includes('org.jetbrains.kotlin.android'));
+  assert.ok(updated['app/build.gradle.kts'].includes('namespace = "chat.dirac.dev"'));
+  assert.ok(updated['app/build.gradle.kts'].includes('// custom signing configuration'));
+  assert.ok(updated['app/build.gradle.kts'].includes('apply(from = "tauri-dependencies.gradle")'));
+  assert.ok(!updated['app/build.gradle.kts'].includes('apply(from = "tauri.build.gradle.kts")'));
+  assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
+  prepareAndroidToolchain(f.root);
+  for (const [path, content] of Object.entries(updated)) assert.equal(readFileSync(join(f.root, path), 'utf8'), content);
+});
+
+test('unrecognized Rust task fails before changing any tooling files', (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, 'buildSrc/src/main/java/BuildTask.kt'), 'unexpected task');
+  const before = readFileSync(join(f.root, 'build.gradle.kts'), 'utf8');
+  assert.throws(() => prepareAndroidToolchain(f.root), /Unrecognized generated Rust build task/);
+  assert.equal(readFileSync(join(f.root, 'build.gradle.kts'), 'utf8'), before);
+});
+
+test('fails instead of silently skipping an unexpected activity layout', (t) => {
+  const f = fixture(t);
+  writeFileSync(f.manifest, readFileSync(f.manifest, 'utf8').replace('.MainActivity', '.RenamedActivity'));
+  assert.throws(() => prepareAndroid(f.root), /MainActivity missing/);
+});

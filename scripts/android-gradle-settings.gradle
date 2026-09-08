@@ -1,0 +1,59 @@
+// Applied after Tauri regenerates its plugin list, on every Gradle invocation.
+// Keep Cargo's shared cache untouched. Refresh local Android plugin copies so
+// source changes/deletions are reflected during Rust live reload as well.
+def tauriDependencies = new File(settingsDir, 'app/tauri.build.gradle.kts').getText('UTF-8')
+// Tauri regenerates this dependency list before each Gradle invocation. Its
+// dependency calls are valid Groovy too; only this Kotlin delegate is removed.
+tauriDependencies = tauriDependencies.replaceAll(/(?m)^val implementation by configurations\s*\r?\n/, '')
+if (tauriDependencies.readLines().any { line ->
+    def value = line.trim()
+    value && !value.startsWith('//') && value != 'dependencies {' && value != '}' &&
+        !(value ==~ /implementation\(project\("[^"]+"\)\)/)
+}) {
+    throw new GradleException('Unrecognized generated Tauri dependency script')
+}
+def dependencyScript = new File(settingsDir, 'app/tauri-dependencies.gradle')
+if (!dependencyScript.exists() || dependencyScript.getText('UTF-8') != tauriDependencies) {
+    dependencyScript.setText(tauriDependencies, 'UTF-8')
+}
+def generatedRoot = new File(settingsDir, 'dirac-plugins').canonicalFile
+rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
+    def source = descriptor.projectDir.canonicalFile
+    def destination = new File(generatedRoot, descriptor.name).canonicalFile
+    if (destination.parentFile != generatedRoot || source == destination) {
+        throw new GradleException('Invalid local Android plugin path')
+    }
+    new groovy.ant.AntBuilder().sync(todir: destination) {
+        fileset(dir: source) {
+            exclude(name: 'build/**')
+            exclude(name: '.gradle/**')
+            exclude(name: '.kotlin/**')
+        }
+        preserveintarget {
+            include(name: 'build/**')
+            include(name: '.gradle/**')
+            include(name: '.kotlin/**')
+        }
+    }
+    def buildFile = new File(destination, 'build.gradle.kts')
+    def script = buildFile.getText('UTF-8')
+    script = script.replaceAll(/(?m)^\s*id\("org.jetbrains.kotlin.android"\)\s*\r?\n/, '')
+    script = script.replaceAll(/(?s)\s*kotlinOptions\s*\{\s*jvmTarget\s*=\s*"1.8"\s*\}/, '')
+    // AGP 9 validates a library's compile SDK against its dependencies too.
+    // Tauri compiles against 36; older plugin templates still specify 34.
+    script = script.replaceAll(/compileSdk\s*=\s*(\d+)/) { match, sdk ->
+        "compileSdk = ${Math.max(36, sdk.toInteger())}"
+    }
+    if (script.contains('kotlinOptions')) {
+        throw new GradleException("Unrecognized Kotlin configuration in ${descriptor.name}")
+    }
+    // These published Tauri crates reference a consumer file omitted from the
+    // package. AGP 8 treated it as empty; materialize that empty file locally.
+    def consumerRules = new File(destination, 'consumer-rules.pro')
+    if (descriptor.name in ['tauri-plugin-dialog', 'tauri-plugin-fs', 'tauri-plugin-opener'] &&
+        script.contains('consumerProguardFiles("consumer-rules.pro")') && !consumerRules.exists()) {
+        consumerRules.setText('# No additional consumer rules in this published Tauri plugin.\n', 'UTF-8')
+    }
+    buildFile.setText(script, 'UTF-8')
+    descriptor.projectDir = destination
+}

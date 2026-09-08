@@ -1,0 +1,79 @@
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// AGP 9.2 is the first stable line whose SDK reader supports repository XML v4.
+// Kotlin is built into AGP, including the Android library plugins.
+export const versions = { agp: '9.2.1', gradle: '9.4.1', kotlin: '2.2.10 (AGP built-in)' };
+const gradleSha256 = '2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb';
+
+export function prepareAndroidToolchain(genDir) {
+  const edits = new Map();
+  function edit(relative, transform) {
+    const path = join(genDir, relative);
+    edits.set(path, transform(readFileSync(path, 'utf8')));
+  }
+  function replaceRequired(text, pattern, replacement, label) {
+    if (!pattern.test(text)) throw new Error(`Cannot update Android tooling: ${label} missing`);
+    return text.replace(pattern, replacement);
+  }
+  for (const relative of ['build.gradle.kts', 'buildSrc/build.gradle.kts']) {
+    edit(relative, (text) => {
+      text = replaceRequired(text, /com\.android\.tools\.build:gradle:[^"\s]+/g,
+        `com.android.tools.build:gradle:${versions.agp}`, `${relative} AGP dependency`);
+      if (relative === 'build.gradle.kts') {
+        text = text.replace(/^\s*classpath\("org\.jetbrains\.kotlin:kotlin-gradle-plugin:[^"\s]+"\)\s*\r?\n/gm, '');
+      }
+      return text;
+    });
+  }
+  function property(text, key, value) {
+    const pattern = new RegExp(`^${key.replaceAll('.', '\\.')}=[^\\r\\n]*`, 'm');
+    return pattern.test(text) ? text.replace(pattern, () => `${key}=${value}`) : `${text.trimEnd()}\n${key}=${value}\n`;
+  }
+  edit('gradle/wrapper/gradle-wrapper.properties', (text) => {
+    text = property(text, 'distributionUrl', `https\\://services.gradle.org/distributions/gradle-${versions.gradle}-bin.zip`);
+    return property(text, 'distributionSha256Sum', gradleSha256);
+  });
+  edit('gradle.properties', (text) => {
+    return text.replace(/^(android\.(?:builtInKotlin|newDsl|nonFinalResIds))=[^\r\n]*\r?\n?/gm, '');
+  });
+  edit('app/build.gradle.kts', (text) => {
+    text = text.replace(/^\s*id\("org.jetbrains.kotlin.android"\)\s*\r?\n/gm, '');
+    text = text.replace(/\s*kotlinOptions\s*\{\s*jvmTarget\s*=\s*"1.8"\s*\}/g, '');
+    if (text.includes('kotlinOptions')) throw new Error('Unrecognized app Kotlin configuration');
+    // AGP's lint Kotlin analyzer crashes on applied .gradle.kts scripts
+    // (Android issue 430991549). Keep lint enabled and use equivalent Groovy.
+    text = text.replace('apply(from = "tauri.build.gradle.kts")', 'apply(from = "tauri-dependencies.gradle")');
+    if (!text.includes('compileOptions {')) {
+      text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
+    }
+    return text;
+  });
+  edit('settings.gradle', (text) => {
+    const line = "apply from: '../../../scripts/android-gradle-settings.gradle'";
+    return text.includes(line) ? text : `${text.trimEnd()}\n\n${line}\n`;
+  });
+  const sourceDir = join(genDir, 'buildSrc/src');
+  const tasks = readdirSync(sourceDir, { recursive: true }).filter((p) => /(^|[\\/])BuildTask\.kt$/.test(p));
+  if (tasks.length !== 1) throw new Error(`Expected one generated BuildTask.kt, found ${tasks.length}`);
+  edit(join('buildSrc/src', tasks[0]), (text) => {
+    if (!text.includes('project.exec {')) {
+      if (!text.includes('execOperations.exec {')) throw new Error('Unrecognized generated Rust build task');
+      return text;
+    }
+    text = `import javax.inject.Inject\nimport org.gradle.process.ExecOperations\n${text}`;
+    text = replaceRequired(text, /open class BuildTask : DefaultTask\(\) \{/,
+      'open class BuildTask @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {', 'BuildTask declaration');
+    return text.replaceAll('project.exec {', 'execOperations.exec {');
+  });
+  // Validate every expected template before writing any changes.
+  for (const [path, text] of edits) {
+    if (readFileSync(path, 'utf8') !== text) writeFileSync(path, text);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  prepareAndroidToolchain(process.argv[2] ?? 'src-tauri/gen/android');
+  console.log(`Android tooling: AGP ${versions.agp}, Gradle ${versions.gradle}, Kotlin ${versions.kotlin}`);
+}
