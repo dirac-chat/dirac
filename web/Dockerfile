@@ -1,5 +1,5 @@
 ## Builder
-FROM node:20.12.2-alpine3.18 as builder
+FROM node:24.14.0-bookworm AS builder
 
 WORKDIR /src
 
@@ -9,7 +9,13 @@ COPY patches /src/patches
 # before `npm ci` links it. Copied here (ahead of the full source) to keep the
 # install layer cacheable. Its prebuilt dist is committed; `prepare` is a no-op.
 COPY folds /src/folds
-RUN npm ci
+# A registry connection reset can interrupt the response body even after npm's
+# fetch retries. Retry the clean install twice; persistent failures still fail CI.
+RUN for attempt in 1 2 3; do \
+      npm ci --no-audit --no-fund && break; \
+      if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+      sleep 10; \
+    done
 COPY . /src/
 ENV NODE_OPTIONS=--max_old_space_size=4096
 # Displayed app version = package.json version, suffixed with the short commit

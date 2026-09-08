@@ -21,22 +21,6 @@ type ClientLayoutProps = {
   children: ReactNode;
 };
 
-export function ClientLayout({ nav, children }: ClientLayoutProps) {
-  const screenSize = useScreenSizeContext();
-
-  if (screenSize === ScreenSize.Mobile) {
-    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
-  }
-
-  // Desktop/Tablet: unchanged side-by-side layout
-  return (
-    <Box grow="Yes">
-      <Box shrink="No">{nav}</Box>
-      <Box grow="Yes">{children}</Box>
-    </Box>
-  );
-}
-
 function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   const isNavOpen = useMobileNavOpenValue();
   const setNavOpen = useSetMobileNavOpen();
@@ -118,17 +102,34 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
           </Box>
           {/* Tap-to-close scrim overlay — covers the content sliver that peeks
               out beside the open nav */}
-          <div
+          <button
             ref={scrimRef}
+            type="button"
             className={css.mobileContentOverlay}
             data-visible={isNavOpen}
             onClick={handleOverlayTap}
-            role="button"
-            tabIndex={-1}
+            disabled={!isNavOpen || isIndexRoute}
+            tabIndex={isNavOpen && !isIndexRoute ? 0 : -1}
             aria-label="Close navigation"
           />
         </div>
       </div>
     </MobileNavPortalContext.Provider>
+  );
+}
+
+export function ClientLayout({ nav, children }: ClientLayoutProps) {
+  const screenSize = useScreenSizeContext();
+
+  if (screenSize === ScreenSize.Mobile) {
+    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
+  }
+
+  // Desktop/Tablet: unchanged side-by-side layout
+  return (
+    <Box grow="Yes">
+      <Box shrink="No">{nav}</Box>
+      <Box grow="Yes">{children}</Box>
+    </Box>
   );
 }

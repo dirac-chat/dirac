@@ -123,7 +123,6 @@ import {
   humanizeEventType,
   ParsedStateEventResult,
 } from '../../hooks/useStateEventParser';
-import * as customHtmlCss from '../../styles/CustomHtml.css';
 import { RoomIntro } from '../../components/room-intro';
 import {
   getIntersectionObserverEntry,
@@ -2952,7 +2951,7 @@ export function RoomTimeline({
           evt.preventDefault();
         }
       },
-      [mx, room, editor, activeTimelineSet]
+      [mx, room, editor, activeTimelineSet, setEditId]
     )
   );
 
@@ -3410,7 +3409,7 @@ export function RoomTimeline({
       setEditId(undefined);
       ReactEditor.focus(editor);
     },
-    [editor]
+    [editor, setEditId]
   );
 
   const renderThreadSummaryImage = useCallback(
@@ -3812,6 +3811,9 @@ export function RoomTimeline({
       memberEventIds,
       roleByCompactionId,
     };
+    // SDK events mutate in place when a local echo resolves. Keep the revision
+    // dependency so compaction is rebuilt even when the timeline length is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     compactImageAttachmentMessages,
     editId,

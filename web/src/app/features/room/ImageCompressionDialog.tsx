@@ -4,6 +4,7 @@ import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, conf
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { bytesToSize } from '../../utils/common';
+import { getFileName } from '../../utils/fileName';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { autoLimitSeedMib } from '../../utils/media/compression/heuristic';
 import { PAYLOAD_KEYWORD_LABEL } from '../../utils/media/compression/pngChunks';
@@ -204,7 +205,7 @@ export function ImageCompressionDialog({
           {previewUrl && (
             <img
               src={previewUrl}
-              alt={item.originalFile.name}
+              alt={getFileName(item.originalFile)}
               style={{
                 width: 72,
                 height: 72,
@@ -216,7 +217,7 @@ export function ImageCompressionDialog({
           )}
           <Box grow="Yes" direction="Column" gap="100">
             <Text size="T300" truncate>
-              <b>{item.originalFile.name}</b>
+              <b>{getFileName(item.originalFile)}</b>
             </Text>
             <Box alignItems="Center" gap="200">
               <Text size="T200" priority="300">

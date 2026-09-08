@@ -20,6 +20,7 @@ import { encryptFile, getImageInfo, getThumbnailContent, getVideoInfo } from '..
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { encodeBlurHash } from '../../utils/blurHash';
 import { scaleYDimension } from '../../utils/common';
+import { getFileName } from '../../utils/fileName';
 import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
 import { inspectAnimatedImageFile } from '../../utils/media/animatedImage';
 import {
@@ -170,8 +171,8 @@ export const getImageMsgContent = async (
 
   const content: IContent = {
     msgtype: MsgType.Image,
-    filename: file.name,
-    body: file.name,
+    filename: getFileName(file),
+    body: getFileName(file),
     [MATRIX_SPOILER_PROPERTY_NAME]: metadata.markedAsSpoiler,
   };
   try {
@@ -288,8 +289,8 @@ export const getVideoMsgContent = async (
 
   const content: IContent = {
     msgtype: MsgType.Video,
-    filename: file.name,
-    body: file.name,
+    filename: getFileName(file),
+    body: getFileName(file),
     [MATRIX_SPOILER_PROPERTY_NAME]: metadata.markedAsSpoiler,
   };
   if (videoEl) {
@@ -329,8 +330,8 @@ export const getAudioMsgContent = (item: TUploadItem, mxc: string): IContent => 
   const { file, encInfo } = item;
   const content: IContent = {
     msgtype: MsgType.Audio,
-    filename: file.name,
-    body: file.name,
+    filename: getFileName(file),
+    body: getFileName(file),
     info: {
       mimetype: file.type,
       size: file.size,
@@ -351,8 +352,8 @@ export const getFileMsgContent = (item: TUploadItem, mxc: string): IContent => {
   const { file, encInfo } = item;
   const content: IContent = {
     msgtype: MsgType.File,
-    body: file.name,
-    filename: file.name,
+    body: getFileName(file),
+    filename: getFileName(file),
     info: {
       mimetype: file.type,
       size: file.size,

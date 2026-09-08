@@ -5,6 +5,7 @@ import { UploadStatus, UploadSuccess, useBindUploadAtom } from '../../state/uplo
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { TUploadContent } from '../../utils/matrix';
 import { bytesToSize, getFileTypeIcon } from '../../utils/common';
+import { getFileName } from '../../utils/fileName';
 import {
   roomUploadAtomFamily,
   TUploadItem,
@@ -28,7 +29,7 @@ function PreviewImage({ fileItem }: PreviewImageProps) {
         height: toRem(152),
         filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
       }}
-      alt={originalFile.name}
+      alt={getFileName(originalFile)}
       src={fileUrl}
     />
   );
@@ -288,7 +289,7 @@ export function UploadCardRenderer({
       }
     >
       <Text size="H6" truncate>
-        {file.name}
+        {getFileName(file)}
       </Text>
       {upload.status === UploadStatus.Success && (
         <Icon style={{ color: color.Success.Main }} src={Icons.Check} size="100" />

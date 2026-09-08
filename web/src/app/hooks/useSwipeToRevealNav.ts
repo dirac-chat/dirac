@@ -313,8 +313,8 @@ export function useSwipeToRevealNav(config: SwipeConfig = {}): {
   const stableHandlers = useRef({
     touchstart: (e: TouchEvent) => listenersRef.current.touchstart(e),
     touchmove: (e: TouchEvent) => listenersRef.current.touchmove(e),
-    touchend: (_e: TouchEvent) => listenersRef.current.touchend(),
-    touchcancel: (_e: TouchEvent) => listenersRef.current.touchcancel(),
+    touchend: () => listenersRef.current.touchend(),
+    touchcancel: () => listenersRef.current.touchcancel(),
   });
 
   const rootRef = useCallback((node: HTMLElement | null) => {
