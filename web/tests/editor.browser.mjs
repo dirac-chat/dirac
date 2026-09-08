@@ -80,9 +80,53 @@ try {
     await reset('Hello');
     await page.evaluate(() => window.editorTests.insertEmoji());
     assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    assert.equal(
+      await editable.locator('[data-slate-spacer]').evaluate((el) => el.isContentEditable),
+      true
+    );
     await page.keyboard.press('Backspace');
     await page.waitForFunction(() => !document.querySelector('[data-slate-void]'));
     await assertCaret('Hello');
+
+    // Mention spacers must remain editable, including beside another mention.
+    // Focus alone cannot detect Android detaching the real soft keyboard.
+    for (const prefix of ['', 'Hello']) {
+      await reset(prefix);
+      await page.evaluate(() => {
+        window.editorTests.insertMention();
+        window.editorTests.insertMention();
+      });
+      const mentions = editable.locator('[data-slate-void]');
+      assert.equal(await mentions.count(), 2);
+      assert.equal(
+        await mentions
+          .first()
+          .locator('[data-slate-spacer]')
+          .evaluate((el) => el.isContentEditable),
+        true
+      );
+      // A tap should place the caret after the mention instead of selecting it.
+      if (android) {
+        await mentions.first().locator('[contenteditable="false"]').tap();
+        await page.waitForFunction(() => {
+          const { anchor, focus } = window.editorTests.snapshot().selection;
+          return anchor.path.join() === '0,2' && focus.path.join() === '0,2';
+        });
+        await mentions.last().locator('[contenteditable="false"]').tap();
+      }
+      await page.keyboard.press('Backspace');
+      await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
+      assert.equal(await editable.evaluate((el) => el === document.activeElement), true);
+      assert.equal(
+        await page.evaluate(() => window.getSelection().anchorNode.parentElement.isContentEditable),
+        true
+      );
+      await page.keyboard.press('Backspace');
+      await page.waitForFunction(() => !document.querySelector('[data-slate-void]'));
+      await assertCaret(prefix);
+      await page.keyboard.insertText('!');
+      await assertCaret(`${prefix}!`);
+    }
 
     if (android) {
       await reset('Cant');
