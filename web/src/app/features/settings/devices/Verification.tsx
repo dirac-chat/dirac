@@ -9,17 +9,18 @@ import {
   Icons,
   Spinner,
   Text,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   IconButton,
   RectCords,
   Menu,
   MenuItem,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { CryptoApi, VerificationRequest } from 'matrix-js-sdk/lib/crypto-api';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { VerificationStatus } from '../../../hooks/useDeviceVerificationStatus';
 import { InfoCard } from '../../../components/info-card';
 import { ManualVerificationTile } from '../../../components/ManualVerification';
@@ -237,19 +238,21 @@ export function EnableVerification({ visible }: EnableVerificationProps) {
         </Button>
       )}
       {open && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                clickOutsideDeactivates: false,
-                escapeDeactivates: false,
-              }}
-            >
-              <DeviceVerificationSetup onCancel={handleCancel} />
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+        <DrawerOrModal
+          open
+          dialog
+          mobilePresentation="fullscreen"
+          scope="verification-setup"
+          requestClose={handleCancel}
+          focusTrapOptions={{
+            initialFocus: false,
+            clickOutsideDeactivates: false,
+            escapeDeactivates: false,
+            onDeactivate: undefined,
+          }}
+        >
+          <DeviceVerificationSetup onCancel={handleCancel} />
+        </DrawerOrModal>
       )}
     </>
   );
@@ -283,7 +286,7 @@ export function DeviceVerificationOptions() {
       return;
     }
 
-    setReset(true);
+    setTimeout(() => setReset(true), 100);
   };
 
   return (
@@ -335,19 +338,21 @@ export function DeviceVerificationOptions() {
         }
       />
       {reset && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                clickOutsideDeactivates: false,
-                escapeDeactivates: false,
-              }}
-            >
-              <DeviceVerificationReset onCancel={handleCancelReset} />
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+        <DrawerOrModal
+          open
+          dialog
+          mobilePresentation="fullscreen"
+          scope="verification-reset"
+          requestClose={handleCancelReset}
+          focusTrapOptions={{
+            initialFocus: false,
+            clickOutsideDeactivates: false,
+            escapeDeactivates: false,
+            onDeactivate: undefined,
+          }}
+        >
+          <DeviceVerificationReset onCancel={handleCancelReset} />
+        </DrawerOrModal>
       )}
     </>
   );

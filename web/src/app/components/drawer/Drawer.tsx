@@ -1,10 +1,13 @@
-import React, { ReactNode, useCallback } from 'react';
+import React, { ReactNode, createContext, useCallback, useContext } from 'react';
 import { Drawer as Vaul } from 'vaul';
 import { color } from 'folds';
 
 import * as css from './Drawer.css';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+
+const DrawerContext = createContext(false);
+export const useInDrawer = () => useContext(DrawerContext);
 
 type DrawerProps = {
   open: boolean;
@@ -127,7 +130,7 @@ export function Drawer({
             {label}
           </Vaul.Title>
           <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>
-            {children}
+            <DrawerContext.Provider value>{children}</DrawerContext.Provider>
           </div>
         </Vaul.Content>
       </Vaul.Portal>

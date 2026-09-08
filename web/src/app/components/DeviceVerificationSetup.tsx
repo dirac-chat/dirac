@@ -1,6 +1,5 @@
 import React, { FormEventHandler, forwardRef, useCallback, useState } from 'react';
 import {
-  Dialog,
   Header,
   Box,
   Text,
@@ -289,7 +288,7 @@ export const DeviceVerificationSetup = forwardRef<HTMLDivElement, DeviceVerifica
     const [recoveryKey, setRecoveryKey] = useState<string>();
 
     return (
-      <Dialog ref={ref}>
+      <Box ref={ref} grow="Yes" direction="Column" style={{ overflowY: 'auto' }}>
         <Header
           style={{
             padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
@@ -312,7 +311,7 @@ export const DeviceVerificationSetup = forwardRef<HTMLDivElement, DeviceVerifica
             <SetupVerification onComplete={setRecoveryKey} />
           )}
         </Box>
-      </Dialog>
+      </Box>
     );
   }
 );
@@ -324,7 +323,7 @@ export const DeviceVerificationReset = forwardRef<HTMLDivElement, DeviceVerifica
     const [reset, setReset] = useState(false);
 
     return (
-      <Dialog ref={ref}>
+      <Box ref={ref} grow="Yes" direction="Column" style={{ overflowY: 'auto' }}>
         <Header
           style={{
             padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
@@ -369,7 +368,7 @@ export const DeviceVerificationReset = forwardRef<HTMLDivElement, DeviceVerifica
             </Button>
           </Box>
         )}
-      </Dialog>
+      </Box>
     );
   }
 );

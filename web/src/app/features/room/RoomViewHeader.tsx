@@ -4,9 +4,6 @@ import {
   Box,
   Avatar,
   Text,
-  Overlay,
-  OverlayCenter,
-  OverlayBackdrop,
   IconButton,
   Icon,
   Icons,
@@ -24,7 +21,11 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { JoinRule, Room } from 'matrix-js-sdk';
 import { useAtom, useAtomValue } from 'jotai';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 
 import { useStateEvent } from '../../hooks/useStateEvent';
 import { PageHeader } from '../../components/page';
@@ -123,9 +124,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ room, requestClose
 
   return (
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
-      {invitePrompt && (
-        <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
-      )}
+      {invitePrompt && <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />}
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
         <MenuItem
           onClick={handleMarkAsRead}
@@ -387,25 +386,25 @@ export function RoomViewHeader({
               <UseStateProvider initial={false}>
                 {(viewTopic, setViewTopic) => (
                   <>
-                    <Overlay open={viewTopic} backdrop={<OverlayBackdrop />}>
-                      <OverlayCenter>
-                        <FocusTrap
-                          focusTrapOptions={{
-                            initialFocus: false,
-                            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                            allowOutsideClick: drawerAwareAllowOutsideClick,
-                            onDeactivate: () => setViewTopic(false),
-                            escapeDeactivates: stopPropagation,
-                          }}
-                        >
-                          <RoomTopicViewer
-                            name={name}
-                            topic={topic}
-                            requestClose={() => setViewTopic(false)}
-                          />
-                        </FocusTrap>
-                      </OverlayCenter>
-                    </Overlay>
+                    <DrawerOrModal
+                      open={viewTopic}
+                      desktopContent
+                      scope="room-topic"
+                      requestClose={() => setViewTopic(false)}
+                      focusTrapOptions={{
+                        initialFocus: false,
+                        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                        allowOutsideClick: drawerAwareAllowOutsideClick,
+                        onDeactivate: () => setViewTopic(false),
+                        escapeDeactivates: stopPropagation,
+                      }}
+                    >
+                      <RoomTopicViewer
+                        name={name}
+                        topic={topic}
+                        requestClose={() => setViewTopic(false)}
+                      />
+                    </DrawerOrModal>
                     <Text
                       as="button"
                       type="button"

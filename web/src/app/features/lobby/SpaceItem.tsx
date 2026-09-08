@@ -16,10 +16,13 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import classNames from 'classnames';
 import { MatrixError, Room } from 'matrix-js-sdk';
 import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import { HierarchyItem } from '../../hooks/useSpaceHierarchy';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { RoomAvatar } from '../../components/room-avatar';
@@ -253,13 +256,13 @@ function AddRoomButton({ item }: { item: HierarchyItem }) {
   };
 
   const handleCreateRoom = (type?: CreateRoomType) => {
-    openCreateRoomModal(item.roomId, type);
     setCords(undefined);
+    setTimeout(() => openCreateRoomModal(item.roomId, type), 100);
   };
 
   const handleAddExisting = () => {
-    setAddExisting(true);
     setCords(undefined);
+    setTimeout(() => setAddExisting(true), 100);
   };
 
   return (
@@ -332,13 +335,13 @@ function AddSpaceButton({ item }: { item: HierarchyItem }) {
   };
 
   const handleCreateSpace = () => {
-    openCreateSpaceModal(item.roomId as any);
     setCords(undefined);
+    setTimeout(() => openCreateSpaceModal(item.roomId), 100);
   };
 
   const handleAddExisting = () => {
-    setAddExisting(true);
     setCords(undefined);
+    setTimeout(() => setAddExisting(true), 100);
   };
   return (
     <PopOut

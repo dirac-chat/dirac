@@ -15,17 +15,22 @@ import {
   Button,
   Input,
   color,
+  Scroll,
 } from 'folds';
 import { stopPropagation } from '../../utils/keyboard';
 import { isRoomAlias, isRoomId } from '../../utils/matrix';
 import { parseMatrixToRoom, parseMatrixToRoomEvent, testMatrixTo } from '../../plugins/matrix-to';
 import { tryDecodeURIComponent } from '../../utils/dom';
+import { FullScreenView } from '../FullScreenView';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 type JoinAddressProps = {
   onOpen: (roomIdOrAlias: string, via?: string[], eventId?: string) => void;
   onCancel: () => void;
 };
 export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
+  const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const [invalid, setInvalid] = useState(false);
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -38,7 +43,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
     if (!address) return;
 
     if (isRoomId(address) || isRoomAlias(address)) {
-      onOpen(address);
+      navigateAfterModalHistory(() => onOpen(address));
       return;
     }
 
@@ -46,19 +51,73 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
       const decodedAddress = tryDecodeURIComponent(address);
       const toRoom = parseMatrixToRoom(decodedAddress);
       if (toRoom) {
-        onOpen(toRoom.roomIdOrAlias, toRoom.viaServers);
+        navigateAfterModalHistory(() => onOpen(toRoom.roomIdOrAlias, toRoom.viaServers));
         return;
       }
 
       const toEvent = parseMatrixToRoomEvent(decodedAddress);
       if (toEvent) {
-        onOpen(toEvent.roomIdOrAlias, toEvent.viaServers, toEvent.eventId);
+        navigateAfterModalHistory(() =>
+          onOpen(toEvent.roomIdOrAlias, toEvent.viaServers, toEvent.eventId)
+        );
         return;
       }
     }
 
     setInvalid(true);
   };
+
+  const content = (
+    <Box
+      as="form"
+      onSubmit={handleSubmit}
+      style={{ padding: config.space.S400, paddingTop: mobile ? config.space.S400 : 0 }}
+      direction="Column"
+      gap="400"
+    >
+      <Box direction="Column" gap="200">
+        <Text priority="400" size="T300">
+          Enter public address to join the community. Addresses looks like:
+        </Text>
+        <Text as="ul" size="T200" priority="300" style={{ paddingLeft: config.space.S400 }}>
+          <li>#community:server</li>
+          <li>https://matrix.to/#/#community:server</li>
+          <li>https://matrix.to/#/!xYzAj?via=server</li>
+        </Text>
+      </Box>
+      <Box direction="Column" gap="100">
+        <Text size="L400">Address</Text>
+        <Input
+          size="500"
+          autoFocus={!mobile}
+          name="addressInput"
+          variant="Background"
+          placeholder="#community:server"
+          required
+        />
+        {invalid && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>Invalid Address</b>
+          </Text>
+        )}
+      </Box>
+      <Button type="submit" variant="Primary">
+        <Text size="B400">Open</Text>
+      </Button>
+    </Box>
+  );
+
+  if (mobile) {
+    return (
+      <FullScreenView title="Join with Address" scope="join-address" requestClose={onCancel}>
+        <Box grow="Yes">
+          <Scroll size="300" hideTrack>
+            {content}
+          </Scroll>
+        </Box>
+      </FullScreenView>
+    );
+  }
 
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
@@ -86,43 +145,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
                 <Icon src={Icons.Cross} />
               </IconButton>
             </Header>
-            <Box
-              as="form"
-              onSubmit={handleSubmit}
-              style={{ padding: config.space.S400, paddingTop: 0 }}
-              direction="Column"
-              gap="400"
-            >
-              <Box direction="Column" gap="200">
-                <Text priority="400" size="T300">
-                  Enter public address to join the community. Addresses looks like:
-                </Text>
-                <Text as="ul" size="T200" priority="300" style={{ paddingLeft: config.space.S400 }}>
-                  <li>#community:server</li>
-                  <li>https://matrix.to/#/#community:server</li>
-                  <li>https://matrix.to/#/!xYzAj?via=server</li>
-                </Text>
-              </Box>
-              <Box direction="Column" gap="100">
-                <Text size="L400">Address</Text>
-                <Input
-                  size="500"
-                  autoFocus
-                  name="addressInput"
-                  variant="Background"
-                  placeholder="#community:server"
-                  required
-                />
-                {invalid && (
-                  <Text size="T200" style={{ color: color.Critical.Main }}>
-                    <b>Invalid Address</b>
-                  </Text>
-                )}
-              </Box>
-              <Button type="submit" variant="Primary">
-                <Text size="B400">Open</Text>
-              </Button>
-            </Box>
+            {content}
           </Dialog>
         </FocusTrap>
       </OverlayCenter>

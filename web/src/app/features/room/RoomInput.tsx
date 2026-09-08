@@ -86,6 +86,7 @@ import { getMemberDisplayName, getMentionContent, trimReplyFromBody } from '../.
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { CommandAutocomplete } from './CommandAutocomplete';
 import { getMessageEditContent, getMessageEditInitialValue } from './message/messageEdit';
+import { getMessageEditKey, sendMessageEdit } from './message/sendMessageEdit';
 import { Command, SHRUG, TABLEFLIP, UNFLIP, useCommands } from '../../hooks/useCommands';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { RoomInputAddButton } from './RoomInputAddButton';
@@ -194,7 +195,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const composerEdit = mobileOrTablet();
     const editMEvent = composerEdit && editId ? room.findEventById(editId) : undefined;
     const editing = !!editMEvent;
-    const cancelEdit = useCallback(() => setEditId?.(undefined), [setEditId]);
+    const editSaveController = useRef<AbortController>();
+    const [editSaving, setEditSaving] = useState(false);
+    const cancelEdit = useCallback(() => {
+      editSaveController.current?.abort();
+      setEditId?.(undefined);
+    }, [setEditId]);
+    useEffect(() => () => editSaveController.current?.abort(), []);
 
     const powerLevelTags = usePowerLevelTags(room, powerLevels);
     const creatorsTag = useRoomCreatorsTag();
@@ -372,7 +379,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useEffect(() => {
       if (!composerEdit) return;
       const state = editStateRef.current;
-      const activeEditId = editMEvent ? editId : undefined;
+      const activeEditId = editMEvent ? getMessageEditKey(editMEvent) : undefined;
+      if (activeEditId !== state.editId) {
+        editSaveController.current?.abort();
+        editSaveController.current = undefined;
+        setEditSaving(false);
+      }
 
       const replaceEditorContent = (value: Descendant[]) => {
         Transforms.select(editor, {
@@ -578,31 +590,37 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (!connected) return;
 
       if (composerEdit && editMEvent) {
+        if (editSaveController.current) return;
+        const submittedValue = editor.children;
         const content = getMessageEditContent(mx, room, roomId, editMEvent, editor, isMarkdown);
-        if (content) {
-          // An edit's local echo is an `m.replace` relation, which is aggregated
-          // into the original rather than rendered as its own row — so a failed
-          // edit would otherwise sit there invisibly, with the timeline still
-          // showing the edit as applied and no retry/discard UI anywhere. Own the
-          // txn id so the echo can be found and cancelled on failure, reverting
-          // the message to its un-edited content, and say so out loud.
-          const txnId = mx.makeTxnId();
-          mx.sendMessage(roomId, content as RoomMessageEventContent, txnId).catch((error) => {
-            logSendError(error);
-            const pendingEvent = room.findEventById(`~${roomId}:${txnId}`);
-            if (pendingEvent) {
-              try {
-                mx.cancelPendingEvent(pendingEvent);
-              } catch (cancelError) {
-                console.error('[RoomInput] Failed to discard failed edit echo:', cancelError);
-              }
-            }
-            pushNotice('Failed to send edit', 'error');
-          });
+        if (!content) {
+          cancelEdit();
+          sendTypingStatus(false);
+          return;
         }
-        // Leaving edit mode restores the stashed draft via the edit effect.
-        setEditId?.(undefined);
-        sendTypingStatus(false);
+        const controller = new AbortController();
+        editSaveController.current = controller;
+        setEditSaving(true);
+        sendMessageEdit(mx, room, editMEvent, content, controller.signal)
+          .then(() => {
+            // A late completion must not close a different edit or consume a
+            // new draft after the user cancelled this one.
+            if (!controller.signal.aborted && editor.children === submittedValue) {
+              setEditId?.(undefined);
+              sendTypingStatus(false);
+            }
+          })
+          .catch((error) => {
+            if (controller.signal.aborted) return;
+            logSendError(error);
+            pushNotice('Failed to send edit', 'error');
+          })
+          .finally(() => {
+            if (editSaveController.current === controller) {
+              editSaveController.current = undefined;
+              if (!controller.signal.aborted) setEditSaving(false);
+            }
+          });
         return;
       }
 
@@ -814,6 +832,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       onThreadSent,
       composerEdit,
       editMEvent,
+      cancelEdit,
       room,
       setEditId,
       setSelectedFiles,
@@ -1211,6 +1230,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           />
         )}
         <CustomEditor
+          readOnly={editing && editSaving}
           ref={composerRef}
           editableName="RoomInput"
           editor={editor}
@@ -1261,7 +1281,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     </IconButton>
                     <Box direction="Row" gap="200" alignItems="Center">
                       <Icon src={Icons.Pencil} size="50" />
-                      <Text size="T300">Editing Message</Text>
+                      <Text size="T300">{editSaving ? 'Saving edit…' : 'Editing Message'}</Text>
                     </Box>
                   </Box>
                 </div>
@@ -1371,7 +1391,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 // preventDefault below and let the Android soft keyboard close.
                 // folds styles `[aria-disabled=true]` exactly like `[disabled]`,
                 // and `submit` is already a no-op while offline.
-                aria-disabled={!connected}
+                aria-disabled={!connected || editSaving}
                 // Keep the soft keyboard up after sending so you can fire off
                 // several messages without re-tapping the field (Discord-style).
                 onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}

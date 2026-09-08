@@ -9,12 +9,9 @@ import {
   Icons,
   IconSrc,
   MenuItem,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Text,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { General } from './general';
 import { PageNav, PageNavContent, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -229,19 +226,19 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
                       <Text size="B400">Logout</Text>
                     </Button>
                     {logout && (
-                      <Overlay open backdrop={<OverlayBackdrop />}>
-                        <OverlayCenter>
-                          <FocusTrap
-                            focusTrapOptions={{
-                              onDeactivate: () => setLogout(false),
-                              clickOutsideDeactivates: true,
-                              escapeDeactivates: stopPropagation,
-                            }}
-                          >
-                            <LogoutDialog handleClose={() => setLogout(false)} />
-                          </FocusTrap>
-                        </OverlayCenter>
-                      </Overlay>
+                      <DrawerOrModal
+                        open
+                        desktopContent
+                        scope="logout"
+                        requestClose={() => setLogout(false)}
+                        focusTrapOptions={{
+                          onDeactivate: () => setLogout(false),
+                          clickOutsideDeactivates: true,
+                          escapeDeactivates: stopPropagation,
+                        }}
+                      >
+                        <LogoutDialog handleClose={() => setLogout(false)} />
+                      </DrawerOrModal>
                     )}
                   </>
                 )}

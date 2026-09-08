@@ -17,6 +17,7 @@ import {
   Text,
   color,
   config,
+  Scroll,
 } from 'folds';
 import {
   NavCategory,
@@ -37,8 +38,12 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
 import { stopPropagation } from '../../../utils/keyboard';
+import { FullScreenView } from '../../../components/FullScreenView';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 
 export function AddServer() {
+  const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const mx = useMatrixClient();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState(false);
@@ -61,85 +66,100 @@ export function AddServer() {
     if (!server) return;
     // explore(server);
 
-    navigate(getExploreServerPath(server));
-    setDialog(false);
+    navigateAfterModalHistory(() => {
+      navigate(getExploreServerPath(server));
+      setDialog(false);
+    });
   };
 
-  const handleView = () => {
-    const server = getInputServer();
-    if (!server) return;
-    navigate(getExploreServerPath(server));
-    setDialog(false);
-  };
+  const content = (
+    <Box
+      as="form"
+      onSubmit={handleSubmit}
+      style={{ padding: config.space.S400 }}
+      direction="Column"
+      gap="400"
+    >
+      <Text priority="400">Add server name to explore public communities.</Text>
+      <Box direction="Column" gap="100">
+        <Text size="L400">Server Name</Text>
+        <Input ref={serverInputRef} name="serverInput" variant="Background" required />
+        {exploreState.status === AsyncStatus.Error && (
+          <Text style={{ color: color.Critical.Main }} size="T300">
+            Failed to load public rooms. Please try again.
+          </Text>
+        )}
+      </Box>
+      <Box direction="Column" gap="200">
+        {/* <Button
+          type="submit"
+          variant="Secondary"
+          before={
+            exploreState.status === AsyncStatus.Loading ? (
+              <Spinner fill="Solid" variant="Secondary" size="200" />
+            ) : undefined
+          }
+          aria-disabled={exploreState.status === AsyncStatus.Loading}
+        >
+          <Text size="B400">Save</Text>
+        </Button> */}
+
+        <Button type="submit" variant="Secondary" fill="Soft">
+          <Text size="B400">View</Text>
+        </Button>
+      </Box>
+    </Box>
+  );
 
   return (
     <>
-      <Overlay open={dialog} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              clickOutsideDeactivates: true,
-              onDeactivate: () => setDialog(false),
-              escapeDeactivates: stopPropagation,
-            }}
+      {mobile ? (
+        dialog && (
+          <FullScreenView
+            title="Add Server"
+            scope="add-server"
+            requestClose={() => setDialog(false)}
           >
-            <Dialog variant="Surface">
-              <Header
-                style={{
-                  padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-                  borderBottomWidth: config.borderWidth.B300,
-                }}
-                variant="Surface"
-                size="500"
-              >
-                <Box grow="Yes">
-                  <Text size="H4">Add Server</Text>
-                </Box>
-                <IconButton size="300" onClick={() => setDialog(false)} radii="300">
-                  <Icon src={Icons.Cross} />
-                </IconButton>
-              </Header>
-              <Box
-                as="form"
-                onSubmit={handleSubmit}
-                style={{ padding: config.space.S400 }}
-                direction="Column"
-                gap="400"
-              >
-                <Text priority="400">Add server name to explore public communities.</Text>
-                <Box direction="Column" gap="100">
-                  <Text size="L400">Server Name</Text>
-                  <Input ref={serverInputRef} name="serverInput" variant="Background" required />
-                  {exploreState.status === AsyncStatus.Error && (
-                    <Text style={{ color: color.Critical.Main }} size="T300">
-                      Failed to load public rooms. Please try again.
-                    </Text>
-                  )}
-                </Box>
-                <Box direction="Column" gap="200">
-                  {/* <Button
-                    type="submit"
-                    variant="Secondary"
-                    before={
-                      exploreState.status === AsyncStatus.Loading ? (
-                        <Spinner fill="Solid" variant="Secondary" size="200" />
-                      ) : undefined
-                    }
-                    aria-disabled={exploreState.status === AsyncStatus.Loading}
-                  >
-                    <Text size="B400">Save</Text>
-                  </Button> */}
-
-                  <Button type="submit" onClick={handleView} variant="Secondary" fill="Soft">
-                    <Text size="B400">View</Text>
-                  </Button>
-                </Box>
-              </Box>
-            </Dialog>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
+            <Box grow="Yes">
+              <Scroll size="300" hideTrack>
+                {content}
+              </Scroll>
+            </Box>
+          </FullScreenView>
+        )
+      ) : (
+        <Overlay open={dialog} backdrop={<OverlayBackdrop />}>
+          <OverlayCenter>
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                clickOutsideDeactivates: true,
+                onDeactivate: () => setDialog(false),
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Dialog variant="Surface">
+                <Header
+                  style={{
+                    padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
+                    borderBottomWidth: config.borderWidth.B300,
+                  }}
+                  variant="Surface"
+                  size="500"
+                >
+                  <Box grow="Yes">
+                    <Text size="H4">Add Server</Text>
+                  </Box>
+                  <IconButton size="300" onClick={() => setDialog(false)} radii="300">
+                    <Icon src={Icons.Cross} />
+                  </IconButton>
+                </Header>
+                {content}
+              </Dialog>
+            </FocusTrap>
+          </OverlayCenter>
+        </Overlay>
+      )}
       <Button
         variant="Secondary"
         fill="Soft"

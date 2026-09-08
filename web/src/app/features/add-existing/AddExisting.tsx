@@ -1,4 +1,3 @@
-import FocusTrap from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -11,10 +10,6 @@ import {
   Input,
   Menu,
   MenuItem,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -30,6 +25,7 @@ import React, {
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Room } from 'matrix-js-sdk';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { stopPropagation } from '../../utils/keyboard';
 import { useDirects, useRooms, useSpaces } from '../../state/hooks/roomList';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -178,202 +174,198 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   };
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: requestClose,
-            escapeDeactivates: stopPropagation,
+    <DrawerOrModal
+      open
+      mobilePresentation="fullscreen"
+      scope="add-existing"
+      requestClose={requestClose}
+      focusTrapOptions={{
+        initialFocus: false,
+        clickOutsideDeactivates: true,
+        onDeactivate: requestClose,
+        escapeDeactivates: stopPropagation,
+      }}
+    >
+      <Box grow="Yes" direction="Column">
+        <Header
+          size="500"
+          style={{
+            padding: config.space.S200,
+            paddingLeft: config.space.S400,
           }}
         >
-          <Modal size="300">
-            <Box grow="Yes" direction="Column">
-              <Header
-                size="500"
+          <Box grow="Yes">
+            <Text size="H4">Add Existing</Text>
+          </Box>
+          <Box shrink="No">
+            <IconButton size="300" radii="300" onClick={requestClose}>
+              <Icon src={Icons.Cross} />
+            </IconButton>
+          </Box>
+        </Header>
+        <Box grow="Yes">
+          <Scroll ref={scrollRef} size="300" hideTrack>
+            <Box
+              style={{ padding: config.space.S300, paddingRight: 0 }}
+              direction="Column"
+              gap="500"
+            >
+              <Box
+                direction="Column"
+                style={{ position: 'sticky', top: config.space.S300, zIndex: 1 }}
+              >
+                <Input
+                  onChange={handleSearchChange}
+                  before={<Icon size="200" src={Icons.Search} />}
+                  placeholder="Search"
+                  size="400"
+                  variant="Background"
+                  outlined
+                />
+              </Box>
+              {vItems.length === 0 && (
+                <Box
+                  style={{ paddingTop: config.space.S700 }}
+                  grow="Yes"
+                  alignItems="Center"
+                  justifyContent="Center"
+                  direction="Column"
+                  gap="100"
+                >
+                  <Text size="H6" align="Center">
+                    {searchResult ? 'No Match Found' : `No ${space ? 'Spaces' : 'Rooms'}`}
+                  </Text>
+                  <Text size="T200" align="Center">
+                    {searchResult
+                      ? `No match found for "${searchResult.query}".`
+                      : `You do not have any ${space ? 'Spaces' : 'Rooms'} to display yet.`}
+                  </Text>
+                </Box>
+              )}
+              <Box
                 style={{
-                  padding: config.space.S200,
-                  paddingLeft: config.space.S400,
+                  position: 'relative',
+                  height: virtualizer.getTotalSize(),
                 }}
               >
-                <Box grow="Yes">
-                  <Text size="H4">Add Existing</Text>
-                </Box>
-                <Box shrink="No">
-                  <IconButton size="300" radii="300" onClick={requestClose}>
-                    <Icon src={Icons.Cross} />
-                  </IconButton>
-                </Box>
-              </Header>
-              <Box grow="Yes">
-                <Scroll ref={scrollRef} size="300" hideTrack>
-                  <Box
-                    style={{ padding: config.space.S300, paddingRight: 0 }}
-                    direction="Column"
-                    gap="500"
-                  >
-                    <Box
-                      direction="Column"
-                      style={{ position: 'sticky', top: config.space.S300, zIndex: 1 }}
-                    >
-                      <Input
-                        onChange={handleSearchChange}
-                        before={<Icon size="200" src={Icons.Search} />}
-                        placeholder="Search"
-                        size="400"
-                        variant="Background"
-                        outlined
-                      />
-                    </Box>
-                    {vItems.length === 0 && (
-                      <Box
-                        style={{ paddingTop: config.space.S700 }}
-                        grow="Yes"
-                        alignItems="Center"
-                        justifyContent="Center"
-                        direction="Column"
-                        gap="100"
-                      >
-                        <Text size="H6" align="Center">
-                          {searchResult ? 'No Match Found' : `No ${space ? 'Spaces' : 'Rooms'}`}
-                        </Text>
-                        <Text size="T200" align="Center">
-                          {searchResult
-                            ? `No match found for "${searchResult.query}".`
-                            : `You do not have any ${space ? 'Spaces' : 'Rooms'} to display yet.`}
-                        </Text>
-                      </Box>
-                    )}
-                    <Box
-                      style={{
-                        position: 'relative',
-                        height: virtualizer.getTotalSize(),
-                      }}
-                    >
-                      {vItems.map((vItem) => {
-                        const roomId = items[vItem.index];
-                        const room = getRoom(roomId);
-                        if (!room) return null;
-                        const selectedItem = selected?.includes(roomId);
-                        const dm = mDirects.has(room.roomId);
+                {vItems.map((vItem) => {
+                  const roomId = items[vItem.index];
+                  const room = getRoom(roomId);
+                  if (!room) return null;
+                  const selectedItem = selected?.includes(roomId);
+                  const dm = mDirects.has(room.roomId);
 
-                        return (
-                          <VirtualTile
-                            virtualItem={vItem}
-                            style={{ paddingBottom: config.space.S100 }}
-                            ref={virtualizer.measureElement}
-                            key={vItem.index}
-                          >
-                            <MenuItem
-                              data-room-id={roomId}
-                              onClick={handleRoomClick}
-                              variant={selectedItem ? 'Success' : 'Surface'}
-                              size="400"
-                              radii="400"
-                              disabled={applyingChanges}
-                              aria-pressed={selectedItem}
-                              before={
-                                <Avatar size="200" radii={dm ? '400' : '300'}>
-                                  {dm || room.isSpaceRoom() ? (
-                                    <RoomAvatar
-                                      roomId={room.roomId}
-                                      src={
-                                        dm
-                                          ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-                                          : getRoomAvatarUrl(mx, room, 96, useAuthentication)
-                                      }
-                                      alt={room.name}
-                                      renderFallback={() => (
-                                        <Text as="span" size="H6">
-                                          {nameInitials(room.name)}
-                                        </Text>
-                                      )}
-                                    />
-                                  ) : (
-                                    <RoomIcon
-                                      size="200"
-                                      joinRule={room.getJoinRule()}
-                                      roomType={room.getType()}
-                                    />
-                                  )}
-                                </Avatar>
-                              }
-                              after={selectedItem && <Icon size="200" src={Icons.Check} />}
-                            >
-                              <Box grow="Yes">
-                                <Text truncate size="T400">
-                                  {queryHighlighRegex
-                                    ? highlightText(queryHighlighRegex, [room.name])
-                                    : room.name}
-                                </Text>
-                              </Box>
-                            </MenuItem>
-                          </VirtualTile>
-                        );
-                      })}
-                    </Box>
-                    {selected.length > 0 && (
-                      <Menu
-                        style={{
-                          position: 'sticky',
-                          padding: config.space.S200,
-                          paddingLeft: config.space.S400,
-                          bottom: config.space.S400,
-                          left: config.space.S400,
-                          right: 0,
-                          zIndex: 1,
-                        }}
-                        variant="Success"
-                      >
-                        <Box alignItems="Center" gap="400">
-                          <Box grow="Yes" direction="Column">
-                            {applyState.status === AsyncStatus.Error ? (
-                              <Text size="T200">
-                                <b>Failed to apply changes! Please try again.</b>
-                              </Text>
+                  return (
+                    <VirtualTile
+                      virtualItem={vItem}
+                      style={{ paddingBottom: config.space.S100 }}
+                      ref={virtualizer.measureElement}
+                      key={vItem.index}
+                    >
+                      <MenuItem
+                        data-room-id={roomId}
+                        onClick={handleRoomClick}
+                        variant={selectedItem ? 'Success' : 'Surface'}
+                        size="400"
+                        radii="400"
+                        disabled={applyingChanges}
+                        aria-pressed={selectedItem}
+                        before={
+                          <Avatar size="200" radii={dm ? '400' : '300'}>
+                            {dm || room.isSpaceRoom() ? (
+                              <RoomAvatar
+                                roomId={room.roomId}
+                                src={
+                                  dm
+                                    ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
+                                    : getRoomAvatarUrl(mx, room, 96, useAuthentication)
+                                }
+                                alt={room.name}
+                                renderFallback={() => (
+                                  <Text as="span" size="H6">
+                                    {nameInitials(room.name)}
+                                  </Text>
+                                )}
+                              />
                             ) : (
-                              <Text size="T200">
-                                <b>Apply when ready. ({selected.length} Selected)</b>
-                              </Text>
+                              <RoomIcon
+                                size="200"
+                                joinRule={room.getJoinRule()}
+                                roomType={room.getType()}
+                              />
                             )}
-                          </Box>
-                          <Box shrink="No" gap="200">
-                            <Button
-                              size="300"
-                              variant="Success"
-                              fill="None"
-                              radii="300"
-                              disabled={applyingChanges}
-                              onClick={resetChanges}
-                            >
-                              <Text size="B300">Reset</Text>
-                            </Button>
-                            <Button
-                              size="300"
-                              variant="Success"
-                              radii="300"
-                              disabled={applyingChanges}
-                              before={
-                                applyingChanges && (
-                                  <Spinner variant="Success" fill="Solid" size="100" />
-                                )
-                              }
-                              onClick={handleApplyChanges}
-                            >
-                              <Text size="B300">Apply Changes</Text>
-                            </Button>
-                          </Box>
+                          </Avatar>
+                        }
+                        after={selectedItem && <Icon size="200" src={Icons.Check} />}
+                      >
+                        <Box grow="Yes">
+                          <Text truncate size="T400">
+                            {queryHighlighRegex
+                              ? highlightText(queryHighlighRegex, [room.name])
+                              : room.name}
+                          </Text>
                         </Box>
-                      </Menu>
-                    )}
-                  </Box>
-                </Scroll>
+                      </MenuItem>
+                    </VirtualTile>
+                  );
+                })}
               </Box>
+              {selected.length > 0 && (
+                <Menu
+                  style={{
+                    position: 'sticky',
+                    padding: config.space.S200,
+                    paddingLeft: config.space.S400,
+                    bottom: config.space.S400,
+                    left: config.space.S400,
+                    right: 0,
+                    zIndex: 1,
+                  }}
+                  variant="Success"
+                >
+                  <Box alignItems="Center" gap="400">
+                    <Box grow="Yes" direction="Column">
+                      {applyState.status === AsyncStatus.Error ? (
+                        <Text size="T200">
+                          <b>Failed to apply changes! Please try again.</b>
+                        </Text>
+                      ) : (
+                        <Text size="T200">
+                          <b>Apply when ready. ({selected.length} Selected)</b>
+                        </Text>
+                      )}
+                    </Box>
+                    <Box shrink="No" gap="200">
+                      <Button
+                        size="300"
+                        variant="Success"
+                        fill="None"
+                        radii="300"
+                        disabled={applyingChanges}
+                        onClick={resetChanges}
+                      >
+                        <Text size="B300">Reset</Text>
+                      </Button>
+                      <Button
+                        size="300"
+                        variant="Success"
+                        radii="300"
+                        disabled={applyingChanges}
+                        before={
+                          applyingChanges && <Spinner variant="Success" fill="Solid" size="100" />
+                        }
+                        onClick={handleApplyChanges}
+                      >
+                        <Text size="B300">Apply Changes</Text>
+                      </Button>
+                    </Box>
+                  </Box>
+                </Menu>
+              )}
             </Box>
-          </Modal>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+          </Scroll>
+        </Box>
+      </Box>
+    </DrawerOrModal>
   );
 }

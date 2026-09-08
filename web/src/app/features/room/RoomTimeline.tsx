@@ -115,6 +115,7 @@ import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
 import { useRoomPolls } from '../../hooks/useRoomPolls';
 import { Reactions, Message, Event, EncryptedContent, CompactedImageGroup } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
+import { getMessageEditKey } from './message/sendMessageEdit';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useMemberEventParser } from '../../hooks/useMemberEventParser';
 import {
@@ -4390,7 +4391,7 @@ export function RoomTimeline({
 
     return (
       <TimelineMessageRow
-        key={mEvent.getId()}
+        key={getMessageEditKey(mEvent)}
         item={item}
         mEventId={mEventId}
         mEvent={mEvent}
@@ -4615,7 +4616,7 @@ export function RoomTimeline({
       if (dayDividerJSX) dayDivider = false;
 
       return (
-        <React.Fragment key={mEventId}>
+        <React.Fragment key={getMessageEditKey(mEvent)}>
           {newDividerJSX}
           {dayDividerJSX}
           {eventJSX}

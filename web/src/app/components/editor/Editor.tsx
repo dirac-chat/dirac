@@ -111,6 +111,7 @@ type CustomEditorProps = {
   maxHeight?: string;
   editor: Editor;
   placeholder?: string;
+  readOnly?: boolean;
   onKeyDown?: KeyboardEventHandler;
   onKeyUp?: KeyboardEventHandler;
   onChange?: EditorChangeHandler;
@@ -128,6 +129,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       maxHeight = '50vh',
       editor,
       placeholder,
+      readOnly,
       onKeyDown,
       onKeyUp,
       onChange,
@@ -189,6 +191,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
               hideTrack
             >
               <Editable
+                readOnly={readOnly}
                 data-editable-name={editableName}
                 className={css.EditorTextarea}
                 placeholder={placeholder}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useReducer } from 'react';
 import { useStore } from 'jotai';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import {
   isShareTargetAvailable,
   listenShareAvailable,
@@ -205,8 +206,10 @@ export function ShareTargetManager() {
         return;
       }
       await stageShareToRoom(store, room, current);
-      navigateRoom(roomId);
-      dropCurrent();
+      navigateAfterModalHistory(() => {
+        navigateRoom(roomId);
+        dropCurrent();
+      });
     },
     [mx, store, current, navigateRoom, dropCurrent]
   );

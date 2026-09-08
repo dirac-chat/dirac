@@ -1,29 +1,16 @@
-import React, { MouseEventHandler, useCallback, useState } from 'react';
-import {
-  Box,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-  Tooltip,
-  TooltipProvider,
-  as,
-  toRem,
-} from 'folds';
+import React, { MouseEventHandler, useCallback } from 'react';
+import { Box, Text, Tooltip, TooltipProvider, as, toRem } from 'folds';
+import { useSetAtom } from 'jotai';
 import classNames from 'classnames';
 import { Room } from 'matrix-js-sdk';
 import { type Relations } from 'matrix-js-sdk/lib/models/relations';
-import FocusTrap from 'focus-trap-react';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { eventWithShortcode, factoryEventSentBy } from '../../../utils/matrix';
 import { Reaction, ReactionTooltipMsg } from '../../../components/message';
 import { useRelations } from '../../../hooks/useRelations';
 import * as css from './styles.css';
-import { ReactionViewer } from '../reaction-viewer';
-import { stopPropagation } from '../../../utils/keyboard';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
+import { messageViewerAtom } from './messageViewer';
 
 export type ReactionsProps = {
   room: Room;
@@ -35,8 +22,7 @@ export type ReactionsProps = {
 export const Reactions = as<'div', ReactionsProps>(
   ({ className, room, relations, mEventId, canSendReaction, onReactionToggle, ...props }, ref) => {
     const mx = useMatrixClient();
-    const [viewer, setViewer] = useState<boolean | string>(false);
-    useModalHistoryClose('reaction-viewer', () => setViewer(false), !!viewer);
+    const setViewer = useSetAtom(messageViewerAtom);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const myUserId = mx.getUserId();
     const reactions = useRelations(
@@ -48,8 +34,7 @@ export const Reactions = as<'div', ReactionsProps>(
       evt.stopPropagation();
       evt.preventDefault();
       const key = evt.currentTarget.getAttribute('data-reaction-key');
-      if (!key) setViewer(true);
-      else setViewer(key);
+      setViewer({ kind: 'reactions', room, relations, initialKey: key ?? undefined });
     };
 
     return (
@@ -113,36 +98,6 @@ export const Reactions = as<'div', ReactionsProps>(
             </TooltipProvider>
           );
         })}
-        {reactions.length > 0 && (
-          <Overlay
-            onContextMenu={(evt: any) => {
-              evt.stopPropagation();
-            }}
-            open={!!viewer}
-            backdrop={<OverlayBackdrop />}
-          >
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  returnFocusOnDeactivate: false,
-                  onDeactivate: () => setViewer(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <Modal variant="Surface" size="300">
-                  <ReactionViewer
-                    room={room}
-                    initialKey={typeof viewer === 'string' ? viewer : undefined}
-                    relations={relations}
-                    requestClose={() => setViewer(false)}
-                  />
-                </Modal>
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
-        )}
       </Box>
     );
   }

@@ -43,10 +43,6 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { BreakWord } from '../../styles/Text.css';
 import { useAlive } from '../../hooks/useAlive';
 import { Drawer } from '../drawer/Drawer';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../drawer/focusTrap';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 
@@ -274,25 +270,9 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   );
 
   if (useDrawer) {
-    // The parent menu (a vaul drawer) wraps its content in a focus-trap that
-    // doesn't yield to Radix's drawer focus scope, so it keeps stealing focus
-    // back and the input can't be typed into. Activating our own focus-trap
-    // here pushes onto focus-trap's stack and pauses the parent's, exactly like
-    // the emoji board opened from the composer does.
     return (
       <Drawer open requestClose={requestClose} scope="invite-user" label="Invite">
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            returnFocusOnDeactivate: false,
-            onDeactivate: requestClose,
-            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-            allowOutsideClick: drawerAwareAllowOutsideClick,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          {content}
-        </FocusTrap>
+        {content}
       </Drawer>
     );
   }

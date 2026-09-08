@@ -25,6 +25,7 @@ import {
   Spinner,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -163,44 +164,44 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
         </Overlay>
       )}
 
-      <Overlay open={alertRemove} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              onDeactivate: () => setAlertRemove(false),
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
+      <DrawerOrModal
+        open={alertRemove}
+        desktopContent
+        scope="remove-avatar"
+        requestClose={() => setAlertRemove(false)}
+        focusTrapOptions={{
+          initialFocus: false,
+          onDeactivate: () => setAlertRemove(false),
+          clickOutsideDeactivates: true,
+          escapeDeactivates: stopPropagation,
+        }}
+      >
+        <Dialog variant="Surface">
+          <Header
+            style={{
+              padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
+              borderBottomWidth: config.borderWidth.B300,
             }}
+            variant="Surface"
+            size="500"
           >
-            <Dialog variant="Surface">
-              <Header
-                style={{
-                  padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-                  borderBottomWidth: config.borderWidth.B300,
-                }}
-                variant="Surface"
-                size="500"
-              >
-                <Box grow="Yes">
-                  <Text size="H4">Remove Avatar</Text>
-                </Box>
-                <IconButton size="300" onClick={() => setAlertRemove(false)} radii="300">
-                  <Icon src={Icons.Cross} />
-                </IconButton>
-              </Header>
-              <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-                <Box direction="Column" gap="200">
-                  <Text priority="400">Are you sure you want to remove profile avatar?</Text>
-                </Box>
-                <Button variant="Critical" onClick={handleRemoveAvatar}>
-                  <Text size="B400">Remove</Text>
-                </Button>
-              </Box>
-            </Dialog>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
+            <Box grow="Yes">
+              <Text size="H4">Remove Avatar</Text>
+            </Box>
+            <IconButton size="300" onClick={() => setAlertRemove(false)} radii="300">
+              <Icon src={Icons.Cross} />
+            </IconButton>
+          </Header>
+          <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+            <Box direction="Column" gap="200">
+              <Text priority="400">Are you sure you want to remove profile avatar?</Text>
+            </Box>
+            <Button variant="Critical" onClick={handleRemoveAvatar}>
+              <Text size="B400">Remove</Text>
+            </Button>
+          </Box>
+        </Dialog>
+      </DrawerOrModal>
     </SettingTile>
   );
 }

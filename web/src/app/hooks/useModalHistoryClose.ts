@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 
 const MODAL_HISTORY_TOKEN = '__diracModalHistoryToken';
+const MODAL_HISTORY_DEPTH = '__diracModalHistoryDepth';
 const MOBILE_MODAL_HISTORY_QUERY = '(max-width: 750px), (hover: none), (pointer: coarse)';
 
 type ModalHistoryState = {
   [MODAL_HISTORY_TOKEN]?: string;
+  [MODAL_HISTORY_DEPTH]?: number;
 };
 
 const hasWindowHistory = (): boolean =>
@@ -21,6 +23,32 @@ const createModalHistoryToken = (scope: string): string =>
 // past itself (close) or merely popped a modal stacked above it (stay open),
 // at any nesting depth.
 const openModalTokens: string[] = [];
+
+let navigationPending = false;
+
+/** Consume temporary surface entries before committing a route navigation. */
+export const navigateAfterModalHistory = (navigate: () => void): void => {
+  if (navigationPending) return;
+  const state = hasWindowHistory() ? (window.history.state as ModalHistoryState | null) : null;
+  if (!state?.[MODAL_HISTORY_TOKEN]) {
+    navigate();
+    return;
+  }
+
+  navigationPending = true;
+  window.addEventListener(
+    'popstate',
+    () => {
+      // Let every surface's popstate listener close its layer before routing.
+      window.setTimeout(() => {
+        navigationPending = false;
+        navigate();
+      }, 0);
+    },
+    { once: true }
+  );
+  window.history.go(-(state[MODAL_HISTORY_DEPTH] ?? 1));
+};
 
 export const useModalHistoryClose = (scope: string, onClose: () => void, enabled = true): void => {
   const onCloseRef = useRef(onClose);
@@ -41,6 +69,9 @@ export const useModalHistoryClose = (scope: string, onClose: () => void, enabled
       {
         ...currentState,
         [MODAL_HISTORY_TOKEN]: token,
+        [MODAL_HISTORY_DEPTH]: currentState[MODAL_HISTORY_TOKEN]
+          ? (currentState[MODAL_HISTORY_DEPTH] ?? 1) + 1
+          : 1,
       },
       '',
       window.location.href

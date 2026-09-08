@@ -7,9 +7,6 @@ import {
   Icon,
   Icons,
   Line,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   Tooltip,
@@ -18,9 +15,9 @@ import {
   color,
   toRem,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
 import { JoinRule, MatrixError, Room } from 'matrix-js-sdk';
 import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { SequenceCard } from '../../components/sequence-card';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -254,24 +251,24 @@ function RoomProfile({
                   >
                     {topic}
                   </Text>
-                  <Overlay open={view} backdrop={<OverlayBackdrop />}>
-                    <OverlayCenter>
-                      <FocusTrap
-                        focusTrapOptions={{
-                          initialFocus: false,
-                          clickOutsideDeactivates: true,
-                          onDeactivate: () => setView(false),
-                          escapeDeactivates: stopPropagation,
-                        }}
-                      >
-                        <RoomTopicViewer
-                          name={name}
-                          topic={topic}
-                          requestClose={() => setView(false)}
-                        />
-                      </FocusTrap>
-                    </OverlayCenter>
-                  </Overlay>
+                  <DrawerOrModal
+                    open={view}
+                    desktopContent
+                    scope="room-topic"
+                    requestClose={() => setView(false)}
+                    focusTrapOptions={{
+                      initialFocus: false,
+                      clickOutsideDeactivates: true,
+                      onDeactivate: () => setView(false),
+                      escapeDeactivates: stopPropagation,
+                    }}
+                  >
+                    <RoomTopicViewer
+                      name={name}
+                      topic={topic}
+                      requestClose={() => setView(false)}
+                    />
+                  </DrawerOrModal>
                 </>
               )}
             </UseStateProvider>

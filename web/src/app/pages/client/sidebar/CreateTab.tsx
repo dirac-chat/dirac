@@ -1,8 +1,11 @@
 import React, { MouseEventHandler, useState } from 'react';
 import { Box, config, Icon, Icons, Menu, RectCords, Text } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useNavigate } from 'react-router-dom';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import { stopPropagation } from '../../../utils/keyboard';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -41,8 +44,8 @@ export function CreateTab() {
   };
 
   const handleJoinWithAddress = () => {
-    setJoinAddress(true);
     setMenuCords(undefined);
+    setTimeout(() => setJoinAddress(true), 100);
   };
 
   const menu = (

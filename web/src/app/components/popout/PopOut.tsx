@@ -18,13 +18,15 @@ export function PopOut({ anchor, content, children, ...props }: PopOutProps) {
     }
   }, [anchor]);
 
-  if (anchor && mobileMenu && dismissedAnchor !== anchor) {
+  if (mobileMenu) {
     return (
       <>
         {children}
-        <MobileActionMenu open requestClose={() => setDismissedAnchor(anchor)}>
-          {content}
-        </MobileActionMenu>
+        {anchor && dismissedAnchor !== anchor && (
+          <MobileActionMenu open requestClose={() => setDismissedAnchor(anchor)}>
+            {content}
+          </MobileActionMenu>
+        )}
       </>
     );
   }

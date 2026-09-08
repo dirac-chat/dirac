@@ -64,6 +64,7 @@ import {
 import * as css from './components/styles.css';
 import { EmojiBoardTab, EmojiType } from './types';
 import { VirtualTile } from '../virtualizer';
+import { useInDrawer } from '../drawer/Drawer';
 
 const RECENT_GROUP_ID = 'recent_group';
 const SEARCH_GROUP_ID = 'search_group';
@@ -397,6 +398,7 @@ export function EmojiBoard({
   inline = false,
 }: EmojiBoardProps) {
   const mx = useMatrixClient();
+  const inDrawer = useInDrawer();
 
   const emojiTab = tab === EmojiBoardTab.Emoji;
   const usage = emojiTab ? ImageUsage.Emoticon : ImageUsage.Sticker;
@@ -589,6 +591,7 @@ export function EmojiBoard({
   return (
     <FocusTrap
       active={!inline}
+      paused={inDrawer}
       focusTrapOptions={{
         returnFocusOnDeactivate,
         initialFocus: false,

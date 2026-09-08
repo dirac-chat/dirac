@@ -8,9 +8,6 @@ import {
   Dialog,
   Icon,
   Icons,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   as,
@@ -18,7 +15,7 @@ import {
   config,
 } from 'folds';
 import classNames from 'classnames';
-import FocusTrap from 'focus-trap-react';
+import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import * as css from './style.css';
 import { RoomAvatar } from '../room-avatar';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
@@ -101,32 +98,32 @@ function ErrorDialog({
   return (
     <>
       {children(openError)}
-      <Overlay open={viewError} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              clickOutsideDeactivates: true,
-              onDeactivate: closeError,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Dialog variant="Surface">
-              <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-                <Box direction="Column" gap="100">
-                  <Text>{title}</Text>
-                  <Text style={{ color: color.Critical.Main }} size="T300" priority="400">
-                    {message}
-                  </Text>
-                </Box>
-                <Button size="400" variant="Secondary" fill="Soft" onClick={closeError}>
-                  <Text size="B400">Cancel</Text>
-                </Button>
-              </Box>
-            </Dialog>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
+      <DrawerOrModal
+        open={viewError}
+        desktopContent
+        scope="room-card-error"
+        requestClose={closeError}
+        focusTrapOptions={{
+          initialFocus: false,
+          clickOutsideDeactivates: true,
+          onDeactivate: closeError,
+          escapeDeactivates: stopPropagation,
+        }}
+      >
+        <Dialog variant="Surface">
+          <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+            <Box direction="Column" gap="100">
+              <Text>{title}</Text>
+              <Text style={{ color: color.Critical.Main }} size="T300" priority="400">
+                {message}
+              </Text>
+            </Box>
+            <Button size="400" variant="Secondary" fill="Soft" onClick={closeError}>
+              <Text size="B400">Cancel</Text>
+            </Button>
+          </Box>
+        </Dialog>
+      </DrawerOrModal>
     </>
   );
 }
@@ -234,20 +231,20 @@ export const RoomCard = as<'div', RoomCardProps>(
             {roomTopic}
           </RoomCardTopic>
 
-          <Overlay open={viewTopic} backdrop={<OverlayBackdrop />}>
-            <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  clickOutsideDeactivates: true,
-                  onDeactivate: closeTopic,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                {renderTopicViewer(roomName, roomTopic, closeTopic)}
-              </FocusTrap>
-            </OverlayCenter>
-          </Overlay>
+          <DrawerOrModal
+            open={viewTopic}
+            desktopContent
+            scope="room-topic"
+            requestClose={closeTopic}
+            focusTrapOptions={{
+              initialFocus: false,
+              clickOutsideDeactivates: true,
+              onDeactivate: closeTopic,
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            {renderTopicViewer(roomName, roomTopic, closeTopic)}
+          </DrawerOrModal>
         </Box>
         {typeof joinedMemberCount === 'number' && (
           <Box gap="100">

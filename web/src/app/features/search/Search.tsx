@@ -59,6 +59,9 @@ import { useKeyDown } from '../../hooks/useKeyDown';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { KeySymbol } from '../../utils/key-symbol';
 import { isMacOS } from '../../utils/user-agent';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { FullScreenView } from '../../components/FullScreenView';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -207,9 +210,11 @@ export function SearchContent({
       onSelectRoom(roomId, isSpace);
       return;
     }
-    if (isSpace) navigateSpace(roomId);
-    else navigateRoom(roomId);
-    requestClose();
+    navigateAfterModalHistory(() => {
+      if (isSpace) navigateSpace(roomId);
+      else navigateRoom(roomId);
+      requestClose();
+    });
   };
 
   const handleInputChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
@@ -323,8 +328,7 @@ export function SearchContent({
                 const dmUserServer = dmUserId && getMxIdServer(dmUserId);
 
                 const allParents = getAllParents(roomToParents, roomId);
-                const orphanParents =
-                  allParents && orphanSpaces.filter((o) => allParents.has(o));
+                const orphanParents = allParents && orphanSpaces.filter((o) => allParents.has(o));
                 const perfectOrphanParent =
                   orphanParents && guessPerfectParent(mx, roomId, orphanParents);
 
@@ -359,10 +363,7 @@ export function SearchContent({
                         )}
                         {unread && (
                           <UnreadBadgeCenter>
-                            <UnreadBadge
-                              highlight={unread.highlight > 0}
-                              count={unread.total}
-                            />
+                            <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
                           </UnreadBadgeCenter>
                         )}
                       </Box>
@@ -433,6 +434,21 @@ type SearchProps = {
 };
 export function Search({ requestClose, onSelectRoom, header, placeholder }: SearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const mobile = useScreenSizeContext() === ScreenSize.Mobile;
+
+  if (mobile) {
+    return (
+      <FullScreenView title="Find Rooms" scope="find-rooms" requestClose={requestClose}>
+        <SearchContent
+          requestClose={requestClose}
+          onSelectRoom={onSelectRoom}
+          header={header}
+          placeholder={placeholder}
+          inputRef={inputRef}
+        />
+      </FullScreenView>
+    );
+  }
 
   return (
     <Overlay open>

@@ -8,9 +8,6 @@ import {
   Icon,
   IconButton,
   Icons,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Spinner,
   Text,
@@ -19,8 +16,8 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { RoomTopicEventContent } from 'matrix-js-sdk/lib/types';
-import FocusTrap from 'focus-trap-react';
 import { MatrixClient, MatrixError, Room } from 'matrix-js-sdk';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import {
   Page,
   PageContent,
@@ -250,24 +247,24 @@ function InviteCard({
                   {invite.roomTopic}
                 </Text>
               )}
-              <Overlay open={viewTopic} backdrop={<OverlayBackdrop />}>
-                <OverlayCenter>
-                  <FocusTrap
-                    focusTrapOptions={{
-                      initialFocus: false,
-                      clickOutsideDeactivates: true,
-                      onDeactivate: closeTopic,
-                      escapeDeactivates: stopPropagation,
-                    }}
-                  >
-                    <RoomTopicViewer
-                      name={invite.roomName}
-                      topic={invite.roomTopic ?? ''}
-                      requestClose={closeTopic}
-                    />
-                  </FocusTrap>
-                </OverlayCenter>
-              </Overlay>
+              <DrawerOrModal
+                open={viewTopic}
+                desktopContent
+                scope="invite-topic"
+                requestClose={closeTopic}
+                focusTrapOptions={{
+                  initialFocus: false,
+                  clickOutsideDeactivates: true,
+                  onDeactivate: closeTopic,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <RoomTopicViewer
+                  name={invite.roomName}
+                  topic={invite.roomTopic ?? ''}
+                  requestClose={closeTopic}
+                />
+              </DrawerOrModal>
             </Box>
             {joinState.status === AsyncStatus.Error && (
               <Text size="T200" style={{ color: color.Critical.Main }}>

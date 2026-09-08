@@ -1,10 +1,11 @@
 import React, { ReactNode } from 'react';
 import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { ModalFullScreen, ModalWide } from '../../styles/Modal.css';
+import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { AttachmentViewerOverlayRoot } from './AttachmentViewerOverlay.css';
+import { FullScreenView } from '../FullScreenView';
 
 // Matches each viewer's own compact-controls breakpoint, so the chrome and the
 // surrounding frame switch to their mobile form together.
@@ -31,6 +32,20 @@ export function AttachmentViewerOverlay({
 }: AttachmentViewerOverlayProps) {
   const fullScreen = useMediaQuery(ATTACHMENT_VIEWER_FULLSCREEN_QUERY);
 
+  if (fullScreen) {
+    return open ? (
+      <FullScreenView
+        scope="attachment-viewer"
+        label="Attachment"
+        variant="Surface"
+        requestClose={requestClose}
+        manageHistory={false}
+      >
+        {children}
+      </FullScreenView>
+    ) : null;
+  }
+
   return (
     <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
       <OverlayCenter>
@@ -45,7 +60,7 @@ export function AttachmentViewerOverlay({
           }}
         >
           <Modal
-            className={fullScreen ? ModalFullScreen : ModalWide}
+            className={ModalWide}
             size="500"
             onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
           >
