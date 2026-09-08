@@ -1,4 +1,6 @@
 dist
+dist-*/
+.claude/
 node_modules
 package.json
 package-lock.json

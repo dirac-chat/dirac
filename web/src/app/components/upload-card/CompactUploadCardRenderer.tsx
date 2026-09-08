@@ -5,6 +5,7 @@ import { TUploadAtom, UploadStatus, UploadSuccess, useBindUploadAtom } from '../
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { TUploadContent } from '../../utils/matrix';
 import { bytesToSize, getFileTypeIcon } from '../../utils/common';
+import { getFileName } from '../../utils/fileName';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 
 type CompactUploadCardRendererProps = {
@@ -77,7 +78,7 @@ export function CompactUploadCardRenderer({
       {upload.status === UploadStatus.Success ? (
         <>
           <Text size="H6" truncate>
-            {file.name}
+            {getFileName(file)}
           </Text>
           <Icon style={{ color: color.Success.Main }} src={Icons.Check} size="100" />
         </>

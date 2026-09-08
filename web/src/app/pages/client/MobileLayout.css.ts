@@ -90,6 +90,12 @@ globalStyle(`${mobileNavWrapper} > *`, {
 } as any);
 
 export const mobileContentOverlay = style({
+  width: '100%',
+  height: '100%',
+  appearance: 'none',
+  padding: 0,
+  border: 0,
+  borderRadius: 0,
   position: 'absolute',
   top: 0,
   left: 0,

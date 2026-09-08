@@ -46,7 +46,8 @@ function PerfProbeInner() {
     if (api) {
       api.enableBackfetch = async (roomId: string, enabled = true) => {
         const room = mx.getRoom(roomId);
-        const latest = room?.getLiveTimeline().getEvents().at(-1)?.getId();
+        const events = room?.getLiveTimeline().getEvents();
+        const latest = events?.[events.length - 1]?.getId();
         if (!room || !latest) return 'room or latest event missing';
         await getMessageIndexClient().setBackfetchEnabled(roomId, enabled, latest);
         return 'ok';

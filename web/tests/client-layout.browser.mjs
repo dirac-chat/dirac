@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const base = process.env.CLIENT_LAYOUT_TEST_URL ?? 'http://127.0.0.1:8086';
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}/tests/client-layout.html`);
+  const close = page.getByRole('button', { name: 'Close navigation', exact: true });
+  const open = page.getByRole('button', { name: 'Open navigation', exact: true });
+  const state = page.getByTestId('nav-state');
+  await state.filter({ hasText: 'closed' }).waitFor();
+  assert.equal(await close.isDisabled(), true);
+
+  for (const key of ['Enter', 'Space']) {
+    await open.click();
+    await state.filter({ hasText: 'open' }).waitFor();
+    assert.equal(await close.isEnabled(), true);
+    assert.equal(await close.getAttribute('tabindex'), '0');
+    await close.focus();
+    await page.keyboard.press(key);
+    await state.filter({ hasText: 'closed' }).waitFor();
+  }
+
+  await open.click();
+  // A tap must hit the overlay in the visible 56px sliver, not the room below it.
+  await page.waitForTimeout(350);
+  await page.touchscreen.tap(365, 200);
+  await state.filter({ hasText: 'closed' }).waitFor();
+
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await state.filter({ hasText: 'open' }).waitFor();
+  assert.equal(await close.isDisabled(), true, 'index routes must not reveal empty content');
+  assert.deepEqual(errors, []);
+  console.log('Client layout keyboard, touch, and index-route checks passed.');
+} finally {
+  await browser.close();
+}
