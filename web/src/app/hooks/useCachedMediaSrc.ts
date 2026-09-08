@@ -63,6 +63,9 @@ export const useCachedMediaSrc = (
   const manual = requested === mxcUrl && !!mxcUrl;
   const animate = !reduced || !!opts?.previewAnimation || manual;
   const allowNetwork = (autoLoad && opts?.autoLoad !== false) || manual;
+  // Hover/focus may upgrade a still preview while automatic loading is allowed.
+  // It must not bypass the user's data-saving setting as an explicit click can.
+  const requestAnimation = !!opts?.previewAnimation && allowNetwork;
   const size = packSourceSize(
     opts?.size ?? 64,
     typeof window === 'undefined' ? 1 : window.devicePixelRatio
@@ -99,7 +102,7 @@ export const useCachedMediaSrc = (
         authentication,
         persist,
         allowNetwork,
-        manual,
+        manual: manual || requestAnimation,
         isCancelled: () => cancelled,
       });
       if (cancelled) return;
@@ -122,6 +125,7 @@ export const useCachedMediaSrc = (
     animate,
     allowNetwork,
     manual,
+    requestAnimation,
     visible,
     eager,
     persist,

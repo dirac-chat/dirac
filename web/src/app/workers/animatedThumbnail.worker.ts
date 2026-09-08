@@ -2,7 +2,11 @@
 
 import { ParsedFrame, decompressFrames, parseGIF } from 'gifuct-js';
 import * as UPNG from 'upng-js';
-import { gifRepeatsToWebpPlays, preservedFrameDuration } from '../utils/media/packMediaPolicy';
+import {
+  displayedGifFrameDuration,
+  gifRepeatsToWebpPlays,
+  preservedFrameDuration,
+} from '../utils/media/packMediaPolicy';
 
 import {
   inspectAnimatedImageBytes,
@@ -225,10 +229,6 @@ const decodeWithGifuct = (
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   const gifFrames = decompressFrames(parsed, true);
-  // gifuct substitutes 100 ms for zero/missing delays. Those ambiguous files
-  // stay original rather than silently acquiring new timing on upload.
-  if (preserveAnimation && parsed.frames.some((frame: any) => frame.image && !frame.gce?.delay))
-    throw new Error('GIF frame timing cannot be preserved');
   const repeats = extractGifLoopCount(parsed.frames as any);
   const loopCount = preserveAnimation ? gifRepeatsToWebpPlays(repeats) : repeats;
   const scaler = createFrameScaler(targetWidth, targetHeight);
@@ -250,7 +250,7 @@ const decodeWithGifuct = (
       rgba: scaler.scaleRgba(new Uint8Array(pixels), width, height),
       width: targetWidth,
       height: targetHeight,
-      durationMs: (preserveAnimation ? preservedFrameDuration : normalizeDuration)(frame.delay),
+      durationMs: (preserveAnimation ? displayedGifFrameDuration : normalizeDuration)(frame.delay),
     });
 
     previousFrame = frame;

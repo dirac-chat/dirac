@@ -18,6 +18,8 @@ let requests = [];
 let failThumbnail = false;
 let corruptThumbnail = false;
 let animatedResponses = false;
+let stillThumbnails = false;
+let failOriginal = false;
 await page.route('**/__media/**', async (route) => {
   const request = route.request();
   requests.push({
@@ -26,13 +28,15 @@ await page.route('**/__media/**', async (route) => {
     bytes: graphic.length,
   });
   const thumbnail = new URL(request.url()).searchParams.get('width');
+  const animated = animatedResponses && !(thumbnail && stillThumbnails);
   if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
+  else if (failOriginal && !thumbnail) await route.fulfill({ status: 404, body: 'No original' });
   else if (corruptThumbnail && thumbnail)
     await route.fulfill({ contentType: 'image/png', body: 'broken' });
   else
     await route.fulfill({
-      contentType: animatedResponses ? 'image/gif' : 'image/png',
-      body: animatedResponses ? animation : graphic,
+      contentType: animated ? 'image/gif' : 'image/png',
+      body: animated ? animation : graphic,
     });
 });
 const run = (method, ...args) =>
@@ -59,6 +63,7 @@ try {
   }
   assert.ok(codecs);
   console.log('Codec fixtures:', JSON.stringify(codecs));
+  console.log('GIF timing:', await run('gifTiming'));
   await run('reset');
   console.log('Upload checks:', await run('uploadChecks'));
   assert.deepEqual(await run('orientation'), { w: 60, h: 120 });
@@ -136,7 +141,7 @@ try {
   assert.equal(await run('resolve', { allowNetwork: false }), undefined);
   assert.equal(requests.length, 0);
   failThumbnail = true;
-  assert.equal(await run('resolve'), undefined, 'unknown full original fetched automatically');
+  assert.ok(await run('resolve'), 'auto-load did not fall back to original without metadata');
   const failedRequests = requests.length;
   await run('resolve');
   assert.equal(requests.length, failedRequests, 'failed thumbnail retried immediately');
@@ -160,17 +165,86 @@ try {
   assert.equal(await run('thumbnailOnDisk'), false, 'old corrupt thumbnail was not evicted');
   await run('reset');
   requests = [];
-  assert.equal(
-    await run('resolve'),
-    undefined,
-    'corrupt thumbnail bypassed unknown-original download limit'
-  );
-  assert.ok(requests.every((request) => new URL(request.url).searchParams.get('width')));
+  assert.ok(await run('resolve'), 'corrupt thumbnail left an auto-load placeholder');
+  assert.ok(requests.some((request) => !new URL(request.url).searchParams.get('width')));
   await run('reset');
   requests = [];
   assert.equal(await run('resolve', { info: staticInfo, allowNetwork: false }), undefined);
   assert.equal(requests.length, 0, 'corrupt thumbnail fallback bypassed data saver');
   corruptThumbnail = false;
+  await run('reset');
+  requests = [];
+  animatedResponses = true;
+  stillThumbnails = true;
+  const largeGif = {
+    mimetype: 'image/gif',
+    is_animated: true,
+    size: 3 * 1024 * 1024,
+    w: 768,
+    h: 512,
+  };
+  assert.equal(
+    (await run('resolve', { info: largeGif })).animated,
+    false,
+    'discarded valid still thumbnail'
+  );
+  assert.equal(requests.length, 1, 'still preview downloaded a large original automatically');
+  assert.equal(
+    (await run('resolve', { info: largeGif, allowNetwork: false })).animated,
+    false,
+    'offline still preview lost'
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await run('resolve', { info: largeGif, manual: true })).animated,
+    true,
+    'explicit preview did not load animation'
+  );
+  await run('reset');
+  await run('setting', 'mediaAutoLoad', 'always');
+  await page.mouse.move(900, 700);
+  requests = [];
+  await run('mountMedia', 1, false, largeGif);
+  await page.locator('img').waitFor();
+  assert.ok(requests.every((request) => new URL(request.url).searchParams.get('width')));
+  await page.locator('#root span[data-mxc]').first().hover();
+  await page.waitForFunction(async () => {
+    const img = document.querySelector('img');
+    return img && (await (await fetch(img.src)).blob()).type === 'image/gif';
+  });
+  assert.ok(
+    requests.some((request) => !new URL(request.url).searchParams.get('width')),
+    'hover did not upgrade the still preview'
+  );
+  await run('reset');
+  failOriginal = true;
+  assert.equal(
+    (await run('resolve', { info: { ...largeGif, size: animation.length } })).animated,
+    false,
+    'failed original lost usable still fallback'
+  );
+  failOriginal = false;
+  stillThumbnails = false;
+  failThumbnail = true;
+  await run('reset');
+  await run('setting', 'mediaAutoLoad', 'always');
+  await page.mouse.move(900, 700);
+  // Both non-interactive drawer tiles and the actual timeline sticker component
+  // must show a GIF without hover/click when the server has no usable thumbnail.
+  await run('mountMedia', 1, false, largeGif);
+  await page.locator('img').waitFor();
+  await run('reset');
+  await run('mountSticker', largeGif);
+  await page.locator('img').waitFor();
+  await run('reset');
+  await run('setting', 'mediaAutoLoad', 'never');
+  requests = [];
+  await run('mountMedia', 1, false, largeGif);
+  await page.locator('#root span[data-mxc]').first().hover();
+  assert.equal(await page.locator('img').count(), 0);
+  assert.equal(requests.length, 0, 'hover bypassed data saver');
+  failThumbnail = false;
+  animatedResponses = false;
   await run('reset');
   requests = [];
   await run('setting', 'mediaAutoLoad', 'always');
