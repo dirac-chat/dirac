@@ -1,0 +1,151 @@
+// Uses the real composer with synthetic IME events, not a Samsung keyboard emulator.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({
+  channel: process.env.EDITOR_TEST_BROWSER ?? 'msedge',
+  headless: true,
+});
+const base = process.env.EDITOR_TEST_URL ?? 'http://127.0.0.1:8082';
+const errors = [];
+try {
+  for (const android of [false, true]) {
+    const context = await browser.newContext(
+      android
+        ? {
+            userAgent:
+              'Mozilla/5.0 (Linux; Android 13; SM-S901U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+            viewport: { width: 390, height: 844 },
+            isMobile: true,
+            hasTouch: true,
+          }
+        : {}
+    );
+    const page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`${base}/tests/editor.html`);
+    await page.waitForFunction(() => window.editorTests);
+    assert.equal(await page.evaluate(() => window.editorTests.android), android);
+    const editable = page.locator('[data-slate-editor]');
+    const snapshot = () => page.evaluate(() => window.editorTests.snapshot());
+    const reset = async (text, offset = text.length) => {
+      await page.evaluate(({ text, offset }) => window.editorTests.reset(text, offset), {
+        text,
+        offset,
+      });
+      await editable.click();
+      await page.evaluate(() => window.editorTests.focus());
+    };
+    const assertCaret = async (text) => {
+      await page.waitForFunction((expected) => {
+        const state = window.editorTests.snapshot();
+        return state.text === expected && state.selection?.anchor.offset === expected.length;
+      }, text);
+      const state = await snapshot();
+      assert.deepEqual(state.selection.anchor, { path: [0, 0], offset: text.length });
+      assert.deepEqual(state.selection.anchor, state.selection.focus);
+    };
+
+    await reset('Hello');
+    await page.keyboard.insertText(' world');
+    await assertCaret('Hello world');
+
+    // App shortcuts and submit callbacks must not act on IME-owned key events.
+    for (const event of [
+      { key: 'Enter', keyCode: 13, isComposing: true },
+      { key: 'Enter', keyCode: 229, isComposing: false },
+      { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
+    ]) {
+      await reset('Hello');
+      const allowed = await editable.evaluate(
+        (element, init) =>
+          element.dispatchEvent(
+            new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+          ),
+        event
+      );
+      assert.equal(allowed, true);
+      const state = await snapshot();
+      assert.equal(state.text, 'Hello');
+      assert.equal(state.keyDowns, 0);
+      assert.ok(!state.marks?.bold);
+    }
+
+    // A normal formatting shortcut still works after composition.
+    await reset('Hello');
+    await page.keyboard.press('Control+b');
+    assert.equal((await snapshot()).marks.bold, true);
+    await page.keyboard.press('Control+b');
+
+    await reset('Hello');
+    await page.evaluate(() => window.editorTests.insertEmoji());
+    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    await page.keyboard.press('Backspace');
+    await page.waitForFunction(() => !document.querySelector('[data-slate-void]'));
+    await assertCaret('Hello');
+
+    if (android) {
+      await reset('Cant');
+      // Emulate an autocorrect replacement with the DOM caret left at word start.
+      // Slate must place it after the replacement before the next letter arrives.
+      await editable.evaluate((element) => {
+        const leaf = element.querySelector('[data-slate-string]').firstChild;
+        const range = new StaticRange({
+          startContainer: leaf,
+          startOffset: 0,
+          endContainer: leaf,
+          endOffset: 4,
+        });
+        element.dispatchEvent(
+          new InputEvent('beforeinput', {
+            bubbles: true,
+            inputType: 'insertReplacementText',
+            data: "Can't ",
+            targetRanges: [range],
+          })
+        );
+        leaf.replaceData(0, 4, "Can't ");
+        window.getSelection().collapse(leaf, 0);
+        element.dispatchEvent(
+          new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertReplacementText',
+            data: "Can't ",
+          })
+        );
+      });
+      await assertCaret("Can't ");
+      await page.keyboard.insertText('wait');
+      await assertCaret("Can't wait");
+
+      await reset('Hello');
+      assert.equal(await page.evaluate(() => window.editorTests.insertWithStaleSelection()), false);
+      await assertCaret('Hello!');
+
+      // Real Chromium composition events exercise the Android empty-leaf path.
+      // This does not emulate Samsung's keyboard event ordering.
+      await reset('');
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', {
+        text: 'ㅇ',
+        selectionStart: 1,
+        selectionEnd: 1,
+      });
+      await cdp.send('Input.imeSetComposition', {
+        text: '안녕',
+        selectionStart: 2,
+        selectionEnd: 2,
+      });
+      await cdp.send('Input.insertText', { text: '안녕' });
+      await assertCaret('안녕');
+      await page.keyboard.insertText(' ');
+      await assertCaret('안녕 ');
+      await cdp.detach();
+    }
+    console.log(`Composer checks passed (${android ? 'Android input path' : 'desktop'}).`);
+    await context.close();
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}
