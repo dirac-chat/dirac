@@ -1,14 +1,26 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { MenuItem, configClass, varsClass } from 'folds';
+import 'folds/dist/style.css';
 import { createRoot } from 'react-dom/client';
 import { Editor, Node, Transforms } from 'slate';
 import { EDITOR_TO_PENDING_SELECTION, IS_ANDROID } from 'slate-dom';
 import { ReactEditor } from 'slate-react';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { BlockType } from '../src/app/components/editor/types';
-import { createMentionElement, moveCursor } from '../src/app/components/editor/utils';
+import {
+  createMentionElement,
+  moveCursor,
+  replaceWithElement,
+} from '../src/app/components/editor/utils';
+import { AutocompleteMenu } from '../src/app/components/editor/autocomplete/AutocompleteMenu';
 
 function Harness() {
   const editor = useEditor();
+  const [autocomplete, setAutocomplete] = useState(false);
+  const handleCloseAutocomplete = () => {
+    setAutocomplete(false);
+    ReactEditor.focus(editor);
+  };
   useEffect(() => {
     let keyDowns = 0;
     const api = {
@@ -55,21 +67,43 @@ function Harness() {
         moveCursor(editor);
       },
       focus: () => ReactEditor.focus(editor),
+      openAutocomplete: () => setAutocomplete(true),
     };
     Object.assign(window, { editorTests: api });
   }, [editor]);
 
   return (
-    <CustomEditor
-      editor={editor}
-      placeholder="Write a message"
-      onKeyDown={() => {
-        (window as unknown as { editorTests: { keyDown: () => void } }).editorTests.keyDown();
-      }}
-    />
+    <div style={{ paddingTop: 200 }}>
+      {autocomplete && (
+        <AutocompleteMenu headerContent="Mentions" requestClose={handleCloseAutocomplete}>
+          <MenuItem
+            as="button"
+            onClick={() => {
+              replaceWithElement(
+                editor,
+                { anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 4 } },
+                createMentionElement('@alice:example.org', '@Alice', false)
+              );
+              moveCursor(editor, true);
+              handleCloseAutocomplete();
+            }}
+          >
+            Alice
+          </MenuItem>
+        </AutocompleteMenu>
+      )}
+      <CustomEditor
+        editor={editor}
+        placeholder="Write a message"
+        onKeyDown={() => {
+          (window as unknown as { editorTests: { keyDown: () => void } }).editorTests.keyDown();
+        }}
+      />
+    </div>
   );
 }
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing test root');
+document.body.classList.add(configClass, varsClass);
 createRoot(root).render(<Harness />);
