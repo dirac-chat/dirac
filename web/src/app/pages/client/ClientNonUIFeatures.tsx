@@ -27,7 +27,7 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { resolveNotificationTarget, useNotificationSettings } from '../../hooks/useNotificationSettings';
 import { classifyNotificationEvent } from '../../notifications/classifier';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
-import { getNotificationTraits, shouldTrackNotificationEvent } from '../../notifications/matrix';
+import { getNotificationTraits, isNotificationEdit, shouldTrackNotificationEvent } from '../../notifications/matrix';
 
 function SystemEmojiFeature() {
   const [twitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
@@ -250,6 +250,7 @@ function MessageNotifications() {
     const displayName = myUserId ? mx.getUser(myUserId)?.displayName ?? undefined : undefined;
 
     const deliverForEvent = (event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0], room: Room) => {
+      if (!shouldTrackNotificationEvent(event, myUserId)) return;
       const eventId = event.getId();
       const sender = event.getSender();
       if (!eventId || !sender) return;
@@ -272,6 +273,7 @@ function MessageNotifications() {
           username,
           keywords: notificationSettingsRef.current.keywords,
           isRegularMessage: true,
+          isEdit: isNotificationEdit(event),
         })
       );
 
