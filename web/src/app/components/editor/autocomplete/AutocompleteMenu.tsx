@@ -37,7 +37,20 @@ export function AutocompleteMenu({ headerContent, requestClose, children }: Auto
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Menu className={css.AutocompleteMenu}>
+          <Menu
+            className={css.AutocompleteMenu}
+            onMouseDown={(evt) => {
+              // Keep the IME attached while a suggestion is pressed. Refocusing
+              // in onClick is too late once Android has hidden the keyboard.
+              if (
+                evt.button === 0 &&
+                evt.target instanceof Element &&
+                evt.target.closest('button')
+              ) {
+                evt.preventDefault();
+              }
+            }}
+          >
             <Header className={css.AutocompleteMenuHeader} size="400">
               {headerContent}
             </Header>

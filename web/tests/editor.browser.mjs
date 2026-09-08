@@ -50,6 +50,40 @@ try {
     await page.keyboard.insertText(' world');
     await assertCaret('Hello world');
 
+    // Accept a suggestion through the real menu without blurring the composer.
+    await reset('@ali');
+    await editable.evaluate((element) => {
+      window.autocompleteBlurs = 0;
+      element.addEventListener('blur', () => {
+        window.autocompleteBlurs += 1;
+      });
+    });
+    await page.evaluate(() => window.editorTests.openAutocomplete());
+    const suggestion = page.getByRole('button', { name: 'Alice', exact: true });
+    if (android) await suggestion.tap();
+    else await suggestion.click();
+    await page.waitForFunction(() => !document.querySelector('button'));
+    assert.equal(await page.evaluate(() => window.autocompleteBlurs), 0);
+    assert.equal(await editable.evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.insertText('hello');
+    await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
+    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+
+    // Keyboard users can still focus a suggestion and accept it with Enter.
+    await reset('@ali');
+    await page.evaluate(() => window.editorTests.openAutocomplete());
+    await suggestion.waitFor();
+    await page.keyboard.press('ArrowDown');
+    await suggestion.evaluate((element) => {
+      if (element !== document.activeElement) throw new Error('Suggestion did not receive focus');
+    });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('button'));
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-slate-editor'));
+    assert.equal(await editable.evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.insertText('hello');
+    await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
+
     // App shortcuts and submit callbacks must not act on IME-owned key events.
     for (const event of [
       { key: 'Enter', keyCode: 13, isComposing: true },
@@ -112,6 +146,7 @@ try {
         window.editorTests.insertMention();
         window.editorTests.insertMention();
       });
+      await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 2);
       const mentions = editable.locator('[data-slate-void]');
       assert.equal(await mentions.count(), 2);
       assert.equal(
