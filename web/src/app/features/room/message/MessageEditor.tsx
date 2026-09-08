@@ -3,6 +3,7 @@ import React, {
   MouseEventHandler,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -22,7 +23,6 @@ import {
 import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { MatrixEvent, Room } from 'matrix-js-sdk';
-import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { isKeyHotkey } from 'is-hotkey';
 import {
   AUTOCOMPLETE_PREFIXES,
@@ -50,6 +50,7 @@ import { mobileOrTablet } from '../../../utils/user-agent';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useConnected } from '../../../state/hooks/connectionState';
+import { getMessageEditKey, sendMessageEdit } from './sendMessageEdit';
 
 type MessageEditorProps = {
   roomId: string;
@@ -68,33 +69,31 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
     const connected = useConnected();
+    const saveController = useRef<AbortController>();
+    const initializedKey = useRef<string>();
+    const handleCancel = useCallback(() => {
+      saveController.current?.abort();
+      onCancel();
+    }, [onCancel]);
+    useEffect(() => () => saveController.current?.abort(), []);
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
 
     const [saveState, save] = useAsyncCallback(
       useCallback(async () => {
+        const submittedValue = editor.children;
         const content = getMessageEditContent(mx, room, roomId, mEvent, editor, isMarkdown);
-        if (!content) return undefined;
-        // An edit's local echo is an `m.replace` relation, aggregated into the
-        // original rather than rendered as its own row — so a failed edit would
-        // otherwise sit there invisibly, with the timeline still showing the
-        // edit as applied and no retry/discard UI anywhere. Own the txn id so
-        // the echo can be found and cancelled, reverting the message to its
-        // un-edited content, and rethrow so the footer says so out loud.
-        const txnId = mx.makeTxnId();
+        if (!content) return true;
+        const controller = new AbortController();
+        saveController.current = controller;
         try {
-          return await mx.sendMessage(roomId, content as RoomMessageEventContent, txnId);
-        } catch (error) {
-          const pendingEvent = room.findEventById(`~${roomId}:${txnId}`);
-          if (pendingEvent) {
-            try {
-              mx.cancelPendingEvent(pendingEvent);
-            } catch (cancelError) {
-              console.error('[MessageEditor] Failed to discard failed edit echo:', cancelError);
-            }
-          }
-          throw error;
+          await sendMessageEdit(mx, room, mEvent, content, controller.signal);
+          // Emoji, formatting, or autocomplete can change Slate even while
+          // Editable is read-only. Keep any changes made after submission.
+          return !controller.signal.aborted && editor.children === submittedValue;
+        } finally {
+          if (saveController.current === controller) saveController.current = undefined;
         }
       }, [mx, editor, room, roomId, mEvent, isMarkdown])
     );
@@ -102,7 +101,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const handleSave = useCallback(() => {
       // Offline: a no-op. The editor stays open with the text untouched.
       if (!connected) return;
-      if (saveState.status !== AsyncStatus.Loading) {
+      if (!saveController.current && saveState.status !== AsyncStatus.Loading) {
         // `useAsyncCallback` rethrows so the caller can await it; nothing here
         // does, and the failure is already reflected in `saveState`.
         save().catch((error) => {
@@ -122,10 +121,10 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
-          onCancel();
+          handleCancel();
         }
       },
-      [onCancel, handleSave, enterForNewline, isComposing]
+      [handleCancel, handleSave, enterForNewline, isComposing]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -155,6 +154,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     };
 
     useEffect(() => {
+      const key = getMessageEditKey(mEvent);
+      if (initializedKey.current === key) return;
+      initializedKey.current = key;
       const initialValue = getMessageEditInitialValue(room, mEvent, isMarkdown);
 
       Transforms.select(editor, {
@@ -167,7 +169,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     }, [editor, room, mEvent, isMarkdown]);
 
     useEffect(() => {
-      if (saveState.status === AsyncStatus.Success) {
+      if (saveState.status === AsyncStatus.Success && saveState.data) {
         onCancel();
       }
     }, [saveState, onCancel]);
@@ -200,6 +202,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         )}
         <CustomEditor
           editor={editor}
+          readOnly={saveState.status === AsyncStatus.Loading}
           placeholder="Edit message..."
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
@@ -226,7 +229,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   >
                     <Text size="B300">Save</Text>
                   </Chip>
-                  <Chip onClick={onCancel} variant="SurfaceVariant" radii="Pill">
+                  <Chip onClick={handleCancel} variant="SurfaceVariant" radii="Pill">
                     <Text size="B300">Cancel</Text>
                   </Chip>
                   {saveState.status === AsyncStatus.Error && (
