@@ -4,12 +4,12 @@ import { Thread } from 'matrix-js-sdk/lib/models/thread';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 
 // A single "secondary" viewer (reactions / read receipts) opened from a message
-// menu. It is held here, outside the menu's React subtree, so that closing the
-// menu drawer (which unmounts the menu) does not unmount the viewer — letting the
+// menu or a reaction chip. It is held outside the menu's React subtree, so closing
+// the menu drawer (which unmounts the menu) does not unmount the viewer — letting the
 // viewer *replace* the menu rather than spawn behind it. Only one is open at a
 // time, so a single app-wide atom + a single renderer suffices.
 export type MessageViewerState =
-  | { kind: 'reactions'; room: Room; relations: Relations }
+  | { kind: 'reactions'; room: Room; relations: Relations; initialKey?: string }
   | { kind: 'readReceipts'; room: Room; thread?: Thread | null; eventId: string }
   // Touch timeline disables text selection on the bubble (so long-press reliably
   // opens the menu), so snippet copying happens here: the message body in a

@@ -24,7 +24,12 @@ export function MessageViewerRenderer() {
   if (viewer.kind === 'reactions') {
     return (
       <DrawerOrModal open requestClose={close} scope="message-reactions">
-        <ReactionViewer room={viewer.room} relations={viewer.relations} requestClose={close} />
+        <ReactionViewer
+          room={viewer.room}
+          relations={viewer.relations}
+          initialKey={viewer.initialKey}
+          requestClose={close}
+        />
       </DrawerOrModal>
     );
   }
