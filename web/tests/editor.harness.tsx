@@ -5,7 +5,7 @@ import { EDITOR_TO_PENDING_SELECTION, IS_ANDROID } from 'slate-dom';
 import { ReactEditor } from 'slate-react';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { BlockType } from '../src/app/components/editor/types';
-import { moveCursor } from '../src/app/components/editor/utils';
+import { createMentionElement, moveCursor } from '../src/app/components/editor/utils';
 
 function Harness() {
   const editor = useEditor();
@@ -48,6 +48,10 @@ function Harness() {
           shortcode: ':slightly_smiling_face:',
           children: [{ text: '' }],
         });
+        moveCursor(editor);
+      },
+      insertMention() {
+        editor.insertNode(createMentionElement('@alice:example.org', 'Alice', true));
         moveCursor(editor);
       },
       focus: () => ReactEditor.focus(editor),
