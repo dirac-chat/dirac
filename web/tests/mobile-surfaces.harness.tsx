@@ -1,9 +1,20 @@
 import React, { useState } from 'react';
+import FocusTrap from 'focus-trap-react';
 import { createRoot } from 'react-dom/client';
 import { createClient, MatrixEvent, Room } from 'matrix-js-sdk';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { BrowserRouter, HashRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { Provider, useSetAtom } from 'jotai';
-import { Box, Button, Dialog, Input, Menu, Text, configClass, varsClass } from 'folds';
+import {
+  Box,
+  Button,
+  Dialog,
+  Input,
+  Menu,
+  Text,
+  configClass,
+  varsClass,
+  OverlayContainerProvider,
+} from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -27,6 +38,15 @@ import { PWAInstallPrompt } from '../src/app/components/pwa-install/PWAInstallPr
 import { pwaInstallAtom, BeforeInstallPromptEvent } from '../src/app/state/pwaInstall';
 import { MessageSourceCodeItem, MessageReportItem } from '../src/app/features/room/message/Message';
 import { MessageViewerRenderer } from '../src/app/features/room/message/MessageViewerRenderer';
+import { MobileActionMenu } from '../src/app/components/mobile-action-menu/MobileActionMenu';
+import { FullScreenView } from '../src/app/components/FullScreenView';
+import { UIAFlowOverlay } from '../src/app/components/UIAFlowOverlay';
+import { PasswordStage } from '../src/app/components/uia-stages/PasswordStage';
+import { AuthServerProvider } from '../src/app/hooks/useAuthServer';
+import { ResetPasswordComplete } from '../src/app/pages/auth/reset-password/PasswordResetForm';
+import { AttachmentViewerOverlay } from '../src/app/components/attachment-viewer/AttachmentViewerOverlay';
+import { SharePicker } from '../src/app/features/share/SharePicker';
+import { EmojiBoard } from '../src/app/components/emoji-board/EmojiBoard';
 
 document.body.classList.add(configClass, varsClass);
 const mobile = new URLSearchParams(window.location.search).get('mobile') !== 'false';
@@ -45,6 +65,66 @@ mx.reportEvent = async (...args) => {
   return {};
 };
 Object.assign(window, { mobileSurfaceTests: { reports } });
+
+function StackHarness() {
+  const [child, setChild] = useState(false);
+  const [grandchild, setGrandchild] = useState(false);
+  const [parent, setParent] = useState(true);
+  const mode = new URLSearchParams(window.location.search).get('stack');
+  const content = (
+    <Box direction="Column">
+      <Input aria-label="Child input" />
+      {mode === 'emoji' && <EmojiBoard imagePackRooms={[]} requestClose={() => setChild(false)} />}
+      <Button onClick={() => setGrandchild(true)}>Open grandchild</Button>
+      {grandchild && (
+        <FullScreenView
+          title="Grandchild page"
+          scope="stack-grandchild"
+          requestClose={() => setGrandchild(false)}
+        >
+          <Input aria-label="Grandchild input" />
+        </FullScreenView>
+      )}
+      <Button onClick={() => setChild(false)}>Close child</Button>
+    </Box>
+  );
+  let childView = (
+    <Drawer open scope="stack-child" label="Child drawer" requestClose={() => setChild(false)}>
+      {content}
+    </Drawer>
+  );
+  if (mode === 'attachment')
+    childView = (
+      <AttachmentViewerOverlay open requestClose={() => setChild(false)}>
+        {content}
+      </AttachmentViewerOverlay>
+    );
+  if (mode === 'fullscreen')
+    childView = (
+      <FullScreenView title="Child page" scope="stack-child" requestClose={() => setChild(false)}>
+        {content}
+      </FullScreenView>
+    );
+  return (
+    <>
+      {parent && (
+        <MobileActionMenu open requestClose={() => setParent(false)}>
+          <FocusTrap
+            focusTrapOptions={{ initialFocus: false, onDeactivate: () => setParent(false) }}
+          >
+            <Box direction="Column">
+              <Text>Parent drawer content</Text>
+              <Input aria-label="Parent input" />
+              <Button onClick={() => setChild(true)}>Open child</Button>
+              {child && childView}
+            </Box>
+          </FocusTrap>
+        </MobileActionMenu>
+      )}
+      {!parent && <Text>Stack closed</Text>}
+    </>
+  );
+}
 
 function Harness() {
   const openCreateRoom = useOpenCreateRoomModal();
@@ -65,7 +145,17 @@ function Harness() {
   return (
     <>
       <Box direction="Column" gap="200">
-        {['search', 'join', 'topic', 'menu', 'settings', 'existing'].map((name) => (
+        {[
+          'search',
+          'join',
+          'topic',
+          'menu',
+          'settings',
+          'existing',
+          'uia',
+          'reset-complete',
+          'share',
+        ].map((name) => (
           <Button key={name} onClick={() => setSurface(name)}>
             {name}
           </Button>
@@ -89,6 +179,28 @@ function Harness() {
         <Text data-testid="address">{openedAddress}</Text>
         <Text data-testid="location">{location.pathname}</Text>
       </Box>
+      {surface === 'uia' && (
+        <UIAFlowOverlay currentStep={1} stepCount={2} onCancel={close}>
+          <PasswordStage
+            userId="@me:test"
+            stageData={{ type: 'm.login.password' }}
+            submitAuthDict={() => undefined}
+            onCancel={close}
+          />
+        </UIAFlowOverlay>
+      )}
+      {surface === 'reset-complete' && (
+        <AuthServerProvider value="test">
+          <ResetPasswordComplete email="me@test" />
+        </AuthServerProvider>
+      )}
+      {surface === 'share' && (
+        <SharePicker
+          share={{ files: [], text: 'Test share' }}
+          requestClose={close}
+          onSelectRoom={() => undefined}
+        />
+      )}
       {surface === 'search' && <Search requestClose={close} />}
       {surface === 'join' && (
         <JoinAddressPrompt
@@ -147,18 +259,30 @@ function Harness() {
   );
 }
 
+const router = new URLSearchParams(window.location.search).get('router');
+let Router = MemoryRouter;
+if (router === 'browser') Router = BrowserRouter;
+if (router === 'hash') Router = HashRouter;
 createRoot(document.getElementById('root')!).render(
   <Provider>
-    <MemoryRouter>
+    <Router>
       <MatrixClientProvider value={mx}>
         <CapabilitiesProvider value={{}}>
           <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
             <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-              <Harness />
+              <OverlayContainerProvider
+                value={document.getElementById('portalContainer') ?? undefined}
+              >
+                {new URLSearchParams(window.location.search).has('stack') ? (
+                  <StackHarness />
+                ) : (
+                  <Harness />
+                )}
+              </OverlayContainerProvider>
             </ScreenSizeProvider>
           </SpecVersionsProvider>
         </CapabilitiesProvider>
       </MatrixClientProvider>
-    </MemoryRouter>
+    </Router>
   </Provider>
 );

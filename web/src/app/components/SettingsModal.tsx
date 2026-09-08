@@ -3,12 +3,12 @@ import FocusTrap from 'focus-trap-react';
 import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { stopPropagation } from '../utils/keyboard';
-import { ModalFullScreen } from '../styles/Modal.css';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from './drawer/focusTrap';
 import { useHasOpenDrawer } from './drawer/useHasOpenDrawer';
+import { FullScreenView } from './FullScreenView';
 
 type SettingsModalProps = {
   requestClose: () => void;
@@ -31,6 +31,19 @@ export function SettingsModal({ requestClose, children }: SettingsModalProps) {
   const screenSize = useScreenSizeContext();
   const fullScreen = screenSize === ScreenSize.Mobile;
 
+  if (fullScreen) {
+    return (
+      <FullScreenView
+        scope="settings"
+        label="Settings"
+        requestClose={requestClose}
+        manageHistory={false}
+      >
+        {children}
+      </FullScreenView>
+    );
+  }
+
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -44,11 +57,7 @@ export function SettingsModal({ requestClose, children }: SettingsModalProps) {
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Modal
-            className={fullScreen ? ModalFullScreen : undefined}
-            size="500"
-            variant="Background"
-          >
+          <Modal size="500" variant="Background">
             {children}
           </Modal>
         </FocusTrap>

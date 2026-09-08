@@ -61,6 +61,7 @@ import { KeySymbol } from '../../utils/key-symbol';
 import { isMacOS } from '../../utils/user-agent';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -209,9 +210,11 @@ export function SearchContent({
       onSelectRoom(roomId, isSpace);
       return;
     }
-    if (isSpace) navigateSpace(roomId);
-    else navigateRoom(roomId);
-    requestClose();
+    navigateAfterModalHistory(() => {
+      if (isSpace) navigateSpace(roomId);
+      else navigateRoom(roomId);
+      requestClose();
+    });
   };
 
   const handleInputChange: ChangeEventHandler<HTMLInputElement> = (evt) => {

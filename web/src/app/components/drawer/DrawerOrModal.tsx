@@ -58,6 +58,7 @@ export function DrawerOrModal({
     if (mobilePresentation === 'fullscreen') {
       return open ? (
         <FullScreenView
+          label={label}
           scope={scope}
           requestClose={requestClose}
           focusTrapOptions={focusTrapOptions}

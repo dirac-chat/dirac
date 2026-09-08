@@ -40,6 +40,7 @@ import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page
 import { stopPropagation } from '../../../utils/keyboard';
 import { FullScreenView } from '../../../components/FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 
 export function AddServer() {
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
@@ -65,15 +66,10 @@ export function AddServer() {
     if (!server) return;
     // explore(server);
 
-    navigate(getExploreServerPath(server));
-    setDialog(false);
-  };
-
-  const handleView = () => {
-    const server = getInputServer();
-    if (!server) return;
-    navigate(getExploreServerPath(server));
-    setDialog(false);
+    navigateAfterModalHistory(() => {
+      navigate(getExploreServerPath(server));
+      setDialog(false);
+    });
   };
 
   const content = (
@@ -108,7 +104,7 @@ export function AddServer() {
           <Text size="B400">Save</Text>
         </Button> */}
 
-        <Button type="submit" onClick={handleView} variant="Secondary" fill="Soft">
+        <Button type="submit" variant="Secondary" fill="Soft">
           <Text size="B400">View</Text>
         </Button>
       </Box>

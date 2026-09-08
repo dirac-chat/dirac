@@ -1,70 +1,67 @@
 import React, { ComponentProps, ReactNode } from 'react';
 import FocusTrap from 'focus-trap-react';
-import {
-  Box,
-  Icon,
-  IconButton,
-  Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-} from 'folds';
+import * as Dialog from '@radix-ui/react-dialog';
+import classNames from 'classnames';
+import { Box, Icon, IconButton, Icons, Modal, Text } from 'folds';
 import { Page, PageHeader } from './page';
 import { ModalFullScreen } from '../styles/Modal.css';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
-import { stopPropagation } from '../utils/keyboard';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from './drawer/focusTrap';
-import { useHasOpenDrawer } from './drawer/useHasOpenDrawer';
+import * as css from './FullScreenView.css';
 
 type FullScreenViewProps = {
   /** Omit when the content provides its own header. */
   title?: string;
+  label?: string;
   scope: string;
   requestClose: () => void;
   children: ReactNode;
+  variant?: ComponentProps<typeof Modal>['variant'];
+  /** Some existing viewers own their history entry in the content. */
+  manageHistory?: boolean;
   focusTrapOptions?: ComponentProps<typeof FocusTrap>['focusTrapOptions'];
 };
 
-/** Mobile page presentation shared by search and navigation prompts. */
+/** Full-screen presentation sharing Radix's focus and dismissal stack with drawers. */
 export function FullScreenView({
   title,
+  label,
   scope,
   requestClose,
   children,
+  variant = 'Background',
+  manageHistory = true,
   focusTrapOptions,
 }: FullScreenViewProps) {
-  const hasOpenDrawer = useHasOpenDrawer();
-  useModalHistoryClose(scope, requestClose);
+  useModalHistoryClose(scope, requestClose, manageHistory);
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          paused={hasOpenDrawer}
-          focusTrapOptions={{
-            initialFocus: false,
-            returnFocusOnDeactivate: false,
-            onDeactivate: requestClose,
-            escapeDeactivates: stopPropagation,
-            ...focusTrapOptions,
-            clickOutsideDeactivates: (event) => {
-              if (!drawerAwareClickOutsideDeactivates(event)) return false;
-              const option = focusTrapOptions?.clickOutsideDeactivates ?? true;
-              return typeof option === 'function' ? option(event) : option;
-            },
-            allowOutsideClick: (event) => {
-              if (drawerAwareAllowOutsideClick(event)) return true;
-              const option = focusTrapOptions?.allowOutsideClick ?? false;
-              return typeof option === 'function' ? option(event) : option;
-            },
+    <Dialog.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) requestClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Content
+          asChild
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            const option = focusTrapOptions?.escapeDeactivates ?? true;
+            if (!(typeof option === 'function' ? option(event) : option)) event.preventDefault();
+            event.stopPropagation();
           }}
         >
-          <Modal className={ModalFullScreen} size="500" variant="Background">
+          <Modal
+            data-mobile-fullscreen
+            onContextMenu={(event: React.MouseEvent<HTMLDivElement>) => event.stopPropagation()}
+            className={classNames(ModalFullScreen, css.Frame)}
+            size="500"
+            variant={variant}
+          >
+            <Dialog.Title className={css.HiddenTitle}>{label ?? title ?? 'View'}</Dialog.Title>
             <Page>
               {title && (
                 <PageHeader outlined={false}>
@@ -85,8 +82,8 @@ export function FullScreenView({
               {children}
             </Page>
           </Modal>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

@@ -1,23 +1,9 @@
 import React, { useEffect, useMemo } from 'react';
-import FocusTrap from 'focus-trap-react';
-import {
-  Box,
-  config,
-  Icon,
-  IconButton,
-  Icons,
-  Modal,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-} from 'folds';
+import { Box, config, Icon, Icons, Text } from 'folds';
 import { Search, SearchContent } from '../search';
-import { Page, PageHeader } from '../../components/page';
+import { FullScreenView } from '../../components/FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
-import { stopPropagation } from '../../utils/keyboard';
-import { ModalFullScreen } from '../../styles/Modal.css';
 import { PendingShare } from './stageShare';
 
 function SharePreview({ share }: { share: PendingShare }) {
@@ -113,44 +99,13 @@ export function SharePicker({ share, requestClose, onSelectRoom }: SharePickerPr
   }
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            // No initial focus on mobile — focusing the search input would pop
-            // the soft keyboard over the room list before the user can see it.
-            initialFocus: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: requestClose,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          <Modal className={ModalFullScreen} size="500" variant="Background">
-            <Page>
-              <PageHeader outlined={false}>
-                <Box grow="Yes" alignItems="Center" gap="200">
-                  <Box grow="Yes">
-                    <Text size="H3" truncate>
-                      Share
-                    </Text>
-                  </Box>
-                  <Box shrink="No">
-                    <IconButton onClick={requestClose} variant="Surface">
-                      <Icon src={Icons.Cross} />
-                    </IconButton>
-                  </Box>
-                </Box>
-              </PageHeader>
-              <SearchContent
-                requestClose={requestClose}
-                onSelectRoom={onSelectRoom}
-                placeholder={SHARE_PLACEHOLDER}
-                header={<SharePreview share={share} />}
-              />
-            </Page>
-          </Modal>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+    <FullScreenView title="Share" scope="share-picker" requestClose={requestClose} manageHistory={false}>
+      <SearchContent
+        requestClose={requestClose}
+        onSelectRoom={onSelectRoom}
+        placeholder={SHARE_PLACEHOLDER}
+        header={<SharePreview share={share} />}
+      />
+    </FullScreenView>
   );
 }

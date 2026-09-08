@@ -23,6 +23,7 @@ import { parseMatrixToRoom, parseMatrixToRoomEvent, testMatrixTo } from '../../p
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { FullScreenView } from '../FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 type JoinAddressProps = {
   onOpen: (roomIdOrAlias: string, via?: string[], eventId?: string) => void;
@@ -42,7 +43,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
     if (!address) return;
 
     if (isRoomId(address) || isRoomAlias(address)) {
-      onOpen(address);
+      navigateAfterModalHistory(() => onOpen(address));
       return;
     }
 
@@ -50,13 +51,15 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
       const decodedAddress = tryDecodeURIComponent(address);
       const toRoom = parseMatrixToRoom(decodedAddress);
       if (toRoom) {
-        onOpen(toRoom.roomIdOrAlias, toRoom.viaServers);
+        navigateAfterModalHistory(() => onOpen(toRoom.roomIdOrAlias, toRoom.viaServers));
         return;
       }
 
       const toEvent = parseMatrixToRoomEvent(decodedAddress);
       if (toEvent) {
-        onOpen(toEvent.roomIdOrAlias, toEvent.viaServers, toEvent.eventId);
+        navigateAfterModalHistory(() =>
+          onOpen(toEvent.roomIdOrAlias, toEvent.viaServers, toEvent.eventId)
+        );
         return;
       }
     }

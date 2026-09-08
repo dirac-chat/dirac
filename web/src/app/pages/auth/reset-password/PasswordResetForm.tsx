@@ -13,7 +13,6 @@ import {
   config,
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
-import FocusTrap from 'focus-trap-react';
 import { AuthDict, AuthType, MatrixError, createClient } from 'matrix-js-sdk';
 import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -23,6 +22,8 @@ import { PasswordInput } from '../../../components/password-input';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { FieldError } from '../FiledError';
 import { UIAFlowOverlay } from '../../../components/UIAFlowOverlay';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { EmailStageDialog } from '../../../components/uia-stages';
 import { ResetPasswordResult, resetPassword } from './resetPasswordUtil';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
@@ -35,39 +36,36 @@ type FormData = {
   clientSecret: string;
 };
 
-function ResetPasswordComplete({ email }: { email?: string }) {
+export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
 
   const navigate = useNavigate();
 
-  const handleClick = () => {
-    const path = getLoginPath(server);
-    if (email) {
-      navigate(withSearchParam<LoginPathSearchParams>(path, { email }));
-      return;
-    }
-    navigate(path);
-  };
+  const handleClick = () =>
+    navigateAfterModalHistory(() => {
+      const path = getLoginPath(server);
+      navigate(email ? withSearchParam<LoginPathSearchParams>(path, { email }) : path);
+    });
 
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap>
-          <Dialog>
-            <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-              <Text>
-                Password has been reset successfully. Please login with your new password.
-              </Text>
-              <Button variant="Primary" onClick={handleClick}>
-                <Text size="B400" as="span">
-                  Login
-                </Text>
-              </Button>
-            </Box>
-          </Dialog>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+    <DrawerOrModal
+      open
+      desktopContent
+      scope="password-reset-complete"
+      label="Password reset complete"
+      requestClose={handleClick}
+    >
+      <Dialog>
+        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+          <Text>Password has been reset successfully. Please login with your new password.</Text>
+          <Button variant="Primary" onClick={handleClick}>
+            <Text size="B400" as="span">
+              Login
+            </Text>
+          </Button>
+        </Box>
+      </Dialog>
+    </DrawerOrModal>
   );
 }
 

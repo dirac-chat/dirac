@@ -1,4 +1,5 @@
-import React, { ReactNode } from 'react';
+import React, { ComponentProps, ReactNode, isValidElement, cloneElement } from 'react';
+import FocusTrap from 'focus-trap-react';
 
 import { Drawer } from '../drawer/Drawer';
 
@@ -22,9 +23,22 @@ type MobileActionMenuProps = {
  * working without modification.
  */
 export function MobileActionMenu({ open, children, requestClose }: MobileActionMenuProps) {
+  // Desktop popouts pass a focus-trap boundary. On mobile Radix owns the whole
+  // drawer's focus scope, including nested surfaces; a second trap fights it.
+  const trap =
+    isValidElement<ComponentProps<typeof FocusTrap>>(children) && children.type === FocusTrap
+      ? children
+      : undefined;
+  const content = trap ? cloneElement(trap, { active: false }) : children;
+  const close = () => {
+    // PopOut callers use this callback to clear their anchor. Radix now owns
+    // dismissal, so preserve that contract without activating the old trap.
+    trap?.props.focusTrapOptions?.onDeactivate?.();
+    requestClose?.();
+  };
   return (
-    <Drawer open={open} requestClose={requestClose} scope="mobile-action-menu">
-      {children}
+    <Drawer open={open} requestClose={close} scope="mobile-action-menu">
+      {content}
     </Drawer>
   );
 }

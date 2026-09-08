@@ -41,7 +41,7 @@ import { SettingsHeaderClose } from '../SettingsHeaderClose';
 import { Page, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { ModalFullScreen } from '../../styles/Modal.css';
+import { FullScreenView } from '../FullScreenView';
 import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 
@@ -320,6 +320,183 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
   const sectionLabelStyle: React.CSSProperties = { marginBottom: config.space.S100 };
   const fullScreen = useScreenSizeContext() === ScreenSize.Mobile;
 
+  const content = (
+    <Page>
+      <PageHeader outlined={false}>
+        <Box grow="Yes" gap="200" alignItems="Center">
+          <Box grow="Yes" alignItems="Center" gap="200">
+            <Text size="H3" truncate>
+              {editing ? 'Edit poll' : 'Create poll'}
+            </Text>
+          </Box>
+          <Box shrink="No">
+            <SettingsHeaderClose onClick={onClose} />
+          </Box>
+        </Box>
+      </PageHeader>
+
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+          overflowY: 'auto',
+          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: '60vh' }),
+        }}
+      >
+        <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+          <Box direction="Column">
+            <Text size="L400" style={sectionLabelStyle}>
+              Question
+            </Text>
+            <Input
+              variant="SurfaceVariant"
+              size="500"
+              radii="300"
+              placeholder="Ask a question…"
+              value={question}
+              disabled={sending}
+              autoFocus
+              autoComplete="off"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value)}
+            />
+          </Box>
+
+          <Box direction="Column" gap="100">
+            <Text size="L400" style={sectionLabelStyle}>
+              Options
+            </Text>
+            {options.map((option, index) => (
+              <OptionRow
+                key={option.id}
+                option={option}
+                index={index}
+                canRemove={options.length > MIN_OPTIONS}
+                disabled={sending}
+                onChange={updateOption}
+                onRemove={removeOption}
+                onEnter={addOption}
+              />
+            ))}
+            {options.length < MAX_OPTIONS && (
+              <Box>
+                <Button
+                  variant="Secondary"
+                  fill="None"
+                  size="300"
+                  radii="300"
+                  disabled={sending}
+                  onClick={addOption}
+                  before={<Icon size="100" src={Icons.Plus} />}
+                >
+                  <Text size="B300">Add option</Text>
+                </Button>
+              </Box>
+            )}
+          </Box>
+
+          <Box direction="Column" gap="300">
+            <Box direction="Row" alignItems="Center" gap="200">
+              <Box grow="Yes" direction="Column">
+                <Text size="T300">Allow multiple answers</Text>
+                <Text size="T200" priority="300">
+                  Let voters pick more than one option
+                </Text>
+              </Box>
+              <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
+            </Box>
+
+            {multiAnswer && (
+              <Box direction="Row" alignItems="Center" gap="200">
+                <Box grow="Yes">
+                  <Text size="T300">Select up to</Text>
+                </Box>
+                <Box alignItems="Center" gap="200">
+                  <IconButton
+                    size="300"
+                    radii="Pill"
+                    variant="SurfaceVariant"
+                    disabled={sending || effectiveMax <= MIN_OPTIONS}
+                    onClick={() => setMaxSelections((n) => Math.max(MIN_OPTIONS, n - 1))}
+                    aria-label="Decrease"
+                  >
+                    <Icon src={Icons.Minus} size="100" />
+                  </IconButton>
+                  <Text size="T400" style={{ minWidth: 16, textAlign: 'center' }}>
+                    {effectiveMax}
+                  </Text>
+                  <IconButton
+                    size="300"
+                    radii="Pill"
+                    variant="SurfaceVariant"
+                    disabled={sending || effectiveMax >= Math.max(MIN_OPTIONS, filledCount)}
+                    onClick={() =>
+                      setMaxSelections((n) => Math.min(Math.max(MIN_OPTIONS, filledCount), n + 1))
+                    }
+                    aria-label="Increase"
+                  >
+                    <Icon src={Icons.Plus} size="100" />
+                  </IconButton>
+                </Box>
+              </Box>
+            )}
+
+            <Box direction="Row" alignItems="Center" gap="200">
+              <Box grow="Yes" direction="Column">
+                <Text size="T300">Hide results until poll closes</Text>
+                <Text size="T200" priority="300">
+                  Voters won&apos;t see the tally until you end the poll
+                </Text>
+              </Box>
+              <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
+            </Box>
+          </Box>
+        </Box>
+      </div>
+
+      <Line variant="Surface" size="300" />
+      <Box
+        shrink="No"
+        justifyContent="End"
+        alignItems="Center"
+        gap="200"
+        style={{ padding: config.space.S400 }}
+      >
+        {!connected && (
+          <Box grow="Yes">
+            <Text size="T200" style={{ color: color.Warning.Main }}>
+              Offline — will reconnect
+            </Text>
+          </Box>
+        )}
+        <Button variant="Secondary" fill="Soft" radii="300" onClick={onClose} disabled={sending}>
+          <Text size="B400">Cancel</Text>
+        </Button>
+        <Button
+          variant="Primary"
+          radii="300"
+          onClick={handleSubmit}
+          disabled={!canSubmit}
+          before={sending ? <Spinner size="200" variant="Primary" fill="Solid" /> : undefined}
+        >
+          <Text size="B400">{editing ? 'Save' : 'Create poll'}</Text>
+        </Button>
+      </Box>
+    </Page>
+  );
+  if (fullScreen) {
+    return (
+      <FullScreenView
+        scope="poll"
+        variant="Surface"
+        label={editing ? 'Edit poll' : 'Create poll'}
+        requestClose={onClose}
+        manageHistory={false}
+      >
+        {content}
+      </FullScreenView>
+    );
+  }
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -331,187 +508,8 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Modal
-            variant="Surface"
-            size="400"
-            flexHeight={!fullScreen}
-            className={fullScreen ? ModalFullScreen : undefined}
-            style={fullScreen ? undefined : { maxHeight: '90vh' }}
-          >
-            <Page>
-              <PageHeader outlined={false}>
-                <Box grow="Yes" gap="200" alignItems="Center">
-                  <Box grow="Yes" alignItems="Center" gap="200">
-                    <Text size="H3" truncate>
-                      {editing ? 'Edit poll' : 'Create poll'}
-                    </Text>
-                  </Box>
-                  <Box shrink="No">
-                    <SettingsHeaderClose onClick={onClose} />
-                  </Box>
-                </Box>
-              </PageHeader>
-
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  minHeight: 0,
-                  overflowY: 'auto',
-                  ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: '60vh' }),
-                }}
-              >
-                <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
-                  <Box direction="Column">
-                    <Text size="L400" style={sectionLabelStyle}>
-                      Question
-                    </Text>
-                    <Input
-                      variant="SurfaceVariant"
-                      size="500"
-                      radii="300"
-                      placeholder="Ask a question…"
-                      value={question}
-                      disabled={sending}
-                      autoFocus
-                      autoComplete="off"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                        setQuestion(e.target.value)
-                      }
-                    />
-                  </Box>
-
-                  <Box direction="Column" gap="100">
-                    <Text size="L400" style={sectionLabelStyle}>
-                      Options
-                    </Text>
-                    {options.map((option, index) => (
-                      <OptionRow
-                        key={option.id}
-                        option={option}
-                        index={index}
-                        canRemove={options.length > MIN_OPTIONS}
-                        disabled={sending}
-                        onChange={updateOption}
-                        onRemove={removeOption}
-                        onEnter={addOption}
-                      />
-                    ))}
-                    {options.length < MAX_OPTIONS && (
-                      <Box>
-                        <Button
-                          variant="Secondary"
-                          fill="None"
-                          size="300"
-                          radii="300"
-                          disabled={sending}
-                          onClick={addOption}
-                          before={<Icon size="100" src={Icons.Plus} />}
-                        >
-                          <Text size="B300">Add option</Text>
-                        </Button>
-                      </Box>
-                    )}
-                  </Box>
-
-                  <Box direction="Column" gap="300">
-                    <Box direction="Row" alignItems="Center" gap="200">
-                      <Box grow="Yes" direction="Column">
-                        <Text size="T300">Allow multiple answers</Text>
-                        <Text size="T200" priority="300">
-                          Let voters pick more than one option
-                        </Text>
-                      </Box>
-                      <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
-                    </Box>
-
-                    {multiAnswer && (
-                      <Box direction="Row" alignItems="Center" gap="200">
-                        <Box grow="Yes">
-                          <Text size="T300">Select up to</Text>
-                        </Box>
-                        <Box alignItems="Center" gap="200">
-                          <IconButton
-                            size="300"
-                            radii="Pill"
-                            variant="SurfaceVariant"
-                            disabled={sending || effectiveMax <= MIN_OPTIONS}
-                            onClick={() => setMaxSelections((n) => Math.max(MIN_OPTIONS, n - 1))}
-                            aria-label="Decrease"
-                          >
-                            <Icon src={Icons.Minus} size="100" />
-                          </IconButton>
-                          <Text size="T400" style={{ minWidth: 16, textAlign: 'center' }}>
-                            {effectiveMax}
-                          </Text>
-                          <IconButton
-                            size="300"
-                            radii="Pill"
-                            variant="SurfaceVariant"
-                            disabled={sending || effectiveMax >= Math.max(MIN_OPTIONS, filledCount)}
-                            onClick={() =>
-                              setMaxSelections((n) =>
-                                Math.min(Math.max(MIN_OPTIONS, filledCount), n + 1)
-                              )
-                            }
-                            aria-label="Increase"
-                          >
-                            <Icon src={Icons.Plus} size="100" />
-                          </IconButton>
-                        </Box>
-                      </Box>
-                    )}
-
-                    <Box direction="Row" alignItems="Center" gap="200">
-                      <Box grow="Yes" direction="Column">
-                        <Text size="T300">Hide results until poll closes</Text>
-                        <Text size="T200" priority="300">
-                          Voters won&apos;t see the tally until you end the poll
-                        </Text>
-                      </Box>
-                      <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
-                    </Box>
-                  </Box>
-                </Box>
-              </div>
-
-              <Line variant="Surface" size="300" />
-              <Box
-                shrink="No"
-                justifyContent="End"
-                alignItems="Center"
-                gap="200"
-                style={{ padding: config.space.S400 }}
-              >
-                {!connected && (
-                  <Box grow="Yes">
-                    <Text size="T200" style={{ color: color.Warning.Main }}>
-                      Offline — will reconnect
-                    </Text>
-                  </Box>
-                )}
-                <Button
-                  variant="Secondary"
-                  fill="Soft"
-                  radii="300"
-                  onClick={onClose}
-                  disabled={sending}
-                >
-                  <Text size="B400">Cancel</Text>
-                </Button>
-                <Button
-                  variant="Primary"
-                  radii="300"
-                  onClick={handleSubmit}
-                  disabled={!canSubmit}
-                  before={
-                    sending ? <Spinner size="200" variant="Primary" fill="Solid" /> : undefined
-                  }
-                >
-                  <Text size="B400">{editing ? 'Save' : 'Create poll'}</Text>
-                </Button>
-              </Box>
-            </Page>
+          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: '90vh' }}>
+            {content}
           </Modal>
         </FocusTrap>
       </OverlayCenter>
