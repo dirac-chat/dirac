@@ -1,7 +1,6 @@
 /* eslint-disable react/destructuring-assignment */
 import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
 import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { HTMLReactParserOptions } from 'html-react-parser';
@@ -19,6 +18,7 @@ import {
   config,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import {
   factoryRenderLinkifyWithMention,
@@ -310,6 +310,7 @@ export function SearchResultGroup({
 
         return (
           <RenderMessageContent
+            roomId={room.roomId}
             displayName={displayName}
             senderId={event.sender}
             msgType={event.content.msgtype ?? ''}

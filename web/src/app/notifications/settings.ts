@@ -26,6 +26,7 @@ export const DEFAULT_GLOBAL_NOTIFICATION_SETTINGS: GlobalNotificationSettings = 
   defaults: DEFAULT_REGULAR_NOTIFICATION_LEVELS,
   specials: DEFAULT_SPECIAL_NOTIFICATION_LEVELS,
   keywords: [],
+  keywordMatchMode: 'whole_word',
 };
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {

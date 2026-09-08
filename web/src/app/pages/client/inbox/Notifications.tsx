@@ -1,5 +1,5 @@
 /* eslint-disable react/destructuring-assignment */
-import React, { MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Avatar,
   Box,
@@ -20,7 +20,6 @@ import {
   INotificationsResponse,
   IRoomEvent,
   JoinRule,
-  MatrixClient,
   Method,
   RelationType,
   Room,
@@ -93,6 +92,8 @@ import { useTheme } from '../../../hooks/useTheme';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { mDirectAtom } from '../../../state/mDirectList';
+import { useNotificationSettings } from '../../../hooks/useNotificationSettings';
+import { classifyMatrixNotification, getLocalNotifications, isLocallyUnread, notificationFromEvent, refreshLocalNotifications } from '../../../notifications/local';
 import {
   getPowerTagIconSrc,
   useAccessiblePowerTagColors,
@@ -115,128 +116,6 @@ type NotificationTimeline = {
 };
 type LoadTimeline = (from?: string) => Promise<void>;
 type SilentReloadTimeline = () => Promise<void>;
-type HighlightTimelineCursor = {
-  highlightFrom?: string | null;
-  allFrom?: string | null;
-};
-
-const unreadNotificationsOnly = (notifications: INotification[]): INotification[] =>
-  notifications.filter((notification) => !notification.read);
-
-const isServerHighlightedNotification = (notification: INotification): boolean =>
-  notification.actions.some(
-    (action) =>
-      typeof action === 'object' &&
-      action !== null &&
-      action.set_tweak === 'highlight' &&
-      action.value !== false
-  );
-
-const isNotificationMentioningUser = (
-  room: Room,
-  notification: INotification,
-  userId: string
-): boolean => {
-  if (notification.event.sender === userId) return false;
-
-  let content = notification.event.content as Record<string, unknown>;
-  const eventId = notification.event.event_id;
-
-  if (notification.event.type === MessageEvent.RoomMessageEncrypted) {
-    const evtTimeline = room.getTimelineForEvent(eventId);
-    const mEvent = evtTimeline?.getEvents().find((e) => e.getId() === eventId);
-
-    if (mEvent && evtTimeline) {
-      if (mEvent.getType() === MessageEvent.RoomMessage) {
-        const editedEvent = getEditedEvent(eventId, mEvent, evtTimeline.getTimelineSet());
-        content = (editedEvent?.getContent()['m.new_content'] ??
-          mEvent.getContent()) as Record<string, unknown>;
-      } else {
-        content = mEvent.getContent() as Record<string, unknown>;
-      }
-    }
-  }
-
-  const mentions = content['m.mentions'];
-  const mentionUserIds =
-    typeof mentions === 'object' &&
-    mentions !== null &&
-    Array.isArray((mentions as Record<string, unknown>).user_ids)
-      ? ((mentions as Record<string, unknown>).user_ids as string[])
-      : undefined;
-
-  if (mentionUserIds?.includes(userId)) return true;
-
-  const body = typeof content.body === 'string' ? content.body : '';
-  const formattedBody = typeof content.formatted_body === 'string' ? content.formatted_body : '';
-
-  return body.includes(userId) || formattedBody.includes(userId);
-};
-
-const getEncryptedMentionNotifications = (
-  mx: MatrixClient,
-  notifications: INotification[]
-): INotification[] => {
-  const myUserId = mx.getUserId();
-  if (!myUserId) return [];
-
-  return notifications.filter((notification) => {
-    const room = mx.getRoom(notification.room_id);
-    if (!room) return false;
-    if (!room.hasEncryptionStateEvent()) return false;
-    return isNotificationMentioningUser(room, notification, myUserId);
-  });
-};
-
-const mergeHighlightNotifications = (
-  serverHighlights: INotification[],
-  encryptedMentions: INotification[]
-): INotification[] => {
-  const merged = new Map<string, INotification>();
-  const add = (notification: INotification) => {
-    const key = `${notification.room_id}:${notification.event.event_id}`;
-    const existing = merged.get(key);
-    if (!existing || notification.ts > existing.ts) {
-      merged.set(key, notification);
-    }
-  };
-
-  serverHighlights.forEach(add);
-  encryptedMentions.forEach(add);
-
-  return Array.from(merged.values()).sort((a, b) => b.ts - a.ts);
-};
-
-const cursorValueToTokenPart = (value?: string | null): string => {
-  if (value === undefined) return '';
-  if (value === null) return '~';
-  return value;
-};
-
-const tokenPartToCursorValue = (value: string | null): string | null | undefined => {
-  if (value === null || value === '') return undefined;
-  if (value === '~') return null;
-  return value;
-};
-
-const parseHighlightTimelineCursor = (token?: string): HighlightTimelineCursor => {
-  if (!token) return {};
-  const params = new URLSearchParams(token);
-  return {
-    highlightFrom: tokenPartToCursorValue(params.get('h')),
-    allFrom: tokenPartToCursorValue(params.get('a')),
-  };
-};
-
-const createHighlightTimelineToken = (cursor: HighlightTimelineCursor): string | undefined => {
-  if (cursor.highlightFrom === null && cursor.allFrom === null) return undefined;
-
-  const params = new URLSearchParams();
-  params.set('h', cursorValueToTokenPart(cursor.highlightFrom));
-  params.set('a', cursorValueToTokenPart(cursor.allFrom));
-  return params.toString();
-};
-
 const groupNotifications = (
   notifications: INotification[],
   allowRooms: Set<string>,
@@ -266,147 +145,76 @@ const useNotificationTimeline = (
 ): [NotificationTimeline, LoadTimeline, SilentReloadTimeline] => {
   const mx = useMatrixClient();
   const allRooms = useAtomValue(allRoomsAtom);
+  const settings = useNotificationSettings();
+  const directRooms = useAtomValue(mDirectAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
-  const visibleJoinedRooms = useMemo(
-    () =>
-      new Set(
-        allRooms.filter((roomId) => !isRoomActivityMuted(notificationPreferences, roomId))
-      ),
-    [allRooms, notificationPreferences]
-  );
+  const store = getLocalNotifications(mx);
+  const localNotifications = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [page, setPage] = useState<{ nextToken?: string }>({});
+  const generation = useRef(0);
 
-  const [notificationTimeline, setNotificationTimeline] = useState<NotificationTimeline>({
-    groups: [],
-  });
-  const allowRoomFallback = useCallback(
-    (roomId: string) =>
-      !!mx.getRoom(roomId) && !isRoomActivityMuted(notificationPreferences, roomId),
-    [mx, notificationPreferences]
-  );
-
-  const fetchNotifications = useCallback(
-    (from?: string, limit?: number, only?: 'highlight') =>
-      mx.http.authedRequest<INotificationsResponse>(Method.Get, '/notifications', {
-        from,
-        limit,
-        only,
-      }),
-    [mx]
-  );
-
-  const loadTimeline: LoadTimeline = useCallback(
-    async (from) => {
-      if (!from) {
-        setNotificationTimeline({ groups: [] });
-      }
-      if (!onlyHighlight) {
-        const data = await fetchNotifications(from, paginationLimit);
-        const groups = groupNotifications(
-          unreadNotificationsOnly(data.notifications),
-          visibleJoinedRooms,
-          allowRoomFallback
-        );
-        setNotificationTimeline((currentTimeline) => {
-          if (currentTimeline.nextToken === from) {
-            return {
-              nextToken: data.next_token,
-              groups: from ? currentTimeline.groups.concat(groups) : groups,
-            };
-          }
-          return currentTimeline;
-        });
-        return;
-      }
-
-      const cursor = parseHighlightTimelineCursor(from);
-      const [highlightData, allData] = await Promise.all([
-        cursor.highlightFrom === null
-          ? Promise.resolve<INotificationsResponse | undefined>(undefined)
-          : fetchNotifications(cursor.highlightFrom, paginationLimit, 'highlight'),
-        cursor.allFrom === null
-          ? Promise.resolve<INotificationsResponse | undefined>(undefined)
-          : fetchNotifications(cursor.allFrom, paginationLimit),
-      ]);
-
-      const encryptedMentions = getEncryptedMentionNotifications(
-        mx,
-        unreadNotificationsOnly(allData?.notifications ?? [])
-      );
-      const mergedHighlights = mergeHighlightNotifications(
-        unreadNotificationsOnly(highlightData?.notifications ?? []).filter(
-          isServerHighlightedNotification
-        ),
-        encryptedMentions
-      );
-      const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
-      const nextToken = createHighlightTimelineToken({
-        highlightFrom: highlightData
-          ? highlightData.next_token ?? null
-          : cursor.highlightFrom ?? null,
-        allFrom: allData ? allData.next_token ?? null : cursor.allFrom ?? null,
-      });
-
-      setNotificationTimeline((currentTimeline) => {
-        if (currentTimeline.nextToken === from) {
-          return {
-            nextToken,
-            groups: from ? currentTimeline.groups.concat(groups) : groups,
-          };
-        }
-        return currentTimeline;
-      });
-    },
-    [paginationLimit, onlyHighlight, fetchNotifications, visibleJoinedRooms, allowRoomFallback, mx]
-  );
-
-  /**
-   * Reload timeline silently i.e without setting to default
-   * before fetching notifications from start
-   */
-  const silentReloadTimeline: SilentReloadTimeline = useCallback(async () => {
-    if (!onlyHighlight) {
-      const data = await fetchNotifications(undefined, paginationLimit);
-      const groups = groupNotifications(
-        unreadNotificationsOnly(data.notifications),
-        visibleJoinedRooms,
-        allowRoomFallback
-      );
-      setNotificationTimeline({
-        nextToken: data.next_token,
-        groups,
-      });
-      return;
-    }
-
-    const [highlightData, allData] = await Promise.all([
-      fetchNotifications(undefined, paginationLimit, 'highlight'),
-      fetchNotifications(undefined, paginationLimit),
-    ]);
-    const encryptedMentions = getEncryptedMentionNotifications(
-      mx,
-      unreadNotificationsOnly(allData.notifications)
-    );
-    const mergedHighlights = mergeHighlightNotifications(
-      unreadNotificationsOnly(highlightData.notifications).filter(isServerHighlightedNotification),
-      encryptedMentions
-    );
-    const groups = groupNotifications(mergedHighlights, visibleJoinedRooms, allowRoomFallback);
-    setNotificationTimeline({
-      nextToken: createHighlightTimelineToken({
-        highlightFrom: highlightData.next_token ?? null,
-        allFrom: allData.next_token ?? null,
-      }),
-      groups,
+  const fetchPage = useCallback(async (from?: string) => {
+    if (!from) generation.current += 1;
+    const requestGeneration = generation.current;
+    // Fetch all notifications: the server cannot classify encrypted keywords or
+    // this device's preferences. It supplies history candidates, not decisions.
+    const data = await mx.http.authedRequest<INotificationsResponse>(Method.Get, '/notifications', {
+      from, limit: paginationLimit,
     });
-  }, [
-    paginationLimit,
-    onlyHighlight,
-    fetchNotifications,
-    visibleJoinedRooms,
-    allowRoomFallback,
-    mx,
-  ]);
+    const rooms = new Set<Room>();
+    if (requestGeneration !== generation.current) return;
+    data.notifications.filter((item) => item.read).forEach((item) => {
+      const room = mx.getRoom(item.room_id);
+      if (!room) return;
+      store.rememberRead(item.room_id, item.event.event_id);
+      rooms.add(room);
+    });
+    await Promise.all(data.notifications.filter((item) => !item.read).map(async (item) => {
+      const room = mx.getRoom(item.room_id);
+      if (!room) return;
+      const event = room.findEventById(item.event.event_id) ?? mx.getEventMapper()({
+        ...item.event, room_id: item.room_id,
+      });
+      try { await mx.decryptEventIfNeeded(event); } catch { /* Missing keys remain unknown. */ }
+      if (requestGeneration !== generation.current) return;
+      store.remember(room, event);
+      rooms.add(room);
+    }));
+    if (requestGeneration !== generation.current) return;
+    rooms.forEach((room) => refreshLocalNotifications(mx, room, settings, directRooms));
+    setPage({ nextToken: data.next_token });
+  }, [mx, paginationLimit, store, settings, directRooms]);
 
+  const loadTimeline = useCallback((from?: string) => fetchPage(from), [fetchPage]);
+  const silentReloadTimeline = useCallback(() => fetchPage(), [fetchPage]);
+  const notificationTimeline = useMemo(() => {
+    const userId = mx.getUserId();
+    const visible = new Set(allRooms.filter((roomId) => !isRoomActivityMuted(notificationPreferences, roomId)));
+    const merged = new Map<string, INotification>();
+    // Reclassify at render time as well, so preference changes and receipts do
+    // not leave stale server/local rows while the next refresh is in flight.
+    localNotifications.forEach((item) => {
+      const room = mx.getRoom(item.room_id);
+      if (!room || !userId) return;
+      const events = store.getEvents(room.roomId);
+      const event = [...events.values()].find((candidate) =>
+        candidate.getTs() === item.ts &&
+        (candidate.getId() === item.event.event_id || candidate.getRelation()?.event_id === item.event.event_id)
+      );
+      if (!event || !isLocallyUnread(room, event, userId)) return;
+      const outcome = classifyMatrixNotification(mx, room, event, settings, directRooms);
+      if (!outcome?.showRoomBadge || (onlyHighlight && !outcome.showRoomPing)) return;
+      const notification = notificationFromEvent(room, event, outcome.showRoomPing);
+      const key = `${item.room_id}:${item.event.event_id}`;
+      const previous = merged.get(key);
+      if (!previous || previous.ts <= notification.ts) merged.set(key, notification);
+    });
+    return {
+      nextToken: page.nextToken,
+      groups: groupNotifications([...merged.values()].sort((a, b) => b.ts - a.ts), visible,
+        (roomId) => !!mx.getRoom(roomId) && !isRoomActivityMuted(notificationPreferences, roomId)),
+    };
+  }, [mx, store, localNotifications, page, allRooms, notificationPreferences, settings, directRooms, onlyHighlight]);
   return [notificationTimeline, loadTimeline, silentReloadTimeline];
 };
 
@@ -477,6 +285,7 @@ function RoomNotificationsGroupComp({
 
         return (
           <RenderMessageContent
+            roomId={room.roomId}
             displayName={displayName}
             senderId={event.sender}
             msgType={event.content.msgtype ?? ''}
@@ -537,6 +346,7 @@ function RoomNotificationsGroupComp({
 
                 return (
                   <RenderMessageContent
+            roomId={room.roomId}
                     displayName={displayName}
                     senderId={mEvent.getSender()}
                     msgType={mEvent.getContent().msgtype ?? ''}

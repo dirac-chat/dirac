@@ -73,3 +73,22 @@ test('loads a blob that still carries the legacy room overrides, without surfaci
   assert.deepEqual(settings.notificationSettings.keywords, ['hello']);
   assert.equal('roomOverrides' in settings.notificationSettings, false);
 });
+
+test('keyword matching defaults to whole words and preserves an explicit substring choice', async () => {
+  assert.equal((await loadSettings()).notificationSettings.keywordMatchMode, 'whole_word');
+  assert.equal(
+    (await loadSettings({ notificationSettings: { keywords: ['test'] } })).notificationSettings
+      .keywordMatchMode,
+    'whole_word'
+  );
+  assert.equal(
+    (await loadSettings({ notificationSettings: { keywordMatchMode: 'invalid' } }))
+      .notificationSettings.keywordMatchMode,
+    'whole_word'
+  );
+  assert.equal(
+    (await loadSettings({ notificationSettings: { keywordMatchMode: 'substring' } }))
+      .notificationSettings.keywordMatchMode,
+    'substring'
+  );
+});

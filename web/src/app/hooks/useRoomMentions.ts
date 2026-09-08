@@ -1,4 +1,4 @@
-/* eslint-disable no-await-in-loop, no-restricted-syntax */
+/* eslint-disable no-await-in-loop, no-restricted-syntax, no-continue */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Direction, EventType, MatrixEvent, Room } from 'matrix-js-sdk';
 import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
@@ -8,6 +8,8 @@ import { getMessageIndexClient } from '../features/message-index/MessageIndexCli
 import type { RoomIndexStatus, StoredMessage } from '../features/message-index/types';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
+import { getMxIdLocalPart } from '../utils/matrix';
+import { matchesRecentMention } from '../notifications/mentions';
 
 const PAGE_SIZE = 20;
 const HISTORY_BATCH_SIZE = 100;
@@ -62,11 +64,11 @@ type LiveScanCacheEntry = {
   oldestScannedTs: number | undefined;
 };
 const liveScanCache = new Map<string, LiveScanCacheEntry>();
-const liveCacheKey = (userId: string, roomId: string) => `${userId}|${roomId}`;
+const liveCacheKey = (userId: string, roomId: string, names: string[]) => JSON.stringify([userId, roomId, names]);
 
-const getMentionFromEvent = (event: MatrixEvent, myUserId: string): RoomMentionItem | null => {
+const getMentionFromEvent = (event: MatrixEvent, myUserId: string, names: string[]): RoomMentionItem | null => {
   const indexable = extractIndexableEvent(event, myUserId);
-  if (!indexable || !indexable.mentionsUser || indexable.sender === myUserId) return null;
+  if (!indexable || !matchesRecentMention(indexable.effectiveContent, myUserId, names) || indexable.sender === myUserId) return null;
 
   return {
     eventId: indexable.eventId,
@@ -74,9 +76,9 @@ const getMentionFromEvent = (event: MatrixEvent, myUserId: string): RoomMentionI
   };
 };
 
-const mapStoredMentions = (results: StoredMessage[], myUserId: string): RoomMentionItem[] =>
+const mapStoredMentions = (results: StoredMessage[], myUserId: string, names: string[]): RoomMentionItem[] =>
   results
-    .filter((msg) => msg.sender !== myUserId && msg.mentions_user)
+    .filter((msg) => msg.sender !== myUserId && matchesRecentMention(JSON.parse(msg.effective_content_json), myUserId, names))
     .map((msg) => ({
       eventId: msg.event_id,
       originServerTs: msg.origin_server_ts,
@@ -92,11 +94,17 @@ type RoomMentionsControls = {
   stopAutoScan: () => void;
 };
 
-export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsControls {
+export function useRoomMentions(room: Room, includeNames = false): RoomMentionsState & RoomMentionsControls {
   const mx = useMatrixClient();
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const userId = mx.getUserId();
   const isEncrypted = room.hasEncryptionStateEvent();
+  const displayName = userId ? mx.getUser(userId)?.displayName : undefined;
+  const names = useMemo(() => includeNames
+    ? [displayName, getMxIdLocalPart(userId ?? '')].filter((name): name is string => !!name?.trim())
+    : [], [includeNames, displayName, userId]);
+  const activeRef = useRef(true);
+  useEffect(() => { activeRef.current = true; return () => { activeRef.current = false; }; }, []);
 
   const [state, setState] = useState<RoomMentionsState>({
     mentions: [],
@@ -185,7 +193,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
     if (modeRef.current !== 'unknown') return modeRef.current;
 
     let mode: 'index' | 'live' = 'live';
-    if (isEncrypted && encryptedSearchIndex && userId) {
+    if (isEncrypted && encryptedSearchIndex && userId && !names.some((name) => !/[\p{L}\p{N}]/u.test(name))) {
       try {
         const client = getMessageIndexClient();
         await client.init(userId);
@@ -200,7 +208,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
 
     modeRef.current = mode;
     return mode;
-  }, [isEncrypted, encryptedSearchIndex, userId, room.roomId]);
+  }, [isEncrypted, encryptedSearchIndex, userId, room.roomId, names]);
 
   const loadMore = useCallback(async (count: number = HISTORY_BATCH_SIZE, extend = true) => {
     if (!userId || loadingRef.current) return;
@@ -217,17 +225,18 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       if (mode === 'index') {
         // A stale fallback cache from a previous session is never read here, but
         // drop it so it cannot grow unbounded once the room is indexed.
-        liveScanCache.delete(liveCacheKey(userId, room.roomId));
+        liveScanCache.delete(liveCacheKey(userId, room.roomId, names));
 
         const client = getMessageIndexClient();
         await client.init(userId);
 
         const [status, result] = await Promise.all([
           client.getRoomStatus(room.roomId),
-          client.listMentions(room.roomId, PAGE_SIZE, localOffsetRef.current),
+          client.listMentions(room.roomId, PAGE_SIZE, localOffsetRef.current, names),
         ]);
 
-        commitMentions(mapStoredMentions(result.results, userId));
+        if (!activeRef.current) return;
+        commitMentions(mapStoredMentions(result.results, userId, names));
         localOffsetRef.current += result.results.length;
 
         hasMoreRef.current = localOffsetRef.current < result.total;
@@ -255,7 +264,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       // reconnects with the old top) before extending deeper. This guarantees the
       // scanned range becomes continuous again through scanning alone; a refresh
       // is never required.
-      const key = liveCacheKey(userId, room.roomId);
+      const key = liveCacheKey(userId, room.roomId, names);
       if (!hydratedRef.current) {
         hydratedRef.current = true;
         const cached = liveScanCache.get(key);
@@ -295,6 +304,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
         const found: RoomMentionItem[] = [];
         for (const event of events) {
           const id = event.getId();
+          if (!activeRef.current) throw new Error('Mention scan cancelled');
           if (!id || scannedIdsRef.current.has(id)) continue;
           scannedIdsRef.current.add(id);
 
@@ -326,7 +336,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
             continue;
           }
 
-          const mention = getMentionFromEvent(event, userId);
+          const mention = getMentionFromEvent(event, userId, names);
           if (mention) found.push(mention);
         }
         return found;
@@ -344,7 +354,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
           undefined
         )) as { chunk?: unknown[]; end?: string };
         const chunk = response.chunk ?? [];
-        commitMentions(await processEvents(chunk.map((raw) => new MatrixEvent(raw as any))));
+        commitMentions(await processEvents(chunk.map((raw) => new MatrixEvent({ ...(raw as any), room_id: room.roomId }))));
         return { chunk, end: chunk.length === 0 ? undefined : response.end ?? undefined };
       };
 
@@ -400,7 +410,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       //    Resumes across scans via `healToken`, and runs even on a reopen (so a
       //    gap can never strand previous mentions behind a refresh) — bounded by
       //    the budget, so a huge gap heals over several scans.
-      while (budget > 0 && healTokenRef.current) {
+      while (activeRef.current && budget > 0 && healTokenRef.current) {
         const { chunk, end } = await pageBackward(healTokenRef.current, budget);
         budget -= chunk.length;
         const reconnected =
@@ -422,7 +432,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
       // 4) Extend deeper history from the tail frontier — only on an explicit
       //    scan (`extend`) and only once the range is continuous (no pending
       //    heal), so reopens stay fast and the scanned count does not creep up.
-      while (extend && budget > 0 && !healTokenRef.current && tailTokenRef.current) {
+      while (activeRef.current && extend && budget > 0 && !healTokenRef.current && tailTokenRef.current) {
         const { chunk, end } = await pageBackward(tailTokenRef.current, budget);
         budget -= chunk.length;
         tailTokenRef.current = end;
@@ -456,7 +466,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
     } finally {
       loadingRef.current = false;
     }
-  }, [commitMentions, isEncrypted, mx, resolveMode, room, userId]);
+  }, [commitMentions, isEncrypted, mx, resolveMode, room, userId, names]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;
@@ -504,7 +514,7 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
 
   useEffect(() => {
     resetState();
-  }, [resetState, room.roomId]);
+  }, [resetState, room.roomId, names]);
 
   useEffect(() => {
     if (!userId) {
@@ -527,9 +537,9 @@ export function useRoomMentions(room: Room): RoomMentionsState & RoomMentionsCon
     // Reopens still scan the live window and heal any gap, but skip the deep
     // extend — so a normal reopen stays instant and the scanned count does not
     // creep up, while a gap opened during an absence is still bridged on open.
-    const seeded = liveScanCache.has(liveCacheKey(userId, room.roomId));
+    const seeded = liveScanCache.has(liveCacheKey(userId, room.roomId, names));
     loadMore(HISTORY_BATCH_SIZE, !seeded).catch(() => undefined);
-  }, [loadMore, room.roomId, userId]);
+  }, [loadMore, room.roomId, userId, names]);
 
   return useMemo(
     () => ({

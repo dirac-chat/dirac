@@ -40,10 +40,13 @@ export type RoomNotificationOverride = {
 
 export type RoomNotificationOverrides = Record<string, RoomNotificationOverride>;
 
+export type KeywordMatchMode = 'substring' | 'whole_word';
+
 export type NotificationSettings = {
   defaults: NotificationDefaults;
   specials: SpecialNotificationDefaults;
   keywords: string[];
+  keywordMatchMode?: KeywordMatchMode;
   roomOverrides: RoomNotificationOverrides;
 };
 

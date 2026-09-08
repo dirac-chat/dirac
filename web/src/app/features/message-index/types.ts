@@ -283,6 +283,7 @@ export type WorkerRequest =
       roomId: string;
       limit: number;
       offset: number;
+      names?: string[];
     }
   | { id: number; type: 'getStoredMessageDebug'; roomId: string; eventId: string }
   | { id: number; type: 'debugSearchMatch'; roomId: string; eventId: string; query: string }

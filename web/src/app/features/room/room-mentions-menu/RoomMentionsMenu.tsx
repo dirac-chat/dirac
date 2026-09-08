@@ -1,4 +1,4 @@
-import React, { UIEventHandler, forwardRef, useCallback, useRef } from 'react';
+import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef } from 'react';
 import { Room } from 'matrix-js-sdk';
 import {
   Button,
@@ -22,6 +22,8 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceOptionally } from '../../../hooks/useSpace';
@@ -127,239 +129,316 @@ function NoticeState({ description, action, stack }: NoticeStateProps) {
   );
 }
 
-export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps>(
-  ({ room, requestClose }, ref) => {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const { navigateRoom } = useRoomNavigate();
-    const openRoomSettings = useOpenRoomSettings();
-    const space = useSpaceOptionally();
-    // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
-    // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
-    // footer controls below the visible area — so fill the drawer instead.
-    const screenSize = useScreenSizeContext();
-    const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
-    const {
-      mentions,
-      loading,
-      loadingMore,
-      hasMore,
-      error,
-      unavailableReason,
-      incomplete,
-      scannedMessageCount,
-      oldestScannedTs,
-      fallbackActive,
-      loadMore,
-      autoScanning,
-      startAutoScan,
-      stopAutoScan,
-    } = useRoomMentions(room);
-    // Encrypted rooms backed by the local index get infinite scroll; unencrypted
-    // rooms and the encrypted live-scan fallback use an explicit "scan more"
-    // button, since each scan is comparatively expensive.
-    const indexMode = room.hasEncryptionStateEvent() && !fallbackActive;
-    const {
-      renderMatrixEvent,
-      getMemberPowerTag,
-      accessibleTagColors,
-      legacyUsernameColor,
-      hour24Clock,
-      dateFormatString,
-    } = useRoomEventSummaryRenderer(room);
+const RoomMentionsContent = forwardRef<
+  HTMLDivElement,
+  RoomMentionsMenuProps & {
+    includeNames: boolean;
+    setIncludeNames: (value: boolean) => void;
+    focusTab: boolean;
+  }
+>(({ room, requestClose, includeNames, setIncludeNames, focusTab }, ref) => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const selectedTabRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focusTab) selectedTabRef.current?.focus();
+  }, [focusTab]);
+  const { navigateRoom } = useRoomNavigate();
+  const openRoomSettings = useOpenRoomSettings();
+  const space = useSpaceOptionally();
+  // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
+  // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
+  // footer controls below the visible area — so fill the drawer instead.
+  const screenSize = useScreenSizeContext();
+  const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const {
+    mentions,
+    loading,
+    loadingMore,
+    hasMore,
+    error,
+    unavailableReason,
+    incomplete,
+    scannedMessageCount,
+    oldestScannedTs,
+    fallbackActive,
+    loadMore,
+    autoScanning,
+    startAutoScan,
+    stopAutoScan,
+  } = useRoomMentions(room, includeNames);
+  // Encrypted rooms backed by the local index get infinite scroll; unencrypted
+  // rooms and the encrypted live-scan fallback use an explicit "scan more"
+  // button, since each scan is comparatively expensive.
+  const indexMode = room.hasEncryptionStateEvent() && !fallbackActive;
+  const {
+    renderMatrixEvent,
+    getMemberPowerTag,
+    accessibleTagColors,
+    legacyUsernameColor,
+    hour24Clock,
+    dateFormatString,
+  } = useRoomEventSummaryRenderer(room);
 
-    const handleOpenSearchSettings = useCallback(() => {
-      openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
-      requestClose();
-    }, [openRoomSettings, requestClose, room.roomId, space?.roomId]);
+  const handleOpenSearchSettings = useCallback(() => {
+    openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
+    requestClose();
+  }, [openRoomSettings, requestClose, room.roomId, space?.roomId]);
 
-    const virtualizer = useVirtualizer({
-      count: mentions.length,
-      getScrollElement: () => scrollRef.current,
-      estimateSize: () => 75,
-      overscan: 4,
-    });
+  const virtualizer = useVirtualizer({
+    count: mentions.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 75,
+    overscan: 4,
+  });
 
-    const handleOpen = (roomId: string, eventId: string, threadRootId?: string) => {
-      navigateRoom(roomId, eventId, undefined, threadRootId);
-      requestClose();
-    };
+  const handleOpen = (roomId: string, eventId: string, threadRootId?: string) => {
+    navigateRoom(roomId, eventId, undefined, threadRootId);
+    requestClose();
+  };
 
-    const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
-      (evt) => {
-        if (!indexMode || loading || loadingMore || !hasMore) return;
-        const target = evt.currentTarget;
-        const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
-        if (nearBottom) {
-          loadMore().catch(() => undefined);
-        }
-      },
-      [hasMore, indexMode, loadMore, loading, loadingMore]
-    );
+  const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
+    (evt) => {
+      if (!indexMode || loading || loadingMore || !hasMore) return;
+      const target = evt.currentTarget;
+      const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
+      if (nearBottom) {
+        loadMore().catch(() => undefined);
+      }
+    },
+    [hasMore, indexMode, loadMore, loading, loadingMore]
+  );
 
-    return (
-      <Menu
-        ref={ref}
-        className={css.PinMenu}
-        style={mobile ? { height: '100%', maxHeight: '100%' } : undefined}
-      >
-        <Box grow="Yes" direction="Column">
-          <Header className={css.PinMenuHeader} size="500">
-            <Box grow="Yes">
-              <Text size="H5">Recent Mentions</Text>
-            </Box>
-            <Box shrink="No">
-              <IconButton size="300" onClick={requestClose} radii="300">
-                <Icon src={Icons.Cross} size="400" />
-              </IconButton>
-            </Box>
-          </Header>
+  return (
+    <Menu
+      ref={ref}
+      className={css.PinMenu}
+      style={mobile ? { height: '100%', maxHeight: '100%' } : undefined}
+    >
+      <Box grow="Yes" direction="Column">
+        <Header className={css.PinMenuHeader} size="500">
           <Box grow="Yes">
-            <Scroll
-              ref={scrollRef}
+            <Text size="H5">Recent Mentions</Text>
+          </Box>
+          <Box shrink="No">
+            <IconButton size="300" onClick={requestClose} radii="300">
+              <Icon src={Icons.Cross} size="400" />
+            </IconButton>
+          </Box>
+        </Header>
+        <Box
+          role="tablist"
+          aria-label="Mention types"
+          gap="100"
+          style={{ padding: config.space.S200 }}
+        >
+          {[false, true].map((withNames) => (
+            <Button
+              key={String(withNames)}
+              role="tab"
+              aria-selected={includeNames === withNames}
+              ref={includeNames === withNames ? selectedTabRef : undefined}
+              tabIndex={includeNames === withNames ? 0 : -1}
               size="300"
-              hideTrack
-              visibility="Hover"
-              onScroll={handleScroll}
+              radii="300"
+              variant={includeNames === withNames ? 'Primary' : 'Secondary'}
+              fill="Soft"
+              onClick={() => setIncludeNames(withNames)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  event.preventDefault();
+                  setIncludeNames(!includeNames);
+                }
+              }}
             >
-              <Box className={css.PinMenuContent} direction="Column" gap="100">
-                {fallbackActive && (
-                  <NoticeState
-                    description="Backfetching is off for this room, so mentions are scanned live each time you open this menu — which can be slow. Turn on continuous backfetching in Room Settings for faster results."
-                    action={
-                      <Button size="300" variant="Secondary" fill="Soft" radii="300" onClick={handleOpenSearchSettings}>
-                        <Text size="T200">Room Settings</Text>
-                      </Button>
-                    }
-                  />
-                )}
-                {incomplete && (
-                  <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
-                )}
-                {loading && mentions.length === 0 && (
+              <Text size="T300">{withNames ? '@mentions + names' : '@mentions'}</Text>
+            </Button>
+          ))}
+        </Box>
+        <Box grow="Yes">
+          <Scroll ref={scrollRef} size="300" hideTrack visibility="Hover" onScroll={handleScroll}>
+            <Box className={css.PinMenuContent} direction="Column" gap="100">
+              {includeNames && (
+                <Text size="T200" priority="300">
+                  Includes whole-word matches of your display name and username.
+                </Text>
+              )}
+              {fallbackActive && (
+                <NoticeState
+                  description="These results use a live history scan, which can be slow. Room Settings has options for indexing encrypted history."
+                  action={
+                    <Button
+                      size="300"
+                      variant="Secondary"
+                      fill="Soft"
+                      radii="300"
+                      onClick={handleOpenSearchSettings}
+                    >
+                      <Text size="T200">Room Settings</Text>
+                    </Button>
+                  }
+                />
+              )}
+              {incomplete && (
+                <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
+              )}
+              {loading && mentions.length === 0 && (
+                <Box
+                  style={{ minHeight: toRem(180) }}
+                  justifyContent="Center"
+                  alignItems="Center"
+                  grow="Yes"
+                >
+                  <Spinner size="400" />
+                </Box>
+              )}
+              {!loading && unavailableReason && (
+                <EmptyState
+                  icon={Icons.MessageUnread}
+                  title="Mentions Unavailable"
+                  description={unavailableReason}
+                />
+              )}
+              {!loading && !unavailableReason && error && (
+                <EmptyState
+                  icon={Icons.MessageUnread}
+                  title="Failed to Load Mentions"
+                  description={error}
+                />
+              )}
+              {!loading && !unavailableReason && !error && mentions.length === 0 && (
+                <EmptyState
+                  icon={Icons.MessageUnread}
+                  title="No Mentions Yet"
+                  description={
+                    indexMode
+                      ? 'Messages that mention you in this room will appear here in reverse chronological order.'
+                      : `No mentions were found within the last ${scannedMessageCount} messages scanned.`
+                  }
+                />
+              )}
+              {mentions.length > 0 && (
+                <div
+                  style={{
+                    position: 'relative',
+                    height: virtualizer.getTotalSize(),
+                  }}
+                >
+                  {virtualizer.getVirtualItems().map((vItem) => {
+                    const mention = mentions[vItem.index];
+                    if (!mention) return null;
+
+                    return (
+                      <VirtualTile
+                        virtualItem={vItem}
+                        style={{ paddingBottom: config.space.S200 }}
+                        ref={virtualizer.measureElement}
+                        key={mention.eventId}
+                      >
+                        <SequenceCard
+                          style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
+                          variant="SurfaceVariant"
+                          direction="Column"
+                        >
+                          <RoomEventSummaryCard
+                            room={room}
+                            eventId={mention.eventId}
+                            renderContent={renderMatrixEvent}
+                            onOpen={handleOpen}
+                            getMemberPowerTag={getMemberPowerTag}
+                            accessibleTagColors={accessibleTagColors}
+                            legacyUsernameColor={legacyUsernameColor}
+                            hour24Clock={hour24Clock}
+                            dateFormatString={dateFormatString}
+                          />
+                        </SequenceCard>
+                      </VirtualTile>
+                    );
+                  })}
+                </div>
+              )}
+              {indexMode && hasMore && !loading && !loadingMore && (
+                <Button
+                  size="300"
+                  variant="Secondary"
+                  fill="Soft"
+                  radii="300"
+                  onClick={() => loadMore().catch(() => undefined)}
+                >
+                  <Text size="T300">Load more</Text>
+                </Button>
+              )}
+              {loadingMore && (
+                <Box
+                  justifyContent="Center"
+                  alignItems="Center"
+                  style={{ padding: config.space.S300 }}
+                >
+                  <Spinner size="300" />
+                </Box>
+              )}
+            </Box>
+          </Scroll>
+        </Box>
+        {!indexMode && !loading && !unavailableReason && !error && (
+          <Box
+            shrink="No"
+            direction="Column"
+            style={{ paddingLeft: config.space.S200, paddingRight: config.space.S200 }}
+          >
+            <NoticeState
+              stack
+              description={`${scannedMessageCount} messages scanned${
+                oldestScannedTs !== undefined
+                  ? ` · back to ${formatDurationShort(Date.now() - oldestScannedTs)} ago`
+                  : ''
+              } · ${mentions.length} mention${mentions.length === 1 ? '' : 's'} found${
+                hasMore ? '' : ' · reached the start'
+              }`}
+              action={
+                hasMore ? (
                   <Box
-                    style={{ minHeight: toRem(180) }}
-                    justifyContent="Center"
                     alignItems="Center"
-                    grow="Yes"
-                  >
-                    <Spinner size="400" />
-                  </Box>
-                )}
-                {!loading && unavailableReason && (
-                  <EmptyState
-                    icon={Icons.MessageUnread}
-                    title="Mentions Unavailable"
-                    description={unavailableReason}
-                  />
-                )}
-                {!loading && !unavailableReason && error && (
-                  <EmptyState
-                    icon={Icons.MessageUnread}
-                    title="Failed to Load Mentions"
-                    description={error}
-                  />
-                )}
-                {!loading && !unavailableReason && !error && mentions.length === 0 && (
-                  <EmptyState
-                    icon={Icons.MessageUnread}
-                    title="No Mentions Yet"
-                    description={
-                      indexMode
-                        ? 'Messages that mention you in this room will appear here in reverse chronological order.'
-                        : `No mentions were found within the last ${scannedMessageCount} messages scanned.`
-                    }
-                  />
-                )}
-                {mentions.length > 0 && (
-                  <div
-                    style={{
-                      position: 'relative',
-                      height: virtualizer.getTotalSize(),
+                    gap="200"
+                    role="checkbox"
+                    aria-checked={autoScanning}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => {
+                      if (autoScanning) stopAutoScan();
+                      else startAutoScan().catch(() => undefined);
                     }}
                   >
-                    {virtualizer.getVirtualItems().map((vItem) => {
-                      const mention = mentions[vItem.index];
-                      if (!mention) return null;
-
-                      return (
-                        <VirtualTile
-                          virtualItem={vItem}
-                          style={{ paddingBottom: config.space.S200 }}
-                          ref={virtualizer.measureElement}
-                          key={mention.eventId}
-                        >
-                          <SequenceCard
-                            style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
-                            variant="SurfaceVariant"
-                            direction="Column"
-                          >
-                            <RoomEventSummaryCard
-                              room={room}
-                              eventId={mention.eventId}
-                              renderContent={renderMatrixEvent}
-                              onOpen={handleOpen}
-                              getMemberPowerTag={getMemberPowerTag}
-                              accessibleTagColors={accessibleTagColors}
-                              legacyUsernameColor={legacyUsernameColor}
-                              hour24Clock={hour24Clock}
-                              dateFormatString={dateFormatString}
-                            />
-                          </SequenceCard>
-                        </VirtualTile>
-                      );
-                    })}
-                  </div>
-                )}
-                {loadingMore && (
-                  <Box justifyContent="Center" alignItems="Center" style={{ padding: config.space.S300 }}>
-                    <Spinner size="300" />
+                    <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
+                    <Text size="T200">
+                      {autoScanning
+                        ? 'Scanning until a new mention is found…'
+                        : 'Scan until a new mention is found'}
+                    </Text>
                   </Box>
-                )}
-              </Box>
-            </Scroll>
+                ) : undefined
+              }
+            />
           </Box>
-          {!indexMode && !loading && !unavailableReason && !error && (
-            <Box
-              shrink="No"
-              direction="Column"
-              style={{ paddingLeft: config.space.S200, paddingRight: config.space.S200 }}
-            >
-              <NoticeState
-                stack
-                description={`${scannedMessageCount} messages scanned${
-                  oldestScannedTs !== undefined
-                    ? ` · back to ${formatDurationShort(Date.now() - oldestScannedTs)} ago`
-                    : ''
-                } · ${mentions.length} mention${mentions.length === 1 ? '' : 's'} found${
-                  hasMore ? '' : ' · reached the start'
-                }`}
-                action={
-                  hasMore ? (
-                    <Box
-                      alignItems="Center"
-                      gap="200"
-                      role="checkbox"
-                      aria-checked={autoScanning}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => {
-                        if (autoScanning) stopAutoScan();
-                        else startAutoScan().catch(() => undefined);
-                      }}
-                    >
-                      <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
-                      <Text size="T200">
-                        {autoScanning
-                          ? 'Scanning until a new mention is found…'
-                          : 'Scan until a new mention is found'}
-                      </Text>
-                    </Box>
-                  ) : undefined
-                }
-              />
-            </Box>
-          )}
-        </Box>
-      </Menu>
-    );
-  }
-);
+        )}
+      </Box>
+    </Menu>
+  );
+});
+
+export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps>((props, ref) => {
+  const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  const focusTab = useRef(false);
+  const selectTab = (value: boolean) => {
+    focusTab.current = true;
+    setIncludeNames(value);
+  };
+  return (
+    <RoomMentionsContent
+      {...props}
+      ref={ref}
+      key={`${props.room.roomId}:${includeNames}`}
+      includeNames={includeNames}
+      setIncludeNames={selectTab}
+      focusTab={focusTab.current}
+    />
+  );
+});

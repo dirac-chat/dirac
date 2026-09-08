@@ -114,7 +114,7 @@ export const shouldShowRoomWhenSectionCollapsed = (
   const policy = preferences.resolveRoomPolicy(roomId);
   if (policy.muted) return false;
 
-  if (unread.highlight > 0 && preferences.getEffectiveSpecialLevel(roomId) !== 'disable') {
+  if (unread.highlight > 0) {
     return true;
   }
 
@@ -131,7 +131,7 @@ export const shouldBubbleRoomActivity = (
   const policy = preferences.resolveRoomPolicy(roomId);
   if (policy.muted) return false;
 
-  if (unread.highlight > 0 && preferences.getEffectiveSpecialLevel(roomId) !== 'disable') {
+  if (unread.highlight > 0) {
     return true;
   }
 
@@ -149,7 +149,7 @@ export const shouldShowRoomNotificationBadge = (
   if (policy.muted) return false;
 
   if (unread.highlight > 0) {
-    return preferences.getEffectiveSpecialLevel(roomId) !== 'disable';
+    return true;
   }
 
   return policy.regularMessages === 'notify_loud' || policy.regularMessages === 'notify_silent';
@@ -168,7 +168,6 @@ export const getRoomNotificationHighlight = (
 ): boolean =>
   !!unread &&
   unread.highlight > 0 &&
-  preferences.getEffectiveSpecialLevel(roomId) !== 'disable' &&
   !preferences.resolveRoomPolicy(roomId).muted;
 
 export const aggregateNotificationUnread = (

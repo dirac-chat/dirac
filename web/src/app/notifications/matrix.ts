@@ -1,14 +1,7 @@
 import { EventType, MatrixEvent, RelationType } from 'matrix-js-sdk';
-import { NotificationTraits } from './types';
+import { KeywordMatchMode, NotificationTraits } from './types';
 import { isNotificationEvent } from '../utils/room';
-
-const getLowercaseBody = (content: Record<string, unknown>): string => {
-  const body = typeof content.body === 'string' ? content.body : '';
-  const formattedBody =
-    typeof content.formatted_body === 'string' ? content.formatted_body : '';
-
-  return `${body}\n${formattedBody}`.toLowerCase();
-};
+import { getMatchedKeywords, getNotificationText, matchesNotificationText } from './matching';
 
 export const getNotificationTraits = ({
   content,
@@ -16,6 +9,8 @@ export const getNotificationTraits = ({
   displayName,
   username,
   keywords,
+  keywordMatchMode,
+  previousContent,
   isRegularMessage,
   isEdit = false,
 }: {
@@ -24,13 +19,23 @@ export const getNotificationTraits = ({
   displayName?: string | null;
   username?: string | null;
   keywords: string[];
+  keywordMatchMode?: KeywordMatchMode;
+  previousContent?: Record<string, unknown>;
   isRegularMessage: boolean;
   isEdit?: boolean;
 }): NotificationTraits => {
-  // An edit's body contains the whole revised message. Matching names/keywords
-  // there would re-notify on every typo fix; only its explicit mention delta
-  // is eligible to trigger an alert.
-  const body = isEdit ? '' : getLowercaseBody(content);
+  // Names and @room text stay silent on edits; explicit mentions use the delta.
+  const body = isEdit ? '' : getNotificationText(content);
+  const replacement = content['m.new_content'];
+  const keywordContent = isEdit ? replacement : content;
+  const previousKeywords = new Set(
+    previousContent ? getMatchedKeywords(previousContent, keywords, keywordMatchMode) : []
+  );
+  const matchedKeywords =
+    (!isEdit || previousContent) &&
+    typeof keywordContent === 'object' && keywordContent !== null && !Array.isArray(keywordContent)
+      ? getMatchedKeywords(keywordContent as Record<string, unknown>, keywords, keywordMatchMode)
+      : [];
   const mentions = content['m.mentions'];
   const mentionUserIds =
     typeof mentions === 'object' &&
@@ -43,24 +48,14 @@ export const getNotificationTraits = ({
     mentions !== null &&
     (mentions as Record<string, unknown>).room === true;
 
-  const normalizedDisplayName = displayName?.trim().toLowerCase();
-  const normalizedUsername = username?.trim().toLowerCase();
-
   return {
     isRegularMessage: isRegularMessage && !isEdit,
     userMention: !!myUserId && mentionUserIds.includes(myUserId),
-    displayNameMention: !!normalizedDisplayName && normalizedDisplayName.length > 0
-      ? body.includes(normalizedDisplayName)
-      : false,
-    usernameMention: !!normalizedUsername && normalizedUsername.length > 0
-      ? body.includes(normalizedUsername)
-      : false,
+    displayNameMention: matchesNotificationText(body, displayName),
+    usernameMention: matchesNotificationText(body, username),
     roomMention,
-    atRoomMention: body.includes('@room'),
-    keywordMatch: keywords.some((keyword) => {
-      const normalizedKeyword = keyword.trim().toLowerCase();
-      return normalizedKeyword.length > 0 && body.includes(normalizedKeyword);
-    }),
+    atRoomMention: matchesNotificationText(body, '@room'),
+    keywordMatch: matchedKeywords.some((keyword) => !previousKeywords.has(keyword)),
   };
 };
 

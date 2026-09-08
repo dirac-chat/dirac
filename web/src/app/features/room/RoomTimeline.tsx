@@ -980,6 +980,7 @@ const renderRoomMessageContent = ({
           </Text>
         ))}
       <RenderMessageContent
+        roomId={ctx.room.roomId}
         displayName={senderDisplayName}
         senderId={senderId}
         msgType={mEvent.getContent().msgtype ?? ''}

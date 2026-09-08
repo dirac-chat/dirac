@@ -210,9 +210,10 @@ export class MessageIndexClient {
   async listMentions(
     roomId: string,
     limit = 20,
-    offset = 0
+    offset = 0,
+    names: string[] = []
   ): Promise<{ results: StoredMessage[]; total: number }> {
-    const response = await this.request({ type: 'listMentions', roomId, limit, offset });
+    const response = await this.request({ type: 'listMentions', roomId, limit, offset, names });
     if (response.type === 'mentionResults') {
       return { results: response.results, total: response.total };
     }

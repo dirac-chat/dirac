@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { EventType, MatrixClient, MatrixEvent, NotificationCountType, Room } from 'matrix-js-sdk';
+import {
+  classifyMatrixNotification,
+  getLocalNotifications,
+  refreshLocalNotifications,
+} from './local';
+import { getDefaultNotificationSettings } from './policy';
+
+const userId = '@test:example.org';
+const message = (body: string, id = '$event') =>
+  new MatrixEvent({
+    event_id: id,
+    room_id: '!room:example.org',
+    sender: '@bob:example.org',
+    origin_server_ts: 10,
+    type: EventType.RoomMessage,
+    content: { msgtype: 'm.text', body },
+  });
+const fixture = (events: MatrixEvent[], encrypted = false) => {
+  const read = new Set<string>();
+  const state = { total: 0, highlight: 0, backToken: null as string | null };
+  const accountData = new Map<string, MatrixEvent>();
+  const room = {
+    roomId: '!room:example.org',
+    accountData,
+    getMyMembership: () => 'join',
+    hasEncryptionStateEvent: () => encrypted,
+    getLiveTimeline: () => ({ getEvents: () => events, getPaginationToken: () => state.backToken }),
+    getUnfilteredTimelineSet: () => ({
+      relations: { getAllChildEventsForEvent: () => events.filter((e) => e.isRelation()) },
+    }),
+    findEventById: (id: string) => events.find((event) => event.getId() === id),
+    getEventReadUpTo: () => undefined,
+    hasUserReadEvent: (_user: string, id: string) => read.has(id),
+    compareEventOrdering: (a: string, b: string) => {
+      const left = events.findIndex((event) => event.getId() === a);
+      const right = events.findIndex((event) => event.getId() === b);
+      return left < 0 || right < 0 ? null : left - right;
+    },
+    getUnreadNotificationCount: (kind: NotificationCountType) =>
+      kind === NotificationCountType.Highlight ? state.highlight : state.total,
+  } as unknown as Room;
+  const mx = {
+    getUserId: () => userId,
+    getUser: () => ({ displayName: 'Test' }),
+    getRoom: () => room,
+    getPushActionsForEvent: () => ({ notify: true, tweaks: { highlight: false } }),
+  } as unknown as MatrixClient;
+  const settings = getDefaultNotificationSettings();
+  settings.keywords = ['release'];
+  const directs = new Set<string>();
+  const refresh = () => refreshLocalNotifications(mx, room, settings, directs);
+  return { mx, room, state, accountData, settings, directs, refresh, read };
+};
+
+test('loud DMs and channels get red badges; DM silence and channel silence stay distinct', () => {
+  [false, true].forEach((encrypted) => {
+    const event = message('Hello');
+    const f = fixture([event], encrypted);
+    f.directs.add(f.room.roomId);
+    assert.equal(f.refresh()?.highlight, 1);
+    assert.equal(
+      classifyMatrixNotification(f.mx, f.room, event, f.settings, f.directs)?.sound,
+      true
+    );
+    f.settings.roomOverrides[f.room.roomId] = { regularMessages: 'notify_silent' };
+    assert.equal(f.refresh()?.highlight, 1);
+    f.directs.clear();
+    assert.equal(f.refresh()?.highlight, 0);
+    f.settings.roomOverrides[f.room.roomId] = { regularMessages: 'notify_loud' };
+    assert.equal(f.refresh()?.highlight, 1);
+    f.settings.roomOverrides[f.room.roomId] = { regularMessages: 'show_unread' };
+    assert.deepEqual(f.refresh(), { roomId: f.room.roomId, total: 0, highlight: 0 });
+  });
+});
+
+test('local keywords populate inbox and badge without any server notification; no double count', () => {
+  const f = fixture([message('release')]);
+  assert.equal(f.refresh()?.highlight, 1);
+  f.state.total = 1;
+  f.state.highlight = 1;
+  assert.equal(f.refresh()?.total, 1);
+  const records = getLocalNotifications(f.mx).getNotifications();
+  assert.equal(records.length, 1);
+  assert.equal(records[0].event.content.body, 'release');
+  assert.equal(records[0].event.event_id, '$event');
+});
+
+test('decryption reveals local keyword pings even when encrypted-room defaults only show unread', async () => {
+  const event = message('');
+  event.event.type = EventType.RoomMessageEncrypted;
+  event.event.content = { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'test' };
+  const f = fixture([event], true);
+  assert.equal(f.refresh()?.highlight, 0);
+  assert.equal(getLocalNotifications(f.mx).getNotifications().length, 0);
+  await event.attemptDecryption({
+    decryptEvent: async () => ({
+      clearEvent: {
+        type: EventType.RoomMessage,
+        content: { msgtype: 'm.text', body: 'release' },
+      },
+    }),
+  } as unknown as Parameters<MatrixEvent['attemptDecryption']>[0]);
+  assert.equal(f.refresh()?.highlight, 1);
+  assert.equal(getLocalNotifications(f.mx).getNotifications().length, 1);
+});
+
+test('receipts, mutes and disabled keywords remove local pings despite stale server counters', () => {
+  const f = fixture([message('release')]);
+  f.state.total = 1;
+  f.state.highlight = 1;
+  f.refresh();
+  f.settings.specials.keyword = 'disable';
+  assert.equal(f.refresh()?.highlight, 0);
+  assert.equal(getLocalNotifications(f.mx).getNotifications().length, 0);
+  f.settings.specials.keyword = 'notify_loud';
+  f.refresh();
+  f.read.add('$event');
+  assert.equal(f.refresh(), undefined);
+  assert.equal(getLocalNotifications(f.mx).getNotifications().length, 0);
+  f.read.clear();
+  f.settings.roomOverrides[f.room.roomId] = { muted: true };
+  assert.equal(f.refresh(), undefined);
+});
+
+test('unknown older history is retained without double counting locally classified messages', () => {
+  const f = fixture([message('Hello')]);
+  f.state.backToken = 'older';
+  f.state.total = 3;
+  f.directs.add(f.room.roomId);
+  assert.deepEqual(f.refresh(), { roomId: f.room.roomId, total: 3, highlight: 3 });
+});
+
+test('server read receipts clear local inbox entries even before the timeline receipt arrives', () => {
+  const f = fixture([message('release')]);
+  const store = getLocalNotifications(f.mx);
+  assert.equal(f.refresh()?.highlight, 1);
+  store.rememberRead(f.room.roomId, '$event');
+  assert.equal(f.refresh()?.highlight ?? 0, 0);
+  assert.equal(store.getNotifications().length, 0);
+  assert.equal(f.refresh()?.highlight ?? 0, 0);
+});
+
+test('new keyword edits on read messages produce one inbox entry; unchanged edits do not create unread', () => {
+  const original = message('Hello', '$original');
+  const edit = message('* release', '$edit');
+  edit.event.origin_server_ts = 20;
+  edit.event.content = {
+    msgtype: 'm.text',
+    body: '* release',
+    'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+    'm.new_content': { msgtype: 'm.text', body: 'release' },
+  };
+  const f = fixture([original, edit]);
+  f.read.add('$original');
+  assert.equal(f.refresh()?.highlight, 1);
+  assert.equal(getLocalNotifications(f.mx).getNotifications()[0].event.event_id, '$original');
+  edit.event.content['m.new_content'].body = 'Hello again';
+  assert.equal(f.refresh(), undefined);
+});
+
+test('disabling special alerts does not suppress red badges for loud ordinary DMs', () => {
+  const f = fixture([message('Hello')]);
+  f.directs.add(f.room.roomId);
+  Object.keys(f.settings.specials).forEach((kind) => {
+    f.settings.specials[kind as keyof typeof f.settings.specials] = 'disable';
+  });
+  assert.equal(f.refresh()?.highlight, 1);
+});
+
+test('self messages and redactions do not create ping records', () => {
+  const event = message('release');
+  event.event.sender = userId;
+  const f = fixture([event]);
+  getLocalNotifications(f.mx).remember(f.room, event);
+  assert.equal(f.refresh()?.highlight ?? 0, 0);
+  event.event.sender = '@bob:example.org';
+  f.refresh();
+  event.event.unsigned = {
+    redacted_because: {
+      type: EventType.RoomRedaction,
+      content: {},
+      event_id: '$redaction',
+      sender: '@bob:example.org',
+      origin_server_ts: 20,
+      unsigned: {},
+    },
+  };
+  assert.equal(f.refresh()?.highlight ?? 0, 0);
+  assert.equal(getLocalNotifications(f.mx).getNotifications().length, 0);
+});

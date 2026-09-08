@@ -255,3 +255,16 @@ export const highlightText = style([
     color: 'black',
   },
 ]);
+
+export const NotificationTextMatch = style({
+  color: 'inherit',
+  backgroundColor: 'rgba(250, 166, 26, 0.24)',
+  borderBottom: '1px solid rgba(250, 166, 26, 0.5)',
+  borderRadius: '2px',
+  selectors: {
+    '[data-mx-spoiler][aria-pressed=true] &': {
+      backgroundColor: 'transparent',
+      borderColor: 'transparent',
+    },
+  },
+});

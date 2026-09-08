@@ -3,6 +3,8 @@ import { Box, Text, Badge, Button, Input, config, IconButton, Icons, Icon, Spinn
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
+import { NotificationModeSwitcher } from './NotificationModeSwitcher';
+import { KeywordMatchMode } from '../../../notifications/types';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import {
   useGlobalNotificationSettings,
@@ -113,6 +115,7 @@ function KeywordCross({ keyword }: PushRulesProps) {
 
 export function KeywordMessagesNotifications() {
   const notificationSettings = useGlobalNotificationSettings();
+  const setNotificationSettings = useSetNotificationSettings();
 
   return (
     <Box direction="Column" gap="100">
@@ -131,6 +134,22 @@ export function KeywordMessagesNotifications() {
         direction="Column"
         gap="400"
       >
+        <SettingTile
+          title="Keyword matching"
+          description="Whole words matches test, but not testament. Substring also matches inside other words."
+          after={
+            <NotificationModeSwitcher<KeywordMatchMode>
+              value={notificationSettings.keywordMatchMode ?? 'whole_word'}
+              options={[
+                { label: 'Whole words', value: 'whole_word' },
+                { label: 'Substring', value: 'substring' },
+              ]}
+              onChange={(keywordMatchMode) =>
+                setNotificationSettings((current) => ({ ...current, keywordMatchMode }))
+              }
+            />
+          }
+        />
         <SettingTile
           title="Select Keyword"
           description="Set a notification preference for message containing given keyword."

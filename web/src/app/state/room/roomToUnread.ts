@@ -1,11 +1,12 @@
 import produce from 'immer';
-import { atom, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
   ClientEvent,
   EventType,
   IRoomTimelineData,
   MatrixClient,
   MatrixEvent,
+  MatrixEventEvent,
   Room,
   RoomEvent,
   SyncState,
@@ -21,14 +22,15 @@ import {
 } from '../../../types/matrix/room';
 import {
   getAllParents,
-  getEffectiveUnreadInfo,
-  getUnreadInfos,
-  isNotificationEvent,
 } from '../../utils/room';
 import { roomToParentsAtom } from './roomToParents';
 import { useStateEventCallback } from '../../hooks/useStateEventCallback';
 import { useSyncState } from '../../hooks/useSyncState';
 import { useRoomsNotificationPreferencesContext } from '../../hooks/useRoomsNotificationPreferences';
+import { useNotificationSettings } from '../../hooks/useNotificationSettings';
+import { mDirectAtom } from '../mDirectList';
+import { getLocalNotifications, refreshLocalNotifications } from '../../notifications/local';
+import { shouldTrackNotificationEvent } from '../../notifications/matrix';
 
 export type RoomToUnreadAction =
   | {
@@ -169,6 +171,12 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
 export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roomToUnreadAtom) => {
   const setUnreadAtom = useSetAtom(unreadAtom);
   const roomsNotificationPreferences = useRoomsNotificationPreferencesContext();
+  const notificationSettings = useNotificationSettings();
+  const directRooms = useAtomValue(mDirectAtom);
+  const getUnreadInfos = useCallback(() => mx.getRooms().filter((room) => !room.isSpaceRoom()).flatMap((room) => {
+    const unread = refreshLocalNotifications(mx, room, notificationSettings, directRooms);
+    return unread ? [unread] : [];
+  }), [mx, notificationSettings, directRooms]);
 
   /**
    * Whether the room's activity is hidden, straight from the notification
@@ -187,6 +195,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       if (room.isSpaceRoom()) return;
 
       if (isMuted(room.roomId)) {
+        getLocalNotifications(mx).remove(room.roomId);
         setUnreadAtom({
           type: 'DELETE',
           roomId: room.roomId,
@@ -194,7 +203,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
         return;
       }
 
-      const unreadInfo = getEffectiveUnreadInfo(mx, room);
+      const unreadInfo = refreshLocalNotifications(mx, room, notificationSettings, directRooms);
       if (!unreadInfo) {
         setUnreadAtom({ type: 'DELETE', roomId: room.roomId });
         return;
@@ -202,7 +211,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
 
       setUnreadAtom({ type: 'PUT', unreadInfo });
     },
-    [mx, setUnreadAtom, isMuted]
+    [mx, setUnreadAtom, isMuted, notificationSettings, directRooms]
   );
 
   // Also the recompute for a preference change: `isMuted` moves whenever the
@@ -211,9 +220,14 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
   useEffect(() => {
     setUnreadAtom({
       type: 'RESET',
-      unreadInfos: getUnreadInfos(mx, isMuted),
+      unreadInfos: getUnreadInfos(),
     });
-  }, [mx, setUnreadAtom, isMuted]);
+  }, [mx, setUnreadAtom, isMuted, notificationSettings, directRooms, getUnreadInfos]);
+
+  useEffect(() => getLocalNotifications(mx).subscribeRoom((roomId) => {
+    const room = mx.getRoom(roomId);
+    if (room) syncRoomUnread(room);
+  }), [mx, syncRoomUnread]);
 
   useSyncState(
     mx,
@@ -225,11 +239,11 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
         ) {
           setUnreadAtom({
             type: 'RESET',
-            unreadInfos: getUnreadInfos(mx, isMuted),
+            unreadInfos: getUnreadInfos(),
           });
         }
       },
-      [mx, setUnreadAtom, isMuted]
+      [setUnreadAtom, getUnreadInfos]
     )
   );
 
@@ -245,8 +259,10 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       // the policy resolve behind isMuted runs for every event.
       if (!room || !data.liveEvent || room.isSpaceRoom()) return;
       if (mEvent.getSender() === mx.getUserId()) return;
-      if (!isNotificationEvent(mEvent)) return;
+      if (!shouldTrackNotificationEvent(mEvent, mx.getUserId())) return;
+      getLocalNotifications(mx).remember(room, mEvent);
       if (isMuted(room.roomId)) {
+        getLocalNotifications(mx).remove(room.roomId);
         setUnreadAtom({
           type: 'DELETE',
           roomId: room.roomId,
@@ -261,6 +277,21 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
     };
   }, [mx, setUnreadAtom, syncRoomUnread, isMuted]);
+
+  useEffect(() => {
+    const handleChanged = (event: MatrixEvent) => {
+      const room = mx.getRoom(event.getRoomId() ?? '');
+      if (room) syncRoomUnread(room);
+    };
+    mx.on(MatrixEventEvent.Decrypted, handleChanged);
+    mx.on(MatrixEventEvent.Replaced, handleChanged);
+    mx.on(RoomEvent.Redaction, handleChanged);
+    return () => {
+      mx.removeListener(MatrixEventEvent.Decrypted, handleChanged);
+      mx.removeListener(MatrixEventEvent.Replaced, handleChanged);
+      mx.removeListener(RoomEvent.Redaction, handleChanged);
+    };
+  }, [mx, syncRoomUnread]);
 
   useEffect(() => {
     const handleReceipt = (mEvent: MatrixEvent, room: Room) => {
@@ -326,6 +357,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
   useEffect(() => {
     const handleMembershipChange = (room: Room, membership: string) => {
       if (membership !== Membership.Join) {
+        getLocalNotifications(mx).remove(room.roomId);
         setUnreadAtom({
           type: 'DELETE',
           roomId: room.roomId,
@@ -345,11 +377,11 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
         if (mEvent.getType() === StateEvent.SpaceChild) {
           setUnreadAtom({
             type: 'RESET',
-            unreadInfos: getUnreadInfos(mx, isMuted),
+            unreadInfos: getUnreadInfos(),
           });
         }
       },
-      [mx, setUnreadAtom, isMuted]
+      [setUnreadAtom, getUnreadInfos]
     )
   );
 };
