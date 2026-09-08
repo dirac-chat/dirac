@@ -88,6 +88,22 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-slate-void]'));
     await assertCaret('Hello');
 
+    if (!android) {
+      // Opening a context menu on a selected ping must preserve Copy/Cut's range.
+      await reset('Hello');
+      await page.evaluate(() => window.editorTests.insertMention());
+      await page.keyboard.press('Control+a');
+      await page.waitForFunction(() => {
+        const { anchor, focus } = window.editorTests.snapshot().selection;
+        return anchor.path.join() === '0,0' && anchor.offset === 0 && focus.path.join() === '0,2';
+      });
+      const selectedRange = (await snapshot()).selection;
+      await editable
+        .locator('[data-slate-void] [contenteditable="false"]')
+        .click({ button: 'right' });
+      assert.deepEqual((await snapshot()).selection, selectedRange);
+    }
+
     // Mention spacers must remain editable, including beside another mention.
     // Focus alone cannot detect Android detaching the real soft keyboard.
     for (const prefix of ['', 'Hello']) {
