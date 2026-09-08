@@ -42,6 +42,8 @@ function useInlineVoidCaret(element: MentionElement | EmoticonElement) {
     const el = visualRef.current;
     if (!el) return undefined;
     const handler = (event: Event) => {
+      // Secondary clicks must preserve the selection used by Copy/Cut.
+      if (event instanceof PointerEvent && event.button !== 0) return;
       event.preventDefault();
       try {
         const path = ReactEditor.findPath(editor, element);
