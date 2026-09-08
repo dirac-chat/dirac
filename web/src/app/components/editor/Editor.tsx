@@ -26,6 +26,7 @@ import {
   RenderLeafProps,
   RenderElementProps,
   RenderPlaceholderProps,
+  ReactEditor,
 } from 'slate-react';
 import { withHistory } from 'slate-history';
 import { BlockType } from './types';
@@ -144,7 +145,13 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
 
     const handleKeydown: KeyboardEventHandler = useCallback(
       (evt) => {
+        // IMEs can send key events while replacing text. Let Slate's input
+        // manager finish composition before running app shortcuts or submit.
+        if (evt.nativeEvent.isComposing || evt.keyCode === 229 || ReactEditor.isComposing(editor)) {
+          return;
+        }
         onKeyDown?.(evt);
+        if (evt.defaultPrevented) return;
         const shortcutToggled = toggleKeyboardShortcut(editor, evt);
         if (shortcutToggled) evt.preventDefault();
       },
