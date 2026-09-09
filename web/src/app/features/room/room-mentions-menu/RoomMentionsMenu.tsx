@@ -229,6 +229,7 @@ const RoomMentionsContent = forwardRef<
           role="tablist"
           aria-label="Mention types"
           gap="100"
+          shrink="No"
           style={{ padding: config.space.S200 }}
         >
           {[false, true].map((withNames) => (
