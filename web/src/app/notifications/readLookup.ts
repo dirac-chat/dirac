@@ -60,18 +60,9 @@ export const createTimelineUnreadLookup = (
       candidates.forEach(({ event }) => decisions.set(event, unread));
       return;
     }
-    [ReceiptType.Read, ReceiptType.ReadPrivate].forEach((type) => {
-      const receipt = context.getReadReceiptForUserId(userId, false, type);
-      const index = receipt ? positions.get(receipt.eventId) : undefined;
-      const scope = main ? 'main' : (context as Thread).id;
-      if (
-        receipt &&
-        index !== undefined &&
-        (!receipt.data.thread_id || receipt.data.thread_id === scope) &&
-        room.hasUserReadEvent(userId, receipt.eventId)
-      )
-        readThrough = Math.max(readThrough, index);
-    });
+    // Do not infer a frontier from the SDK's legacy receipt accessors: its
+    // authoritative receipt store may have superseded that receipt in another
+    // context. Only our independent m.fully_read rule supplies a direct prefix.
     if (main) {
       const fullyRead = room.accountData.get(EventType.FullyRead)?.getContent().event_id;
       readThrough = Math.max(readThrough, positions.get(fullyRead) ?? -1);

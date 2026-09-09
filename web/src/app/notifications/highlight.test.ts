@@ -58,7 +58,7 @@ test('legacy exact user-link mentions stay explicit without matching their label
   assert.equal(traits(link, {}).userMention, false);
   assert.equal(traits(`<mx-reply>${link}</mx-reply>Thanks`).userMention, false);
   assert.equal(traits('<span title="@test:example.org">Hi</span>').userMention, false);
-  ['noscript', 'option', 'textarea', 'script', 'style'].forEach((tag) => {
+  ['noscript', 'option', 'textarea', 'script', 'style', 'pre', 'code'].forEach((tag) => {
     const hidden = traits(`Hi<${tag}>${link}</${tag}>`);
     assert.equal(hidden.userMention, false);
     assert.equal(classifyNotificationEvent(settings, roomId, 'room', hidden).sound, false);

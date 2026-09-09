@@ -19,7 +19,7 @@ export const hasExplicitUserMention = (
       typeof content.formatted_body !== 'string' || !/<a\s/i.test(content.formatted_body))
     return false;
   const visit = (node: ChildNode): boolean => {
-    if (!isTag(node) || node.name === 'mx-reply') return false;
+    if (!isTag(node) || ['mx-reply', 'pre', 'code'].includes(node.name)) return false;
     if (node.name === 'a' && parseMatrixToUser(node.attribs.href ?? '') === userId) return true;
     return node.children.some(visit);
   };

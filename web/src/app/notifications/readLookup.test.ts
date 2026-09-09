@@ -30,7 +30,7 @@ const fixture = async (count: number, disorder = false) => {
   mx.getPushActionsForEvent = () => ({ notify: true, tweaks: { highlight: false } });
   return { room, mx, events };
 };
-const receipt = (room: Room, id: string, type = 'm.read', scope: string | undefined = 'main') => {
+const receipt = (room: Room, id: string, type = 'm.read', scope: string | null = 'main') => {
   room.addReceipt(
     new MatrixEvent({
       type: EventType.Receipt,
@@ -85,10 +85,23 @@ test('threaded and unthreaded receipts retain SDK semantics with interleaved tim
   compare(room, all);
   receipt(room, '$115', 'm.read', '$0');
   compare(room, all);
-  receipt(room, '$120', 'm.read.private', undefined);
+  receipt(room, '$120', 'm.read.private', null);
   compare(room, all);
   receipt(room, '$30');
   compare(room, all);
+});
+
+test('a superseded legacy receipt cannot establish a main timeline read prefix', async () => {
+  const { room, events } = await fixture(3);
+  events[1].event.origin_server_ts = 10;
+  events[2].event.origin_server_ts = 4;
+  const reply = makeEvent(100, { 'm.relates_to': { rel_type: 'm.thread', event_id: '$0' } }, 9);
+  const thread = room.createThread('$0', events[0], [], false);
+  await thread.addEvents([reply], false);
+  receipt(room, '$2', 'm.read.private', null);
+  receipt(room, '$100', 'm.read', null);
+  assert.equal(isLocallyUnread(room, events[1], me), true);
+  compare(room, [...events, reply]);
 });
 
 test('large read timelines need bounded SDK checks and can become unread after a fully-read move', async () => {
@@ -116,4 +129,25 @@ test('large read timelines need bounded SDK checks and can become unread after a
   other.room.accountData.set(EventType.FullyRead, new MatrixEvent({ content: { event_id: '$0' } }));
   assert.equal(refreshLocalNotifications(other.mx, other.room, settings, new Set())?.total, 2);
   assert.equal(events.length, 10000);
+});
+
+test('canceling a local redaction restores unread notification on the same event object', async () => {
+  const { room, mx, events } = await fixture(1);
+  const settings = getDefaultNotificationSettings();
+  settings.defaults.room = 'notify_loud';
+  const run = () => refreshLocalNotifications(mx, room, settings, new Set());
+  assert.equal(run()?.highlight, 1);
+  events[0].markLocallyRedacted(
+    new MatrixEvent({
+      type: EventType.RoomRedaction,
+      event_id: '$redaction',
+      room_id: room.roomId,
+      sender: me,
+      redacts: events[0].getId(),
+      content: {},
+    })
+  );
+  assert.equal(run()?.highlight ?? 0, 0);
+  events[0].unmarkLocallyRedacted();
+  assert.equal(run()?.highlight, 1);
 });

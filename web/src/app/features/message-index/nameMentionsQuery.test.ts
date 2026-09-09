@@ -68,7 +68,8 @@ test('FTS rebuild preserves Vietnamese search and modern Unicode case matching, 
       db.exec(CREATE_FTS_TABLE.replace('unicode61 remove_diacritics 2', 'unicode61'));
       db.exec(CREATE_FTS_TRIGGER_INSERT);
       db.exec(CREATE_FTS_TRIGGER_UPDATE);
-      const words = ['Hộ', 'Tuấn', 'Việt', 'ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ'];
+      const words = ['Hộ', 'Tuấn', 'Việt', 'ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ',
+        'Bob🫶', '🤖Bob', '🦊Bob', '😀Bob', 'Bob x 🫶'];
       const insert = db.prepare('INSERT INTO events VALUES (?, ?, 0, ?, ?)');
       words.forEach((word, i) => insert.run(`$${i}`, '!room', word.normalize(alreadyNfc ? 'NFC' : 'NFD'), word));
       const originalBodies = db.prepare('SELECT body FROM events ORDER BY rowid').all();
@@ -91,6 +92,10 @@ test('FTS rebuild preserves Vietnamese search and modern Unicode case matching, 
       assert.equal(search('Ho OR Tuan'), 2);
       assert.equal(search('Ho NOT Tuan'), 1);
       assert.equal(search('NEAR(Ho Tuan)'), 0);
+      assert.equal(search('Bob🫶'), 1); // Keep adjacency; do not match Bob x 🫶.
+      assert.equal(search('"Bob🫶"'), 1);
+      const bob = mentionCandidateFilter('!room', ['Bob']);
+      assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${bob.where}`).get(...bob.bind)?.n, 5);
       // Writes after migration must still update the replacement FTS table.
       db.prepare("UPDATE events SET search_text = 'replacement' WHERE event_id = '$0'").run();
       assert.equal(search('Ho'), 0);
