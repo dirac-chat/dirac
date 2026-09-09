@@ -3,6 +3,8 @@ export const normalizeIndexText = (text: string): string =>
   text
     .normalize('NFC')
     .toLowerCase()
+    // Case conversion can introduce a newly composable sequence (e.g. Greek Υ̓).
+    .normalize('NFC')
     // unicode61 can treat newer emoji/symbols as letters. Retain them as tokens,
     // but give adjacent names the boundaries used by JavaScript's word matcher.
     .replace(/([^\p{L}\p{N}\p{M}_\p{ASCII}])/gu, ' $1 ')

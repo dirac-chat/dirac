@@ -54,6 +54,18 @@ try {
     0
   );
   assert.equal(await page.locator('#code-pipes code').textContent(), '||release||');
+  for (const id of ['inline-code-plain', 'bare-pre-plain', 'nested-code-plain']) {
+    assert.equal(
+      await page.locator(`#${id} code`).textContent(),
+      'reference ||release||\n<b>literal</b> plain https://example.org release notes Test'
+    );
+    assert.equal(await page.locator(`#${id} a, #${id} [data-mx-spoiler], #${id} code b`).count(), 0);
+    assert.deepEqual(await marks(id), ['release', 'release', 'Test']);
+    assert.equal(
+      (await page.locator(`#${id} span[class*="highlightText"]`).allTextContents()).join(''),
+      'release notes'
+    );
+  }
   for (const id of ['search-plain', 'search-html', 'search-code']) {
     assert.equal(
       (await page.locator(`#${id} span[class*="highlightText"]`).allTextContents()).join(''),

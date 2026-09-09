@@ -39,7 +39,13 @@ const linkifyOpts = {
 };
 const highlightRegex = /release notes|see https:\/\/example.org\/release/gi;
 const parser = getReactCustomHtmlParser(mx, roomId, { linkifyOpts, highlightRegex });
+const nestedCodeMarkup =
+  '<a href="https://matrix.to/#/@test:local">reference</a> ||release||<br>' +
+  '&lt;b&gt;literal&lt;/b&gt; <span data-mx-spoiler="">plain</span> https://example.org release notes Test';
 const fixtures = [
+  { id: 'inline-code-plain', customBody: `<code>${nestedCodeMarkup}</code>` },
+  { id: 'bare-pre-plain', customBody: `<pre>${nestedCodeMarkup}</pre>` },
+  { id: 'nested-code-plain', customBody: `<pre><code>${nestedCodeMarkup}</code></pre>` },
   { id: 'family', body: '👩‍👩‍👧‍👦' },
   { id: 'image-boundary', customBody: 're<img src="mxc://local/example" alt=":smile:">lease' },
   { id: 'plain', body: 'Test: release, testament and https://example.org/release?q=1' },

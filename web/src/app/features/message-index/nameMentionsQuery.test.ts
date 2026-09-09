@@ -10,7 +10,7 @@ import {
 } from './schema';
 import { buildIndexableEvent } from './eventIndexUtils';
 import { normalizeIndexedSearchText, rebuildNormalizedSearchIndex } from './normalizeSearchIndex';
-import { normalizeIndexQuery } from './searchText';
+import { normalizeIndexQuery, normalizeIndexText } from './searchText';
 import { matchesRecentMention } from '../../notifications/mentions';
 
 test('explicit mention query stays indexed; name candidates use FTS, room scope and deduplication', () => {
@@ -116,7 +116,7 @@ test('new and existing indexed names agree with live matching across canonical U
     db.exec(CREATE_FTS_TRIGGER_INSERT);
     db.exec(CREATE_FTS_TRIGGER_UPDATE);
     const insert = db.prepare('INSERT INTO events VALUES (?, ?, 0, ?)');
-    const names = ['Μάνος', 'Hộ', '한'];
+    const names = ['Μάνος', 'Hộ', '한', 'Υ\u0313'];
     names.forEach((name, i) => {
       const body = name.normalize('NFD');
       assert.equal(matchesRecentMention({ body }, '@me:example.org', [name]), true);
@@ -147,7 +147,7 @@ test('new and existing indexed names agree with live matching across canonical U
       }
     );
     db.exec('COMMIT');
-    assert.equal(writes, 3);
+    assert.equal(writes, names.length);
     names.forEach((name, i) => {
       [name, name.normalize('NFD')].forEach((query) => {
         const filter = mentionCandidateFilter('!room', [query]);
@@ -160,8 +160,16 @@ test('new and existing indexed names agree with live matching across canonical U
         );
       });
     });
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n, 1007);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n, 1001 + names.length * 2);
   } finally {
     db.close();
   }
+});
+
+test('case conversion stays canonically normalized across repeated migrations', () => {
+  ['Υ\u0313', 'J\u030c', 'Bob🫶', 'ᲒᲘᲝᲠᲒᲘ'].forEach((text) => {
+    const normalized = normalizeIndexText(text);
+    assert.equal(normalized, normalized.normalize('NFC'));
+    assert.equal(normalizeIndexText(normalized), normalized);
+  });
 });

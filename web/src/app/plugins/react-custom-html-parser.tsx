@@ -272,10 +272,10 @@ const extractTextFromChildren = (nodes: ChildNode[]): string => {
 
 export function CodeBlock({
   children,
-  opts,
+  content,
 }: {
   children: ChildNode[];
-  opts: HTMLReactParserOptions;
+  content: ReactNode;
 }) {
   const code = children[0];
   const attribs = code instanceof Element && code.name === 'code' ? code.attribs : undefined;
@@ -348,7 +348,7 @@ export function CodeBlock({
         hideTrack
       >
         <div id="code-block-content" className={css.CodeBlockInternal}>
-          {domToReact(children, opts)}
+          {content}
         </div>
       </Scroll>
       {largeCodeBlock && !expanded && <Box className={css.CodeBlockBottomShadow} />}
@@ -367,10 +367,34 @@ export const getReactCustomHtmlParser = (
     useAuthentication?: boolean;
   }
 ): HTMLReactParserOptions => {
+  const renderPlainText = (text: string) => text;
+  const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => {
+    let lang = props.className;
+    if (lang === 'language-rs') lang = 'language-rust';
+    else if (lang === 'language-js') lang = 'language-javascript';
+    else if (lang === 'language-ts') lang = 'language-typescript';
+    const fallback = (
+      <code {...props}>
+        <NotificationText text={code} render={renderPlainText} highlightRegex={params.highlightRegex} />
+      </code>
+    );
+    return (
+      <ErrorBoundary fallback={fallback}>
+        <Suspense fallback={fallback}>
+          <ReactPrism
+            code={code}
+            codeProps={{ ...props, className: lang }}
+            renderText={renderPlainText}
+            highlightRegex={params.highlightRegex}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  };
   const opts: HTMLReactParserOptions = {
     replace: (domNode) => {
       if (domNode instanceof Element && 'name' in domNode) {
-        const { name, attribs, children, parent } = domNode;
+        const { name, attribs, children } = domNode;
         const props = attributesToProps(attribs);
 
         if (name === 'h1') {
@@ -430,7 +454,14 @@ export const getReactCustomHtmlParser = (
         }
 
         if (name === 'pre') {
-          return <CodeBlock opts={opts}>{children}</CodeBlock>;
+          const code = children[0];
+          const codeProps =
+            code instanceof Element && code.name === 'code' ? attributesToProps(code.attribs) : {};
+          return (
+            <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
+              {children}
+            </CodeBlock>
+          );
         }
 
         if (name === 'blockquote') {
@@ -457,23 +488,13 @@ export const getReactCustomHtmlParser = (
         }
 
         if (name === 'code') {
-          if (parent && 'name' in parent && parent.name === 'pre') {
-            const code = extractTextFromChildren(children);
-            let lang = props.className;
-            if (lang === 'language-rs') lang = 'language-rust';
-            else if (lang === 'language-js') lang = 'language-javascript';
-            else if (lang === 'language-ts') lang = 'language-typescript';
-            const renderText = (text: string) => text;
-            const fallback = <code {...props}><NotificationText text={code} render={renderText} highlightRegex={params.highlightRegex} /></code>;
-            return <ErrorBoundary fallback={fallback}>
-              <Suspense fallback={fallback}>
-                <ReactPrism code={code} codeProps={{ ...props, className: lang }} renderText={renderText} highlightRegex={params.highlightRegex} />
-              </Suspense>
-            </ErrorBoundary>;
-          }
           return (
             <Text as="code" size="T300" className={css.Code} {...props}>
-              {domToReact(children, opts)}
+              <NotificationText
+                text={extractTextFromChildren(children)}
+                render={renderPlainText}
+                highlightRegex={params.highlightRegex}
+              />
             </Text>
           );
         }
