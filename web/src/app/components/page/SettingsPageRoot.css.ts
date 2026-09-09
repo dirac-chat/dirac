@@ -1,5 +1,6 @@
 import { style } from '@vanilla-extract/css';
 import { color } from 'folds';
+import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 
 /**
  * Mobile layered layout for a settings surface.
@@ -27,6 +28,9 @@ export const settingsMenuLayer = style({
   display: 'flex',
   flexDirection: 'column',
   backgroundColor: color.Background.Container,
+  selectors: {
+    '&[data-has-page="true"]': { right: MOBILE_NAV_PEEK_PX },
+  },
 });
 
 export const settingsPageLayer = style({
@@ -41,11 +45,17 @@ export const settingsPageLayer = style({
   backgroundColor: color.Surface.Container,
   willChange: 'transform',
   transform: 'translateX(100%)',
-  transition: 'transform 0.3s ease',
+  transition: 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
   boxShadow: '-4px 0 16px rgba(0, 0, 0, 0.15)',
   selectors: {
-    '&[data-active="true"]': {
-      transform: 'translateX(0)',
-    },
+    '&[data-has-page="false"]': { visibility: 'hidden' },
   },
+});
+
+export const settingsPageBody = style({
+  display: 'flex',
+  flexDirection: 'column',
+  flexGrow: 1,
+  minHeight: 0,
+  overflow: 'hidden',
 });

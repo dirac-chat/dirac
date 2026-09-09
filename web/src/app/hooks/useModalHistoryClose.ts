@@ -53,64 +53,92 @@ export const navigateAfterModalHistory = (navigate: () => void): void => {
 export const useModalHistoryClose = (scope: string, onClose: () => void, enabled = true): void => {
   const onCloseRef = useRef(onClose);
   const tokenRef = useRef<string | null>(null);
+  // A surface can reopen before its previous asynchronous history.back() lands.
+  // Don't register a replacement token until that traversal finishes.
+  const pendingPopRef = useRef<Promise<void> | null>(null);
 
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!enabled || !shouldUseModalHistory()) return undefined;
 
-    const token = createModalHistoryToken(scope);
-    tokenRef.current = token;
-    openModalTokens.push(token);
-    const currentState =
-      window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    const register = () => {
+      if (disposed) return;
+      const token = createModalHistoryToken(scope);
+      tokenRef.current = token;
+      openModalTokens.push(token);
+      const currentState =
+        window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {};
 
-    window.history.pushState(
-      {
-        ...currentState,
-        [MODAL_HISTORY_TOKEN]: token,
-        [MODAL_HISTORY_DEPTH]: currentState[MODAL_HISTORY_TOKEN]
-          ? (currentState[MODAL_HISTORY_DEPTH] ?? 1) + 1
-          : 1,
-      },
-      '',
-      window.location.href
-    );
+      window.history.pushState(
+        {
+          ...currentState,
+          [MODAL_HISTORY_TOKEN]: token,
+          [MODAL_HISTORY_DEPTH]: currentState[MODAL_HISTORY_TOKEN]
+            ? (currentState[MODAL_HISTORY_DEPTH] ?? 1) + 1
+            : 1,
+        },
+        '',
+        window.location.href
+      );
 
-    const handlePopState = () => {
-      if (tokenRef.current !== token) return;
+      const handlePopState = () => {
+        if (tokenRef.current !== token) return;
 
-      // Close only when the user navigated back PAST this modal. We stay open
-      // while the current history entry belongs to us or to any modal stacked
-      // above us (a token pushed later, hence a higher index). This works at
-      // any depth: popping a 3rd-level drawer leaves the current entry on the
-      // 2nd-level one, and the 1st-level modal — whose token is below it in the
-      // stack — must NOT collapse just because its token isn't current anymore.
-      const state = window.history.state as ModalHistoryState | null;
-      const currentToken = state?.[MODAL_HISTORY_TOKEN] ?? null;
-      const myIndex = openModalTokens.indexOf(token);
-      const currentIndex = currentToken ? openModalTokens.indexOf(currentToken) : -1;
-      if (myIndex <= currentIndex) return;
+        // Close only when the user navigated back PAST this modal. We stay open
+        // while the current history entry belongs to us or to any modal stacked
+        // above us (a token pushed later, hence a higher index). This works at
+        // any depth: popping a 3rd-level drawer leaves the current entry on the
+        // 2nd-level one, and the 1st-level modal — whose token is below it in the
+        // stack — must NOT collapse just because its token isn't current anymore.
+        const state = window.history.state as ModalHistoryState | null;
+        const currentToken = state?.[MODAL_HISTORY_TOKEN] ?? null;
+        const myIndex = openModalTokens.indexOf(token);
+        const currentIndex = currentToken ? openModalTokens.indexOf(currentToken) : -1;
+        if (myIndex <= currentIndex) return;
 
-      tokenRef.current = null;
-      onCloseRef.current();
+        tokenRef.current = null;
+        onCloseRef.current();
+      };
+
+      window.addEventListener('popstate', handlePopState);
+
+      cleanup = () => {
+        window.removeEventListener('popstate', handlePopState);
+
+        const stackIndex = openModalTokens.indexOf(token);
+        if (stackIndex >= 0) openModalTokens.splice(stackIndex, 1);
+
+        if (tokenRef.current !== token) return;
+        tokenRef.current = null;
+
+        const state = window.history.state as ModalHistoryState | null;
+        if (state?.[MODAL_HISTORY_TOKEN] === token) {
+          pendingPopRef.current = new Promise<void>((resolve) => {
+            window.addEventListener(
+              'popstate',
+              () => {
+                pendingPopRef.current = null;
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          window.history.back();
+        }
+      };
     };
 
-    window.addEventListener('popstate', handlePopState);
+    if (pendingPopRef.current) pendingPopRef.current.then(register);
+    else register();
 
     return () => {
-      window.removeEventListener('popstate', handlePopState);
-
-      const stackIndex = openModalTokens.indexOf(token);
-      if (stackIndex >= 0) openModalTokens.splice(stackIndex, 1);
-
-      if (tokenRef.current !== token) return;
-      tokenRef.current = null;
-
-      const state = window.history.state as ModalHistoryState | null;
-      if (state?.[MODAL_HISTORY_TOKEN] === token) {
-        window.history.back();
-      }
+      disposed = true;
+      cleanup?.();
     };
   }, [scope, enabled]);
 };

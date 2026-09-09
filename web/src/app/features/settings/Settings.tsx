@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   Avatar,
   Box,
@@ -35,7 +35,7 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
-import { useSettingsBackNav } from '../../hooks/useSettingsBackNav';
+import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 
 export enum SettingsPages {
   GeneralPage,
@@ -138,31 +138,21 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
 
   const screenSize = useScreenSizeContext();
   const desktopApp = isDesktopApp();
-  const [activePage, setActivePage] = useState<SettingsPages | undefined>(() => {
-    if (initialPage) return initialPage;
-    return screenSize === ScreenSize.Mobile ? undefined : SettingsPages.GeneralPage;
-  });
   const menuItems = useSettingsMenuItems(desktopApp);
-
-  const handlePageRequestClose = () => {
-    if (screenSize === ScreenSize.Mobile) {
-      setActivePage(undefined);
-      return;
-    }
-    requestClose();
-  };
-
-  useSettingsBackNav({
-    scope: 'user-settings',
-    mobile: screenSize === ScreenSize.Mobile,
-    pageOpen: activePage !== undefined,
-    closeSettings: requestClose,
-    backToMenu: () => setActivePage(undefined),
-  });
+  const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
+    useSettingsNavigation<SettingsPages>({
+      initialPage,
+      defaultPage: SettingsPages.GeneralPage,
+      mobile: screenSize === ScreenSize.Mobile,
+      scope: 'user-settings',
+      requestClose,
+    });
 
   return (
     <SettingsPageRoot
-      pageOpen={activePage !== undefined}
+      pageOpen={pageOpen}
+      hasPage={activePage !== undefined}
+      onPageOpenChange={setPageOpen}
       nav={
         <PageNav size="300">
           <PageNavHeader outlined={false}>
@@ -196,7 +186,7 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
                     radii="400"
                     aria-pressed={activePage === item.page}
                     before={<Icon src={item.icon} size="100" filled={activePage === item.page} />}
-                    onClick={() => setActivePage(item.page)}
+                    onClick={() => selectPage(item.page)}
                   >
                     <Text
                       style={{

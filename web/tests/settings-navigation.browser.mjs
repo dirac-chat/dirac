@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const base = process.env.SETTINGS_NAV_TEST_URL ?? 'http://127.0.0.1:8086';
+const errors = [];
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', (error) => errors.push(error.message));
+  const cdp = await page.context().newCDPSession(page);
+  const state = async (expected) =>
+    page.waitForFunction(
+      (value) => document.querySelector('[data-testid="page-state"]')?.textContent === value,
+      expected
+    );
+  const depth = async (expected) =>
+    page.waitForFunction(
+      (value) => (history.state?.__diracModalHistoryDepth ?? 0) === value,
+      expected
+    );
+  const position = async (expected) =>
+    page.waitForFunction((x) => {
+      const el = document.querySelector('[data-testid="page"]');
+      return el && Math.abs(el.getBoundingClientRect().left - x) < 1;
+    }, expected);
+  async function swipe(x1, y1, x2, y2, duration = 250, end = 'touchEnd') {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: x1, y: y1 }],
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      await page.waitForTimeout(duration / 5);
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: x1 + ((x2 - x1) * i) / 5, y: y1 + ((y2 - y1) * i) / 5 }],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] });
+  }
+  await page.goto(`${base}/tests/settings-navigation.html`);
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await state('menu');
+  await depth(1);
+  await swipe(290, 500, 70, 500);
+  await state('menu');
+  assert.equal(await page.getByTestId('page').count(), 0, 'fresh menu cannot reveal empty content');
+  assert.equal((await page.getByTestId('menu').boundingBox()).width, 390);
+  await page.getByRole('button', { name: 'General', exact: true }).click();
+  await state('page');
+  await depth(2);
+  await position(0);
+  const draft = page.getByRole('textbox', { name: 'Draft', exact: true });
+  await draft.fill('unsaved draft');
+  await draft.blur();
+  await page.getByTestId('page').evaluate((el) => {
+    el.scrollTop = 300;
+  });
+  await swipe(70, 500, 285, 500);
+  await state('menu');
+  await position(334);
+  await depth(1);
+  assert.equal(await page.getByTestId('page').evaluate((el) => el.scrollTop), 300);
+  assert.equal(await page.getByTestId('main-nav-state').textContent(), 'closed');
+  assert.equal(
+    await page.getByTestId('page').evaluate((el) => el.closest('[inert]') !== null),
+    true
+  );
+  await swipe(285, 500, 70, 500);
+  await state('page');
+  await position(0);
+  await depth(2);
+  assert.equal(await draft.inputValue(), 'unsaved draft');
+  assert.equal(await page.getByTestId('page').evaluate((el) => el.scrollTop), 300);
+  await swipe(70, 500, 110, 500, 400);
+  await state('page');
+  await position(0);
+  await swipe(70, 500, 285, 500, 250, 'touchCancel');
+  await state('page');
+  await position(0);
+  await swipe(180, 600, 185, 320);
+  await state('page');
+  assert.ok(
+    await page.getByTestId('page').evaluate((el) => el.scrollTop > 300),
+    'vertical scrolling works'
+  );
+  await page.waitForTimeout(350);
+  await page.getByTestId('page').evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  for (const locator of [page.getByTestId('opt-out'), draft, page.getByRole('slider')]) {
+    const rect = await locator.boundingBox();
+    await swipe(
+      rect.x + 15,
+      rect.y + rect.height / 2,
+      Math.min(300, rect.x + 180),
+      rect.y + rect.height / 2
+    );
+    await state('page');
+    await position(0);
+  }
+  const horizontal = page.getByTestId('horizontal');
+  await horizontal.evaluate((el) => {
+    el.scrollLeft = 400;
+  });
+  const rect = await horizontal.boundingBox();
+  await swipe(70, rect.y + 20, 250, rect.y + 20);
+  await state('page');
+  assert.ok(
+    await horizontal.evaluate((el) => el.scrollLeft < 400),
+    'horizontal scroller consumes gesture'
+  );
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: 70, y: 500 }],
+  });
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchMove',
+    touchPoints: [{ x: 180, y: 500 }],
+  });
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [
+      { x: 180, y: 500, id: 0 },
+      { x: 230, y: 550, id: 1 },
+    ],
+  });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await state('page');
+  await position(0);
+  await page.getByRole('button', { name: 'Open nested', exact: true }).click();
+  await depth(3);
+  // Dispatch inside the child to check listener isolation without Chromium's
+  // native horizontal overscroll invoking browser Back on the child itself.
+  await page.getByRole('textbox', { name: 'Nested field' }).evaluate((el) => {
+    for (const [type, x] of [
+      ['touchstart', 70],
+      ['touchmove', 285],
+      ['touchend', 285],
+    ]) {
+      const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
+      el.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: type === 'touchend' ? [] : [touch],
+        })
+      );
+    }
+  });
+  await state('page');
+  await page.evaluate(() => history.back());
+  await page.getByRole('textbox', { name: 'Nested field' }).waitFor({ state: 'detached' });
+  await depth(2);
+  await page.evaluate(() => history.back());
+  await state('menu');
+  await position(334);
+  await depth(1);
+  await page.touchscreen.tap(365, 500);
+  await state('page');
+  await depth(2);
+  await position(0);
+  await swipe(70, 500, 150, 500, 20);
+  await state('menu');
+  await position(334);
+  await page.setViewportSize({ width: 430, height: 844 });
+  await position(374);
+  await page.getByRole('button', { name: 'Return to settings page' }).focus();
+  await page.keyboard.press('Enter');
+  await state('page');
+  await position(0);
+  // Model a delayed WebView history traversal: reopening must wait until the
+  // previous page entry is consumed, rather than pushing above a stale token.
+  await page.evaluate(() => {
+    const back = history.back.bind(history);
+    history.back = () => {
+      window.setTimeout(back, 80);
+    };
+  });
+  for (let i = 0; i < 5; i += 1) {
+    await page
+      .getByRole('button', { name: 'Back to menu', exact: true })
+      .evaluate((el) => el.click());
+    await state('menu');
+    await page.getByRole('button', { name: 'Account', exact: true }).evaluate((el) => el.click());
+    await page.waitForTimeout(150);
+    await state('page');
+    await depth(2);
+  }
+  await page.evaluate(() => history.back());
+  await state('menu');
+  await depth(1);
+  await page.evaluate(() => history.back());
+  await page.getByTestId('page-state').waitFor({ state: 'detached' });
+  await depth(0);
+  await page.goto(`${base}/tests/settings-navigation.html?direct=0`);
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await state('page');
+  await depth(2);
+  await position(0);
+  await page.evaluate(() => history.back());
+  await state('menu');
+  await depth(1);
+  await page.evaluate(() => history.back());
+  await page.getByTestId('page-state').waitFor({ state: 'detached' });
+  const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  desktop.on('pageerror', (error) => errors.push(error.message));
+  await desktop.goto(`${base}/tests/settings-navigation.html?mobile=false`);
+  await desktop.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await desktop.getByTestId('page').waitFor();
+  assert.equal(await desktop.getByRole('button', { name: 'Return to settings page' }).count(), 0);
+  await desktop.getByRole('button', { name: 'Back to menu', exact: true }).click();
+  await desktop.getByTestId('page').waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
+  console.log(
+    'Settings swipes, retained input/scroll, gesture exclusions, history, nested surfaces, resize, and desktop checks passed.'
+  );
+} finally {
+  await browser.close();
+}

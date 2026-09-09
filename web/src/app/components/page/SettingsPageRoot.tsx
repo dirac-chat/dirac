@@ -1,69 +1,90 @@
-import React, { ReactNode, useCallback, useEffect, useState } from 'react';
+import React, { ReactNode, useCallback } from 'react';
 import { Box, Line, color } from 'folds';
 import classNames from 'classnames';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
-import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
+import { useSwipeToRevealPanel } from '../../hooks/useSwipeToRevealPanel';
+import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
+import { mobileNavWrapper, mobileContentOverlay } from '../../pages/client/MobileLayout.css';
 import * as css from './SettingsPageRoot.css';
 
 type SettingsPageRootProps = {
-  /** The settings menu (sidebar). Always rendered. */
   nav: ReactNode;
-  /** True when a settings page is shown over the menu (mobile only). */
+  /** Visibility is independent of selection: a revealed menu retains its page. */
   pageOpen: boolean;
-  /** The active page content. Falsy/empty while on the menu. */
+  hasPage: boolean;
+  onPageOpenChange: (open: boolean) => void;
   children: ReactNode;
 };
 
-function MobileSettingsLayout({ nav, pageOpen, children }: SettingsPageRootProps) {
-  // Keep the outgoing page mounted through its slide-out animation: only clear
-  // it once the transition finishes, so the user sees it slide away rather than
-  // vanish.
-  const [rendered, setRendered] = useState<ReactNode>(pageOpen ? children : null);
-
-  useEffect(() => {
-    if (pageOpen) setRendered(children);
-  }, [pageOpen, children]);
-
-  const handleTransitionEnd = useCallback(() => {
-    if (!pageOpen) setRendered(null);
-  }, [pageOpen]);
-
-  // Blend the Android safe-area strips with whichever layer is on top.
-  useAndroidSafeAreaBackground(
-    pageOpen ? color.Surface.Container : color.Background.Container
+function MobileSettingsLayout({
+  nav,
+  pageOpen,
+  hasPage,
+  onPageOpenChange,
+  children,
+}: SettingsPageRootProps) {
+  const getTravel = useCallback(
+    () => Math.max(0, window.innerWidth - (hasPage ? MOBILE_NAV_PEEK_PX : 0)),
+    [hasPage]
+  );
+  const { rootRef, contentRef, scrimRef } = useSwipeToRevealPanel({
+    isNavOpen: !pageOpen,
+    setNavOpen: (open) => onPageOpenChange(!open),
+    getTravel,
+    canCloseNav: hasPage,
+  });
+  const menuRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      node?.toggleAttribute('inert', pageOpen);
+    },
+    [pageOpen]
+  );
+  const pageBodyRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      node?.toggleAttribute('inert', !pageOpen);
+    },
+    [pageOpen]
   );
 
+  useAndroidSafeAreaBackground(pageOpen ? color.Surface.Container : color.Background.Container);
+
   return (
-    <div className={css.settingsLayoutRoot}>
-      <div className={css.settingsMenuLayer}>
+    <div ref={rootRef} className={css.settingsLayoutRoot}>
+      <div ref={menuRef} className={css.settingsMenuLayer} data-has-page={hasPage}>
         <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
           {nav}
         </div>
       </div>
       <div
+        ref={contentRef}
         className={css.settingsPageLayer}
         data-active={pageOpen}
-        onTransitionEnd={handleTransitionEnd}
+        data-has-page={hasPage}
       >
-        {rendered}
+        <div ref={pageBodyRef} className={css.settingsPageBody}>
+          {children}
+        </div>
+        <button
+          ref={scrimRef}
+          type="button"
+          className={mobileContentOverlay}
+          data-visible={!pageOpen && hasPage}
+          disabled={pageOpen || !hasPage}
+          tabIndex={!pageOpen && hasPage ? 0 : -1}
+          aria-label="Return to settings page"
+          onClick={() => onPageOpenChange(true)}
+        />
       </div>
     </div>
   );
 }
 
-/**
- * Layout shell for a settings surface.
- *
- * Desktop / tablet: classic side-by-side menu + page (matches `PageRoot`).
- *
- * Mobile: a full-screen layered view. The menu fills the screen as the base
- * layer; the active page slides in over it from the right and back out to the
- * right when dismissed — mirroring the app's main mobile nav/content slide.
- */
-export function SettingsPageRoot({ nav, pageOpen, children }: SettingsPageRootProps) {
+/** Side-by-side on desktop; a swipeable menu and retained page on mobile. */
+export function SettingsPageRoot(props: SettingsPageRootProps) {
   const screenSize = useScreenSizeContext();
+  const { nav, children } = props;
 
   if (screenSize !== ScreenSize.Mobile) {
     return (
@@ -75,9 +96,5 @@ export function SettingsPageRoot({ nav, pageOpen, children }: SettingsPageRootPr
     );
   }
 
-  return (
-    <MobileSettingsLayout nav={nav} pageOpen={pageOpen}>
-      {children}
-    </MobileSettingsLayout>
-  );
+  return <MobileSettingsLayout {...props} />;
 }
