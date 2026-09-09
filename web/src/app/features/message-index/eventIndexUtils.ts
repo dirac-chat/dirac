@@ -111,6 +111,7 @@ function normalizeSearchText(parts: Array<string | undefined>): string | undefin
   const text = parts
     .flatMap((part) => (typeof part === 'string' ? [part] : []))
     .join('\n')
+    .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim();
   return text || undefined;

@@ -17,6 +17,16 @@ test('ranges preserve original case, Unicode offsets and whitespace while avoidi
   );
 });
 
+test('inline ranges preserve decomposed Hangul and contextual Greek letter casing', () => {
+  const text = '한'.normalize('NFD');
+  assert.deepEqual(textHighlightRanges(text, [{ text: '한', mode: 'whole_word' }]), [
+    { start: 0, end: text.length },
+  ]);
+  assert.deepEqual(textHighlightRanges('ΟΣ', [{ text: 'ος', mode: 'whole_word' }]), [
+    { start: 0, end: 2 },
+  ]);
+});
+
 test('HTML ranges span inline formatting and do not confuse adjacent block words', () => {
   const roots = parse('<p>test<b>ament</b> re<b>lease</b> train</p><p>TEST</p>');
   const terms: HighlightTerm[] = [

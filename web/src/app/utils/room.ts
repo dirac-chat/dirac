@@ -186,7 +186,7 @@ const getEventRelationType = (mEvent: MatrixEvent): RelationType | string | unde
   return typeof wireRelation?.rel_type === 'string' ? wireRelation.rel_type : undefined;
 };
 
-export const isNotificationEvent = (mEvent: MatrixEvent) => {
+export const isNotificationEvent = (mEvent: MatrixEvent, includeThreads = false) => {
   const eType = mEvent.getType();
   if (!NOTIFICATION_EVENT_TYPES.includes(eType)) {
     return false;
@@ -204,7 +204,7 @@ export const isNotificationEvent = (mEvent: MatrixEvent) => {
   ) {
     return false;
   }
-  if (relationType === RelationType.Thread && wireRelation?.is_falling_back === true) return false;
+  if (!includeThreads && relationType === RelationType.Thread && wireRelation?.is_falling_back === true) return false;
 
   return true;
 };

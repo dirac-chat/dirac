@@ -32,7 +32,10 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   if (!terms.length || !text) return [];
   let normalized = '';
   const offsets: TextRange[] = [];
-  Array.from(text.matchAll(/\P{M}\p{M}*|\p{M}+/gu)).forEach((part) => {
+  // Hangul L/V/T components compose under NFC but are letters, not marks.
+  const clusters =
+    /(?:[\u1100-\u1112][\u1161-\u1175]|[\uac00-\ud7a3])[\u11a8-\u11c2]?\p{M}*|\P{M}\p{M}*|\p{M}+/gu;
+  Array.from(text.matchAll(clusters)).forEach((part) => {
     const start = part.index ?? 0;
     const end = start + part[0].length;
     const value = part[0].normalize('NFC').toLowerCase();
@@ -48,6 +51,9 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
     normalized += value;
     for (let i = 0; i < value.length; i += 1) offsets.push({ start, end });
   });
+  // Lowercase the full string so contextual forms (e.g. Greek final sigma)
+  // agree with detection; grapheme offsets also cover decomposed Hangul.
+  normalized = text.normalize('NFC').replace(/\s+/gu, ' ').toLowerCase();
   const ranges: TextRange[] = [];
   terms.forEach(({ text: term, mode }) => {
     const query = term.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
@@ -73,16 +79,24 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   return merged;
 };
 
-const htmlRangeCache = new WeakMap<HighlightTerm[], WeakMap<ChildNode, Map<Text, TextRange[]>>>();
-export const htmlTextHighlightRanges = (node: Text, terms: HighlightTerm[]): TextRange[] => {
-  if (!terms.length) return [];
+export const searchTextRanges = (text: string, regex: RegExp): TextRange[] =>
+  Array.from(
+    text.matchAll(
+      new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`)
+    )
+  )
+    .filter((match) => match[0].length > 0)
+    .map((match) => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
+
+const htmlRangeCache = new WeakMap<object, WeakMap<ChildNode, Map<Text, TextRange[]>>>();
+const htmlRanges = (node: Text, key: object, match: (text: string) => TextRange[]): TextRange[] => {
   let root: ChildNode = node;
   while (root.parent) root = root.parent as ChildNode;
   while (root.prev) root = root.prev;
-  let roots = htmlRangeCache.get(terms);
+  let roots = htmlRangeCache.get(key);
   if (!roots) {
     roots = new WeakMap();
-    htmlRangeCache.set(terms, roots);
+    htmlRangeCache.set(key, roots);
   }
   let result = roots.get(root);
   if (!result) {
@@ -106,7 +120,7 @@ export const htmlTextHighlightRanges = (node: Text, terms: HighlightTerm[]): Tex
       visit(sibling);
       sibling = sibling.next;
     }
-    const ranges = textHighlightRanges(text, terms);
+    const ranges = match(text);
     result = new Map(
       nodes.map((item) => [
         item.node,
@@ -122,3 +136,9 @@ export const htmlTextHighlightRanges = (node: Text, terms: HighlightTerm[]): Tex
   }
   return result.get(node) ?? [];
 };
+
+export const htmlTextHighlightRanges = (node: Text, terms: HighlightTerm[]): TextRange[] =>
+  terms.length ? htmlRanges(node, terms, (text) => textHighlightRanges(text, terms)) : [];
+
+export const htmlSearchTextRanges = (node: Text, regex: RegExp): TextRange[] =>
+  htmlRanges(node, regex, (text) => searchTextRanges(text, regex));

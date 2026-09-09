@@ -2,6 +2,7 @@
 
 import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
 import { mentionCandidateFilter } from './nameMentionsQuery';
+import { normalizeIndexedSearchText } from './normalizeSearchIndex';
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -269,10 +270,11 @@ function migrateSchema(existingVersion: number): void {
     return;
   }
 
-  if (existingVersion === 5) {
+  if (existingVersion === 5 || existingVersion === 6) {
     beginTransaction();
     try {
-      rebuildEventsFts();
+      if (existingVersion === 5) rebuildEventsFts();
+      normalizeIndexedSearchText(query, run);
       run("UPDATE meta SET value = ? WHERE key = 'schema_version';", [String(SCHEMA_VERSION)]);
       commitTransaction();
     } catch (error) {
@@ -1090,7 +1092,7 @@ function search(
 
   if (useFullTextSearch) {
     filters.push('events_fts MATCH ?');
-    baseBind.push(searchQuery);
+    baseBind.push(searchQuery.normalize('NFC'));
   }
 
   if (senders && senders.length > 0) {
@@ -1444,7 +1446,7 @@ function debugSearchMatch(roomId: string, eventId: string, queryText: string): {
        AND e.event_id = ?
        AND events_fts MATCH ?
      LIMIT 1;`,
-    [roomId, eventId, queryText]
+    [roomId, eventId, queryText.normalize('NFC')]
   );
 
   return {

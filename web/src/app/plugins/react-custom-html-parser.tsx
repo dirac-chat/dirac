@@ -263,7 +263,7 @@ const extractTextFromChildren = (nodes: ChildNode[]): string => {
     if (node.type === 'text') {
       text += node.data;
     } else if (node instanceof Element && node.children) {
-      text += extractTextFromChildren(node.children);
+      text += node.name === 'br' ? '\n' : extractTextFromChildren(node.children);
     }
   });
 
@@ -463,12 +463,11 @@ export const getReactCustomHtmlParser = (
             if (lang === 'language-rs') lang = 'language-rust';
             else if (lang === 'language-js') lang = 'language-javascript';
             else if (lang === 'language-ts') lang = 'language-typescript';
-            const renderText = (text: string) => params.highlightRegex
-              ? highlightText(params.highlightRegex, [text]) : text;
-            const fallback = <code {...props}><NotificationText text={code} render={renderText} /></code>;
+            const renderText = (text: string) => text;
+            const fallback = <code {...props}><NotificationText text={code} render={renderText} highlightRegex={params.highlightRegex} /></code>;
             return <ErrorBoundary fallback={fallback}>
               <Suspense fallback={fallback}>
-                <ReactPrism code={code} codeProps={{ ...props, className: lang }} renderText={renderText} />
+                <ReactPrism code={code} codeProps={{ ...props, className: lang }} renderText={renderText} highlightRegex={params.highlightRegex} />
               </Suspense>
             </ErrorBoundary>;
           }
@@ -544,11 +543,8 @@ export const getReactCustomHtmlParser = (
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'code') &&
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'a');
 
-        const jsx = <NotificationText text={domNode.data} node={domNode} linkifyOpts={linkify ? params.linkifyOpts : undefined} render={(text) =>
-          params.highlightRegex
-            ? highlightText(params.highlightRegex, scaleSystemEmoji(text))
-            : scaleSystemEmoji(text)
-        } />;
+        const jsx = <NotificationText text={domNode.data} node={domNode} linkifyOpts={linkify ? params.linkifyOpts : undefined}
+          highlightRegex={params.highlightRegex} render={scaleSystemEmoji} />;
 
         return jsx;
       }

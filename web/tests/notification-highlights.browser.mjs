@@ -39,6 +39,26 @@ try {
   assert.equal(await page.locator('#code code').textContent(), 'const release = "Test";');
   assert.deepEqual(await marks('attributes'), []);
   assert.deepEqual(await marks('reply'), []);
+  assert.equal(await page.locator('#plain-pill [data-mention-id]').textContent(), '@test');
+  assert.equal(
+    await page.locator('#code-plain code').textContent(),
+    'a || b;\n<span data-mx-spoiler>literal</span>\nfirst\nsecond'
+  );
+  assert.equal(
+    await page.locator('#code-plain [data-mx-spoiler], #code-pipes [data-mx-spoiler]').count(),
+    0
+  );
+  assert.equal(await page.locator('#code-pipes code').textContent(), '||release||');
+  for (const id of ['search-plain', 'search-html', 'search-code']) {
+    assert.equal(
+      (await page.locator(`#${id} span[class*="highlightText"]`).allTextContents()).join(''),
+      'release notes'
+    );
+  }
+  assert.equal(
+    (await page.locator('#search-link span[class*="highlightText"]').allTextContents()).join(''),
+    'see https://example.org/release'
+  );
   assert.deepEqual(errors, []);
   if (process.env.NOTIFICATION_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.NOTIFICATION_TEST_SCREENSHOT, fullPage: true });

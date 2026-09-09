@@ -224,10 +224,9 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
     });
   }, [mx, setUnreadAtom, isMuted, notificationSettings, directRooms, getUnreadInfos]);
 
-  useEffect(() => getLocalNotifications(mx).subscribeRoom((roomId) => {
-    const room = mx.getRoom(roomId);
-    if (room) syncRoomUnread(room);
-  }), [mx, syncRoomUnread]);
+  useEffect(() => getLocalNotifications(mx).subscribeRoom((roomId, unreadInfo) => {
+    setUnreadAtom(unreadInfo ? { type: 'PUT', unreadInfo } : { type: 'DELETE', roomId });
+  }), [mx, setUnreadAtom]);
 
   useSyncState(
     mx,
@@ -259,7 +258,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       // the policy resolve behind isMuted runs for every event.
       if (!room || !data.liveEvent || room.isSpaceRoom()) return;
       if (mEvent.getSender() === mx.getUserId()) return;
-      if (!shouldTrackNotificationEvent(mEvent, mx.getUserId())) return;
+      if (!shouldTrackNotificationEvent(mEvent, mx.getUserId(), true)) return;
       getLocalNotifications(mx).remember(room, mEvent);
       if (isMuted(room.roomId)) {
         getLocalNotifications(mx).remove(room.roomId);
@@ -321,8 +320,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
     const bindRoom = (room: Room) => {
       if (roomListeners.has(room.roomId)) return;
 
-      const handleUnreadNotifications = (_unread?: unknown, threadId?: string) => {
-        if (threadId) return;
+      const handleUnreadNotifications = () => {
         syncRoomUnread(room);
       };
 
@@ -332,9 +330,13 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       };
 
       room.on(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+      // Thread initialization loads through backward pagination, which the live
+      // event listener skips. Reconcile once that timeline becomes available.
+      room.on(RoomEvent.TimelineReset, handleUnreadNotifications);
       room.on(RoomEvent.AccountData, handleAccountData);
       roomListeners.set(room.roomId, () => {
         room.removeListener(RoomEvent.UnreadNotifications, handleUnreadNotifications);
+        room.removeListener(RoomEvent.TimelineReset, handleUnreadNotifications);
         room.removeListener(RoomEvent.AccountData, handleAccountData);
       });
     };

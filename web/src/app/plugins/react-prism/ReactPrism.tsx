@@ -336,21 +336,23 @@ export function NotificationPrism({
   code,
   codeProps,
   renderText,
+  highlightRegex,
 }: {
   code: string;
   codeProps: ComponentProps<'code'>;
   renderText: (text: string) => ReactNode;
+  highlightRegex?: RegExp;
 }) {
   const language = codeProps.className?.replace(/^language-/, '') ?? '';
   const content = useMemo(() => {
     const grammar = Prism.languages[language];
-    if (!grammar) return <NotificationText text={code} render={renderText} />;
+    if (!grammar) return <NotificationText text={code} render={renderText} highlightRegex={highlightRegex} />;
     return parse(Prism.highlight(code, grammar, language), {
       replace: (node) =>
         node instanceof DomText ? (
-          <NotificationText text={node.data} node={node} render={renderText} />
+          <NotificationText text={node.data} node={node} render={renderText} highlightRegex={highlightRegex} />
         ) : undefined,
     });
-  }, [code, language, renderText]);
+  }, [code, language, renderText, highlightRegex]);
   return <code {...codeProps}>{content}</code>;
 }

@@ -40,15 +40,42 @@ const nodeText = (node: ChildNode): string => {
 const normalizeText = (text: string): string =>
   text.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
 
+const textCache = new WeakMap<
+  Record<string, unknown>,
+  {
+    body: unknown;
+    formattedBody: unknown;
+    format: unknown;
+    text: string;
+  }
+>();
+
 /** Match the rendered message, never HTML attributes or Matrix reply quotations. */
 export const getNotificationText = (content: Record<string, unknown>): string => {
+  const cached = textCache.get(content);
+  if (
+    cached &&
+    cached.body === content.body &&
+    cached.formattedBody === content.formatted_body &&
+    cached.format === content.format
+  )
+    return cached.text;
+  let text: string;
   if (content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string') {
     // The same sanitizer as the renderer removes scripts and mx-reply subtrees.
-    return normalizeText(parse(sanitizeCustomHtml(content.formatted_body)).map(nodeText).join(''));
+    text = normalizeText(parse(sanitizeCustomHtml(content.formatted_body)).map(nodeText).join(''));
+  } else {
+    const body = typeof content.body === 'string' ? content.body : '';
+    // Anchor at the start; ordinary quotations later in a message are not fallbacks.
+    text = normalizeText(body.replace(/^> <[^\r\n>]+>[^\r\n]*\r?\n(?:>[^\r\n]*\r?\n)*\r?\n/, ''));
   }
-  const body = typeof content.body === 'string' ? content.body : '';
-  // Anchor at the start; ordinary quotations later in a message are not fallbacks.
-  return normalizeText(body.replace(/^> <[^\r\n>]+>[^\r\n]*\r?\n(?:>[^\r\n]*\r?\n)*\r?\n/, ''));
+  textCache.set(content, {
+    body: content.body,
+    formattedBody: content.formatted_body,
+    format: content.format,
+    text,
+  });
+  return text;
 };
 
 export const matchesNotificationText = (
@@ -70,6 +97,7 @@ export const getMatchedKeywords = (
   keywords: string[],
   mode: KeywordMatchMode = 'whole_word'
 ): string[] => {
+  if (!keywords.length) return [];
   const text = getNotificationText(content);
   return [...new Set(keywords.map(normalizeText).filter(Boolean))].filter((keyword) =>
     matchesNotificationText(text, keyword, mode)

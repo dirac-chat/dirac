@@ -100,9 +100,11 @@ export function useRoomMentions(room: Room, includeNames = false): RoomMentionsS
   const userId = mx.getUserId();
   const isEncrypted = room.hasEncryptionStateEvent();
   const displayName = userId ? mx.getUser(userId)?.displayName : undefined;
-  const names = useMemo(() => includeNames
+  // Keep the search criteria stable until this menu session closes. Room/tab
+  // changes remount it, and a reopen picks up any updated profile name.
+  const [names] = useState(() => includeNames
     ? [displayName, getMxIdLocalPart(userId ?? '')].filter((name): name is string => !!name?.trim())
-    : [], [includeNames, displayName, userId]);
+    : []);
   const activeRef = useRef(true);
   useEffect(() => { activeRef.current = true; return () => { activeRef.current = false; }; }, []);
 
