@@ -7,6 +7,8 @@ param(
   [ValidateSet('aarch64', 'armv7', 'i686', 'x86_64')]
   [string]$Target = 'aarch64',
   [string]$Device,
+  [ValidateRange(0, 300)]
+  [int]$DeviceWaitSeconds = 30,
   [ValidateRange(1024, 65535)]
   [int]$Port = 8080
 )
@@ -46,23 +48,8 @@ function Find-VersionDirectory {
   }
 }
 
-function Get-TauriDeviceName {
-  param([string]$Serial)
-  # Tauri matches the Bluetooth name (or AVD name), not the ADB serial.
-  if ($Serial.StartsWith('emulator-')) {
-    $output = & adb.exe -s $Serial emu avd name
-    if ($LASTEXITCODE -eq 0 -and $output) { return ($output | Select-Object -First 1).Trim() }
-  } else {
-    $output = (& adb.exe -s $Serial shell dumpsys bluetooth_manager) -join "`n"
-    if ($LASTEXITCODE -eq 0 -and $output -match '\bname: ([^\r\n]+)') { return $Matches[1].Trim() }
-  }
-  $model = & adb.exe -s $Serial shell getprop ro.product.model
-  if ($LASTEXITCODE -ne 0 -or -not $model) { throw "Unable to read device name for $Serial" }
-  return ($model -join '').Trim()
-}
-
 # Environment changes apply only to this invocation and its child processes.
-$envNames = @('JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_HOME', 'PATH', 'GRADLE_USER_HOME', 'DIRAC_DEV_URL')
+$envNames = @('JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_HOME', 'PATH', 'GRADLE_USER_HOME', 'DIRAC_DEV_URL', 'ADB_USB_LEGACY')
 $previousEnv = @{}
 foreach ($name in $envNames) { $previousEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repoRoot
@@ -116,36 +103,34 @@ try {
   }
 
   $adbArgs = @()
+  $tauriDeviceArgs = @()
   if ($Dev -or $Install) {
-    $devices = & adb.exe devices
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to list ADB devices' }
-    $serials = @($devices | ForEach-Object { if ($_ -match '^(\S+)\s+device$') { $Matches[1] } })
-    if ($Device) {
-      if ($Device -notin $serials) { throw "ADB device '$Device' is not connected/authorized. Check adb devices." }
-    } elseif ($serials.Count -eq 1) { $Device = $serials[0] }
-    elseif ($serials.Count -eq 0 -and ($devices -match '\sunauthorized(?:\s|$)')) {
-      throw 'Windows detects your phone, but USB debugging is not authorized. Unlock the phone and accept Allow USB debugging (Always allow from this computer), then rerun this command.'
+    # Keep platform-tools current, using its supported Windows USB backend.
+    # Use the native backend verified on Windows when
+    # recovery starts a server; leave an existing healthy server alone.
+    if (-not $env:ADB_USB_LEGACY) { $env:ADB_USB_LEGACY = '1' }
+    $connection = $null
+    $deviceSelector = if ($Device) { $Device } else { '*' }
+    $deviceMode = if ($Dev) { 'dev' } else { 'install' }
+    & node.exe scripts/android-device.mjs "$env:ANDROID_HOME/platform-tools/adb.exe" $deviceSelector $DeviceWaitSeconds $deviceMode | ForEach-Object {
+      $record = $_ | ConvertFrom-Json
+      if ($record.PSObject.Properties['notice']) { Write-Host $record.notice }
+      else { $connection = $record }
     }
-    else { throw 'Connect and authorize one phone/emulator, or select it with -Device <adb-serial>. For Wi-Fi: adb pair <ip:port>, then adb connect <ip:port>.' }
+    if ($connection -and $connection.PSObject.Properties['error']) { throw $connection.error }
+    if ($LASTEXITCODE -ne 0 -or -not $connection) { throw 'Android device discovery failed.' }
+    $Device = $connection.serial
+    if ($connection.legacy) { $env:ADB_USB_LEGACY = '1' }
     $adbArgs = @('-s', $Device)
+    if ($connection.tauriName) { $tauriDeviceArgs = @($connection.tauriName) }
+    Write-Host "Android device: $Device ($($connection.abi))"
   }
 
-  $tauriDeviceArgs = @()
   if ($Dev) {
-    $abi = (& adb.exe @adbArgs shell getprop ro.product.cpu.abi) -join ''
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to detect the device architecture' }
+    $abi = $connection.abi
     $abiTargets = @{ 'arm64-v8a' = 'aarch64'; 'armeabi-v7a' = 'armv7'; 'x86' = 'i686'; 'x86_64' = 'x86_64' }
     if (-not $abiTargets.ContainsKey($abi.Trim())) { throw "Unsupported device ABI: $abi" }
     $Target = $abiTargets[$abi.Trim()]
-    if ($serials.Count -gt 1) {
-      $deviceNames = @{}
-      foreach ($serial in $serials) { $deviceNames[$serial] = Get-TauriDeviceName $serial }
-      $selectedName = $deviceNames[$Device]
-      if (@($deviceNames.Values | Where-Object { $_ -eq $selectedName }).Count -ne 1) {
-        throw 'Tauri cannot distinguish devices with identical names. Disconnect the other device before live development.'
-      }
-      $tauriDeviceArgs = @($selectedName)
-    }
   }
   if ($rustTargets[$Target] -notin $installedTargets) {
     Invoke-Native rustup.exe @('target', 'add', $rustTargets[$Target])
