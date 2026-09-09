@@ -30,9 +30,32 @@ try {
   await page.touchscreen.tap(365, 200);
   await state.filter({ hasText: 'closed' }).waitFor();
 
+  const cdp = await page.context().newCDPSession(page);
+  async function swipe(from, to) {
+    await page.waitForTimeout(350);
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: from, y: 300 }],
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      await page.waitForTimeout(40);
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: from + ((to - from) * i) / 5, y: 300 }],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  await swipe(70, 285);
+  await state.filter({ hasText: 'open' }).waitFor();
+  await swipe(285, 70);
+  await state.filter({ hasText: 'closed' }).waitFor();
+
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   await state.filter({ hasText: 'open' }).waitFor();
   assert.equal(await close.isDisabled(), true, 'index routes must not reveal empty content');
+  await swipe(285, 70);
+  await state.filter({ hasText: 'open' }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Client layout keyboard, touch, and index-route checks passed.');
 } finally {

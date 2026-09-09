@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { Avatar, Box, config, Icon, IconButton, Icons, IconSrc, MenuItem, Text } from 'folds';
 import { JoinRule } from 'matrix-js-sdk';
 import { PageNav, PageNavContent, PageNavHeader, SettingsPageRoot } from '../../components/page';
-import { useSettingsBackNav } from '../../hooks/useSettingsBackNav';
+import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { mxcUrlToHttp } from '../../utils/matrix';
@@ -76,31 +76,21 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
     : undefined;
 
   const screenSize = useScreenSizeContext();
-  const [activePage, setActivePage] = useState<SpaceSettingsPage | undefined>(() => {
-    if (initialPage) return initialPage;
-    return screenSize === ScreenSize.Mobile ? undefined : SpaceSettingsPage.GeneralPage;
-  });
   const menuItems = useSpaceSettingsMenuItems();
-
-  const handlePageRequestClose = () => {
-    if (screenSize === ScreenSize.Mobile) {
-      setActivePage(undefined);
-      return;
-    }
-    requestClose();
-  };
-
-  useSettingsBackNav({
-    scope: 'space-settings',
-    mobile: screenSize === ScreenSize.Mobile,
-    pageOpen: activePage !== undefined,
-    closeSettings: requestClose,
-    backToMenu: () => setActivePage(undefined),
-  });
+  const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
+    useSettingsNavigation<SpaceSettingsPage>({
+      initialPage,
+      defaultPage: SpaceSettingsPage.GeneralPage,
+      mobile: screenSize === ScreenSize.Mobile,
+      scope: 'space-settings',
+      requestClose,
+    });
 
   return (
     <SettingsPageRoot
-      pageOpen={activePage !== undefined}
+      pageOpen={pageOpen}
+      hasPage={activePage !== undefined}
+      onPageOpenChange={setPageOpen}
       nav={
         <PageNav size="300">
           <PageNavHeader outlined={false}>
@@ -142,7 +132,7 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
                     radii="400"
                     aria-pressed={activePage === item.page}
                     before={<Icon src={item.icon} size="100" filled={activePage === item.page} />}
-                    onClick={() => setActivePage(item.page)}
+                    onClick={() => selectPage(item.page)}
                   >
                     <Text
                       style={{
