@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EventType, MatrixClient, MatrixEvent, NotificationCountType, Room } from 'matrix-js-sdk';
+import {
+  EventType,
+  MatrixClient,
+  MatrixEvent,
+  NotificationCountType,
+  Room,
+  Thread,
+} from 'matrix-js-sdk';
 import {
   classifyMatrixNotification,
   getLocalNotifications,
@@ -20,12 +27,20 @@ const message = (body: string, id = '$event') =>
   });
 const fixture = (events: MatrixEvent[], encrypted = false) => {
   const read = new Set<string>();
-  const state = { total: 0, highlight: 0, backToken: null as string | null };
+  const state = {
+    total: 0,
+    highlight: 0,
+    threadTotal: 0,
+    threadHighlight: 0,
+    backToken: null as string | null,
+  };
+  const threads: Thread[] = [];
   const accountData = new Map<string, MatrixEvent>();
   const room = {
     roomId: '!room:example.org',
     accountData,
     getMyMembership: () => 'join',
+    getThreads: () => threads,
     hasEncryptionStateEvent: () => encrypted,
     getLiveTimeline: () => ({ getEvents: () => events, getPaginationToken: () => state.backToken }),
     getUnfilteredTimelineSet: () => ({
@@ -40,6 +55,12 @@ const fixture = (events: MatrixEvent[], encrypted = false) => {
       return left < 0 || right < 0 ? null : left - right;
     },
     getUnreadNotificationCount: (kind: NotificationCountType) =>
+      kind === NotificationCountType.Highlight
+        ? state.highlight + state.threadHighlight
+        : state.total + state.threadTotal,
+    getThreadUnreadNotificationCount: (_id: string, kind: NotificationCountType) =>
+      kind === NotificationCountType.Highlight ? state.threadHighlight : state.threadTotal,
+    getRoomUnreadNotificationCount: (kind: NotificationCountType) =>
       kind === NotificationCountType.Highlight ? state.highlight : state.total,
   } as unknown as Room;
   const mx = {
@@ -52,7 +73,7 @@ const fixture = (events: MatrixEvent[], encrypted = false) => {
   settings.keywords = ['release'];
   const directs = new Set<string>();
   const refresh = () => refreshLocalNotifications(mx, room, settings, directs);
-  return { mx, room, state, accountData, settings, directs, refresh, read };
+  return { mx, room, state, accountData, settings, directs, refresh, read, threads };
 };
 
 test('loud DMs and channels get red badges; DM silence and channel silence stay distinct', () => {
@@ -159,6 +180,106 @@ test('new keyword edits on read messages produce one inbox entry; unchanged edit
   assert.equal(getLocalNotifications(f.mx).getNotifications()[0].event.event_id, '$original');
   edit.event.content['m.new_content'].body = 'Hello again';
   assert.equal(f.refresh(), undefined);
+});
+
+test('unread keyword and explicit edit alerts survive cosmetic changes without notifying again', () => {
+  [false, true].forEach((mention) => {
+    const original = message('Hello', '$original');
+    const events = [original];
+    const f = fixture(events);
+    f.read.add('$original');
+    const edit = (id: string, ts: number, body: string, delta: boolean) =>
+      new MatrixEvent({
+        ...message(body, id).event,
+        origin_server_ts: ts,
+        content: {
+          'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+          'm.mentions': mention && delta ? { user_ids: [userId] } : {},
+          'm.new_content': {
+            msgtype: 'm.text',
+            body,
+            'm.mentions': mention ? { user_ids: [userId] } : {},
+          },
+        },
+      });
+    const first = edit('$first', 20, mention ? 'Hi' : 'release', true);
+    events.push(first);
+    original.makeReplaced(first);
+    assert.equal(f.refresh()?.highlight, 1);
+    const typo = edit('$typo', 30, mention ? 'Hi!' : 'release!', false);
+    events.push(typo);
+    original.makeReplaced(typo);
+    assert.equal(
+      classifyMatrixNotification(f.mx, f.room, typo, f.settings, f.directs)?.desktopNotification,
+      false
+    );
+    assert.equal(f.refresh()?.highlight, 1);
+    assert.equal(
+      getLocalNotifications(f.mx).getNotifications()[0].event.content.body,
+      mention ? 'Hi!' : 'release!'
+    );
+    f.read.add('$first');
+    assert.equal(f.refresh()?.highlight ?? 0, 0);
+    f.read.delete('$first');
+    const removed = edit('$removed', 40, 'Goodbye', false);
+    removed.getContent()['m.new_content']['m.mentions'] = {};
+    events.push(removed);
+    original.makeReplaced(removed);
+    assert.equal(f.refresh()?.highlight ?? 0, 0);
+  });
+});
+
+test('thread mentions stay in the local inbox independently of main timeline coverage', () => {
+  const root = message('Root', '$root');
+  const f = fixture([root]);
+  f.read.add('$root');
+  f.accountData.set(
+    EventType.FullyRead,
+    new MatrixEvent({ type: EventType.FullyRead, content: { event_id: '$root' } })
+  );
+  f.state.threadTotal = 1;
+  f.state.threadHighlight = 1;
+  assert.equal(f.refresh()?.highlight, 1); // Unknown thread history is retained.
+  const threadEvents: MatrixEvent[] = [];
+  const thread = {
+    id: '$root',
+    initialEventsFetched: false,
+    getEventReadUpTo: () => undefined,
+    liveTimeline: { getEvents: () => threadEvents, getPaginationToken: () => null },
+  } as unknown as Thread;
+  f.threads.push(thread);
+  assert.equal(f.refresh()?.highlight, 1); // An initializing empty timeline is not coverage.
+  const reply = message('Hi', '$reply');
+  reply.event.content = {
+    msgtype: 'm.text',
+    body: 'Hi',
+    'm.mentions': { user_ids: [userId] },
+    'm.relates_to': { rel_type: 'm.thread', event_id: '$root', is_falling_back: true },
+  };
+  threadEvents.push(reply);
+  thread.initialEventsFetched = true;
+  assert.equal(f.refresh()?.highlight, 1);
+  assert.equal(getLocalNotifications(f.mx).getNotifications()[0].event.event_id, '$reply');
+  f.read.add('$reply');
+  assert.equal(f.refresh(), undefined); // A thread receipt clears stale server counts too.
+});
+
+test('cached outcomes and inbox objects refresh after content, preference or profile changes', () => {
+  const event = message('release');
+  const f = fixture([event]);
+  f.refresh();
+  const store = getLocalNotifications(f.mx);
+  const snapshot = store.getSnapshot();
+  f.refresh();
+  assert.equal(store.getSnapshot(), snapshot);
+  f.settings.specials.keyword = 'disable';
+  assert.equal(f.refresh()?.highlight, 0);
+  event.event.content = { msgtype: 'm.text', body: 'Newname' };
+  assert.equal(f.refresh()?.highlight, 0);
+  f.mx.getUser = (() => ({ displayName: 'Newname' })) as unknown as typeof f.mx.getUser;
+  assert.equal(f.refresh()?.highlight, 1);
+  event.event.content = { msgtype: 'm.text', body: 'Unrelated' };
+  assert.equal(f.refresh()?.highlight, 0);
 });
 
 test('disabling special alerts does not suppress red badges for loud ordinary DMs', () => {

@@ -11,6 +11,8 @@ import {
   getReactCustomHtmlParser,
   LINKIFY_OPTS,
   factoryRenderLinkifyWithMention,
+  renderMatrixMention,
+  makeMentionCustomProps,
 } from '../src/app/plugins/react-custom-html-parser';
 
 const roomId = '!test:local';
@@ -28,14 +30,31 @@ store.set(settingsAtom, {
     keywordMatchMode: 'whole_word',
   },
 });
-const linkifyOpts = { ...LINKIFY_OPTS, render: factoryRenderLinkifyWithMention(mx, roomId) };
-const parser = getReactCustomHtmlParser(mx, roomId, { linkifyOpts });
+const linkifyOpts = {
+  ...LINKIFY_OPTS,
+  render: factoryRenderLinkifyWithMention((href) =>
+    renderMatrixMention(mx, roomId, href, makeMentionCustomProps())
+  ),
+};
+const highlightRegex = /release notes|see https:\/\/example.org\/release/gi;
+const parser = getReactCustomHtmlParser(mx, roomId, { linkifyOpts, highlightRegex });
 const fixtures = [
   { id: 'plain', body: 'Test: release, testament and https://example.org/release?q=1' },
   { id: 'split', customBody: 'A re<b>lease</b> for test<b>ament</b> and Test.' },
   { id: 'pill', customBody: '<a href="https://matrix.to/#/@test:local">Test</a> release' },
   { id: 'spoiler', customBody: '<span data-mx-spoiler="">release</span>' },
   { id: 'code', customBody: '<pre><code class="language-js">const release = "Test";</code></pre>' },
+  {
+    id: 'code-plain',
+    customBody:
+      '<pre><code class="language-js">a || b;<br>&lt;span data-mx-spoiler&gt;literal&lt;/span&gt;<br><b>first</b><br>second</code></pre>',
+  },
+  { id: 'code-pipes', customBody: '<pre><code>||release||</code></pre>' },
+  { id: 'plain-pill', body: 'https://matrix.to/#/@test:local' },
+  { id: 'search-plain', body: 'Please see the release notes.' },
+  { id: 'search-html', customBody: '<p>Please see the re<b>lease</b> notes.</p>' },
+  { id: 'search-code', customBody: '<pre><code class="language-js">// release notes</code></pre>' },
+  { id: 'search-link', body: 'Please see https://example.org/release' },
   {
     id: 'attributes',
     customBody: '<a href="https://example.org/release" title="release">Open link</a>',
@@ -59,6 +78,7 @@ createRoot(document.getElementById('root')!).render(
                   customBody={customBody}
                   htmlReactParserOptions={parser}
                   linkifyOpts={linkifyOpts}
+                  highlightRegex={highlightRegex}
                 />
               </section>
             ))}

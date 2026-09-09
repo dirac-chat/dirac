@@ -1,6 +1,10 @@
 /** FTS candidates are a superset; visible-text matching verifies them before display. */
 export const nameMentionFtsQuery = (names: string[]): string =>
-  [...new Set(names.map((name) => name.trim()).filter((name) => /[\p{L}\p{N}]/u.test(name)))]
+  [
+    ...new Set(
+      names.map((name) => name.normalize('NFC').trim()).filter((name) => /[\p{L}\p{N}]/u.test(name))
+    ),
+  ]
     .map((name) => `"${name.replace(/"/g, '""')}"`)
     .join(' OR ');
 

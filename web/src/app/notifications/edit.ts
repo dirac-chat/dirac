@@ -4,7 +4,8 @@ import { isNotificationEdit } from './matrix';
 /** Find the revision before this edit, even if the SDK has already applied it. */
 export const getPreviousNotificationContent = (
   room: Room,
-  edit: MatrixEvent
+  edit: MatrixEvent,
+  includeSuperseded = false
 ): Record<string, unknown> | undefined => {
   const targetId = edit.getRelation()?.event_id;
   if (!targetId || !isNotificationEdit(edit)) return undefined;
@@ -32,8 +33,11 @@ export const getPreviousNotificationContent = (
       !candidate.isRedacted()
   );
   // Late/out-of-order edits must not alert for content superseded by a newer edit.
-  if (edits.some((candidate) => candidate.getTs() >= edit.getTs())) return undefined;
-  const previous = edits.sort((a, b) => b.getTs() - a.getTs())[0];
+  if (!includeSuperseded && edits.some((candidate) => candidate.getTs() >= edit.getTs()))
+    return undefined;
+  const previous = edits
+    .filter((candidate) => candidate.getTs() < edit.getTs())
+    .sort((a, b) => b.getTs() - a.getTs())[0];
 
   // A bundled replacement may be newer than the history available locally.
   const bundled = original.getServerAggregatedRelation<{
@@ -42,6 +46,7 @@ export const getPreviousNotificationContent = (
   }>(RelationType.Replace);
   if (
     bundled?.event_id &&
+    !(includeSuperseded && (bundled.origin_server_ts ?? Infinity) >= edit.getTs()) &&
     (!previous ||
       (bundled.event_id !== edit.getId() &&
         (bundled.origin_server_ts ?? Infinity) > previous.getTs()))

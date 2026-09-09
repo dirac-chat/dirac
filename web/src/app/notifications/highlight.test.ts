@@ -34,6 +34,32 @@ test('testament neither triggers a name alert nor highlights; test does both', (
   assert.equal(shouldHighlightMessage(settings, roomId, match), true);
 });
 
+test('legacy exact user-link mentions stay explicit without matching their label or arbitrary attributes', () => {
+  const settings = getDefaultNotificationSettings();
+  settings.specials.display_name = 'disable';
+  settings.specials.username = 'disable';
+  const traits = (formattedBody: string, metadata?: object) =>
+    getNotificationTraits({
+      content: {
+        body: 'Old Nickname',
+        format: 'org.matrix.custom.html',
+        formatted_body: formattedBody,
+        ...(metadata ? { 'm.mentions': metadata } : {}),
+      },
+      myUserId: '@test:example.org',
+      username: 'test',
+      displayName: 'Test',
+      keywords: [],
+      isRegularMessage: true,
+    });
+  const link = '<a href="https://matrix.to/#/@test:example.org">Old Nickname</a>';
+  assert.equal(classifyNotificationEvent(settings, roomId, 'room', traits(link)).sound, true);
+  assert.equal(shouldHighlightMessage(settings, roomId, traits(link)), true);
+  assert.equal(traits(link, {}).userMention, false);
+  assert.equal(traits(`<mx-reply>${link}</mx-reply>Thanks`).userMention, false);
+  assert.equal(traits('<span title="@test:example.org">Hi</span>').userMention, false);
+});
+
 test('keyword substring opt-in never enables substring matching for names or @room', () => {
   const match = traitsFor('testament prerelease @roommate', 'substring');
   assert.equal(match.keywordMatch, true);

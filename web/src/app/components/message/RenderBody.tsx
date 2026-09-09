@@ -3,7 +3,7 @@ import parse, { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { sanitizeCustomHtml } from '../../utils/sanitize';
 import { NotificationText } from '../NotificationText';
-import { highlightText, scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
 
 // sanitize-html is the most expensive step of rendering a formatted body and
 // is a pure function of its input, so the output is shared across mounts of
@@ -67,11 +67,8 @@ export function RenderBody({
       <NotificationText
         text={body}
         linkifyOpts={linkifyOpts}
-        render={(text) =>
-          highlightRegex
-            ? highlightText(highlightRegex, scaleSystemEmoji(text))
-            : scaleSystemEmoji(text)
-        }
+        highlightRegex={highlightRegex}
+        render={scaleSystemEmoji}
       />
     );
   }, [body, customBody, highlightRegex, linkifyOpts]);

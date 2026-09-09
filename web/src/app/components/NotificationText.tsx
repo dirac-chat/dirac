@@ -9,6 +9,8 @@ import {
   htmlTextHighlightRanges,
   notificationHighlightTerms,
   textHighlightRanges,
+  searchTextRanges,
+  htmlSearchTextRanges,
 } from '../notifications/textHighlights';
 import * as css from '../styles/CustomHtml.css';
 
@@ -47,35 +49,42 @@ export function NotificationText({
   node,
   render,
   linkifyOpts,
+  highlightRegex,
 }: {
   text: string;
   node?: DomText;
   render: (text: string) => ReactNode;
   linkifyOpts?: Opts;
+  highlightRegex?: RegExp;
 }) {
   const terms = useContext(HighlightContext);
   const ranges = node ? htmlTextHighlightRanges(node, terms) : textHighlightRanges(text, terms);
+  let searchRanges: ReturnType<typeof searchTextRanges> = [];
+  if (highlightRegex)
+    searchRanges = node
+      ? htmlSearchTextRanges(node, highlightRegex)
+      : searchTextRanges(text, highlightRegex);
   const renderRange = (start: number, end: number): ReactNode => {
-    const children: ReactNode[] = [];
-    let offset = start;
-    ranges
-      .filter((range) => range.end > start && range.start < end)
-      .forEach((range) => {
-        const left = Math.max(start, range.start);
-        const right = Math.min(end, range.end);
-        children.push(
-          <React.Fragment key={`text-${offset}`}>{render(text.slice(offset, left))}</React.Fragment>
-        );
-        children.push(
-          <mark key={`match-${left}`} className={css.NotificationTextMatch}>
-            {render(text.slice(left, right))}
-          </mark>
-        );
-        offset = right;
-      });
-    children.push(
-      <React.Fragment key={`text-${offset}`}>{render(text.slice(offset, end))}</React.Fragment>
-    );
+    // Determine both kinds of matches on the unsplit text, then compose their
+    // overlapping intervals. A keyword or URL cannot break a search phrase.
+    const edges = [
+      ...new Set([
+        start,
+        end,
+        ...[...ranges, ...searchRanges]
+          .flatMap((range) => [range.start, range.end])
+          .filter((at) => at > start && at < end),
+      ]),
+    ].sort((a, b) => a - b);
+    const children = edges.slice(0, -1).map((left, i) => {
+      const right = edges[i + 1];
+      let child = render(text.slice(left, right));
+      if (searchRanges.some((range) => range.start <= left && range.end >= right))
+        child = <span className={css.highlightText}>{child}</span>;
+      if (ranges.some((range) => range.start <= left && range.end >= right))
+        child = <mark className={css.NotificationTextMatch}>{child}</mark>;
+      return <React.Fragment key={left}>{child}</React.Fragment>;
+    });
     return React.createElement(React.Fragment, null, ...children);
   };
   if (!linkifyOpts) return <>{renderRange(0, text.length)}</>;

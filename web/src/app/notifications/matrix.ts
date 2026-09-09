@@ -2,6 +2,7 @@ import { EventType, MatrixEvent, RelationType } from 'matrix-js-sdk';
 import { KeywordMatchMode, NotificationTraits } from './types';
 import { isNotificationEvent } from '../utils/room';
 import { getMatchedKeywords, getNotificationText, matchesNotificationText } from './matching';
+import { hasExplicitUserMention } from './mentions';
 
 export const getNotificationTraits = ({
   content,
@@ -33,7 +34,9 @@ export const getNotificationTraits = ({
   );
   const matchedKeywords =
     (!isEdit || previousContent) &&
-    typeof keywordContent === 'object' && keywordContent !== null && !Array.isArray(keywordContent)
+    typeof keywordContent === 'object' &&
+    keywordContent !== null &&
+    !Array.isArray(keywordContent)
       ? getMatchedKeywords(keywordContent as Record<string, unknown>, keywords, keywordMatchMode)
       : [];
   const mentions = content['m.mentions'];
@@ -50,7 +53,9 @@ export const getNotificationTraits = ({
 
   return {
     isRegularMessage: isRegularMessage && !isEdit,
-    userMention: !!myUserId && mentionUserIds.includes(myUserId),
+    userMention:
+      !!myUserId &&
+      (isEdit ? mentionUserIds.includes(myUserId) : hasExplicitUserMention(content, myUserId)),
     displayNameMention: matchesNotificationText(body, displayName),
     usernameMention: matchesNotificationText(body, username),
     roomMention,
@@ -63,10 +68,14 @@ export const isNotificationEdit = (event: MatrixEvent): boolean =>
   (event.getRelation()?.rel_type ?? event.getWireContent()['m.relates_to']?.rel_type) ===
   RelationType.Replace;
 
-export const shouldTrackNotificationEvent = (event: MatrixEvent, myUserId: string | null): boolean => {
+export const shouldTrackNotificationEvent = (
+  event: MatrixEvent,
+  myUserId: string | null,
+  includeThreads = false
+): boolean => {
   const sender = event.getSender();
   if (!sender || sender === myUserId || event.isRedacted()) return false;
-  if (isNotificationEvent(event)) return true;
+  if (isNotificationEvent(event, includeThreads)) return true;
   if (!isNotificationEdit(event)) return false;
   // Encrypted edits must reach the decryption listener before their mentions
   // can be inspected. Keep edits out of the shared room-unread event filter.
@@ -79,4 +88,3 @@ export const shouldTrackNotificationEvent = (event: MatrixEvent, myUserId: strin
     !Array.isArray(newContent)
   );
 };
-

@@ -93,7 +93,7 @@ import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { useNotificationSettings } from '../../../hooks/useNotificationSettings';
-import { classifyMatrixNotification, getLocalNotifications, isLocallyUnread, notificationFromEvent, refreshLocalNotifications } from '../../../notifications/local';
+import { notificationClassificationKey, getLocalNotifications, isLocallyUnread, refreshLocalNotifications } from '../../../notifications/local';
 import {
   getPowerTagIconSrc,
   useAccessiblePowerTagColors,
@@ -191,20 +191,19 @@ const useNotificationTimeline = (
     const userId = mx.getUserId();
     const visible = new Set(allRooms.filter((roomId) => !isRoomActivityMuted(notificationPreferences, roomId)));
     const merged = new Map<string, INotification>();
+    const keys = new Map<string, string>();
     // Reclassify at render time as well, so preference changes and receipts do
     // not leave stale server/local rows while the next refresh is in flight.
     localNotifications.forEach((item) => {
       const room = mx.getRoom(item.room_id);
       if (!room || !userId) return;
-      const events = store.getEvents(room.roomId);
-      const event = [...events.values()].find((candidate) =>
-        candidate.getTs() === item.ts &&
-        (candidate.getId() === item.event.event_id || candidate.getRelation()?.event_id === item.event.event_id)
-      );
+      const event = store.source(item);
       if (!event || !isLocallyUnread(room, event, userId)) return;
-      const outcome = classifyMatrixNotification(mx, room, event, settings, directRooms);
+      const keyForRoom = keys.get(room.roomId) ?? notificationClassificationKey(mx, room, settings, directRooms);
+      keys.set(room.roomId, keyForRoom);
+      const outcome = store.classify(mx, room, event, settings, directRooms, keyForRoom);
       if (!outcome?.showRoomBadge || (onlyHighlight && !outcome.showRoomPing)) return;
-      const notification = notificationFromEvent(room, event, outcome.showRoomPing);
+      const notification = store.notification(room, event, outcome.showRoomPing);
       const key = `${item.room_id}:${item.event.event_id}`;
       const previous = merged.get(key);
       if (!previous || previous.ts <= notification.ts) merged.set(key, notification);
