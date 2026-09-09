@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import parse from 'html-dom-parser';
 import { ChildNode, Text, isText, hasChildren } from 'domhandler';
-import { textHighlightRanges, htmlTextHighlightRanges, HighlightTerm } from './textHighlights';
+import { textHighlightRanges, htmlTextHighlightRanges, searchTextRanges, HighlightTerm } from './textHighlights';
 import { matchesRecentMention, hasExplicitUserMention } from './mentions';
+import { fallbackGraphemes } from './graphemes';
 
 test('ranges preserve original case, Unicode offsets and whitespace while avoiding substrings', () => {
   const text = 'testament TEST cafe\u0301 release\n  train';
@@ -54,7 +55,7 @@ test('Recent Mentions defaults to explicit metadata or legacy user links, with n
   assert.equal(hasExplicitUserMention({ 'm.mentions': { user_ids: [user] } }, user), true);
   assert.equal(
     hasExplicitUserMention(
-      { formatted_body: '<a href="https://matrix.to/#/@test:example.org">Test</a>' },
+      { format: 'org.matrix.custom.html', formatted_body: '<a href="https://matrix.to/#/@test:example.org">Test</a>' },
       user
     ),
     true
@@ -79,4 +80,22 @@ test('Recent Mentions defaults to explicit metadata or legacy user links, with n
     ),
     false
   );
+});
+
+test('keyword and search ranges preserve joined emoji, flags, modifiers and combining characters', () => {
+  [['👩‍👩‍👧‍👦', '👩'], ['👍🏽', '👍'], ['🇬🇧', '🇬'], ['e\u0301', 'é']].forEach(([body, query]) => {
+    assert.deepEqual(textHighlightRanges(body, [{ text: query, mode: 'substring' }]), [{ start: 0, end: body.length }]);
+  });
+  assert.deepEqual(searchTextRanges('👩‍👩‍👧‍👦', /👩/gu), [
+    { start: 0, end: 11 }, { start: 0, end: 11 },
+  ]);
+  assert.deepEqual(fallbackGraphemes('x👩‍👩‍👧‍👦👍🏽🇬🇧e\u0301').map((part) => part.segment),
+    ['x', '👩‍👩‍👧‍👦', '👍🏽', '🇬🇧', 'e\u0301']);
+});
+
+test('images contribute the same text to matching and rendered ranges', () => {
+  const roots = parse('re<img src="mxc://local/example" alt=":smile:">lease');
+  const terms: HighlightTerm[] = [{ text: 'release', mode: 'whole_word' }];
+  const ranges = roots.filter(isText).flatMap((node) => htmlTextHighlightRanges(node, terms));
+  assert.deepEqual(ranges, []);
 });

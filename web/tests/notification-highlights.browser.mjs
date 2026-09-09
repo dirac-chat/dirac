@@ -14,8 +14,13 @@ try {
       process.env.NOTIFICATION_TEST_URL ?? 'http://127.0.0.1:8082'
     }/tests/notification-highlights.html`
   );
-  await page.locator('#code .token.keyword').waitFor();
+  await page.locator('#code .token.keyword').waitFor().catch((error) => {
+    throw new Error(`${error.message}\nPage errors: ${errors.join('\n')}`);
+  });
   const marks = (id) => page.locator(`#${id} mark`).allTextContents();
+  assert.deepEqual(await marks('family'), ['👩‍👩‍👧‍👦']);
+  assert.ok((await page.locator('#family mark span').allTextContents()).every((text) => text === '👩‍👩‍👧‍👦'));
+  assert.deepEqual(await marks('image-boundary'), []);
   assert.deepEqual(await marks('plain'), ['Test', 'release', 'release']);
   assert.equal(
     await page.locator('#plain a').getAttribute('href'),

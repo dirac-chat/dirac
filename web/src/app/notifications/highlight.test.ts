@@ -58,6 +58,15 @@ test('legacy exact user-link mentions stay explicit without matching their label
   assert.equal(traits(link, {}).userMention, false);
   assert.equal(traits(`<mx-reply>${link}</mx-reply>Thanks`).userMention, false);
   assert.equal(traits('<span title="@test:example.org">Hi</span>').userMention, false);
+  ['noscript', 'option', 'textarea', 'script', 'style'].forEach((tag) => {
+    const hidden = traits(`Hi<${tag}>${link}</${tag}>`);
+    assert.equal(hidden.userMention, false);
+    assert.equal(classifyNotificationEvent(settings, roomId, 'room', hidden).sound, false);
+  });
+  assert.equal(getNotificationTraits({
+    content: { body: 'Hi', formatted_body: link }, myUserId: '@test:example.org',
+    keywords: [], isRegularMessage: true,
+  }).userMention, false);
 });
 
 test('keyword substring opt-in never enables substring matching for names or @room', () => {

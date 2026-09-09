@@ -20,13 +20,14 @@ const mx: any = {
   getUserId: () => '@test:local',
   getUser: () => ({ displayName: 'Test' }),
   getRoom: () => ({ getMember: () => ({ name: 'Test' }) }),
+  mxcUrlToHttp: () => 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
 };
 const store = createStore();
 store.set(settingsAtom, {
   ...store.get(settingsAtom),
   notificationSettings: {
     ...store.get(settingsAtom).notificationSettings,
-    keywords: ['release'],
+    keywords: ['release', '👩'],
     keywordMatchMode: 'whole_word',
   },
 });
@@ -39,6 +40,8 @@ const linkifyOpts = {
 const highlightRegex = /release notes|see https:\/\/example.org\/release/gi;
 const parser = getReactCustomHtmlParser(mx, roomId, { linkifyOpts, highlightRegex });
 const fixtures = [
+  { id: 'family', body: '👩‍👩‍👧‍👦' },
+  { id: 'image-boundary', customBody: 're<img src="mxc://local/example" alt=":smile:">lease' },
   { id: 'plain', body: 'Test: release, testament and https://example.org/release?q=1' },
   { id: 'split', customBody: 'A re<b>lease</b> for test<b>ament</b> and Test.' },
   { id: 'pill', customBody: '<a href="https://matrix.to/#/@test:local">Test</a> release' },
