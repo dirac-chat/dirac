@@ -297,6 +297,11 @@ export const ALL_SCHEMA_SQL = [
   CREATE_FTS_TRIGGER_DELETE,
   CREATE_FTS_TRIGGER_UPDATE,
   CREATE_INDEX_EVENTS_ROOM_TS,
+  // A single-column secondary index also covers rowid: cheap room membership for counts.
+  'CREATE INDEX IF NOT EXISTS idx_events_room_rowid ON events(room_id);',
+  'CREATE INDEX IF NOT EXISTS idx_events_sender_ts_id ON events(room_id, sender, origin_server_ts DESC, event_id DESC);',
+  // Stable chronological paging, including large groups with equal timestamps.
+  'CREATE INDEX IF NOT EXISTS idx_events_room_ts_id ON events(room_id, origin_server_ts DESC, event_id DESC);',
   CREATE_INDEX_EVENTS_SENDER,
   CREATE_INDEX_EVENTS_MENTIONS,
   CREATE_INDEX_EVENTS_THREAD,

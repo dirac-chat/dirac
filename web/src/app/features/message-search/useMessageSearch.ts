@@ -152,7 +152,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     typeof beforeTs === 'number';
 
   const searchMessages = useCallback(
-    async (nextBatch?: string) => {
+    async (nextBatch?: string, signal?: AbortSignal) => {
       if (
         rooms.length === 0 ||
         (kind === 'unencrypted' && !term) ||
@@ -239,41 +239,34 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         };
       }
 
-      let searchResult:
-        | {
-            results: StoredMessage[];
-            total: number;
-          }
-        | undefined;
-      try {
-        searchResult = await client.search(
-          rooms,
-          sanitizedQuery ?? '',
-          order ?? SearchOrderBy.Recent,
-          limit,
-          nextBatch,
-          senders,
-          mentionedUser,
-          mentionedRoom,
-          mentionedUserIds,
-          domains,
-          hasTypes,
-          reactions,
-          afterTs,
-          beforeTs
-        );
-      } catch {
-        searchResult = undefined;
-      }
+      const searchResult = await client.search(
+        rooms,
+        sanitizedQuery ?? '',
+        order ?? SearchOrderBy.Recent,
+        limit,
+        nextBatch,
+        senders,
+        mentionedUser,
+        mentionedRoom,
+        mentionedUserIds,
+        domains,
+        hasTypes,
+        reactions,
+        afterTs,
+        beforeTs,
+        signal
+      );
 
       const allLocalResults = searchResult?.results ?? [];
-      const localHasMore = !!searchResult && searchResult.results.length === limit;
+      const localHasMore = searchResult?.hasMore ?? false;
       const lastResult = searchResult?.results[searchResult.results.length - 1];
 
       let nextToken: string | undefined;
       if (localHasMore && lastResult) {
-        if (order === SearchOrderBy.Rank) {
-          nextToken = String((nextBatch ? parseInt(nextBatch, 10) : 0) + (searchResult?.results.length ?? 0));
+        if (order === SearchOrderBy.Rank && sanitizedQuery) {
+          nextToken = String(
+            (nextBatch ? parseInt(nextBatch, 10) : 0) + (searchResult?.results.length ?? 0)
+          );
         } else {
           nextToken = JSON.stringify({
             ts: lastResult.origin_server_ts,
@@ -341,79 +334,83 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     typeof afterTs === 'number' ||
     typeof beforeTs === 'number';
 
-  const searchCount = useCallback(async (): Promise<number | null> => {
-    if (
-      rooms.length === 0 ||
-      (kind === 'unencrypted' && !term) ||
-      (kind === 'encrypted' && !term && !hasEncryptedFilters)
-    ) {
-      return null;
-    }
-
-    if (kind === 'unencrypted') return null;
-
-    if (!encryptedSearchIndex) {
-      return null;
-    }
-
-    const client = getMessageIndexClient();
-    const userId = mx.getUserId();
-    if (!userId) {
-      return null;
-    }
-    if (!client.isInitialized()) {
-      try {
-        await client.init(userId);
-      } catch {
+  const searchCount = useCallback(
+    async (signal?: AbortSignal): Promise<number | null> => {
+      if (
+        rooms.length === 0 ||
+        (kind === 'unencrypted' && !term) ||
+        (kind === 'encrypted' && !term && !hasEncryptedFilters)
+      ) {
         return null;
       }
-    }
-    if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
-      return null;
-    }
 
-    const sanitizedQuery = term
-      ? term
-          .split(/\s+/)
-          .filter((w) => w.length > 0)
-          .map((w) => `"${w.replace(/"/g, '""')}"`)
-          .join(' ')
-      : undefined;
+      if (kind === 'unencrypted') return null;
 
-    if (term && !sanitizedQuery) {
-      return null;
-    }
+      if (!encryptedSearchIndex) {
+        return null;
+      }
 
-    return client.searchCount(
+      const client = getMessageIndexClient();
+      const userId = mx.getUserId();
+      if (!userId) {
+        return null;
+      }
+      if (!client.isInitialized()) {
+        try {
+          await client.init(userId);
+        } catch {
+          return null;
+        }
+      }
+      if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
+        return null;
+      }
+
+      const sanitizedQuery = term
+        ? term
+            .split(/\s+/)
+            .filter((w) => w.length > 0)
+            .map((w) => `"${w.replace(/"/g, '""')}"`)
+            .join(' ')
+        : undefined;
+
+      if (term && !sanitizedQuery) {
+        return null;
+      }
+
+      return client.searchCount(
+        rooms,
+        sanitizedQuery ?? '',
+        senders,
+        mentionedUser,
+        mentionedRoom,
+        mentionedUserIds,
+        domains,
+        hasTypes,
+        reactions,
+        afterTs,
+        beforeTs,
+        signal
+      );
+    },
+    [
       rooms,
-      sanitizedQuery ?? '',
+      mx,
+      kind,
+      term,
+      hasEncryptedFilters,
       senders,
-      mentionedUser,
-      mentionedRoom,
       mentionedUserIds,
       domains,
-      hasTypes,
       reactions,
+      encryptedSearchIndex,
+      mentionedUser,
+      mentionedRoom,
+      hasTypes,
       afterTs,
-      beforeTs
-    );
-  }, [
-    rooms,
-    mx,
-    kind,
-    term,
-    hasEncryptedFilters,
-    senders,
-    mentionedUserIds,
-    domains,
-    reactions,
-    encryptedSearchIndex,
-    mentionedUser,
-    mentionedRoom,
-    hasTypes,
-    afterTs,
-    beforeTs,
-  ]);
+      beforeTs,
+    ]
+  );
 
   return searchCount;
 };

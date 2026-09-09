@@ -4,6 +4,8 @@ import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
 import { mentionCandidateFilter } from './nameMentionsQuery';
 import { rebuildNormalizedSearchIndex } from './normalizeSearchIndex';
 import { normalizeIndexQuery } from './searchText';
+import { CooperativeSearch, installSearchTracking } from './cooperativeSearch';
+import { readMentionBatch } from './localMentionScan';
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -21,13 +23,25 @@ import type {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let db: any = null;
+let searchEngine: CooperativeSearch;
+let databaseSession = '';
+const searchJobs = new Map<number, { controller: AbortController; done: Promise<unknown> }>();
+let optimizeTimer: ReturnType<typeof setTimeout> | undefined;
+let indexedSinceOptimize = 10000;
+async function stopSearchJobs() {
+  clearTimeout(optimizeTimer);
+  const jobs = [...searchJobs.values()];
+  jobs.forEach(({ controller }) => controller.abort());
+  await Promise.allSettled(jobs.map(({ done }) => done));
+}
 let persistentStorageAvailable = false;
 let currentUserId: string | null = null;
 let sqlite3ModulePromise: Promise<any> | null = null;
 
 function isIgnorableOpfsBootstrapMessage(args: unknown[]): boolean {
-  return args.some((arg) =>
-    typeof arg === 'string' && arg.includes('Ignoring inability to install OPFS sqlite3_vfs')
+  return args.some(
+    (arg) =>
+      typeof arg === 'string' && arg.includes('Ignoring inability to install OPFS sqlite3_vfs')
   );
 }
 
@@ -91,6 +105,25 @@ function query(sql: string, bind?: any[]): any[][] {
 function run(sql: string, bind?: any[]): void {
   if (!db) throw new Error('DB not initialized');
   db.exec({ sql, bind });
+}
+
+function scheduleOptimize() {
+  clearTimeout(optimizeTimer);
+  if (indexedSinceOptimize < 10000) return;
+  optimizeTimer = setTimeout(() => {
+    if (!db) return;
+    if (searchJobs.size > 0) {
+      scheduleOptimize();
+      return;
+    }
+    try {
+      run('PRAGMA analysis_limit=400;');
+      run('PRAGMA optimize=0x10002;');
+      indexedSinceOptimize = 0;
+    } catch {
+      /* Maintenance must not prevent indexing or search. */
+    }
+  }, 2000);
 }
 
 function beginTransaction(): void {
@@ -197,7 +230,9 @@ function initializeSchema(): void {
       run('ALTER TABLE backfill_jobs ADD COLUMN indexed_message_count INTEGER NOT NULL DEFAULT 0;');
     }
     if (!tableColumnExists('backfill_jobs', 'indexed_reaction_count')) {
-      run('ALTER TABLE backfill_jobs ADD COLUMN indexed_reaction_count INTEGER NOT NULL DEFAULT 0;');
+      run(
+        'ALTER TABLE backfill_jobs ADD COLUMN indexed_reaction_count INTEGER NOT NULL DEFAULT 0;'
+      );
     }
   }
   const version = getSchemaVersion();
@@ -321,7 +356,14 @@ async function initDatabase(userId: string): Promise<void> {
     migrateSchema(existingVersion);
   }
 
-  run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [now()]);
+  installSearchTracking(query);
+  searchEngine = new CooperativeSearch(query);
+  databaseSession = crypto.randomUUID();
+  scheduleOptimize();
+
+  run("UPDATE backfill_jobs SET status = 'pending', updated_at = ? WHERE status = 'running';", [
+    now(),
+  ]);
   run(
     `UPDATE backfill_jobs
      SET status = 'failed', last_error = 'Gap job missing required bounds or start token', updated_at = ?
@@ -393,7 +435,10 @@ function getReactionSummary(
 
 function upsertReactionSummary(event: IndexableEvent): void {
   if (!event.reaction) return;
-  const summary = getReactionSummary(event.reaction.targetEventId, event.reaction.reactionCanonicalKey);
+  const summary = getReactionSummary(
+    event.reaction.targetEventId,
+    event.reaction.reactionCanonicalKey
+  );
   if (!summary) {
     run(
       `INSERT INTO event_reaction_summary (
@@ -667,8 +712,14 @@ function deleteEvent(roomId: string, eventId: string): void {
   try {
     deleteReactionEventById(eventId);
     deleteEventSideRows(eventId);
-    run('DELETE FROM event_reaction_summary WHERE target_event_id = ? AND room_id = ?;', [eventId, roomId]);
-    run('DELETE FROM event_reactions WHERE target_event_id = ? AND room_id = ?;', [eventId, roomId]);
+    run('DELETE FROM event_reaction_summary WHERE target_event_id = ? AND room_id = ?;', [
+      eventId,
+      roomId,
+    ]);
+    run('DELETE FROM event_reactions WHERE target_event_id = ? AND room_id = ?;', [
+      eventId,
+      roomId,
+    ]);
     run('DELETE FROM events WHERE event_id = ? AND room_id = ?;', [eventId, roomId]);
     refreshRoomStats(roomId);
     commitTransaction();
@@ -684,16 +735,10 @@ function replacePrimaryKey(
   oldId: string,
   newId: string
 ): boolean {
-  const existingOld = query(
-    `SELECT 1 FROM ${tableName} WHERE ${keyColumn} = ? LIMIT 1;`,
-    [oldId]
-  );
+  const existingOld = query(`SELECT 1 FROM ${tableName} WHERE ${keyColumn} = ? LIMIT 1;`, [oldId]);
   if (existingOld.length === 0) return false;
 
-  const existingNew = query(
-    `SELECT 1 FROM ${tableName} WHERE ${keyColumn} = ? LIMIT 1;`,
-    [newId]
-  );
+  const existingNew = query(`SELECT 1 FROM ${tableName} WHERE ${keyColumn} = ? LIMIT 1;`, [newId]);
   if (existingNew.length > 0) {
     run(`DELETE FROM ${tableName} WHERE ${keyColumn} = ?;`, [oldId]);
     return true;
@@ -719,22 +764,29 @@ function replaceEventId(roomId: string, oldEventId: string, newEventId: string):
     replacePrimaryKey('event_reactions', 'reaction_event_id', oldEventId, newEventId);
 
     run('UPDATE events SET thread_root_id = ? WHERE thread_root_id = ?;', [newEventId, oldEventId]);
-    run('UPDATE events SET reply_to_event_id = ? WHERE reply_to_event_id = ?;', [newEventId, oldEventId]);
-    run('UPDATE event_reactions SET target_event_id = ? WHERE target_event_id = ?;', [newEventId, oldEventId]);
-    run(
-      'UPDATE event_reaction_summary SET target_event_id = ? WHERE target_event_id = ?;',
-      [newEventId, oldEventId]
-    );
+    run('UPDATE events SET reply_to_event_id = ? WHERE reply_to_event_id = ?;', [
+      newEventId,
+      oldEventId,
+    ]);
+    run('UPDATE event_reactions SET target_event_id = ? WHERE target_event_id = ?;', [
+      newEventId,
+      oldEventId,
+    ]);
+    run('UPDATE event_reaction_summary SET target_event_id = ? WHERE target_event_id = ?;', [
+      newEventId,
+      oldEventId,
+    ]);
 
     run('UPDATE rooms SET sync_head_event_id = ? WHERE room_id = ? AND sync_head_event_id = ?;', [
       newEventId,
       roomId,
       oldEventId,
     ]);
-    run(
-      'UPDATE backfill_jobs SET from_event_id = ? WHERE room_id = ? AND from_event_id = ?;',
-      [newEventId, roomId, oldEventId]
-    );
+    run('UPDATE backfill_jobs SET from_event_id = ? WHERE room_id = ? AND from_event_id = ?;', [
+      newEventId,
+      roomId,
+      oldEventId,
+    ]);
     run('UPDATE backfill_jobs SET to_event_id = ? WHERE room_id = ? AND to_event_id = ?;', [
       newEventId,
       roomId,
@@ -810,10 +862,18 @@ function updateEventContent(eventId: string, content: Record<string, unknown>): 
 
 function getStoredMessageSelect(prefix?: string): string {
   const column = (name: string) => (prefix ? `${prefix}.${name}` : name);
-  return `${prefix ? `${prefix}.rowid` : 'rowid'}, ${column('event_id')}, ${column('room_id')}, ${column('sender')}, ${column('origin_server_ts')}, ${column('type')}, ${column('msgtype')},
-          ${column('content_kind')}, ${column('search_text')}, ${column('body')}, ${column('formatted_body')}, ${column('effective_content_json')},
-          ${column('mentions_room')}, ${column('mentions_user')}, ${column('thread_root_id')}, ${column('reply_to_event_id')},
-          ${column('relation_type')}, ${column('has_url')}, ${column('has_media')}, ${column('has_attachment')},
+  return `${prefix ? `${prefix}.rowid` : 'rowid'}, ${column('event_id')}, ${column(
+    'room_id'
+  )}, ${column('sender')}, ${column('origin_server_ts')}, ${column('type')}, ${column('msgtype')},
+          ${column('content_kind')}, ${column('search_text')}, ${column('body')}, ${column(
+    'formatted_body'
+  )}, ${column('effective_content_json')},
+          ${column('mentions_room')}, ${column('mentions_user')}, ${column(
+    'thread_root_id'
+  )}, ${column('reply_to_event_id')},
+          ${column('relation_type')}, ${column('has_url')}, ${column('has_media')}, ${column(
+    'has_attachment'
+  )},
           ${column('has_poll')}, ${column('has_sticker')}`;
 }
 
@@ -940,311 +1000,11 @@ function getReactionSummariesForMessages(
   return summariesByEventId;
 }
 
-function applyReactionFilters(
-  filters: string[],
-  bind: Array<string | number>,
-  reactions?: ReactionSearchFilter
-): void {
-  if (!reactions || reactions.predicates.length === 0) return;
-
-  const predicateClauses = reactions.predicates.flatMap((predicate) => {
-    const canonicalKeys =
-      predicate.reactions
-        ?.map((reaction) => reaction.canonicalKey)
-        .filter((key): key is string => typeof key === 'string' && key.length > 0) ?? [];
-    const hasCanonicalKey = canonicalKeys.length > 0;
-    const hasSender = typeof predicate.sender === 'string' && predicate.sender.length > 0;
-
-    if (!hasCanonicalKey && !hasSender) return [];
-
-    if (hasCanonicalKey && hasSender) {
-      const placeholders = canonicalKeys.map(() => '?').join(', ');
-      bind.push(...canonicalKeys, predicate.sender as string);
-      return [
-        `EXISTS (
-          SELECT 1
-          FROM event_reactions er
-          WHERE er.target_event_id = e.event_id
-            AND er.reaction_canonical_key IN (${placeholders})
-            AND er.sender = ?
-        )`,
-      ];
-    }
-
-    if (hasCanonicalKey) {
-      const placeholders = canonicalKeys.map(() => '?').join(', ');
-      bind.push(...canonicalKeys);
-      return [
-        `EXISTS (
-          SELECT 1
-          FROM event_reaction_summary ers
-          WHERE ers.target_event_id = e.event_id
-            AND ers.reaction_canonical_key IN (${placeholders})
-        )`,
-      ];
-    }
-
-    bind.push(predicate.sender as string);
-    return [
-      `EXISTS (
-        SELECT 1
-        FROM event_reactions er
-        WHERE er.target_event_id = e.event_id
-          AND er.sender = ?
-      )`,
-    ];
-  });
-
-  if (predicateClauses.length > 0) {
-    filters.push(`(${predicateClauses.join(' OR ')})`);
-  }
-}
-
-function applyDomainFilters(
-  filters: string[],
-  bind: Array<string | number>,
-  domains?: string[]
-): void {
-  if (!domains || domains.length === 0) return;
-
-  const normalizedDomains = domains
-    .map((domain) => domain.trim().toLowerCase())
-    .filter((domain) => domain.length > 0);
-  if (normalizedDomains.length === 0) return;
-
-  const placeholders = normalizedDomains.map(() => '?').join(', ');
-  filters.push(
-    `EXISTS (
-      SELECT 1
-      FROM event_urls eu
-      WHERE eu.event_id = e.event_id
-        AND eu.url_domain IN (${placeholders})
-    )`
-  );
-  bind.push(...normalizedDomains);
-}
-
-function applyTypeFilters(
-  filters: string[],
-  bind: Array<string | number>,
-  hasTypes?: string[]
-): void {
-  if (!hasTypes || hasTypes.length === 0) return;
-
-  const typeFilters: string[] = [];
-  const msgtypes = Array.from(
-    new Set(
-      hasTypes.flatMap((hasType) => {
-        if (hasType === 'image') return ['m.image'];
-        if (hasType === 'video') return ['m.video'];
-        if (hasType === 'audio') return ['m.audio'];
-        if (hasType === 'file') return ['m.file'];
-        if (hasType === 'location') return ['m.location'];
-        return [];
-      })
-    )
-  );
-
-  if (msgtypes.length > 0) {
-    const placeholders = msgtypes.map(() => '?').join(', ');
-    typeFilters.push(`e.msgtype IN (${placeholders})`);
-    bind.push(...msgtypes);
-  }
-
-  if (hasTypes.includes('sticker')) {
-    typeFilters.push('e.has_sticker = 1');
-  }
-  if (hasTypes.includes('url')) {
-    typeFilters.push('e.has_url = 1');
-  }
-  if (hasTypes.includes('poll')) {
-    typeFilters.push('e.has_poll = 1');
-  }
-
-  if (typeFilters.length > 0) {
-    filters.push(`(${typeFilters.join(' OR ')})`);
-  }
-}
-
-function search(
+function searchSenders(
   roomIds: string[],
-  searchQuery: string,
-  orderBy: string | undefined,
-  limit: number,
-  pageToken?: string,
-  senders?: string[],
-  mentionedUser?: boolean,
-  mentionedRoom?: boolean,
-  mentionedUserIds?: string[],
-  domains?: string[],
-  hasTypes?: string[],
-  reactions?: ReactionSearchFilter,
-  afterTs?: number,
-  beforeTs?: number
-): { results: StoredMessage[]; total: number } {
-  if (roomIds.length === 0) {
-    return { results: [], total: 0 };
-  }
-
-  const roomPlaceholders = roomIds.map(() => '?').join(', ');
-  const useFullTextSearch = searchQuery.trim().length > 0;
-  const filters = [`e.room_id IN (${roomPlaceholders})`];
-  const baseBind: Array<string | number> = [...roomIds];
-
-  if (useFullTextSearch) {
-    filters.push('events_fts MATCH ?');
-    baseBind.push(normalizeIndexQuery(searchQuery));
-  }
-
-  if (senders && senders.length > 0) {
-    const senderPlaceholders = senders.map(() => '?').join(', ');
-    filters.push(`e.sender IN (${senderPlaceholders})`);
-    baseBind.push(...senders);
-  }
-
-  if (mentionedUser) {
-    filters.push('e.mentions_user = 1');
-  }
-
-  if (mentionedRoom) {
-    filters.push('e.mentions_room = 1');
-  }
-
-  if (mentionedUserIds && mentionedUserIds.length > 0) {
-    const mentionPlaceholders = mentionedUserIds.map(() => '?').join(', ');
-    filters.push(
-      `EXISTS (
-        SELECT 1
-        FROM event_mentions em
-        WHERE em.event_id = e.event_id
-          AND em.mentioned_user_id IN (${mentionPlaceholders})
-      )`
-    );
-    baseBind.push(...mentionedUserIds);
-  }
-
-  applyTypeFilters(filters, baseBind, hasTypes);
-  applyDomainFilters(filters, baseBind, domains);
-  applyReactionFilters(filters, baseBind, reactions);
-
-  if (typeof afterTs === 'number' && Number.isFinite(afterTs)) {
-    filters.push('e.origin_server_ts >= ?');
-    baseBind.push(afterTs);
-  }
-
-  if (typeof beforeTs === 'number' && Number.isFinite(beforeTs)) {
-    filters.push('e.origin_server_ts <= ?');
-    baseBind.push(beforeTs);
-  }
-
-  let paginationClause = '';
-  let paginationBind: Array<string | number> = [];
-  let sortClause = 'e.origin_server_ts DESC, e.event_id DESC';
-  let limitOffsetClause = 'LIMIT ?';
-  let limitOffsetBind: Array<string | number> = [limit];
-
-  if (orderBy === 'rank') {
-    const offset = pageToken ? parseInt(pageToken, 10) : 0;
-    if (useFullTextSearch) {
-      sortClause = 'bm25(events_fts) ASC, e.origin_server_ts DESC, e.event_id DESC';
-      limitOffsetClause = 'LIMIT ? OFFSET ?';
-      limitOffsetBind = [limit, Number.isNaN(offset) ? 0 : offset];
-    }
-  } else if (orderBy === 'oldest') {
-    sortClause = 'e.origin_server_ts ASC, e.event_id ASC';
-    if (pageToken) {
-      try {
-        const parsed = JSON.parse(pageToken) as { ts?: number; eventId?: string };
-        if (typeof parsed.ts === 'number' && typeof parsed.eventId === 'string') {
-          paginationClause =
-            ' AND (e.origin_server_ts > ? OR (e.origin_server_ts = ? AND e.event_id > ?))';
-          paginationBind = [parsed.ts, parsed.ts, parsed.eventId];
-        }
-      } catch {
-        // ignore invalid pagination token
-      }
-    }
-  } else if (pageToken) {
-    try {
-      const parsed = JSON.parse(pageToken) as { ts?: number; eventId?: string };
-      if (typeof parsed.ts === 'number' && typeof parsed.eventId === 'string') {
-        paginationClause =
-          ' AND (e.origin_server_ts < ? OR (e.origin_server_ts = ? AND e.event_id < ?))';
-        paginationBind = [parsed.ts, parsed.ts, parsed.eventId];
-      }
-    } catch {
-      // ignore invalid pagination token
-    }
-  }
-
-  const filteredBind = [...baseBind, ...paginationBind];
-
-  const countRows = query(
-    `SELECT COUNT(*)
-     FROM events e
-     ${useFullTextSearch ? 'JOIN events_fts ON events_fts.rowid = e.rowid' : ''}
-     WHERE ${filters.join(' AND ')};`,
-    baseBind
-  );
-  const total = (countRows[0]?.[0] as number) ?? 0;
-
-  const rows = query(
-    `SELECT ${getStoredMessageSelect('e')}
-     FROM events e
-     ${useFullTextSearch ? 'JOIN events_fts ON events_fts.rowid = e.rowid' : ''}
-     WHERE ${filters.join(' AND ')}${paginationClause}
-     ORDER BY ${sortClause}
-     ${limitOffsetClause};`,
-    [...filteredBind, ...limitOffsetBind]
-  );
-
-  const results = rows.map((row) => mapStoredMessageRow(row));
-  const reactionSummaries = getReactionSummariesForMessages(
-    results.map((message) => message.event_id),
-    reactions
-  );
-
-  return {
-    results: results.map((message) => ({
-      ...message,
-      reaction_summaries: reactionSummaries.get(message.event_id),
-    })),
-    total,
-  };
-}
-
-function searchCount(
-  roomIds: string[],
-  searchQuery: string,
-  senders?: string[],
-  mentionedUser?: boolean,
-  mentionedRoom?: boolean,
-  mentionedUserIds?: string[],
-  domains?: string[],
-  hasTypes?: string[],
-  reactions?: ReactionSearchFilter,
-  afterTs?: number,
-  beforeTs?: number
-): number {
-  return search(
-    roomIds,
-    searchQuery,
-    undefined,
-    1,
-    undefined,
-    senders,
-    mentionedUser,
-    mentionedRoom,
-    mentionedUserIds,
-    domains,
-    hasTypes,
-    reactions,
-    afterTs,
-    beforeTs
-  ).total;
-}
-
-function searchSenders(roomIds: string[], senderQuery: string | undefined, limit: number): string[] {
+  senderQuery: string | undefined,
+  limit: number
+): string[] {
   if (roomIds.length === 0) return [];
 
   const roomPlaceholders = roomIds.map(() => '?').join(', ');
@@ -1334,7 +1094,11 @@ function searchReactionSenders(
   return rows.map((row) => row[0] as string);
 }
 
-function searchUrlDomains(roomIds: string[], domainQuery: string | undefined, limit: number): string[] {
+function searchUrlDomains(
+  roomIds: string[],
+  domainQuery: string | undefined,
+  limit: number
+): string[] {
   if (roomIds.length === 0) return [];
 
   const roomPlaceholders = roomIds.map(() => '?').join(', ');
@@ -1438,7 +1202,11 @@ function getStoredMessageDebug(
   };
 }
 
-function debugSearchMatch(roomId: string, eventId: string, queryText: string): { query: string; matches: boolean } {
+function debugSearchMatch(
+  roomId: string,
+  eventId: string,
+  queryText: string
+): { query: string; matches: boolean } {
   const rows = query(
     `SELECT 1
      FROM events e
@@ -1507,7 +1275,10 @@ function getRoomStatus(roomId: string): RoomIndexStatus | null {
   };
 }
 
-function listIndexedRooms(limit: number, offset: number): { rooms: RoomIndexStatus[]; total: number } {
+function listIndexedRooms(
+  limit: number,
+  offset: number
+): { rooms: RoomIndexStatus[]; total: number } {
   const totalRows = query(
     `SELECT COUNT(*)
      FROM rooms
@@ -1552,7 +1323,7 @@ function getEventTimestamp(roomId: string, eventId: string): number | null {
     'SELECT origin_server_ts FROM events WHERE room_id = ? AND event_id = ? LIMIT 1;',
     [roomId, eventId]
   );
-  return rows.length === 0 ? null : ((rows[0]?.[0] as number | null | undefined) ?? null);
+  return rows.length === 0 ? null : (rows[0]?.[0] as number | null | undefined) ?? null;
 }
 
 function hasActiveGapJob(roomId: string): boolean {
@@ -1624,7 +1395,10 @@ function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: s
     const currentSyncHead = (currentRows[0]?.[1] as string | null | undefined) ?? null;
 
     if (!enabled) {
-      run('UPDATE rooms SET backfetch_enabled = 0, updated_at = ? WHERE room_id = ?;', [now(), roomId]);
+      run('UPDATE rooms SET backfetch_enabled = 0, updated_at = ? WHERE room_id = ?;', [
+        now(),
+        roomId,
+      ]);
       run(
         `UPDATE backfill_jobs
          SET status = 'paused', retry_at = NULL, updated_at = ?
@@ -1664,7 +1438,10 @@ function setBackfetchEnabled(roomId: string, enabled: boolean, latestEventId?: s
       );
     }
 
-    run('UPDATE rooms SET backfetch_enabled = 1, updated_at = ? WHERE room_id = ?;', [now(), roomId]);
+    run('UPDATE rooms SET backfetch_enabled = 1, updated_at = ? WHERE room_id = ?;', [
+      now(),
+      roomId,
+    ]);
     commitTransaction();
   } catch (error) {
     rollbackTransaction();
@@ -1706,13 +1483,16 @@ function scheduleGapAndAdvanceSyncHead(
   beginTransaction();
   try {
     ensureRoom(roomId);
-    const rows = query('SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;', [
-      roomId,
-    ]);
+    const rows = query(
+      'SELECT backfetch_enabled, sync_head_event_id FROM rooms WHERE room_id = ?;',
+      [roomId]
+    );
     const backfetchEnabled = ((rows[0]?.[0] as number | undefined) ?? 0) === 1;
     const previousSyncHead = (rows[0]?.[1] as string | null | undefined) ?? null;
     const oldestEventTs = getEventTimestamp(roomId, oldestEventId);
-    const previousSyncHeadTs = previousSyncHead ? getEventTimestamp(roomId, previousSyncHead) : null;
+    const previousSyncHeadTs = previousSyncHead
+      ? getEventTimestamp(roomId, previousSyncHead)
+      : null;
     const validOrdering =
       oldestEventTs !== null && previousSyncHeadTs !== null && previousSyncHeadTs < oldestEventTs;
 
@@ -1994,6 +1774,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'indexEvents':
         indexEvents(msg.events);
+        indexedSinceOptimize += msg.events.length;
+        scheduleOptimize();
         send({ id: msg.id, type: 'ok' });
         break;
       case 'deleteEvent':
@@ -2008,43 +1790,67 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         updateEventContent(msg.eventId, msg.content);
         send({ id: msg.id, type: 'ok' });
         break;
-      case 'search': {
-        const result = search(
-          msg.roomIds,
-          msg.query,
-          msg.orderBy,
-          msg.limit,
-          msg.pageToken,
-          msg.senders,
-          msg.mentionedUser,
-          msg.mentionedRoom,
-          msg.mentionedUserIds,
-          msg.domains,
-          msg.hasTypes,
-          msg.reactions,
-          msg.afterTs,
-          msg.beforeTs
-        );
-        send({ id: msg.id, type: 'searchResults', results: result.results, total: result.total });
+      case 'cancel':
+        searchJobs.get(msg.requestId)?.controller.abort();
         break;
-      }
+      case 'search':
       case 'searchCount': {
-        const count = searchCount(
-          msg.roomIds,
-          msg.query,
-          msg.senders,
-          msg.mentionedUser,
-          msg.mentionedRoom,
-          msg.mentionedUserIds,
-          msg.domains,
-          msg.hasTypes,
-          msg.reactions,
-          msg.afterTs,
-          msg.beforeTs
-        );
-        send({ id: msg.id, type: 'countResult', count });
+        const controller = new AbortController();
+        const done = (async () => {
+          if (msg.type === 'searchCount') {
+            const count = await searchEngine.count(msg, controller.signal);
+            send({ id: msg.id, type: 'countResult', count });
+          } else {
+            const page = await searchEngine.page(msg, controller.signal);
+            const rows = page.ids.length
+              ? query(
+                  `SELECT ${getStoredMessageSelect()} FROM events WHERE rowid IN (${page.ids
+                    .map(() => '?')
+                    .join(',')})`,
+                  page.ids
+                ).map(mapStoredMessageRow)
+              : [];
+            const byId = new Map(rows.map((row) => [row.row_id, row]));
+            const results = page.ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+            const summaries = getReactionSummariesForMessages(
+              results.map((row) => row.event_id),
+              msg.reactions
+            );
+            send({
+              id: msg.id,
+              type: 'searchResults',
+              hasMore: page.hasMore,
+              results: results.map((row) => ({
+                ...row,
+                reaction_summaries: summaries.get(row.event_id),
+              })),
+            });
+          }
+        })();
+        searchJobs.set(msg.id, { controller, done });
+        try {
+          await done;
+        } finally {
+          searchJobs.delete(msg.id);
+        }
         break;
       }
+      case 'scanMentions':
+        send({
+          id: msg.id,
+          type: 'mentionBatch',
+          batch: readMentionBatch(
+            query,
+            databaseSession,
+            msg.roomId,
+            msg.limit,
+            msg.cursor,
+            msg.newerThan,
+            msg.version,
+            msg.scannedFrom
+          ),
+        });
+        break;
       case 'searchSenders':
         send({
           id: msg.id,
@@ -2091,7 +1897,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         });
         break;
       case 'getStoredMessage':
-        send({ id: msg.id, type: 'storedMessage', message: getStoredMessage(msg.roomId, msg.eventId) });
+        send({
+          id: msg.id,
+          type: 'storedMessage',
+          message: getStoredMessage(msg.roomId, msg.eventId),
+        });
         break;
       case 'getStoredMessageDebug':
         send({
@@ -2116,7 +1926,12 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'listIndexedRooms': {
         const indexedRooms = listIndexedRooms(msg.limit, msg.offset);
-        send({ id: msg.id, type: 'indexedRooms', rooms: indexedRooms.rooms, total: indexedRooms.total });
+        send({
+          id: msg.id,
+          type: 'indexedRooms',
+          rooms: indexedRooms.rooms,
+          total: indexedRooms.total,
+        });
         break;
       }
       case 'hasEvent':
@@ -2177,10 +1992,12 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         send({ id: msg.id, type: 'ok' });
         break;
       case 'deleteDatabase':
+        await stopSearchJobs();
         deleteDatabase();
         send({ id: msg.id, type: 'ok' });
         break;
       case 'close':
+        await stopSearchJobs();
         close();
         send({ id: msg.id, type: 'ok' });
         break;

@@ -199,7 +199,48 @@ export type ReactionSearchFilter = {
 };
 
 // Main thread → Worker
+export type SearchOptions = {
+  roomIds: string[];
+  query: string;
+  senders?: string[];
+  mentionedUser?: boolean;
+  mentionedRoom?: boolean;
+  mentionedUserIds?: string[];
+  domains?: string[];
+  hasTypes?: string[];
+  reactions?: ReactionSearchFilter;
+  afterTs?: number;
+  beforeTs?: number;
+};
+
+export type MentionCursor = { ts: number; eventId: string };
+export type MentionScanRow = {
+  eventId: string;
+  originServerTs: number;
+  sender: string;
+  content: string;
+};
+export type MentionBatch = {
+  hasOlder?: boolean;
+  rows: MentionScanRow[];
+  cursor?: MentionCursor;
+  hasMore: boolean;
+  version: string;
+  reset: boolean;
+};
+
 export type WorkerRequest =
+  | { id: number; type: 'cancel'; requestId: number }
+  | {
+      id: number;
+      type: 'scanMentions';
+      roomId: string;
+      limit: number;
+      cursor?: MentionCursor;
+      newerThan?: MentionCursor;
+      scannedFrom?: MentionCursor;
+      version?: string;
+    }
   | { id: number; type: 'init'; userId: string }
   | { id: number; type: 'indexEvents'; events: IndexableEvent[] }
   | { id: number; type: 'deleteEvent'; roomId: string; eventId: string }
@@ -350,7 +391,8 @@ export type WorkerResponse =
   | { id: number; type: 'storedMessage'; message: StoredMessage | null }
   | { id: number; type: 'storedMessageDebug'; debug: StoredMessageDebug }
   | { id: number; type: 'searchMatchDebug'; debug: SearchMatchDebug }
-  | { id: number; type: 'searchResults'; results: StoredMessage[]; total: number }
+  | { id: number; type: 'searchResults'; results: StoredMessage[]; hasMore: boolean }
+  | { id: number; type: 'mentionBatch'; batch: MentionBatch }
   | { id: number; type: 'countResult'; count: number }
   | { id: number; type: 'senderResults'; senders: string[] }
   | { id: number; type: 'mentionedUserResults'; userIds: string[] }

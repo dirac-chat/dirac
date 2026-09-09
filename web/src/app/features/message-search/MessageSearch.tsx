@@ -104,15 +104,13 @@ const isReactionKind = (value: unknown): value is ReactionKind =>
 
 const parseReactionSelection = (
   value: unknown
-):
-  | {
-      canonicalKey: string;
-      reactionKind?: ReactionKind;
-      reactionUnicode?: string;
-      reactionMxcUrl?: string;
-      shortcode?: string;
-    }
-  | null => {
+): {
+  canonicalKey: string;
+  reactionKind?: ReactionKind;
+  reactionUnicode?: string;
+  reactionMxcUrl?: string;
+  shortcode?: string;
+} | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
 
   const record = value as Record<string, unknown>;
@@ -193,7 +191,7 @@ const getStoredSearchMode = (): SearchMode => {
 };
 
 const getStoredEncryptedCountPreference = (): boolean =>
-  window.localStorage.getItem(ENCRYPTED_COUNT_STORAGE_KEY) === 'true';
+  window.localStorage.getItem(ENCRYPTED_COUNT_STORAGE_KEY) !== 'false';
 
 const parseSearchMode = (value?: string): SearchMode | undefined => {
   if (value === 'encrypted' || value === 'unencrypted') return value;
@@ -283,8 +281,10 @@ export function MessageSearch({
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
-  const { loading: encryptedSearchAvailabilityLoading, unavailableReason: encryptedSearchUnavailableReason } =
-    useEncryptedSearchAvailability();
+  const {
+    loading: encryptedSearchAvailabilityLoading,
+    unavailableReason: encryptedSearchUnavailableReason,
+  } = useEncryptedSearchAvailability();
   const openRoomSettings = useOpenRoomSettings();
   const [searchMode, setSearchMode] = useState<SearchMode>(getStoredSearchMode);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -359,8 +359,8 @@ export function MessageSearch({
 
   const searchParamRooms = useMemo(() => {
     if (searchPathSearchParams.rooms) {
-      const joinedRoomIds = decodeSearchParamValueArray(searchPathSearchParams.rooms).filter((rId) =>
-        roomList.includes(rId)
+      const joinedRoomIds = decodeSearchParamValueArray(searchPathSearchParams.rooms).filter(
+        (rId) => roomList.includes(rId)
       );
       return joinedRoomIds.length > 0 ? joinedRoomIds : undefined;
     }
@@ -481,34 +481,36 @@ export function MessageSearch({
       ? !!msgSearchParams.term
       : !!msgSearchParams.term || hasEncryptedFilters);
 
-  const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useInfiniteQuery({
-    enabled: searchEnabled,
-    queryKey: [
-      'search',
-      msgSearchParams.kind,
-      msgSearchParams.term,
-      msgSearchParams.order,
-      msgSearchParams.rooms,
-      msgSearchParams.senders,
-      msgSearchParams.mentionedUserIds,
-      msgSearchParams.domains,
-      msgSearchParams.reactions,
-      msgSearchParams.mentionedUser,
-      msgSearchParams.mentionedRoom,
-      msgSearchParams.hasTypes,
-      msgSearchParams.afterTs,
-      msgSearchParams.beforeTs,
-    ],
-    queryFn: ({ pageParam }) => searchMessages(pageParam),
-    initialPageParam: '',
-    getNextPageParam: (lastPage) => lastPage.nextToken,
-  });
+  const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
+    useInfiniteQuery({
+      enabled: searchEnabled,
+      queryKey: [
+        'search',
+        msgSearchParams.kind,
+        msgSearchParams.term,
+        msgSearchParams.order,
+        msgSearchParams.rooms,
+        msgSearchParams.senders,
+        msgSearchParams.mentionedUserIds,
+        msgSearchParams.domains,
+        msgSearchParams.reactions,
+        msgSearchParams.mentionedUser,
+        msgSearchParams.mentionedRoom,
+        msgSearchParams.hasTypes,
+        msgSearchParams.afterTs,
+        msgSearchParams.beforeTs,
+      ],
+      queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
+      initialPageParam: '',
+      getNextPageParam: (lastPage) => lastPage.nextToken,
+    });
   const {
     data: totalResultCount,
     status: totalCountStatus,
     error: totalCountError,
+    refetch: refetchCount,
   } = useQuery({
-    enabled: showResultCount && searchEnabled,
+    enabled: showResultCount && searchEnabled && status === 'success',
     queryKey: [
       'search-count',
       msgSearchParams.kind,
@@ -524,7 +526,7 @@ export function MessageSearch({
       msgSearchParams.afterTs,
       msgSearchParams.beforeTs,
     ],
-    queryFn: () => searchCount(),
+    queryFn: ({ signal }) => searchCount(signal),
   });
 
   const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
@@ -563,9 +565,19 @@ export function MessageSearch({
   });
   const vItems = virtualizer.getVirtualItems();
 
+  const latestSearch = useRef(msgSearchParams);
+  latestSearch.current = msgSearchParams;
   const handleSearch = (term: string) => {
     if (term === searchPathSearchParams.term) {
-      refetch();
+      refetch().then((result) => {
+        if (
+          result.isSuccess &&
+          latestSearch.current === msgSearchParams &&
+          showResultCount &&
+          searchMode === 'encrypted'
+        )
+          refetchCount();
+      });
       return;
     }
     setSearchParams((prevParams) => {
@@ -861,9 +873,7 @@ export function MessageSearch({
         >
           <Box alignItems="Center" gap="200">
             <Icon size="200" src={Icons.Info} />
-            <Text size="T300">
-              {ENCRYPTED_SEARCH_DISABLED_REASON}
-            </Text>
+            <Text size="T300">{ENCRYPTED_SEARCH_DISABLED_REASON}</Text>
           </Box>
           <Box gap="200" wrap="Wrap" justifyContent="Center">
             <Button
@@ -998,36 +1008,37 @@ export function MessageSearch({
         !msgSearchParams.term &&
         !hasEncryptedFilters &&
         status === 'pending' && (
-        <PageHeroEmpty>
-          <PageHeroSection>
-            <PageHero
-              icon={<Icon size="600" src={Icons.Message} />}
-              title="Search Messages"
-              subTitle="Find helpful messages in your community by searching with related keywords."
-            />
-          </PageHeroSection>
-        </PageHeroEmpty>
-      )}
+          <PageHeroEmpty>
+            <PageHeroSection>
+              <PageHero
+                icon={<Icon size="600" src={Icons.Message} />}
+                title="Search Messages"
+                subTitle="Find helpful messages in your community by searching with related keywords."
+              />
+            </PageHeroSection>
+          </PageHeroEmpty>
+        )}
 
       {!encryptedSearchDisabled &&
         !encryptedSearchUnavailable &&
         !noRoomsInScope &&
-        (msgSearchParams.term || hasEncryptedFilters) &&
-        (
+        (msgSearchParams.term || hasEncryptedFilters) && (
           <Box direction="Column" gap="200">
             <Box alignItems="Center" justifyContent="SpaceBetween" gap="300" wrap="Wrap">
               <Box direction="Column" gap="100">
                 <Text size="H5">
                   {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
                 </Text>
-                {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'pending' && (
-                  <Box alignItems="Center" gap="100">
-                    <Spinner size="100" variant="Secondary" />
-                    <Text size="T200" priority="300">
-                      Counting results...
-                    </Text>
-                  </Box>
-                )}
+                {searchMode === 'encrypted' &&
+                  showResultCount &&
+                  totalCountStatus === 'pending' && (
+                    <Box alignItems="Center" gap="100">
+                      <Spinner size="100" variant="Secondary" />
+                      <Text size="T200" priority="300">
+                        Counting results...
+                      </Text>
+                    </Box>
+                  )}
                 {typeof displayedTotalCount === 'number' && (
                   <Text size="T200" priority="300">
                     {`${displayedTotalCount} total result${displayedTotalCount === 1 ? '' : 's'}`}
