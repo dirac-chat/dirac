@@ -2,6 +2,7 @@ import { MatrixEvent, MsgType } from 'matrix-js-sdk';
 import { M_POLL_KIND_UNDISCLOSED, M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import sanitizeHtml from 'sanitize-html';
+import { normalizeIndexText } from './searchText';
 import { URL_REG } from '../../utils/regex';
 import { sanitizeCustomHtml } from '../../utils/sanitize';
 import {
@@ -108,10 +109,9 @@ function getTextFromContent(content: Record<string, unknown>): string {
 }
 
 function normalizeSearchText(parts: Array<string | undefined>): string | undefined {
-  const text = parts
+  const text = normalizeIndexText(parts
     .flatMap((part) => (typeof part === 'string' ? [part] : []))
-    .join('\n')
-    .normalize('NFC')
+    .join('\n'))
     .replace(/\s+/g, ' ')
     .trim();
   return text || undefined;

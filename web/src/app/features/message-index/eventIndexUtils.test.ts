@@ -90,8 +90,8 @@ test('extracts unstable poll content into searchable poll rows', () => {
     pollKind: 'org.matrix.msc3381.poll.disclosed',
     isUndisclosed: false,
   });
-  assert.match(result.searchText ?? '', /Lunch\?/);
-  assert.match(result.searchText ?? '', /Pizza/);
+  assert.match(result.searchText ?? '', /lunch\?/);
+  assert.match(result.searchText ?? '', /pizza/);
 });
 
 test('extracts custom emoji reactions with canonical MXC identity and shortcode', () => {
@@ -203,7 +203,7 @@ test('reindexStoredEventContent drops stale formatted fields removed by an edit'
 
   assert.ok(result);
   assert.equal(result.formattedBody, undefined);
-  assert.match(result.searchText ?? '', /Now plain text/);
+  assert.match(result.searchText ?? '', /now plain text/);
   assert.doesNotMatch(result.searchText ?? '', /secret-search-term/);
 });
 
@@ -249,7 +249,7 @@ test('does not index hidden href text from formatted body for plain text message
   });
 
   assert.ok(result);
-  assert.match(result.searchText ?? '', /Visible text only/);
+  assert.match(result.searchText ?? '', /visible text only/);
   assert.doesNotMatch(result.searchText ?? '', /secret-search-term/);
 });
 
@@ -278,7 +278,7 @@ test('does not treat reply fallback links in formatted body as message URLs', ()
   assert.equal(result.replyToEventId, '$reply');
   assert.equal(result.hasUrl, false);
   assert.deepEqual(result.urls, []);
-  assert.match(result.searchText ?? '', /Reply text/);
+  assert.match(result.searchText ?? '', /reply text/);
   assert.doesNotMatch(result.searchText ?? '', /previous message/);
   assert.doesNotMatch(result.searchText ?? '', /In reply to/);
 });

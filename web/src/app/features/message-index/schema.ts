@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const CREATE_ROOMS_TABLE = `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -150,7 +150,7 @@ export const CREATE_FTS_TABLE = `
     search_text,
     content='events',
     content_rowid=rowid,
-    tokenize='unicode61'
+    tokenize='unicode61 remove_diacritics 2'
   );
 `;
 

@@ -9,7 +9,8 @@ import {
   CREATE_INDEX_EVENTS_MENTIONS,
 } from './schema';
 import { buildIndexableEvent } from './eventIndexUtils';
-import { normalizeIndexedSearchText } from './normalizeSearchIndex';
+import { normalizeIndexedSearchText, rebuildNormalizedSearchIndex } from './normalizeSearchIndex';
+import { normalizeIndexQuery } from './searchText';
 import { matchesRecentMention } from '../../notifications/mentions';
 
 test('explicit mention query stays indexed; name candidates use FTS, room scope and deduplication', () => {
@@ -57,6 +58,47 @@ test('explicit mention query stays indexed; name candidates use FTS, room scope 
   } finally {
     db.close();
   }
+});
+
+test('FTS rebuild preserves Vietnamese search and modern Unicode case matching, including existing rows', () => {
+  [false, true].forEach((alreadyNfc) => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE events(event_id TEXT, room_id TEXT, mentions_user INTEGER, search_text TEXT, body TEXT)');
+      db.exec(CREATE_FTS_TABLE.replace('unicode61 remove_diacritics 2', 'unicode61'));
+      db.exec(CREATE_FTS_TRIGGER_INSERT);
+      db.exec(CREATE_FTS_TRIGGER_UPDATE);
+      const words = ['Hộ', 'Tuấn', 'Việt', 'ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ'];
+      const insert = db.prepare('INSERT INTO events VALUES (?, ?, 0, ?, ?)');
+      words.forEach((word, i) => insert.run(`$${i}`, '!room', word.normalize(alreadyNfc ? 'NFC' : 'NFD'), word));
+      const originalBodies = db.prepare('SELECT body FROM events ORDER BY rowid').all();
+      const query = (sql: string, bind: (string | number | null)[]) => db.prepare(sql).all(...bind)
+        .map((row) => Object.values(row) as (string | number | null)[]);
+      const run = (sql: string, bind: (string | number | null)[] = []) => { db.prepare(sql).run(...bind); };
+      db.exec('BEGIN');
+      rebuildNormalizedSearchIndex(query, run);
+      db.exec('COMMIT');
+      assert.deepEqual(db.prepare('SELECT body FROM events ORDER BY rowid').all(), originalBodies);
+      const search = (q: string) => db.prepare('SELECT count(*) AS n FROM events_fts WHERE events_fts MATCH ?')
+        .get(normalizeIndexQuery(q))?.n;
+      ['Ho', 'Tuan', 'Viet', '"Hộ"', '"Tuấn"', '"Việt"'].forEach((q) => assert.equal(search(q), 1, q));
+      ['ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ'].forEach((name) => {
+        const filter = mentionCandidateFilter('!room', [name]);
+        const rows = db.prepare(`SELECT body FROM events WHERE ${filter.where}`).all(...filter.bind);
+        assert.equal(rows.length, 2, name);
+        rows.forEach((row) => assert.equal(matchesRecentMention({ body: row.body }, '@me:local', [name]), true));
+      });
+      assert.equal(search('Ho OR Tuan'), 2);
+      assert.equal(search('Ho NOT Tuan'), 1);
+      assert.equal(search('NEAR(Ho Tuan)'), 0);
+      // Writes after migration must still update the replacement FTS table.
+      db.prepare("UPDATE events SET search_text = 'replacement' WHERE event_id = '$0'").run();
+      assert.equal(search('Ho'), 0);
+      assert.equal(search('replacement'), 1);
+      db.prepare("DELETE FROM events WHERE event_id = '$0'").run();
+      assert.equal(search('replacement'), 0);
+    } finally { db.close(); }
+  });
 });
 
 test('new and existing indexed names agree with live matching across canonical Unicode spellings', () => {
