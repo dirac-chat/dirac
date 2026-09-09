@@ -221,6 +221,7 @@ export type MentionScanRow = {
   content: string;
 };
 export type MentionBatch = {
+  hasOlder?: boolean;
   rows: MentionScanRow[];
   cursor?: MentionCursor;
   hasMore: boolean;
@@ -237,6 +238,7 @@ export type WorkerRequest =
       limit: number;
       cursor?: MentionCursor;
       newerThan?: MentionCursor;
+      scannedFrom?: MentionCursor;
       version?: string;
     }
   | { id: number; type: 'init'; userId: string }

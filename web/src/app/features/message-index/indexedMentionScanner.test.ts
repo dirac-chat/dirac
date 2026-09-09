@@ -35,8 +35,8 @@ test('indexed name scans preserve whole-word semantics, refresh heads, resume, a
     const advance = (state: ReturnType<typeof emptyIndexedMentionProgress>, active = () => true) =>
       advanceIndexedMentions(
         state,
-        async (cursor, newer, version) =>
-          readMentionBatch(query, 'session', 'room', 2, cursor, newer, version),
+        async (cursor, newer, version, scannedFrom) =>
+          readMentionBatch(query, 'session', 'room', 2, cursor, newer, version, scannedFrom),
         (content) => matchesRecentMention(content, 'me', ['bob']),
         'me',
         active
@@ -69,6 +69,13 @@ test('indexed name scans preserve whole-word semantics, refresh heads, resume, a
     assert.equal(state.refreshing, false);
     assert.equal(state.hasOlder, false);
     assert.equal(state.head?.eventId, 'g');
+    insert('backfilled', 0, 'bob');
+    state = (await advance(reopenIndexedMentions(state)))!;
+    assert.equal(state.hasOlder, true);
+    assert.equal(state.scanned, 7);
+    state = (await advance(state))!;
+    assert.equal(state.mentions[state.mentions.length - 1]?.eventId, 'backfilled');
+    assert.equal(state.hasOlder, false);
     assert.equal(await advance(state, () => false), undefined);
     db.prepare('UPDATE events SET effective_content_json=? WHERE event_id=?').run(
       JSON.stringify({ body: 'not a mention' }),

@@ -163,7 +163,7 @@ test('count reconciles facet changes in already visited rows', async () => {
   }
 });
 
-test('local mention batches page timestamp ties and invalidate edits, old inserts and rebuild sessions', () => {
+test('local mention batches invalidate changes in scanned history while preserving older backfill progress', () => {
   const { db, query } = setup();
   try {
     let batch = readMentionBatch(query, 'session', 'a', 100);
@@ -192,8 +192,181 @@ test('local mention batches page timestamp ties and invalidate edits, old insert
       VALUES ('old','a','user',1,'m.room.message','message','{}',0,0)`);
     assert.equal(
       readMentionBatch(query, 'session', 'a', 100, next.cursor, undefined, next.version).reset,
+      false
+    );
+    db.exec(`INSERT INTO events(event_id,room_id,sender,origin_server_ts,type,content_kind,effective_content_json,created_at,updated_at)
+      VALUES ('inside','a','user',125,'m.room.message','message','{}',0,0)`);
+    assert.equal(
+      readMentionBatch(query, 'session', 'a', 100, next.cursor, undefined, next.version).reset,
       true
     );
+  } finally {
+    db.close();
+  }
+});
+
+test('relevance evaluates BM25 once and returns the reference page', async () => {
+  const { db, query } = setup();
+  try {
+    let rankings = 0;
+    const engine = new CooperativeSearch((sql, bind) => {
+      if (sql.includes('bm25(')) rankings += 1;
+      return query(sql, bind);
+    });
+    const options = {
+      roomIds: ['a', 'b'],
+      query: 'common',
+      orderBy: 'rank',
+      limit: 20,
+      pageToken: '20',
+    };
+    const result = await engine.page(options);
+    assert.deepEqual(
+      result.ids,
+      reference(query, options, 'rank')
+        .slice(20, 40)
+        .map((row) => row[0])
+    );
+    assert.equal(rankings, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('global postings outside the selected room cannot force an unbounded chronological probe', async () => {
+  const { db, query } = setup();
+  try {
+    db.exec(`WITH RECURSIVE n(i) AS (VALUES(1301) UNION ALL SELECT i+1 FROM n WHERE i<6000)
+      INSERT INTO events(event_id,room_id,sender,origin_server_ts,type,content_kind,search_text,effective_content_json,created_at,updated_at)
+      SELECT printf('$%04d',i),CASE WHEN i<=4500 THEN 'a' ELSE 'b' END,'user',i/10,
+        'm.room.message','message',CASE WHEN i>4500 THEN 'outsider' ELSE 'common' END,'{}',0,0 FROM n;`);
+    // Sparse selected-room hits exercise fallback merging, both sort directions,
+    // and a subsequent page whose cursor must survive the chronological probe.
+    db.exec("UPDATE events SET search_text='outsider' WHERE room_id='a' AND rowid%131=0");
+    for (const orderBy of ['recent', 'oldest']) {
+      let windows = 0;
+      const engine = new CooperativeSearch(
+        (sql, bind) => {
+          if (sql.includes('SELECT rowid,origin_server_ts,event_id FROM events')) windows += 1;
+          return query(sql, bind);
+        },
+        async () => {
+          /* Synchronous SQL fixture. */
+        }
+      );
+      const options = { roomIds: ['a'], query: 'outsider', orderBy, limit: 20 };
+      const expected = reference(query, options, orderBy);
+      const first = await engine.page(options);
+      assert.deepEqual(
+        first.ids,
+        expected.slice(0, 20).map((row) => row[0])
+      );
+      const last = expected[19];
+      const second = await engine.page({
+        ...options,
+        pageToken: JSON.stringify({ ts: last[1], eventId: last[2] }),
+      });
+      assert.deepEqual(
+        second.ids,
+        expected.slice(20, 40).map((row) => row[0])
+      );
+      assert.ok(windows <= 8, `Only four history probes per page, got ${windows}`);
+    }
+    db.exec("UPDATE events SET search_text='common' WHERE room_id='a'");
+    let windows = 0;
+    const engine = new CooperativeSearch(
+      (sql, bind) => {
+        if (sql.includes('SELECT rowid,origin_server_ts,event_id FROM events')) windows += 1;
+        return query(sql, bind);
+      },
+      async () => {
+        /* Synchronous SQL fixture. */
+      }
+    );
+    assert.deepEqual(await engine.page({ roomIds: ['a'], query: 'outsider', limit: 20 }), {
+      ids: [],
+      hasMore: false,
+    });
+    assert.equal(windows, 4);
+  } finally {
+    db.close();
+  }
+});
+
+test('selective counts bound their source and deduplicate room and sender scopes', async () => {
+  const { db, query } = setup();
+  try {
+    for (const term of ['', 'common']) {
+      let visited = 0;
+      const engine = new CooperativeSearch(
+        (sql, bind) => {
+          const result = query(sql, bind);
+          if (sql.includes('SELECT rowid,origin_server_ts,event_id FROM events'))
+            visited += result.length;
+          return result;
+        },
+        async () => {
+          /* Synchronous SQL fixture. */
+        }
+      );
+      const options = {
+        roomIds: ['a', 'a', 'b'],
+        senders: ['user1', 'user1', 'user2'],
+        query: term,
+        afterTs: 120,
+      };
+      assert.equal(await engine.count(options), reference(query, options).length);
+      assert.equal(visited, 20);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('mention scan progresses through continuous older backfill and invalidates moves from scanned history', () => {
+  const { db, query } = setup();
+  try {
+    let batch = readMentionBatch(query, 'session', 'a', 20);
+    const seen = batch.rows.map((row) => row.eventId);
+    for (let i = 0; i < 25; i += 1) {
+      db.prepare(
+        `INSERT INTO events(event_id,room_id,sender,origin_server_ts,type,content_kind,effective_content_json,created_at,updated_at)
+        VALUES (?,'a','user',?,'m.room.message','message','{}',0,0)`
+      ).run(`older${i}`, -i);
+      batch = readMentionBatch(query, 'session', 'a', 20, batch.cursor, undefined, batch.version);
+      assert.equal(batch.reset, false);
+      seen.push(...batch.rows.map((row) => row.eventId));
+    }
+    assert.equal(seen.length, 520);
+    assert.equal(new Set(seen).size, 520);
+    db.exec("UPDATE events SET origin_server_ts=-999 WHERE event_id='$1300'");
+    assert.equal(
+      readMentionBatch(query, 'session', 'a', 20, batch.cursor, undefined, batch.version).reset,
+      true
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('broad facets preserve rare and absent FTS count fast paths', async () => {
+  const { db, query } = setup();
+  try {
+    for (const term of ['rare', 'absent']) {
+      let windows = 0;
+      const engine = new CooperativeSearch(
+        (sql, bind) => {
+          if (sql.includes('SELECT rowid,origin_server_ts,event_id FROM events')) windows += 1;
+          return query(sql, bind);
+        },
+        async () => {
+          /* Synchronous SQL fixture. */
+        }
+      );
+      const options = { roomIds: ['a', 'b'], query: term, afterTs: 0, senders: ['user1', 'user2'] };
+      assert.equal(await engine.count(options), reference(query, options).length);
+      assert.equal(windows, 0);
+    }
   } finally {
     db.close();
   }

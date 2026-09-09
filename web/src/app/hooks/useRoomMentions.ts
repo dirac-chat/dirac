@@ -286,8 +286,8 @@ export function useRoomMentions(
             }
             const progress = await advanceIndexedMentions(
               indexedProgressRef.current,
-              (cursor, newerThan, version) =>
-                client.scanMentions(room.roomId, count, cursor, newerThan, version),
+              (cursor, newerThan, version, scannedFrom) =>
+                client.scanMentions(room.roomId, count, cursor, newerThan, version, scannedFrom),
               (content) => matchesRecentMention(content, userId, names),
               userId,
               () => activeRef.current

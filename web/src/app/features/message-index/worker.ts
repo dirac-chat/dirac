@@ -1846,7 +1846,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             msg.limit,
             msg.cursor,
             msg.newerThan,
-            msg.version
+            msg.version,
+            msg.scannedFrom
           ),
         });
         break;

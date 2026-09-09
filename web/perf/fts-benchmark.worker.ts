@@ -70,6 +70,53 @@ self.onmessage = async ({ data }) => {
           count,
         });
       }
+      for (const term of ['rare', 'common']) {
+        longestSql = 0;
+        const start = performance.now();
+        const page = await engine.page({
+          roomIds: ['!room'],
+          query: term,
+          orderBy: 'rank',
+          limit: 20,
+        });
+        self.postMessage({
+          label: `implemented/rank/${term}`,
+          ms: performance.now() - start,
+          longestSql,
+          rows: page.ids.length,
+        });
+      }
+      for (const term of ['', 'common', 'rare', 'absent']) {
+        longestSql = 0;
+        const start = performance.now();
+        const afterTs = 1700000000000 + data.size * 51840 - 86400000;
+        const count = await engine.count({ roomIds: ['!room'], query: term, afterTs });
+        self.postMessage({
+          label: `implemented/count-one-day/${term || 'facets'}`,
+          ms: performance.now() - start,
+          longestSql,
+          count,
+        });
+        const expected = query(
+          `SELECT COUNT(*) FROM events WHERE room_id='!room' AND origin_server_ts>=?
+          ${term ? 'AND rowid IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)' : ''}`,
+          [afterTs, ...(term ? [term] : [])]
+        )[0][0];
+        if (count !== expected) throw new Error(`Scoped count ${count} != ${expected}`);
+      }
+      query("UPDATE events SET search_text='outsider' WHERE room_id='!other' AND rowid>?", [
+        data.size + Math.floor(data.size / 10) - 2000,
+      ]);
+      longestSql = 0;
+      const start = performance.now();
+      const absentRoom = await engine.page({ roomIds: ['!room'], query: 'outsider', limit: 20 });
+      self.postMessage({
+        label: 'implemented/page/room-absent-globally-common',
+        ms: performance.now() - start,
+        longestSql,
+        rows: absentRoom.ids.length,
+      });
+      if (absentRoom.ids.length || absentRoom.hasMore) throw new Error('Room mismatch');
     } finally {
       db.close();
       await pool?.removeVfs();

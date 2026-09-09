@@ -243,7 +243,8 @@ export class MessageIndexClient {
     limit: number,
     cursor?: MentionCursor,
     newerThan?: MentionCursor,
-    version?: string
+    version?: string,
+    scannedFrom?: MentionCursor
   ): Promise<MentionBatch> {
     const response = await this.request({
       type: 'scanMentions',
@@ -252,6 +253,7 @@ export class MessageIndexClient {
       cursor,
       newerThan,
       version,
+      scannedFrom,
     });
     if (response.type === 'mentionBatch') return response.batch;
     throw new Error('Unexpected response type');

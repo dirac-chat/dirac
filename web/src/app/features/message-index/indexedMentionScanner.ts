@@ -50,7 +50,8 @@ export async function advanceIndexedMentions(
   read: (
     cursor?: MentionCursor,
     newerThan?: MentionCursor,
-    version?: string
+    version?: string,
+    scannedFrom?: MentionCursor
   ) => Promise<MentionBatch>,
   matches: (content: Record<string, unknown>) => boolean,
   userId: string,
@@ -59,7 +60,8 @@ export async function advanceIndexedMentions(
   const batch = await read(
     previous.refreshing ? previous.refreshCursor : previous.tail,
     previous.refreshing ? previous.head : undefined,
-    previous.version
+    previous.version,
+    previous.tail
   );
   if (!active()) return undefined;
   const state = batch.reset ? emptyIndexedMentionProgress() : { ...previous };
@@ -84,6 +86,7 @@ export async function advanceIndexedMentions(
   state.scanned += batch.rows.length;
   const newest = batch.rows[0];
   if (state.refreshing) {
+    state.hasOlder = batch.hasOlder ?? state.hasOlder;
     state.refreshScanned += batch.rows.length;
     state.pendingHead ??= newest && { ts: newest.originServerTs, eventId: newest.eventId };
     state.refreshCursor = batch.cursor ?? state.refreshCursor;

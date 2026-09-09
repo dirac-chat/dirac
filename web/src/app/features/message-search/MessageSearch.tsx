@@ -508,6 +508,7 @@ export function MessageSearch({
     data: totalResultCount,
     status: totalCountStatus,
     error: totalCountError,
+    refetch: refetchCount,
   } = useQuery({
     enabled: showResultCount && searchEnabled && status === 'success',
     queryKey: [
@@ -564,9 +565,19 @@ export function MessageSearch({
   });
   const vItems = virtualizer.getVirtualItems();
 
+  const latestSearch = useRef(msgSearchParams);
+  latestSearch.current = msgSearchParams;
   const handleSearch = (term: string) => {
     if (term === searchPathSearchParams.term) {
-      refetch();
+      refetch().then((result) => {
+        if (
+          result.isSuccess &&
+          latestSearch.current === msgSearchParams &&
+          showResultCount &&
+          searchMode === 'encrypted'
+        )
+          refetchCount();
+      });
       return;
     }
     setSearchParams((prevParams) => {
