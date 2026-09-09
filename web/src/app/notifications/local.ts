@@ -18,6 +18,7 @@ import { getPreviousNotificationContent } from './edit';
 import { createRegularNotificationOutcome, resolveNotificationPolicy } from './policy';
 import { getMatchedKeywords } from './matching';
 import { hasExplicitUserMention } from './mentions';
+import { createTimelineUnreadLookup } from './readLookup';
 
 const notificationThreadId = (room: Room, event: MatrixEvent): string | undefined => {
   const source = isNotificationEdit(event)
@@ -164,6 +165,8 @@ export const notificationFromEvent = (
 
 /** In-memory pointers only. Decrypted content is never written to account data or storage. */
 class LocalNotifications {
+  private observed = new Map<string, { fullyRead: unknown; events: WeakSet<MatrixEvent> }>();
+
   private events = new Map<string, Map<string, MatrixEvent>>();
 
   private rooms = new Map<string, INotification[]>();
@@ -293,6 +296,18 @@ class LocalNotifications {
     this.events.set(room.roomId, events);
   }
 
+  observeTimeline(room: Room, event: MatrixEvent, unread: (event: MatrixEvent) => boolean) {
+    const fullyRead = room.accountData.get(EventType.FullyRead)?.getContent().event_id;
+    let observed = this.observed.get(room.roomId);
+    if (!observed || observed.fullyRead !== fullyRead) {
+      observed = { fullyRead, events: new WeakSet() };
+      this.observed.set(room.roomId, observed);
+    }
+    if (observed.events.has(event)) return;
+    observed.events.add(event);
+    if (unread(event)) this.remember(room, event);
+  }
+
   publish(roomId: string, notifications: INotification[]) {
     const previous = this.rooms.get(roomId) ?? [];
     if (
@@ -306,6 +321,7 @@ class LocalNotifications {
   }
 
   remove(roomId: string) {
+    this.observed.delete(roomId);
     this.events.delete(roomId);
     this.serverRead.delete(roomId);
     this.publish(roomId, []);
@@ -342,6 +358,9 @@ export const refreshLocalNotifications = (
   }
   const liveTimeline = room.getLiveTimeline();
   const liveEvents = liveTimeline.getEvents();
+  const unreadEvent = createTimelineUnreadLookup(room, userId,
+    (event) => shouldTrackNotificationEvent(event, userId, true),
+    (event) => isLocallyUnread(room, event, userId));
   const readIds = [
     room.getEventReadUpTo(userId),
     room.accountData.get(EventType.FullyRead)?.getContent().event_id,
@@ -350,7 +369,7 @@ export const refreshLocalNotifications = (
     !liveTimeline.getPaginationToken(Direction.Backward) ||
     readIds.some((id) => id && liveEvents.some((event) => event.getId() === id));
   liveEvents.forEach((event) => {
-    if (shouldTrackNotificationEvent(event, userId, true)) store.remember(room, event);
+    if (shouldTrackNotificationEvent(event, userId, true)) store.observeTimeline(room, event, unreadEvent);
   });
   const coveredThreads = new Set<string>();
   room.getThreads().forEach((thread) => {
@@ -365,7 +384,7 @@ export const refreshLocalNotifications = (
     )
       coveredThreads.add(thread.id);
     events.forEach((event) => {
-      if (shouldTrackNotificationEvent(event, userId, true)) store.remember(room, event);
+      if (shouldTrackNotificationEvent(event, userId, true)) store.observeTimeline(room, event, unreadEvent);
     });
   });
   const classificationKey = notificationClassificationKey(mx, room, settings, directRooms);
@@ -380,7 +399,7 @@ export const refreshLocalNotifications = (
     if (
       !shouldTrackNotificationEvent(event, userId, true) ||
       store.isRead(room.roomId, id) ||
-      !isLocallyUnread(room, event, userId)
+      !unreadEvent(event)
     ) {
       events.delete(id);
       return;

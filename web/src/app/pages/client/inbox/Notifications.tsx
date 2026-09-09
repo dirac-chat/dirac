@@ -94,6 +94,8 @@ import colorMXID from '../../../../util/colorMXID';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { useNotificationSettings } from '../../../hooks/useNotificationSettings';
 import { notificationClassificationKey, getLocalNotifications, isLocallyUnread, refreshLocalNotifications } from '../../../notifications/local';
+import { createTimelineUnreadLookup } from '../../../notifications/readLookup';
+import { shouldTrackNotificationEvent } from '../../../notifications/matrix';
 import {
   getPowerTagIconSrc,
   useAccessiblePowerTagColors,
@@ -152,6 +154,9 @@ const useNotificationTimeline = (
   const localNotifications = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [page, setPage] = useState<{ nextToken?: string }>({});
   const generation = useRef(0);
+  const currentPolicy = useRef({ settings, directRooms });
+  currentPolicy.current = { settings, directRooms };
+  useEffect(() => () => { generation.current += 1; }, []);
 
   const fetchPage = useCallback(async (from?: string) => {
     if (!from) generation.current += 1;
@@ -181,9 +186,10 @@ const useNotificationTimeline = (
       rooms.add(room);
     }));
     if (requestGeneration !== generation.current) return;
-    rooms.forEach((room) => refreshLocalNotifications(mx, room, settings, directRooms));
+    const policy = currentPolicy.current;
+    rooms.forEach((room) => refreshLocalNotifications(mx, room, policy.settings, policy.directRooms));
     setPage({ nextToken: data.next_token });
-  }, [mx, paginationLimit, store, settings, directRooms]);
+  }, [mx, paginationLimit, store]);
 
   const loadTimeline = useCallback((from?: string) => fetchPage(from), [fetchPage]);
   const silentReloadTimeline = useCallback(() => fetchPage(), [fetchPage]);
@@ -192,13 +198,22 @@ const useNotificationTimeline = (
     const visible = new Set(allRooms.filter((roomId) => !isRoomActivityMuted(notificationPreferences, roomId)));
     const merged = new Map<string, INotification>();
     const keys = new Map<string, string>();
+    const unreadLookups = new Map<Room, ReturnType<typeof createTimelineUnreadLookup>>();
     // Reclassify at render time as well, so preference changes and receipts do
     // not leave stale server/local rows while the next refresh is in flight.
     localNotifications.forEach((item) => {
       const room = mx.getRoom(item.room_id);
       if (!room || !userId) return;
       const event = store.source(item);
-      if (!event || !isLocallyUnread(room, event, userId)) return;
+      if (!event) return;
+      let isUnread = unreadLookups.get(room);
+      if (!isUnread) {
+        isUnread = createTimelineUnreadLookup(room, userId,
+          (candidate) => shouldTrackNotificationEvent(candidate, userId, true),
+          (candidate) => isLocallyUnread(room, candidate, userId));
+        unreadLookups.set(room, isUnread);
+      }
+      if (!isUnread(event)) return;
       const keyForRoom = keys.get(room.roomId) ?? notificationClassificationKey(mx, room, settings, directRooms);
       keys.set(room.roomId, keyForRoom);
       const outcome = store.classify(mx, room, event, settings, directRooms, keyForRoom);
