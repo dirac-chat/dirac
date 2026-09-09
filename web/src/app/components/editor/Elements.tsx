@@ -27,7 +27,7 @@ function InlineChromiumBugfix() {
   );
 }
 
-function useInlineVoidCaret(element: MentionElement | EmoticonElement) {
+function useInlineVoidCaret(element: MentionElement | EmoticonElement, focusOnTap: boolean) {
   const editor = useSlateStatic();
 
   // Tapping an inline void lets Android detach the IME and dismiss the soft
@@ -47,11 +47,14 @@ function useInlineVoidCaret(element: MentionElement | EmoticonElement) {
       event.preventDefault();
       try {
         const path = ReactEditor.findPath(editor, element);
-        ReactEditor.focus(editor);
+        // An inline emoji board owns the keyboard's space. Move only the Slate
+        // insertion point while it is open: focusing would start its close
+        // hand-off even when Android does not raise the IME for this token tap.
+        if (focusOnTap) ReactEditor.focus(editor);
         const point = Editor.after(editor, path);
         if (point) Transforms.select(editor, point);
       } catch {
-        ReactEditor.focus(editor);
+        if (focusOnTap) ReactEditor.focus(editor);
       }
     };
     el.addEventListener('touchstart', handler, { passive: false });
@@ -60,7 +63,7 @@ function useInlineVoidCaret(element: MentionElement | EmoticonElement) {
       el.removeEventListener('touchstart', handler);
       el.removeEventListener('pointerdown', handler);
     };
-  }, [editor, element]);
+  }, [editor, element, focusOnTap]);
 
   return visualRef;
 }
@@ -69,10 +72,11 @@ function RenderMentionElement({
   attributes,
   element,
   children,
-}: { element: MentionElement } & RenderElementProps) {
+  focusOnTap,
+}: { element: MentionElement; focusOnTap: boolean } & RenderElementProps) {
   const selected = useSelected();
   const focused = useFocused();
-  const visualRef = useInlineVoidCaret(element);
+  const visualRef = useInlineVoidCaret(element, focusOnTap);
 
   // Slate supplies contentEditable=false in attributes for inline voids. Remove
   // it from the wrapper so the spacer inherits editability from the composer.
@@ -120,10 +124,11 @@ function RenderEmoticonElement({
   attributes,
   element,
   children,
-}: { element: EmoticonElement } & RenderElementProps) {
+  focusOnTap,
+}: { element: EmoticonElement; focusOnTap: boolean } & RenderElementProps) {
   const selected = useSelected();
   const focused = useFocused();
-  const visualRef = useInlineVoidCaret(element);
+  const visualRef = useInlineVoidCaret(element, focusOnTap);
 
   // Slate void pattern: keep `attributes` + the spacer `{children}` on an
   // EDITABLE wrapper, and put ONLY the visual inside the contentEditable={false}
@@ -170,7 +175,12 @@ function RenderLinkElement({
   );
 }
 
-export function RenderElement({ attributes, element, children }: RenderElementProps) {
+export function RenderElement({
+  attributes,
+  element,
+  children,
+  focusOnInlineVoidTap = true,
+}: RenderElementProps & { focusOnInlineVoidTap?: boolean }) {
   switch (element.type) {
     case BlockType.Paragraph:
       return (
@@ -246,13 +256,21 @@ export function RenderElement({ attributes, element, children }: RenderElementPr
       );
     case BlockType.Mention:
       return (
-        <RenderMentionElement attributes={attributes} element={element}>
+        <RenderMentionElement
+          attributes={attributes}
+          element={element}
+          focusOnTap={focusOnInlineVoidTap}
+        >
           {children}
         </RenderMentionElement>
       );
     case BlockType.Emoticon:
       return (
-        <RenderEmoticonElement attributes={attributes} element={element}>
+        <RenderEmoticonElement
+          attributes={attributes}
+          element={element}
+          focusOnTap={focusOnInlineVoidTap}
+        >
           {children}
         </RenderEmoticonElement>
       );

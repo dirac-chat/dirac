@@ -180,6 +180,58 @@ try {
     }
 
     if (android) {
+      // The inline board blurs the composer. Token taps must update its Slate
+      // insertion point without refocusing it (which starts RoomInput's close
+      // timer). Search focus must survive too. Chromium has no real soft IME.
+      for (const token of ['insertEmoji', 'insertMention']) {
+        for (const searching of [false, true]) {
+          await reset('Hello');
+          await page.evaluate((insert) => {
+            window.editorTests[insert]();
+            window.editorTests[insert]();
+          }, token);
+          await page.waitForFunction(
+            () => document.querySelectorAll('[data-slate-void]').length === 2
+          );
+          await page.evaluate(() => window.editorTests.openInlineEmoji());
+          const search = page.getByRole('textbox', { name: 'Search emoji' });
+          await search.waitFor();
+          if (searching) await search.tap();
+          await editable.evaluate((element) => {
+            window.tokenTapFocuses = 0;
+            element.addEventListener('focus', () => {
+              window.tokenTapFocuses += 1;
+            });
+          });
+          await editable.locator('[data-slate-void] [contenteditable="false"]').first().tap();
+          await page.waitForFunction(() => {
+            const { anchor, focus } = window.editorTests.snapshot().selection;
+            return (
+              anchor.path.join() === '0,2' &&
+              anchor.offset === 0 &&
+              focus.path.join() === '0,2' &&
+              focus.offset === 0
+            );
+          });
+          assert.equal(await page.evaluate(() => window.tokenTapFocuses), 0);
+          assert.equal(await editable.evaluate((el) => el === document.activeElement), false);
+          if (searching) {
+            assert.equal(await search.evaluate((el) => el === document.activeElement), true);
+          }
+          // A board pick must insert at the new point, between the two tokens.
+          await page.evaluate(() => window.editorTests.insertEmoji());
+          await page.waitForFunction(
+            () => document.querySelectorAll('[data-slate-void]').length === 3
+          );
+          assert.deepEqual((await snapshot()).selection.anchor, { path: [0, 4], offset: 0 });
+          await page.evaluate(() => window.editorTests.closeInlineEmoji());
+          await search.waitFor({ state: 'detached' });
+          // Once the board closes, tapping a token should focus normally again.
+          await editable.locator('[data-slate-void] [contenteditable="false"]').first().tap();
+          assert.equal(await editable.evaluate((el) => el === document.activeElement), true);
+        }
+      }
+
       await reset('Cant');
       // Emulate an autocorrect replacement with the DOM caret left at word start.
       // Slate must place it after the replacement before the next letter arrives.

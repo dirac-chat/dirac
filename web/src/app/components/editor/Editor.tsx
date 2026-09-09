@@ -112,6 +112,8 @@ type CustomEditorProps = {
   editor: Editor;
   placeholder?: string;
   readOnly?: boolean;
+  /** Keep external keyboard panels/search focused while moving the token insertion point. */
+  focusOnInlineVoidTap?: boolean;
   onKeyDown?: KeyboardEventHandler;
   onKeyUp?: KeyboardEventHandler;
   onChange?: EditorChangeHandler;
@@ -130,6 +132,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       editor,
       placeholder,
       readOnly,
+      focusOnInlineVoidTap = true,
       onKeyDown,
       onKeyUp,
       onChange,
@@ -139,8 +142,10 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     ref
   ) => {
     const renderElement = useCallback(
-      (props: RenderElementProps) => <RenderElement {...props} />,
-      []
+      (props: RenderElementProps) => (
+        <RenderElement {...props} focusOnInlineVoidTap={focusOnInlineVoidTap} />
+      ),
+      [focusOnInlineVoidTap]
     );
 
     const renderLeaf = useCallback((props: RenderLeafProps) => <RenderLeaf {...props} />, []);

@@ -17,6 +17,7 @@ import { AutocompleteMenu } from '../src/app/components/editor/autocomplete/Auto
 function Harness() {
   const editor = useEditor();
   const [autocomplete, setAutocomplete] = useState(false);
+  const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
   const handleCloseAutocomplete = () => {
     setAutocomplete(false);
     ReactEditor.focus(editor);
@@ -68,6 +69,11 @@ function Harness() {
       },
       focus: () => ReactEditor.focus(editor),
       openAutocomplete: () => setAutocomplete(true),
+      openInlineEmoji() {
+        ReactEditor.blur(editor);
+        setInlineEmojiOpen(true);
+      },
+      closeInlineEmoji: () => setInlineEmojiOpen(false),
     };
     Object.assign(window, { editorTests: api });
   }, [editor]);
@@ -94,11 +100,13 @@ function Harness() {
       )}
       <CustomEditor
         editor={editor}
+        focusOnInlineVoidTap={!inlineEmojiOpen}
         placeholder="Write a message"
         onKeyDown={() => {
           (window as unknown as { editorTests: { keyDown: () => void } }).editorTests.keyDown();
         }}
       />
+      {inlineEmojiOpen && <input aria-label="Search emoji" />}
     </div>
   );
 }
