@@ -1404,6 +1404,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             </>
           }
           onFocus={handleEditorFocus}
+          focusOnInlineVoidTap={!inlineEmojiOpen}
           bottom={
             toolbar && (
               <div>
