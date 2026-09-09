@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback } from 'react';
+import React, { ReactNode, useCallback, useRef } from 'react';
 import { Box, Line, color } from 'folds';
 import classNames from 'classnames';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -25,8 +25,13 @@ function MobileSettingsLayout({
   onPageOpenChange,
   children,
 }: SettingsPageRootProps) {
+  const layoutElementRef = useRef<HTMLDivElement | null>(null);
   const getTravel = useCallback(
-    () => Math.max(0, window.innerWidth - (hasPage ? MOBILE_NAV_PEEK_PX : 0)),
+    () =>
+      Math.max(
+        0,
+        (layoutElementRef.current?.clientWidth ?? 0) - (hasPage ? MOBILE_NAV_PEEK_PX : 0)
+      ),
     [hasPage]
   );
   const { rootRef, contentRef, scrimRef } = useSwipeToRevealPanel({
@@ -35,6 +40,13 @@ function MobileSettingsLayout({
     getTravel,
     canCloseNav: hasPage,
   });
+  const layoutRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      layoutElementRef.current = node;
+      rootRef(node);
+    },
+    [rootRef]
+  );
   const menuRef = useCallback(
     (node: HTMLDivElement | null) => {
       node?.toggleAttribute('inert', pageOpen);
@@ -51,7 +63,7 @@ function MobileSettingsLayout({
   useAndroidSafeAreaBackground(pageOpen ? color.Surface.Container : color.Background.Container);
 
   return (
-    <div ref={rootRef} className={css.settingsLayoutRoot}>
+    <div ref={layoutRef} className={css.settingsLayoutRoot}>
       <div ref={menuRef} className={css.settingsMenuLayer} data-has-page={hasPage}>
         <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
           {nav}

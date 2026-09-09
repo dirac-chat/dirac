@@ -203,6 +203,25 @@ try {
   await depth(1);
   await page.evaluate(() => history.back());
   await page.getByTestId('page-state').waitFor({ state: 'detached' });
+  // Landscape safe-area padding narrows the actual settings surface. The peek
+  // must remain inside that surface, even though innerWidth includes the insets.
+  await page.setViewportSize({ width: 740, height: 390 });
+  await page.goto(`${base}/tests/settings-navigation.html?direct=0`);
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await depth(2);
+  await page.locator('[data-mobile-fullscreen]').evaluate((el) => {
+    el.style.paddingLeft = '44px';
+    el.style.paddingRight = '44px';
+  });
+  await page.getByRole('button', { name: 'Back to menu', exact: true }).click();
+  await state('menu');
+  await position(640);
+  const peek = page.getByRole('button', { name: 'Return to settings page' });
+  assert.equal(await peek.evaluate((el) => document.elementFromPoint(670, 200) === el), true);
+  await page.touchscreen.tap(670, 200);
+  await state('page');
+  await position(44);
+
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   desktop.on('pageerror', (error) => errors.push(error.message));
   await desktop.goto(`${base}/tests/settings-navigation.html?mobile=false`);
