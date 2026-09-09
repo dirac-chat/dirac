@@ -9,7 +9,8 @@ import {
   CREATE_INDEX_EVENTS_MENTIONS,
 } from './schema';
 import { buildIndexableEvent } from './eventIndexUtils';
-import { normalizeIndexedSearchText } from './normalizeSearchIndex';
+import { normalizeIndexedSearchText, rebuildNormalizedSearchIndex } from './normalizeSearchIndex';
+import { normalizeIndexQuery, normalizeIndexText } from './searchText';
 import { matchesRecentMention } from '../../notifications/mentions';
 
 test('explicit mention query stays indexed; name candidates use FTS, room scope and deduplication', () => {
@@ -59,6 +60,52 @@ test('explicit mention query stays indexed; name candidates use FTS, room scope 
   }
 });
 
+test('FTS rebuild preserves Vietnamese search and modern Unicode case matching, including existing rows', () => {
+  [false, true].forEach((alreadyNfc) => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE events(event_id TEXT, room_id TEXT, mentions_user INTEGER, search_text TEXT, body TEXT)');
+      db.exec(CREATE_FTS_TABLE.replace('unicode61 remove_diacritics 2', 'unicode61'));
+      db.exec(CREATE_FTS_TRIGGER_INSERT);
+      db.exec(CREATE_FTS_TRIGGER_UPDATE);
+      const words = ['Hộ', 'Tuấn', 'Việt', 'ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ',
+        'Bob🫶', '🤖Bob', '🦊Bob', '😀Bob', 'Bob x 🫶'];
+      const insert = db.prepare('INSERT INTO events VALUES (?, ?, 0, ?, ?)');
+      words.forEach((word, i) => insert.run(`$${i}`, '!room', word.normalize(alreadyNfc ? 'NFC' : 'NFD'), word));
+      const originalBodies = db.prepare('SELECT body FROM events ORDER BY rowid').all();
+      const query = (sql: string, bind: (string | number | null)[]) => db.prepare(sql).all(...bind)
+        .map((row) => Object.values(row) as (string | number | null)[]);
+      const run = (sql: string, bind: (string | number | null)[] = []) => { db.prepare(sql).run(...bind); };
+      db.exec('BEGIN');
+      rebuildNormalizedSearchIndex(query, run);
+      db.exec('COMMIT');
+      assert.deepEqual(db.prepare('SELECT body FROM events ORDER BY rowid').all(), originalBodies);
+      const search = (q: string) => db.prepare('SELECT count(*) AS n FROM events_fts WHERE events_fts MATCH ?')
+        .get(normalizeIndexQuery(q))?.n;
+      ['Ho', 'Tuan', 'Viet', '"Hộ"', '"Tuấn"', '"Việt"'].forEach((q) => assert.equal(search(q), 1, q));
+      ['ᲒᲘᲝᲠᲒᲘ', 'გიორგი', 'ᎠᎡ', 'ꭰꭱ'].forEach((name) => {
+        const filter = mentionCandidateFilter('!room', [name]);
+        const rows = db.prepare(`SELECT body FROM events WHERE ${filter.where}`).all(...filter.bind);
+        assert.equal(rows.length, 2, name);
+        rows.forEach((row) => assert.equal(matchesRecentMention({ body: row.body }, '@me:local', [name]), true));
+      });
+      assert.equal(search('Ho OR Tuan'), 2);
+      assert.equal(search('Ho NOT Tuan'), 1);
+      assert.equal(search('NEAR(Ho Tuan)'), 0);
+      assert.equal(search('Bob🫶'), 1); // Keep adjacency; do not match Bob x 🫶.
+      assert.equal(search('"Bob🫶"'), 1);
+      const bob = mentionCandidateFilter('!room', ['Bob']);
+      assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${bob.where}`).get(...bob.bind)?.n, 5);
+      // Writes after migration must still update the replacement FTS table.
+      db.prepare("UPDATE events SET search_text = 'replacement' WHERE event_id = '$0'").run();
+      assert.equal(search('Ho'), 0);
+      assert.equal(search('replacement'), 1);
+      db.prepare("DELETE FROM events WHERE event_id = '$0'").run();
+      assert.equal(search('replacement'), 0);
+    } finally { db.close(); }
+  });
+});
+
 test('new and existing indexed names agree with live matching across canonical Unicode spellings', () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -69,7 +116,7 @@ test('new and existing indexed names agree with live matching across canonical U
     db.exec(CREATE_FTS_TRIGGER_INSERT);
     db.exec(CREATE_FTS_TRIGGER_UPDATE);
     const insert = db.prepare('INSERT INTO events VALUES (?, ?, 0, ?)');
-    const names = ['Μάνος', 'Hộ', '한'];
+    const names = ['Μάνος', 'Hộ', '한', 'Υ\u0313'];
     names.forEach((name, i) => {
       const body = name.normalize('NFD');
       assert.equal(matchesRecentMention({ body }, '@me:example.org', [name]), true);
@@ -100,7 +147,7 @@ test('new and existing indexed names agree with live matching across canonical U
       }
     );
     db.exec('COMMIT');
-    assert.equal(writes, 3);
+    assert.equal(writes, names.length);
     names.forEach((name, i) => {
       [name, name.normalize('NFD')].forEach((query) => {
         const filter = mentionCandidateFilter('!room', [query]);
@@ -113,8 +160,16 @@ test('new and existing indexed names agree with live matching across canonical U
         );
       });
     });
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n, 1007);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n, 1001 + names.length * 2);
   } finally {
     db.close();
   }
+});
+
+test('case conversion stays canonically normalized across repeated migrations', () => {
+  ['Υ\u0313', 'J\u030c', 'Bob🫶', 'ᲒᲘᲝᲠᲒᲘ'].forEach((text) => {
+    const normalized = normalizeIndexText(text);
+    assert.equal(normalized, normalized.normalize('NFC'));
+    assert.equal(normalizeIndexText(normalized), normalized);
+  });
 });

@@ -1,5 +1,6 @@
-import { ChildNode, Text, isTag, isText, hasChildren } from 'domhandler';
-import { blockTags } from './matching';
+import { ChildNode, Text } from 'domhandler';
+import { walkNotificationText } from './matching';
+import { graphemes } from './graphemes';
 import { KeywordMatchMode, NotificationSettings, SpecialNotificationKind } from './types';
 import { resolveNotificationPolicy } from './policy';
 
@@ -32,13 +33,10 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   if (!terms.length || !text) return [];
   let normalized = '';
   const offsets: TextRange[] = [];
-  // Hangul L/V/T components compose under NFC but are letters, not marks.
-  const clusters =
-    /(?:[\u1100-\u1112][\u1161-\u1175]|[\uac00-\ud7a3])[\u11a8-\u11c2]?\p{M}*|\P{M}\p{M}*|\p{M}+/gu;
-  Array.from(text.matchAll(clusters)).forEach((part) => {
-    const start = part.index ?? 0;
-    const end = start + part[0].length;
-    const value = part[0].normalize('NFC').toLowerCase();
+  graphemes(text).forEach((part) => {
+    const start = part.index;
+    const end = start + part.segment.length;
+    const value = part.segment.normalize('NFC').toLowerCase();
     if (/^\s+$/u.test(value)) {
       if (normalized.endsWith(' ')) {
         offsets[offsets.length - 1].end = end;
@@ -79,14 +77,22 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   return merged;
 };
 
-export const searchTextRanges = (text: string, regex: RegExp): TextRange[] =>
-  Array.from(
+export const searchTextRanges = (text: string, regex: RegExp): TextRange[] => {
+  const ranges = Array.from(
     text.matchAll(
       new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`)
     )
   )
     .filter((match) => match[0].length > 0)
     .map((match) => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
+  if (!ranges.length) return ranges;
+  const offsets: TextRange[] = [];
+  graphemes(text).forEach(({ index, segment }) => {
+    const range = { start: index, end: index + segment.length };
+    for (let i = index; i < range.end; i += 1) offsets[i] = range;
+  });
+  return ranges.map(({ start, end }) => ({ start: offsets[start].start, end: offsets[end - 1].end }));
+};
 
 const htmlRangeCache = new WeakMap<object, WeakMap<ChildNode, Map<Text, TextRange[]>>>();
 const htmlRanges = (node: Text, key: object, match: (text: string) => TextRange[]): TextRange[] => {
@@ -102,19 +108,10 @@ const htmlRanges = (node: Text, key: object, match: (text: string) => TextRange[
   if (!result) {
     let text = '';
     const nodes: { node: Text; start: number; end: number }[] = [];
-    const visit = (current: ChildNode) => {
-      if (isText(current)) {
-        nodes.push({ node: current, start: text.length, end: text.length + current.data.length });
-        text += current.data;
-      } else if (hasChildren(current)) {
-        if (isTag(current) && ['mx-reply', 'script', 'style'].includes(current.name)) return;
-        const block = isTag(current) && blockTags.has(current.name);
-        if (block) text += '\n';
-        if (isTag(current) && current.name === 'br') text += '\n';
-        current.children.forEach(visit);
-        if (block) text += '\n';
-      }
-    };
+    const visit = (current: ChildNode) => walkNotificationText(current, (value, textNode) => {
+      if (textNode) nodes.push({ node: textNode, start: text.length, end: text.length + value.length });
+      text += value;
+    });
     let sibling: ChildNode | null = root;
     while (sibling) {
       visit(sibling);

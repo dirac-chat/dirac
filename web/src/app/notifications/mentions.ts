@@ -2,6 +2,7 @@ import parse from 'html-dom-parser';
 import { ChildNode, isTag } from 'domhandler';
 import { parseMatrixToUser } from '../plugins/matrix-to';
 import { getMatchedKeywords } from './matching';
+import { sanitizeCustomHtml } from '../utils/sanitize';
 
 /** Explicit metadata is authoritative; legacy clients can use an exact Matrix user link. */
 export const hasExplicitUserMention = (
@@ -14,14 +15,15 @@ export const hasExplicitUserMention = (
     const ids = (mentions as { user_ids?: unknown }).user_ids;
     return Array.isArray(ids) && ids.includes(userId);
   }
-  if (typeof content.formatted_body !== 'string' || !/<a\s/i.test(content.formatted_body))
+  if (content.format !== 'org.matrix.custom.html' ||
+      typeof content.formatted_body !== 'string' || !/<a\s/i.test(content.formatted_body))
     return false;
   const visit = (node: ChildNode): boolean => {
-    if (!isTag(node) || node.name === 'mx-reply') return false;
+    if (!isTag(node) || ['mx-reply', 'pre', 'code'].includes(node.name)) return false;
     if (node.name === 'a' && parseMatrixToUser(node.attribs.href ?? '') === userId) return true;
     return node.children.some(visit);
   };
-  return parse(content.formatted_body).some(visit);
+  return parse(sanitizeCustomHtml(content.formatted_body)).some(visit);
 };
 
 export const matchesRecentMention = (

@@ -49,6 +49,7 @@ for (const realSdk of [false, true]) {
         getMyMembership: () => 'join',
         hasEncryptionStateEvent: () => false,
         getThreads: () => [],
+        getUnfilteredTimelineSet: () => ({}),
         getLiveTimeline: () => ({ getEvents: () => events, getPaginationToken: () => null }),
         getEventReadUpTo: () => undefined,
         hasUserReadEvent: () => false,
@@ -78,5 +79,32 @@ for (const realSdk of [false, true]) {
         cachedRefreshMs: (performance.now() - start) / 10,
       })
     );
+  }
+}
+
+// Real receipt positions from the second review: large timelines with almost
+// nothing left unread. Construction is outside the timed section.
+for (const count of [6000, 10000]) {
+  const mx = createClient({ baseUrl: 'https://example.invalid', userId });
+  const room = new Room('!room:example.org', mx, userId);
+  mx.store.storeRoom(room);
+  room.updateMyMembership('join' as Parameters<Room['updateMyMembership']>[0]);
+  const events = Array.from({ length: count }, (_, i) => new MatrixEvent({
+    event_id: `$${i}`, room_id: room.roomId, sender: '@other:example.org',
+    origin_server_ts: i, type: EventType.RoomMessage, content: { msgtype: 'm.text', body: 'hello' },
+  }));
+  await room.addLiveEvents(events, { addToState: false });
+  mx.getPushActionsForEvent = () => ({ notify: true, tweaks: { highlight: false } });
+  const settings = getDefaultNotificationSettings();
+  settings.defaults.room = 'notify_loud';
+  for (const unread of [1, 0]) {
+    room.addReceipt(new MatrixEvent({ type: EventType.Receipt, content: {
+      [`$${count - unread - 1}`]: { 'm.read': { [userId]: { ts: count, thread_id: 'main' } } },
+    } }));
+    const run = () => refreshLocalNotifications(mx, room, settings, new Set());
+    run();
+    const start = performance.now();
+    for (let i = 0; i < 10; i += 1) run();
+    console.log(JSON.stringify({ loaded: count, unread, cachedRefreshMs: (performance.now() - start) / 10 }));
   }
 }

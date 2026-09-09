@@ -18,6 +18,7 @@ import { getPreviousNotificationContent } from './edit';
 import { createRegularNotificationOutcome, resolveNotificationPolicy } from './policy';
 import { getMatchedKeywords } from './matching';
 import { hasExplicitUserMention } from './mentions';
+import { createTimelineUnreadLookup } from './readLookup';
 
 const notificationThreadId = (room: Room, event: MatrixEvent): string | undefined => {
   const source = isNotificationEdit(event)
@@ -342,6 +343,9 @@ export const refreshLocalNotifications = (
   }
   const liveTimeline = room.getLiveTimeline();
   const liveEvents = liveTimeline.getEvents();
+  const unreadEvent = createTimelineUnreadLookup(room, userId,
+    (event) => shouldTrackNotificationEvent(event, userId, true),
+    (event) => isLocallyUnread(room, event, userId));
   const readIds = [
     room.getEventReadUpTo(userId),
     room.accountData.get(EventType.FullyRead)?.getContent().event_id,
@@ -350,7 +354,7 @@ export const refreshLocalNotifications = (
     !liveTimeline.getPaginationToken(Direction.Backward) ||
     readIds.some((id) => id && liveEvents.some((event) => event.getId() === id));
   liveEvents.forEach((event) => {
-    if (shouldTrackNotificationEvent(event, userId, true)) store.remember(room, event);
+    if (shouldTrackNotificationEvent(event, userId, true) && unreadEvent(event)) store.remember(room, event);
   });
   const coveredThreads = new Set<string>();
   room.getThreads().forEach((thread) => {
@@ -365,7 +369,7 @@ export const refreshLocalNotifications = (
     )
       coveredThreads.add(thread.id);
     events.forEach((event) => {
-      if (shouldTrackNotificationEvent(event, userId, true)) store.remember(room, event);
+      if (shouldTrackNotificationEvent(event, userId, true) && unreadEvent(event)) store.remember(room, event);
     });
   });
   const classificationKey = notificationClassificationKey(mx, room, settings, directRooms);
@@ -380,7 +384,7 @@ export const refreshLocalNotifications = (
     if (
       !shouldTrackNotificationEvent(event, userId, true) ||
       store.isRead(room.roomId, id) ||
-      !isLocallyUnread(room, event, userId)
+      !unreadEvent(event)
     ) {
       events.delete(id);
       return;

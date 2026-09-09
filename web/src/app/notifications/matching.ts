@@ -1,5 +1,5 @@
 import parse from 'html-dom-parser';
-import { ChildNode, isTag, isText } from 'domhandler';
+import { ChildNode, Text, hasChildren, isTag, isText } from 'domhandler';
 import { sanitizeCustomHtml } from '../utils/sanitize';
 import { KeywordMatchMode } from './types';
 
@@ -28,13 +28,27 @@ export const blockTags = new Set([
   'ul',
 ]);
 
+/** Shared text stream for detection and rendering offsets, on sanitized HTML. */
+export const walkNotificationText = (
+  node: ChildNode,
+  append: (value: string, node?: Text) => void
+): void => {
+  if (isText(node)) { append(node.data, node); return; }
+  if (!hasChildren(node)) return;
+  if (isTag(node)) {
+    if (['mx-reply', 'script', 'style', 'textarea', 'option', 'noscript'].includes(node.name)) return;
+    if (node.name === 'br') { append('\n'); return; }
+    if (node.name === 'img') { append(node.attribs.alt ?? ''); return; }
+  }
+  const block = isTag(node) && blockTags.has(node.name);
+  if (block) append('\n');
+  node.children.forEach((child) => walkNotificationText(child, append));
+  if (block) append('\n');
+};
 const nodeText = (node: ChildNode): string => {
-  if (isText(node)) return node.data;
-  if (!isTag(node)) return '';
-  if (node.name === 'br') return '\n';
-  if (node.name === 'img') return node.attribs.alt ?? '';
-  const text = node.children.map(nodeText).join('');
-  return blockTags.has(node.name) ? `\n${text}\n` : text;
+  let text = '';
+  walkNotificationText(node, (value) => { text += value; });
+  return text;
 };
 
 const normalizeText = (text: string): string =>

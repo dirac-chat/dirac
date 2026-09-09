@@ -14,8 +14,13 @@ try {
       process.env.NOTIFICATION_TEST_URL ?? 'http://127.0.0.1:8082'
     }/tests/notification-highlights.html`
   );
-  await page.locator('#code .token.keyword').waitFor();
+  await page.locator('#code .token.keyword').waitFor().catch((error) => {
+    throw new Error(`${error.message}\nPage errors: ${errors.join('\n')}`);
+  });
   const marks = (id) => page.locator(`#${id} mark`).allTextContents();
+  assert.deepEqual(await marks('family'), ['👩‍👩‍👧‍👦']);
+  assert.ok((await page.locator('#family mark span').allTextContents()).every((text) => text === '👩‍👩‍👧‍👦'));
+  assert.deepEqual(await marks('image-boundary'), []);
   assert.deepEqual(await marks('plain'), ['Test', 'release', 'release']);
   assert.equal(
     await page.locator('#plain a').getAttribute('href'),
@@ -49,6 +54,18 @@ try {
     0
   );
   assert.equal(await page.locator('#code-pipes code').textContent(), '||release||');
+  for (const id of ['inline-code-plain', 'bare-pre-plain', 'nested-code-plain']) {
+    assert.equal(
+      await page.locator(`#${id} code`).textContent(),
+      'reference ||release||\n<b>literal</b> plain https://example.org release notes Test'
+    );
+    assert.equal(await page.locator(`#${id} a, #${id} [data-mx-spoiler], #${id} code b`).count(), 0);
+    assert.deepEqual(await marks(id), ['release', 'release', 'Test']);
+    assert.equal(
+      (await page.locator(`#${id} span[class*="highlightText"]`).allTextContents()).join(''),
+      'release notes'
+    );
+  }
   for (const id of ['search-plain', 'search-html', 'search-code']) {
     assert.equal(
       (await page.locator(`#${id} span[class*="highlightText"]`).allTextContents()).join(''),
