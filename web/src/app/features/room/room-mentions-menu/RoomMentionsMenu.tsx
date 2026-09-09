@@ -169,7 +169,7 @@ const RoomMentionsContent = forwardRef<
   // Encrypted rooms backed by the local index get infinite scroll; unencrypted
   // rooms and the encrypted live-scan fallback use an explicit "scan more"
   // button, since each scan is comparatively expensive.
-  const indexMode = room.hasEncryptionStateEvent() && !fallbackActive;
+  const indexMode = room.hasEncryptionStateEvent() && !fallbackActive && !includeNames;
   const {
     renderMatrixEvent,
     getMemberPowerTag,
@@ -183,6 +183,10 @@ const RoomMentionsContent = forwardRef<
     openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
     requestClose();
   }, [openRoomSettings, requestClose, room.roomId, space?.roomId]);
+
+  const historyEndLabel = incomplete
+    ? ' · reached the oldest indexed message'
+    : ' · reached the start';
 
   const virtualizer = useVirtualizer({
     count: mentions.length,
@@ -393,28 +397,40 @@ const RoomMentionsContent = forwardRef<
                   ? ` · back to ${formatDurationShort(Date.now() - oldestScannedTs)} ago`
                   : ''
               } · ${mentions.length} mention${mentions.length === 1 ? '' : 's'} found${
-                hasMore ? '' : ' · reached the start'
+                hasMore ? '' : historyEndLabel
               }`}
               action={
                 hasMore ? (
-                  <Box
-                    alignItems="Center"
-                    gap="200"
-                    role="checkbox"
-                    aria-checked={autoScanning}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      if (autoScanning) stopAutoScan();
-                      else startAutoScan().catch(() => undefined);
-                    }}
-                  >
-                    <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
-                    <Text size="T200">
-                      {autoScanning
-                        ? 'Scanning until a new mention is found…'
-                        : 'Scan until a new mention is found'}
-                    </Text>
-                  </Box>
+                  <>
+                    <Button
+                      size="300"
+                      variant="Secondary"
+                      fill="Soft"
+                      radii="300"
+                      disabled={loadingMore || autoScanning}
+                      onClick={() => loadMore().catch(() => undefined)}
+                    >
+                      <Text size="T200">Scan more</Text>
+                    </Button>
+                    <Box
+                      alignItems="Center"
+                      gap="200"
+                      role="checkbox"
+                      aria-checked={autoScanning}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => {
+                        if (autoScanning) stopAutoScan();
+                        else startAutoScan().catch(() => undefined);
+                      }}
+                    >
+                      <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
+                      <Text size="T200">
+                        {autoScanning
+                          ? 'Scanning until a new mention is found…'
+                          : 'Scan until a new mention is found'}
+                      </Text>
+                    </Box>
+                  </>
                 ) : undefined
               }
             />

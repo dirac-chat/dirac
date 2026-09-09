@@ -1,5 +1,7 @@
 import type {
   BackfillJob,
+  MentionBatch,
+  MentionCursor,
   CustomEmojiAlias,
   IndexedRoomStatusPage,
   IndexableEvent,
@@ -57,18 +59,39 @@ export class MessageIndexClient {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private request(msg: Record<string, any> & { type: string }): Promise<WorkerResponse> {
+  private request(
+    msg: Record<string, any> & { type: string },
+    signal?: AbortSignal
+  ): Promise<WorkerResponse> {
     // eslint-disable-next-line prefer-destructuring
     const worker = this.worker;
     if (!worker) return Promise.reject(new Error('Worker not initialized'));
+    if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
 
     const id = this.nextId;
     this.nextId += 1;
     return new Promise<WorkerResponse>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const abort = () => {
+        this.pending.delete(id);
+        worker.postMessage({ type: 'cancel', id: 0, requestId: id });
+        reject(new DOMException('Cancelled', 'AbortError'));
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      this.pending.set(id, {
+        resolve: (value) => {
+          cleanup();
+          resolve(value);
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      });
       try {
         worker.postMessage({ ...msg, id });
       } catch (err) {
+        cleanup();
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -105,27 +128,31 @@ export class MessageIndexClient {
     hasTypes?: string[],
     reactions?: ReactionSearchFilter,
     afterTs?: number,
-    beforeTs?: number
-  ): Promise<{ results: StoredMessage[]; total: number }> {
-    const response = await this.request({
-      type: 'search',
-      roomIds,
-      query,
-      orderBy,
-      limit: limit ?? 20,
-      pageToken,
-      senders,
-      mentionedUser,
-      mentionedRoom,
-      mentionedUserIds,
-      domains,
-      hasTypes,
-      reactions,
-      afterTs,
-      beforeTs,
-    });
+    beforeTs?: number,
+    signal?: AbortSignal
+  ): Promise<{ results: StoredMessage[]; hasMore: boolean }> {
+    const response = await this.request(
+      {
+        type: 'search',
+        roomIds,
+        query,
+        orderBy,
+        limit: limit ?? 20,
+        pageToken,
+        senders,
+        mentionedUser,
+        mentionedRoom,
+        mentionedUserIds,
+        domains,
+        hasTypes,
+        reactions,
+        afterTs,
+        beforeTs,
+      },
+      signal
+    );
     if (response.type === 'searchResults') {
-      return { results: response.results, total: response.total };
+      return { results: response.results, hasMore: response.hasMore };
     }
     throw new Error('Unexpected response type');
   }
@@ -141,22 +168,26 @@ export class MessageIndexClient {
     hasTypes?: string[],
     reactions?: ReactionSearchFilter,
     afterTs?: number,
-    beforeTs?: number
+    beforeTs?: number,
+    signal?: AbortSignal
   ): Promise<number> {
-    const response = await this.request({
-      type: 'searchCount',
-      roomIds,
-      query,
-      senders,
-      mentionedUser,
-      mentionedRoom,
-      mentionedUserIds,
-      domains,
-      hasTypes,
-      reactions,
-      afterTs,
-      beforeTs,
-    });
+    const response = await this.request(
+      {
+        type: 'searchCount',
+        roomIds,
+        query,
+        senders,
+        mentionedUser,
+        mentionedRoom,
+        mentionedUserIds,
+        domains,
+        hasTypes,
+        reactions,
+        afterTs,
+        beforeTs,
+      },
+      signal
+    );
     if (response.type === 'countResult') {
       return response.count;
     }
@@ -204,6 +235,25 @@ export class MessageIndexClient {
     if (response.type === 'urlDomainResults') {
       return response.domains;
     }
+    throw new Error('Unexpected response type');
+  }
+
+  async scanMentions(
+    roomId: string,
+    limit: number,
+    cursor?: MentionCursor,
+    newerThan?: MentionCursor,
+    version?: string
+  ): Promise<MentionBatch> {
+    const response = await this.request({
+      type: 'scanMentions',
+      roomId,
+      limit,
+      cursor,
+      newerThan,
+      version,
+    });
+    if (response.type === 'mentionBatch') return response.batch;
     throw new Error('Unexpected response type');
   }
 
@@ -266,7 +316,13 @@ export class MessageIndexClient {
     oldestTs: number,
     fullyBackfilled: boolean
   ): Promise<void> {
-    await this.request({ type: 'updateRoomProgress', roomId, backwardToken, oldestTs, fullyBackfilled });
+    await this.request({
+      type: 'updateRoomProgress',
+      roomId,
+      backwardToken,
+      oldestTs,
+      fullyBackfilled,
+    });
   }
 
   async setSyncHead(roomId: string, eventId: string): Promise<void> {
@@ -320,7 +376,11 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
-  async debugSearchMatch(roomId: string, eventId: string, query: string): Promise<SearchMatchDebug> {
+  async debugSearchMatch(
+    roomId: string,
+    eventId: string,
+    query: string
+  ): Promise<SearchMatchDebug> {
     const response = await this.request({ type: 'debugSearchMatch', roomId, eventId, query });
     if (response.type === 'searchMatchDebug') {
       return response.debug;
@@ -381,6 +441,7 @@ export class MessageIndexClient {
     this.worker = null;
     this.initPromise = null;
     this.persistentStorageAvailable = null;
+    this.pending.forEach(({ reject }) => reject(new Error('Message index closed')));
     this.pending.clear();
   }
 

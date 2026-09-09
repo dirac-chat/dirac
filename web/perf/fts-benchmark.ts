@@ -5,7 +5,12 @@ import { mentionCandidateFilter } from '../src/app/features/message-index/nameMe
 
 type Query = (sql: string, bind?: (string | number)[]) => unknown[][];
 
-export function benchmark(query: Query, log: (value: unknown) => void, size = 300000) {
+export function benchmark(
+  query: Query,
+  log: (value: unknown) => void,
+  size = 300000,
+  seedOnly = false
+) {
   ALL_SCHEMA_SQL.forEach((sql) => query(sql));
   log({ sqlite: query('SELECT sqlite_version()'), size });
   const seedStart = performance.now();
@@ -26,6 +31,7 @@ export function benchmark(query: Query, log: (value: unknown) => void, size = 30
   );
   query('COMMIT');
   log({ seedMs: performance.now() - seedStart });
+  if (seedOnly) return;
 
   const measure = (label: string, sql: string, bind: (string | number)[] = []) => {
     const plan = query(`EXPLAIN QUERY PLAN ${sql}`, bind);

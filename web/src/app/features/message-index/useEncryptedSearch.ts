@@ -61,7 +61,7 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
         return { highlights: [], groups: [] };
       }
 
-      const { results, total } = await client.search(
+      const { results, hasMore } = await client.search(
         [roomId],
         sanitizedQuery,
         order ?? SearchOrderBy.Recent,
@@ -80,7 +80,6 @@ export const useEncryptedSearch = (params: EncryptedSearchParams) => {
 
       const highlights = term.split(/\s+/).filter((w) => w.length > 0);
       const lastResult = results[results.length - 1];
-      const hasMore = results.length > 0 && results.length < total;
       let nextToken: string | undefined;
 
       if (hasMore && lastResult) {
