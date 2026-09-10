@@ -5,7 +5,6 @@ import {
   Button,
   Icon,
   Icons,
-  IconButton,
   Avatar,
   AvatarFallback,
   config,
@@ -35,7 +34,6 @@ import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import {
-  EmoteRoomsContent,
   ImagePack,
   ImageUsage,
   PackAddress,
@@ -43,7 +41,7 @@ import {
 } from '../../../plugins/custom-emoji';
 import { LineClamp2 } from '../../../styles/Text.css';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { AccountDataEvent } from '../../../../types/matrix/accountData';
+import { updateFavoritePacks } from '../../../plugins/custom-emoji/managePack';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
@@ -312,27 +310,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
 
   const [applyState, applyChanges] = useAsyncCallback(
     useCallback(async () => {
-      const content =
-        mx
-          .getAccountData(AccountDataEvent.PoniesEmoteRooms as any)
-          ?.getContent<EmoteRoomsContent>() ?? {};
-      const updatedContent: EmoteRoomsContent = JSON.parse(JSON.stringify(content));
-
-      selectedPacks.forEach((addr) => {
-        const roomsToState = updatedContent.rooms ?? {};
-        const stateKeyToObj = roomsToState[addr.roomId] ?? {};
-        stateKeyToObj[addr.stateKey] = {};
-        roomsToState[addr.roomId] = stateKeyToObj;
-        updatedContent.rooms = roomsToState;
-      });
-
-      removedPacks.forEach((addr) => {
-        if (updatedContent.rooms?.[addr.roomId]?.[addr.stateKey]) {
-          delete updatedContent.rooms?.[addr.roomId][addr.stateKey];
-        }
-      });
-
-      await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms as any, updatedContent as any);
+      await updateFavoritePacks(mx, selectedPacks, removedPacks);
     }, [mx, selectedPacks, removedPacks])
   );
 
@@ -372,33 +350,20 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
         <SettingTile
           title={
             <span style={{ textDecoration: removed ? 'line-through' : undefined }}>
-              {pack.meta.name ?? 'Unknown'}
+              {pack.deleted ? 'Pack deleted' : pack.meta.name ?? 'Unnamed pack'}
             </span>
           }
-          description={<span className={LineClamp2}>{pack.meta.attribution}</span>}
+          description={
+            <span className={LineClamp2}>
+              {pack.deleted
+                ? `The source pack in ${
+                    mx.getRoom(address.roomId)?.name ?? address.roomId
+                  } was deleted. You can remove this favorite.`
+                : pack.meta.attribution}
+            </span>
+          }
           before={
             <Box alignItems="Center" gap="300">
-              {removed ? (
-                <IconButton
-                  size="300"
-                  radii="Pill"
-                  variant="Critical"
-                  onClick={() => handleUndoRemove(address)}
-                  disabled={applyingChanges}
-                >
-                  <Icon src={Icons.Plus} size="100" />
-                </IconButton>
-              ) : (
-                <IconButton
-                  size="300"
-                  radii="Pill"
-                  variant="Secondary"
-                  onClick={() => handleRemove(address)}
-                  disabled={applyingChanges}
-                >
-                  <Icon src={Icons.Cross} size="100" />
-                </IconButton>
-              )}
               <Avatar size="300" radii="300">
                 {avatarUrl ? (
                   <PackMedia
@@ -417,7 +382,8 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
             </Box>
           }
           after={
-            !removed && (
+            !removed &&
+            !pack.deleted && (
               <Button
                 variant="Secondary"
                 fill="Soft"
@@ -431,6 +397,29 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
             )
           }
         />
+        <Box justifyContent="End">
+          {removed ? (
+            <Button
+              size="300"
+              radii="Pill"
+              variant="Critical"
+              onClick={() => handleUndoRemove(address)}
+              disabled={applyingChanges}
+            >
+              <Text size="B300">Undo removal</Text>
+            </Button>
+          ) : (
+            <Button
+              size="300"
+              radii="Pill"
+              variant="Secondary"
+              onClick={() => handleRemove(address)}
+              disabled={applyingChanges}
+            >
+              <Text size="B300">Remove from favorites</Text>
+            </Button>
+          )}
+        </Box>
       </SequenceCard>
     );
   };
@@ -439,6 +428,10 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
     <>
       <Box direction="Column" gap="100">
         <Text size="L400">Favorite Packs</Text>
+        <Text size="T200">
+          Removing a favorite affects only you. Packs can still appear in their source room or
+          space.
+        </Text>
         <SequenceCard
           className={SequenceCardStyle}
           variant="SurfaceVariant"
@@ -452,6 +445,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
               <>
                 <Button
                   onClick={handleSelectMenu}
+                  disabled={applyingChanges}
                   variant="Secondary"
                   fill="Soft"
                   size="300"
@@ -517,7 +511,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
           }}
           variant="Success"
         >
-          <Box alignItems="Center" gap="400">
+          <Box alignItems="Center" gap="400" wrap="Wrap">
             <Box grow="Yes" direction="Column">
               {applyState.status === AsyncStatus.Error ? (
                 <Text size="T200">
@@ -525,7 +519,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                 </Text>
               ) : (
                 <Text size="T200">
-                  <b>Changes saved! Apply when ready.</b>
+                  <b>Changes pending. Apply when ready.</b>
                 </Text>
               )}
             </Box>
@@ -546,7 +540,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                 radii="300"
                 disabled={applyingChanges}
                 before={applyingChanges && <Spinner variant="Success" fill="Solid" size="100" />}
-                onClick={applyChanges}
+                onClick={() => applyChanges().catch(() => undefined)}
               >
                 <Text size="B300">Apply Changes</Text>
               </Button>

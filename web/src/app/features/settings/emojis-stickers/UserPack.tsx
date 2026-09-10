@@ -31,7 +31,7 @@ export function UserPack({ onViewPack }: UserPackProps) {
 
   return (
     <Box direction="Column" gap="100">
-      <Text size="L400">Default Pack</Text>
+      <Text size="L400">Personal Pack</Text>
       <SequenceCard
         className={SequenceCardStyle}
         variant="SurfaceVariant"
@@ -39,8 +39,12 @@ export function UserPack({ onViewPack }: UserPackProps) {
         gap="400"
       >
         <SettingTile
-          title={userPack?.meta.name ?? 'Unknown'}
-          description={userPack?.meta.attribution}
+          title={userPack?.meta.name ?? 'Personal pack'}
+          description={
+            !userPack || userPack.deleted
+              ? 'Your personal pack is empty. Add emojis and stickers to get started.'
+              : userPack.meta.attribution
+          }
           before={
             <Avatar size="300" radii="300">
               {avatarUrl ? (

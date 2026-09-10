@@ -11,12 +11,20 @@ const equal = (a: unknown, b: unknown): boolean => {
 
 export const packContentEqual = equal;
 
+export const isPackDeleted = (content: PackContent): boolean =>
+  content.pack === undefined && content.images === undefined;
+
 // Three-way merge: unrelated changes made since editing began survive.
 export const mergePackChanges = (
   base: PackContent,
   draft: PackContent,
   current: PackContent
 ): PackContent => {
+  if (!isPackDeleted(base) && isPackDeleted(current)) {
+    throw new Error(
+      'This pack changed while you were editing: it was deleted or reset. Reopen it before making changes.'
+    );
+  }
   const merge = (
     before: Record<string, unknown>,
     after: Record<string, unknown>,

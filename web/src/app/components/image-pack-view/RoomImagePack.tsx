@@ -1,4 +1,5 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
+import { Text } from 'folds';
 import { Room } from 'matrix-js-sdk';
 import { mergePackChanges, assertPackEventSize } from '../../utils/media/mergePackChanges';
 import { usePowerLevels } from '../../hooks/usePowerLevels';
@@ -10,13 +11,15 @@ import { useRoomImagePack } from '../../hooks/useImagePacks';
 import { randomStr } from '../../utils/common';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { deleteRoomPack } from '../../plugins/custom-emoji/managePack';
 
 type RoomImagePackProps = {
   room: Room;
   stateKey: string;
+  onDeleted?: () => void;
 };
 
-export function RoomImagePack({ room, stateKey }: RoomImagePackProps) {
+export function RoomImagePack({ room, stateKey, onDeleted }: RoomImagePackProps) {
   const mx = useMatrixClient();
   const userId = mx.getUserId()!;
   const powerLevels = usePowerLevels(room);
@@ -24,6 +27,8 @@ export function RoomImagePack({ room, stateKey }: RoomImagePackProps) {
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const canEditImagePack = permissions.stateEvent(StateEvent.PoniesRoomEmotes, userId);
+  const permissionRef = useRef(canEditImagePack);
+  permissionRef.current = canEditImagePack;
 
   const fallbackPack = useMemo(() => {
     const fakePackId = randomStr(4);
@@ -67,7 +72,29 @@ export function RoomImagePack({ room, stateKey }: RoomImagePackProps) {
     [mx, imagePack, permissions, userId]
   );
 
+  if (imagePack.deleted)
+    return (
+      <Text role="status">
+        This pack was deleted or is unavailable. Return to Emojis &amp; Stickers to select another
+        pack.
+      </Text>
+    );
+
   return (
-    <ImagePackContent imagePack={imagePack} canEdit={canEditImagePack} onUpdate={handleUpdate} />
+    <ImagePackContent
+      imagePack={imagePack}
+      canEdit={canEditImagePack}
+      onUpdate={handleUpdate}
+      sourceName={room.name}
+      onDelete={async (reviewed) => {
+        await deleteRoomPack(
+          mx,
+          { roomId: room.roomId, stateKey },
+          reviewed,
+          () => permissionRef.current
+        );
+        onDeleted?.();
+      }}
+    />
   );
 }
