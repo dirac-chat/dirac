@@ -14,11 +14,11 @@ import {
 } from 'folds';
 import { HttpApiEvent, HttpApiEventHandlerMap, MatrixClient } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
+import React, { MouseEventHandler, ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
-import React, { MouseEventHandler, ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   clearCacheAndReload,
   clearLoginData,
@@ -44,6 +44,8 @@ import { syncSessionToSW } from '../../../sw-session';
 import { clearMessageCache } from '../../plugins/message-cache';
 import { clearMediaCache } from '../../utils/media-cache';
 import { clearPackMediaStore } from '../../utils/pack-media-store';
+import { clearAvatarMediaStore } from '../../utils/avatar-media-store';
+import { invalidateAvatarSession } from '../../utils/media/avatarSession';
 import { AutoDiscovery } from './AutoDiscovery';
 import { PopOut } from '../../components/popout';
 
@@ -143,6 +145,8 @@ function ClientRootOptions({ mx }: { mx?: MatrixClient }) {
 const useLogoutListener = (mx?: MatrixClient) => {
   useEffect(() => {
     const handleLogout: HttpApiEventHandlerMap[HttpApiEvent.SessionLoggedOut] = async () => {
+      invalidateAvatarSession(mx);
+      await clearAvatarMediaStore();
       syncSessionToSW();
       mx?.stopClient();
       // Forced logout (the server invalidated our token) is still a logout: the
@@ -152,10 +156,8 @@ const useLogoutListener = (mx?: MatrixClient) => {
       window.localStorage.clear();
       clearMessageCache();
       clearMediaCache();
-      // Fire-and-forget: clearPackMediaStore() never throws (see its own
-      // module doc), but the reload below shouldn't wait on an IndexedDB
-      // round trip.
-      clearPackMediaStore().catch(() => undefined);
+      // Finish persistent clearing before reloading.
+      await clearPackMediaStore();
       window.location.reload();
     };
 

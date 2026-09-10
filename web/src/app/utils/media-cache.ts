@@ -17,11 +17,12 @@
 //    caller, just not retained) so a handful of large originals can't blow
 //    the budget on their own.
 //
-// Partitioned pools: rather than one shared LRU, there are three independent
+// Partitioned pools: rather than one shared LRU, there are four independent
 // pools — each with its own byte budget, per-entry cap and eviction order —
 // so a burst of one kind of media (say, scrolling a big emoji pack) can never
 // evict a different kind (say, timeline image thumbnails) that has nothing to
 // do with it:
+//  - 'avatar': user/room avatar previews (session-scoped keys).
 //  - 'pack': emoji-board items, sticker items, pack avatar icons.
 //  - 'thumbnail': timeline tiles rendered from a thumbnail_file/server
 //    thumbnail, and the image-viewer's neighbor-thumbnail strip.
@@ -66,7 +67,7 @@
 // cap on top of that only added latency (every load past the cap sat idle
 // behind others) without a demonstrated benefit.
 
-export type MediaPool = 'pack' | 'thumbnail' | 'full';
+export type MediaPool = 'pack' | 'thumbnail' | 'full' | 'avatar';
 
 type PoolLimits = {
   maxCacheBytes: number;
@@ -74,12 +75,14 @@ type PoolLimits = {
 };
 
 const DEFAULT_LIMITS: Record<MediaPool, PoolLimits> = {
+  avatar: { maxCacheBytes: 16 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
   pack: { maxCacheBytes: 32 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
   thumbnail: { maxCacheBytes: 48 * 1024 * 1024, maxEntryBytes: 8 * 1024 * 1024 },
   full: { maxCacheBytes: 96 * 1024 * 1024, maxEntryBytes: 24 * 1024 * 1024 },
 };
 
 export type MediaCacheKeyInput = {
+  scope?: string;
   // The fully-resolved media URL (post mxcUrlToHttp) — this already encodes
   // width/height/resizeMethod/auth-mode, since those change the request path
   // or query string. Two callers that resolve to the same URL are asking for
@@ -95,8 +98,12 @@ export type MediaCacheKeyInput = {
 // JSON-encoded as a tuple (rather than delimiter-joined) so a `|` occurring
 // inside a URL or mimeType can never collide with the field separator or
 // with a shifted value in an adjacent field.
-export const buildMediaCacheKey = ({ url, mimeType, encInfo }: MediaCacheKeyInput): string =>
-  JSON.stringify([url, mimeType ?? null, encInfo ?? null]);
+export const buildMediaCacheKey = ({ url, mimeType, encInfo, scope }: MediaCacheKeyInput): string =>
+  JSON.stringify(
+    scope
+      ? [url, mimeType ?? null, encInfo ?? null, scope]
+      : [url, mimeType ?? null, encInfo ?? null]
+  );
 
 type CacheEntry = {
   blob: Blob;
@@ -120,6 +127,7 @@ const makePool = (pool: MediaPool): Pool => ({
 });
 
 const pools: Record<MediaPool, Pool> = {
+  avatar: makePool('avatar'),
   pack: makePool('pack'),
   thumbnail: makePool('thumbnail'),
   full: makePool('full'),
@@ -178,7 +186,7 @@ const setCacheEntry = (pool: Pool, key: string, blob: Blob): void => {
 // order is arbitrary among pools other than the one actually requested —
 // there's exactly one entry for a given key across all pools at any time
 // (see the coalescing note above), so at most one of these ever matches.
-const ALL_POOLS: MediaPool[] = ['pack', 'thumbnail', 'full'];
+const ALL_POOLS: MediaPool[] = ['pack', 'thumbnail', 'full', 'avatar'];
 
 /** Remove a representation that the browser could not decode. */
 export const invalidateCachedMedia = (key: string): void => {

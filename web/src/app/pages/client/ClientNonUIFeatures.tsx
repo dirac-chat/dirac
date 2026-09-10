@@ -2,6 +2,7 @@ import { useAtomValue } from 'jotai';
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MatrixEventEvent, Room, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
+import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
 import LogoUnreadSVG from '../../../../public/res/svg/cinny-unread.svg';
@@ -181,6 +182,14 @@ function InviteNotifications() {
 function MessageNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const notifRef = useRef<Notification>();
+  const releaseIconRef = useRef<() => void>();
+  useEffect(
+    () => () => {
+      notifRef.current?.close();
+      releaseIconRef.current?.();
+    },
+    []
+  );
   const deliveryLedgerRef = useRef(new NotificationDeliveryLedger());
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -218,13 +227,16 @@ function MessageNotifications() {
       roomId: string;
       eventId: string;
     }) => {
+      const icon = avatarNotificationIcon(mx, roomAvatar, useAuthentication);
       const noti = new window.Notification(roomName, {
-        icon: roomAvatar,
-        badge: roomAvatar,
+        icon: icon?.src,
+        badge: icon?.src,
         body: `New inbox notification from ${username}`,
         silent: true,
       });
 
+      noti.onclose = () => icon?.release();
+      noti.onerror = () => icon?.release();
       noti.onclick = () => {
         if (!window.closed) navigate(getInboxNotificationsPath());
         noti.close();
@@ -232,9 +244,11 @@ function MessageNotifications() {
       };
 
       notifRef.current?.close();
+      releaseIconRef.current?.();
+      releaseIconRef.current = icon?.release;
       notifRef.current = noti;
     },
-    [navigate]
+    [navigate, mx, useAuthentication]
   );
 
   const playSound = useCallback(() => {
@@ -247,7 +261,10 @@ function MessageNotifications() {
   useEffect(() => {
     const myUserId = mx.getUserId();
 
-    const deliverForEvent = (event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0], room: Room) => {
+    const deliverForEvent = (
+      event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0],
+      room: Room
+    ) => {
       if (!shouldTrackNotificationEvent(event, myUserId)) return;
       const eventId = event.getId();
       const sender = event.getSender();
@@ -260,12 +277,15 @@ function MessageNotifications() {
       if (isFocusedInRoom) return;
 
       const outcome = classifyMatrixNotification(
-        mx, room, event, notificationSettingsRef.current, directRoomsRef.current
+        mx,
+        room,
+        event,
+        notificationSettingsRef.current,
+        directRoomsRef.current
       );
       if (!outcome) return;
 
-      const avatarMxc =
-        room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();
+      const avatarMxc = room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();
       const roomAvatar = avatarMxc
         ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
         : undefined;
@@ -279,10 +299,7 @@ function MessageNotifications() {
         notify({
           roomName: room.name ?? 'Unknown',
           roomAvatar,
-          username:
-            getMemberDisplayName(room, sender) ??
-            getMxIdLocalPart(sender) ??
-            sender,
+          username: getMemberDisplayName(room, sender) ?? getMxIdLocalPart(sender) ?? sender,
           roomId: room.roomId,
           eventId,
         });
@@ -334,12 +351,7 @@ function MessageNotifications() {
     return () => {
       mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
     };
-  }, [
-    mx,
-    notify,
-    playSound,
-    useAuthentication,
-  ]);
+  }, [mx, notify, playSound, useAuthentication]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
