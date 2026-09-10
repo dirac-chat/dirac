@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export const CREATE_ROOMS_TABLE = `
   CREATE TABLE IF NOT EXISTS rooms (

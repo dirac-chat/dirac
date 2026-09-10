@@ -1,7 +1,7 @@
-import parse from 'html-dom-parser';
 import { ChildNode, Text, hasChildren, isTag, isText } from 'domhandler';
 import { sanitizeCustomHtml } from '../utils/sanitize';
 import { KeywordMatchMode } from './types';
+import { parseNotificationHtml } from './parseHtml';
 
 export const blockTags = new Set([
   'blockquote',
@@ -33,12 +33,22 @@ export const walkNotificationText = (
   node: ChildNode,
   append: (value: string, node?: Text) => void
 ): void => {
-  if (isText(node)) { append(node.data, node); return; }
+  if (isText(node)) {
+    append(node.data, node);
+    return;
+  }
   if (!hasChildren(node)) return;
   if (isTag(node)) {
-    if (['mx-reply', 'script', 'style', 'textarea', 'option', 'noscript'].includes(node.name)) return;
-    if (node.name === 'br') { append('\n'); return; }
-    if (node.name === 'img') { append(node.attribs.alt ?? ''); return; }
+    if (['mx-reply', 'script', 'style', 'textarea', 'option', 'noscript'].includes(node.name))
+      return;
+    if (node.name === 'br') {
+      append('\n');
+      return;
+    }
+    if (node.name === 'img') {
+      append(node.attribs.alt ?? '');
+      return;
+    }
   }
   const block = isTag(node) && blockTags.has(node.name);
   if (block) append('\n');
@@ -47,7 +57,9 @@ export const walkNotificationText = (
 };
 const nodeText = (node: ChildNode): string => {
   let text = '';
-  walkNotificationText(node, (value) => { text += value; });
+  walkNotificationText(node, (value) => {
+    text += value;
+  });
   return text;
 };
 
@@ -77,7 +89,10 @@ export const getNotificationText = (content: Record<string, unknown>): string =>
   let text: string;
   if (content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string') {
     // The same sanitizer as the renderer removes scripts and mx-reply subtrees.
-    text = normalizeText(parse(sanitizeCustomHtml(content.formatted_body)).map(nodeText).join(''));
+    // Use the same DOM-independent parser on the UI thread and in index workers.
+    text = normalizeText(
+      parseNotificationHtml(sanitizeCustomHtml(content.formatted_body)).map(nodeText).join('')
+    );
   } else {
     const body = typeof content.body === 'string' ? content.body : '';
     // Anchor at the start; ordinary quotations later in a message are not fallbacks.

@@ -7,9 +7,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { Provider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
+import parse from 'html-dom-parser';
 import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
 import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
 import { settingsAtom } from '../src/app/state/settings';
+import { getNotificationText, walkNotificationText } from '../src/app/notifications/matching';
+import { matchesRecentMention } from '../src/app/notifications/mentions';
+import { sanitizeCustomHtml } from '../src/app/utils/sanitize';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -92,7 +96,28 @@ async function prepare() {
   // eslint-disable-next-line no-await-in-loop
   for (let i = 0; i < seed.length; i += 100) await client.indexEvents(seed.slice(i, i + 100));
   await client.setBackfetchEnabled(room.roomId, true, '$1499');
-  Object.assign(window, { mentionHarness: { client, events } });
+  Object.assign(window, {
+    mentionHarness: {
+      client,
+      events,
+      matchesRecentMention,
+      notificationTextParity: (html: string) => {
+        let rendered = '';
+        parse(sanitizeCustomHtml(html)).forEach((node) =>
+          walkNotificationText(node, (value) => {
+            rendered += value;
+          })
+        );
+        return {
+          rendered: rendered.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase(),
+          canonical: getNotificationText({
+            format: 'org.matrix.custom.html',
+            formatted_body: html,
+          }),
+        };
+      },
+    },
+  });
 }
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
 function Harness() {

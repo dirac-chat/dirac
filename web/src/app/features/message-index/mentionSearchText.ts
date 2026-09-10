@@ -9,12 +9,16 @@ export function includeMentionSearchText(
   content: Record<string, unknown>
 ): string {
   const visible = normalizeIndexText(getNotificationText(content));
-  return !visible || searchText.includes(visible) ? searchText : `${searchText} ${visible}`.trim();
+  // Substring containment is insufficient: alt="Bob" with fallback "Bobby"
+  // must add a separate bob token. A complete appended stream is idempotent.
+  return !visible || searchText === visible || searchText.endsWith(` ${visible}`)
+    ? searchText
+    : `${searchText} ${visible}`.trim();
 }
 
-// Existing formatted-message extraction omitted image alt text and some block
-// boundaries. Append the canonical visible stream once; never remove old search
-// fields. Trigger-maintained FTS then remains a superset of the exact matcher.
+// Older extraction omitted image alt text, block boundaries and some plaintext
+// before quotations. Append the canonical stream once for all message formats;
+// never remove existing search fields. FTS remains a superset of the matcher.
 export function upgradeMentionSearchText(
   query: (sql: string, bind: Value[]) => Value[][],
   run: (sql: string, bind?: Value[]) => void,
@@ -22,30 +26,38 @@ export function upgradeMentionSearchText(
 ) {
   let cursor = 0;
   for (;;) {
-    const rows = query(
-      `SELECT rowid,search_text,effective_content_json,mentions_user FROM events
-      WHERE rowid>? AND formatted_body IS NOT NULL ORDER BY rowid LIMIT 256`,
-      [cursor]
-    );
-    if (rows.length === 0) break;
+    let exhausted = false;
     run('BEGIN');
     try {
-      for (const row of rows) {
-        const content = JSON.parse(row[2] as string) as Record<string, unknown>;
-        const text = includeMentionSearchText((row[1] as string) ?? '', content);
-        const mentions = hasExplicitUserMention(content, userId) ? 1 : row[3];
-        if (text !== row[1] || mentions !== row[3])
-          run('UPDATE events SET search_text=?,mentions_user=? WHERE rowid=?', [
-            text,
-            mentions,
-            row[0],
-          ]);
+      // Keep JSON hydration small while amortizing persistent-storage commits.
+      for (let batch = 0; batch < 16; batch += 1) {
+        const rows = query(
+          `SELECT rowid,search_text,effective_content_json,mentions_user FROM events
+          WHERE rowid>? ORDER BY rowid LIMIT 256`,
+          [cursor]
+        );
+        if (rows.length === 0) {
+          exhausted = true;
+          break;
+        }
+        for (const row of rows) {
+          const content = JSON.parse(row[2] as string) as Record<string, unknown>;
+          const text = includeMentionSearchText((row[1] as string) ?? '', content);
+          const mentions = hasExplicitUserMention(content, userId) ? 1 : row[3];
+          if (text !== row[1] || mentions !== row[3])
+            run('UPDATE events SET search_text=?,mentions_user=? WHERE rowid=?', [
+              text,
+              mentions,
+              row[0],
+            ]);
+        }
+        cursor = rows[rows.length - 1][0] as number;
       }
       run('COMMIT');
     } catch (error) {
       run('ROLLBACK');
       throw error;
     }
-    cursor = rows[rows.length - 1][0] as number;
+    if (exhausted) break;
   }
 }

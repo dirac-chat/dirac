@@ -82,6 +82,8 @@
     "matrix-js-sdk": "41.2.0",
     "matrix-widget-api": "1.13.0",
     "millify": "6.1.0",
+    "parse5": "7.3.0",
+    "parse5-htmlparser2-tree-adapter": "7.1.0",
     "pdfjs-dist": "4.2.67",
     "prismjs": "1.30.0",
     "react": "18.2.0",

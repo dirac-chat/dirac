@@ -115,10 +115,16 @@ test('existing formatted messages gain visible-text candidates without clearing 
   const { db, query, engine, insert } = fixture();
   try {
     insert('alt', 2, {
-      body: 'different fallback',
+      body: 'Bobby',
       format: 'org.matrix.custom.html',
       formatted_body: '<img src="mxc://a/b" alt="Bob" />',
     });
+    assert.deepEqual(
+      (await indexedMentionPage(query, engine, 'room', 'me', ['Bob'])).mentions.map(
+        (row) => row.eventId
+      ),
+      ['alt']
+    );
     insert('blocks', 1, {
       body: 'different fallback',
       format: 'org.matrix.custom.html',
@@ -126,7 +132,7 @@ test('existing formatted messages gain visible-text candidates without clearing 
     });
     // Reproduce the old extraction, which omitted alt and the opening block boundary.
     db.exec(
-      "UPDATE events SET search_text=CASE WHEN event_id='alt' THEN 'different fallback' ELSE 'beforebob' END"
+      "UPDATE events SET search_text=CASE WHEN event_id='alt' THEN 'bobby' ELSE 'beforebob' END"
     );
     upgradeMentionSearchText(
       query,
@@ -151,6 +157,68 @@ test('existing formatted messages gain visible-text candidates without clearing 
       'me'
     );
     assert.deepEqual(query('SELECT search_text FROM events ORDER BY event_id'), texts);
+  } finally {
+    db.close();
+  }
+});
+
+test('migration restores plaintext before ordinary quotations without clearing search fields', async () => {
+  const { db, query, engine, insert } = fixture();
+  try {
+    insert('plain', 1, { body: 'Bob\n> <x> y\n\nz' });
+    // The old unanchored reply stripper removed the beginning of this message.
+    db.exec("UPDATE events SET search_text='y z'");
+    upgradeMentionSearchText(
+      query,
+      (sql, bind = []) => {
+        db.prepare(sql).run(...bind);
+      },
+      'me'
+    );
+    assert.deepEqual(
+      (await indexedMentionPage(query, engine, 'room', 'me', ['Bob'])).mentions.map(
+        (row) => row.eventId
+      ),
+      ['plain']
+    );
+    assert.ok((query('SELECT search_text FROM events')[0][0] as string).startsWith('y z '));
+  } finally {
+    db.close();
+  }
+});
+
+test('migration resumes after a failed transaction without losing earlier repaired batches', () => {
+  const { db, query, insert } = fixture();
+  try {
+    for (let i = 0; i < 4300; i += 1) insert(String(i), i, { body: 'Bob' });
+    db.exec("UPDATE events SET search_text='bobby'");
+    let writes = 0;
+    assert.throws(
+      () =>
+        upgradeMentionSearchText(
+          query,
+          (sql, bind = []) => {
+            if (sql.startsWith('UPDATE events')) {
+              writes += 1;
+              if (writes === 4098) throw new Error('Interrupted migration');
+            }
+            db.prepare(sql).run(...bind);
+          },
+          'me'
+        ),
+      /Interrupted migration/
+    );
+    const count = () => query("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'bob'")[0][0];
+    assert.equal(count(), 4096);
+    upgradeMentionSearchText(
+      query,
+      (sql, bind = []) => {
+        db.prepare(sql).run(...bind);
+      },
+      'me'
+    );
+    assert.equal(count(), 4300);
+    assert.equal(query('SELECT COUNT(*) FROM events')[0][0], 4300);
   } finally {
     db.close();
   }
@@ -188,6 +256,12 @@ test('HTML attributes, reply quotes, diacritic false positives and own messages 
         ['unicode']
       );
     assert.equal(canSearchMentionNames(['Bob', '🦊']), false);
+    // Modern JS letters that remain separator marks in unicode61 must scan too.
+    for (const name of ['ᦱ', '\u19c0', '\u19c8', '\u1cf2']) {
+      assert.equal(canSearchMentionNames(['Bob', name]), false);
+      assert.equal(matchesRecentMention({ body: name }, 'me', [name]), true);
+      await assert.rejects(indexedMentionPage(query, engine, 'room', 'me', [name]), /history scan/);
+    }
     await assert.rejects(indexedMentionPage(query, engine, 'room', 'me', ['🦊']), /history scan/);
     assert.deepEqual(
       (await indexedMentionPage(query, engine, 'room', 'me', ['absent'])).mentions,

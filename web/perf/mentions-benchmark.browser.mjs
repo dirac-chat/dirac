@@ -15,9 +15,14 @@ try {
         `${process.env.FTS_BENCH_URL ?? 'http://127.0.0.1:8083'}/perf/fts-benchmark.html`
       );
       await page.evaluate(
-        ({ opfs, size, currentOnly }) =>
+        ({ opfs, size, migration }) =>
           new Promise((resolve, reject) => {
-            const worker = new Worker('/perf/mentions-benchmark.worker.ts', { type: 'module' });
+            const worker = new Worker(
+              migration
+                ? '/perf/mentions-migration.worker.ts'
+                : '/perf/mentions-benchmark.worker.ts',
+              { type: 'module' }
+            );
             worker.onerror = (event) => reject(new Error(event.message));
             worker.onmessage = async ({ data }) => {
               await window.report(data);
@@ -30,12 +35,12 @@ try {
                 resolve();
               }
             };
-            worker.postMessage({ opfs, size, currentOnly });
+            worker.postMessage({ opfs, size });
           }),
         {
           opfs,
           size: Number(process.env.FTS_BENCH_SIZE ?? 300000),
-          currentOnly: process.env.FTS_BENCH_CURRENT === 'true',
+          migration: process.env.MENTIONS_BENCH_MIGRATION === 'true',
         }
       );
     } finally {

@@ -67,6 +67,54 @@ try {
           await client.updateEventContent('$0044', { body: 'removed', msgtype: 'm.text' });
           events.get('$0044').event.content = { body: 'removed', msgtype: 'm.text' };
           const edited = await client.mentionPage('!mentions:test', ['me']);
+          // Exercise formatted parsing inside the real worker (which has no DOM).
+          await client.updateEventContent('$0044', {
+            body: 'meToo',
+            msgtype: 'm.text',
+            format: 'org.matrix.custom.html',
+            formatted_body: '<img src="mxc://a/b" alt="me" />',
+          });
+          const alt = await client.mentionPage('!mentions:test', ['me']);
+          await client.updateEventContent('$0044', {
+            body: 'person',
+            msgtype: 'm.text',
+            format: 'org.matrix.custom.html',
+            formatted_body: '<a href="https://matrix.to/#/&#64;me&#58;test">person</a>',
+          });
+          const explicit = await client.mentionPage('!mentions:test', []);
+          await client.updateEventContent('$0044', {
+            body: 'me',
+            msgtype: 'm.text',
+            format: 'org.matrix.custom.html',
+            formatted_body: '<mx-reply>me</mx-reply><a href="https://me.invalid">other</a>',
+          });
+          const hidden = await client.mentionPage('!mentions:test', ['me']);
+          const parity = [];
+          for (const html of [
+            '<table>Bob<tr><td>Hi</td></tr>by</table>',
+            '<table><tr><td>Bob</td><td>Bobby</td></tr></table>',
+            '<p>B<b>ob</b></p><p>Bobby</p>',
+            '<img alt="B&#111;b" src="mxc://a/b" />',
+            '<pre><a href="https://matrix.to/#/@me:test">Bob</a></pre>',
+            '<code><a href="https://matrix.to/#/@me:test">Bob</a></code>',
+            '<mx-reply>Bob</mx-reply><script>Bob</script>other',
+          ]) {
+            const content = {
+              body: 'fallback',
+              msgtype: 'm.text',
+              format: 'org.matrix.custom.html',
+              formatted_body: html,
+            };
+            await client.updateEventContent('$0044', content);
+            for (const names of [[], ['Bob'], ['Bobby']]) {
+              const page = await client.mentionPage('!mentions:test', names);
+              parity.push({
+                ...window.mentionHarness.notificationTextParity(html),
+                expected: window.mentionHarness.matchesRecentMention(content, '@me:test', names),
+                found: page.mentions.some((row) => row.eventId === '$0044'),
+              });
+            }
+          }
           return {
             ids: [...first.mentions, ...second.mentions, ...third.mentions].map(
               (row) => row.eventId
@@ -74,6 +122,10 @@ try {
             hasMore: [first.hasMore, second.hasMore, third.hasMore],
             cancelled,
             edited: edited.mentions[0].eventId,
+            alt: alt.mentions[0].eventId,
+            explicit: explicit.mentions.map((row) => row.eventId),
+            hidden: hidden.mentions[0].eventId,
+            parity,
           };
         });
         assert.equal(api.ids.length, 45);
@@ -81,6 +133,13 @@ try {
         assert.deepEqual(api.hasMore, [true, true, false]);
         assert.equal(api.cancelled, true);
         assert.equal(api.edited, '$0043');
+        assert.equal(api.alt, '$0044');
+        assert.deepEqual(api.explicit, ['$0044']);
+        assert.equal(api.hidden, '$0043');
+        for (const { rendered, canonical, expected, found } of api.parity) {
+          assert.equal(canonical, rendered);
+          assert.equal(found, expected);
+        }
       }
       // Switching back cancels/resets the result session and keeps the shell open.
       await activate(page.getByRole('tab', { name: '@mentions', exact: true }));
