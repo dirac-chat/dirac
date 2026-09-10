@@ -35,10 +35,12 @@ const ROOT_MARGIN = '0px';
 // UseCachedMediaSrcResult['ref'] above), so 300 separate observers would be
 // wasteful; a single shared observer per root costs the same to run as one
 // but serves every subscriber.
-const rootRegistry = new Map<Element | null, ObserverEntry>();
+const rootRegistry = new Map<Element | null, Map<string, ObserverEntry>>();
 
-const getObserverEntry = (root: Element | null): ObserverEntry => {
-  const existing = rootRegistry.get(root);
+const getObserverEntry = (root: Element | null, margin: string): ObserverEntry => {
+  const margins = rootRegistry.get(root) ?? new Map<string, ObserverEntry>();
+  rootRegistry.set(root, margins);
+  const existing = margins.get(margin);
   if (existing) return existing;
 
   const subscribers = new Map<Element, IntersectionSubscriber>();
@@ -48,10 +50,10 @@ const getObserverEntry = (root: Element | null): ObserverEntry => {
         subscribers.get(entry.target)?.(entry.isIntersecting);
       });
     },
-    { root, rootMargin: ROOT_MARGIN }
+    { root, rootMargin: margin }
   );
   const entry: ObserverEntry = { observer, subscribers };
-  rootRegistry.set(root, entry);
+  margins.set(margin, entry);
   return entry;
 };
 
@@ -70,7 +72,8 @@ const getObserverEntry = (root: Element | null): ObserverEntry => {
 export const observeIntersection = (
   root: Element | null,
   target: Element,
-  callback: IntersectionSubscriber
+  callback: IntersectionSubscriber,
+  margin = ROOT_MARGIN
 ): (() => void) => {
   // No IntersectionObserver (very old WebView, tests): load eagerly rather
   // than never.
@@ -78,7 +81,7 @@ export const observeIntersection = (
     callback(true);
     return () => undefined;
   }
-  const entry = getObserverEntry(root);
+  const entry = getObserverEntry(root, margin);
   entry.subscribers.set(target, callback);
   entry.observer.observe(target);
 
@@ -93,7 +96,19 @@ export const observeIntersection = (
       // Only drop the registry entry if it's still the one we created —
       // a concurrent unsubscribe-then-resubscribe on the same root could
       // otherwise delete a newer entry out from under its own subscribers.
-      if (rootRegistry.get(root) === entry) rootRegistry.delete(root);
+      const margins = rootRegistry.get(root);
+      if (margins?.get(margin) === entry) margins.delete(margin);
+      if (margins?.size === 0) rootRegistry.delete(root);
     }
   };
+};
+
+// Use the actual clipping/scroll ancestor, including the drawer's folds Scroll.
+export const packScrollRoot = (element: Element): Element | null => {
+  let parent = element.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    if (/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) return parent;
+    parent = parent.parentElement;
+  }
+  return null;
 };

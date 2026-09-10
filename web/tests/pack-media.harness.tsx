@@ -1,5 +1,7 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 import React from 'react';
+import { configClass, varsClass } from 'folds';
+import 'folds/dist/style.css';
 import { createRoot } from 'react-dom/client';
 import { atom, Provider, createStore } from 'jotai';
 import { preparePackMedia } from '../src/app/utils/media/preparePackMedia';
@@ -22,9 +24,18 @@ import { clearPackMediaStore, getPackMedia, putPackMedia } from '../src/app/util
 import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
 import { ImageContent } from '../src/app/components/message/content/ImageContent';
 import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
+import { EmojiGroupHolder } from '../src/app/components/emoji-board/EmojiBoard';
+import { EmojiGroup } from '../src/app/components/emoji-board/components/Group';
+import { CustomEmojiItem } from '../src/app/components/emoji-board/components/Item';
+import { packResourceStats } from '../src/app/utils/media/packMediaResource';
+import * as memoryModule from '../src/app/utils/media-cache';
+import * as diskModule from '../src/app/utils/pack-media-store';
 
 const root = createRoot(document.getElementById('root')!);
+document.documentElement.classList.add(configClass, varsClass);
 const store = createStore();
+const drawerRef = React.createRef<HTMLDivElement>();
+const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
 let applied: unknown[] = [];
 let uploadFailure = false;
@@ -115,6 +126,54 @@ async function frames(blob: Blob) {
   return output;
 }
 const api = {
+  modules: { memory: memoryModule, disk: diskModule, load: loadPackMediaDisplay },
+  resourceStats: packResourceStats,
+  unmount: () => root.render(null),
+  drawerScroll: (top: number) => {
+    if (drawerRef.current) drawerRef.current.scrollTop = top;
+  },
+  drawerHeight: () => drawerRef.current?.scrollHeight,
+  mountDrawer: (count = 400) => {
+    const formats = ['png', 'gif', 'webp', 'apng', 'static-webp'];
+    const images = Object.fromEntries(
+      Array.from({ length: count }, (_, i) => {
+        const format = formats[i % formats.length];
+        return [
+          `emoji-${i}`,
+          {
+            url: `mxc://drawer/${format}-${i}`,
+            info:
+              i % 11 === 0
+                ? undefined
+                : {
+                    is_animated: ['gif', 'webp', 'apng'].includes(format),
+                    size: 8000,
+                    w: 128,
+                    h: 128,
+                  },
+          },
+        ];
+      })
+    );
+    const pack = new ImagePack('drawer-fixture', { images }, undefined);
+    root.render(
+      providers(
+        <div style={{ width: '100%', maxWidth: 480, height: 420, display: 'flex' }} data-drawer>
+          <EmojiGroupHolder
+            contentScrollRef={drawerRef}
+            previewAtom={drawerPreview}
+            onGroupItemClick={() => undefined}
+          >
+            <EmojiGroup id="fixture" label="Fixture emoji">
+              {pack.getImages(ImageUsage.Emoticon).map((item) => (
+                <CustomEmojiItem key={item.shortcode} image={item} />
+              ))}
+            </EmojiGroup>
+          </EmojiGroupHolder>
+        </div>
+      )
+    );
+  },
   delayUploads: (ms: number) => {
     uploadDelay = ms;
   },

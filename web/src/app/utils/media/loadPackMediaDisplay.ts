@@ -1,4 +1,4 @@
-/* eslint-disable no-await-in-loop, no-restricted-syntax, no-continue */
+/* eslint-disable no-await-in-loop, no-restricted-syntax, no-continue, no-void, no-nested-ternary */
 import { MatrixClient } from 'matrix-js-sdk';
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { packMediaSources, packIsAnimated } from './packMediaSource';
@@ -6,117 +6,227 @@ import { inspectAnimatedImageBytes } from './animatedImage';
 import { getPackMedia, putPackMedia, removePackMedia } from '../pack-media-store';
 import {
   getCachedMedia,
-  loadCachedMedia,
+  cacheMedia,
   buildMediaCacheKey,
   invalidateCachedMedia,
 } from '../media-cache';
-import { downloadMedia, mxcUrlToHttp } from '../matrix';
+import { mxcUrlToHttp } from '../matrix';
 import { packMediaGeneration } from './packMediaRegistry';
 import { validatePackMedia, InvalidPackMediaError } from './validatePackMedia';
-// Negative cache avoids retry storms for unsupported thumbnail endpoints.
-const failedSources = new Map<string, number>();
+import { packClientScope, PackMediaLoadError, transferPackMedia } from './packMediaTransfer';
+
+const failedSources = new Map<string, { until: number; error: unknown }>();
+const diskReads = new Map<string, Promise<Blob | undefined>>();
 let failedGeneration = packMediaGeneration();
-const animationChecks = new WeakMap<Blob, boolean>();
+const animationChecks = new WeakMap<Blob, Promise<boolean>>();
+export const packBlobAnimated = (blob: Blob): Promise<boolean> => {
+  let check = animationChecks.get(blob);
+  if (!check) {
+    check = blob
+      .arrayBuffer()
+      .then((bytes) => inspectAnimatedImageBytes(new Uint8Array(bytes)).animated);
+    animationChecks.set(blob, check);
+  }
+  return check;
+};
+
+export type PackDisplayOptions = {
+  info?: PackImage['info'];
+  size: number;
+  animate: boolean;
+  authentication: boolean;
+  persist: boolean;
+  allowNetwork: boolean;
+  manual: boolean;
+  retry?: boolean;
+  signal?: AbortSignal;
+  isCancelled?: () => boolean;
+  onPreview?: (blob: Blob) => void;
+  onFailure?: (error: unknown) => void;
+};
+
 export const loadPackMediaDisplay = async (
   mx: MatrixClient,
   mxcUrl: string,
-  options: {
-    info?: PackImage['info'];
-    size: number;
-    animate: boolean;
-    authentication: boolean;
-    persist: boolean;
-    allowNetwork: boolean;
-    manual: boolean;
-    isCancelled?: () => boolean;
-  }
+  options: PackDisplayOptions
 ): Promise<Blob | undefined> => {
-  const {
-    info: currentInfo,
-    size,
-    animate,
-    authentication,
-    persist,
-    allowNetwork,
-    manual,
-  } = options;
-  const isCancelled = options.isCancelled ?? (() => false);
+  const { info, size, animate, authentication, persist, allowNetwork, manual } = options;
   const generation = packMediaGeneration();
-  if (generation !== failedGeneration) {
-    failedSources.clear();
-    failedGeneration = generation;
-  }
-  const sources = packMediaSources(mxcUrl, currentInfo, size, animate);
-  let stillFallback: Blob | undefined;
-  for (const source of sources) {
-    if (isCancelled()) return undefined;
-    let url = mxcUrlToHttp(
-      mx,
-      source.mxc,
-      authentication,
-      source.size,
-      source.size,
-      source.size ? 'scale' : undefined
-    );
-    if (!url) continue;
-    if (source.size) {
-      const parsed = new URL(url);
-      parsed.searchParams.set('animated', String(animate));
-      url = parsed.href;
+  let completed = false;
+  const networkController = new AbortController();
+  const abort = () => networkController.abort();
+  options.signal?.addEventListener('abort', abort, { once: true });
+  const cancelled = () =>
+    completed ||
+    generation !== packMediaGeneration() ||
+    options.signal?.aborted ||
+    options.isCancelled?.();
+  try {
+    if (generation !== failedGeneration) {
+      failedSources.clear();
+      diskReads.clear();
+      failedGeneration = generation;
     }
-    const cacheKey = buildMediaCacheKey({ url });
-    try {
-      let blob =
-        getCachedMedia('pack', cacheKey) ??
-        (persist ? await getPackMedia(source.diskKey) : undefined);
-      if (!blob) {
-        if (!allowNetwork || isCancelled()) continue;
-        // Prefer a still preview to automatically downloading a large original.
-        // Without a usable preview, honor auto-load instead of requiring a click.
+    const sources = packMediaSources(mxcUrl, info, size, animate).flatMap((source) => {
+      let url = mxcUrlToHttp(
+        mx,
+        source.mxc,
+        authentication,
+        source.size,
+        source.size,
+        source.size ? 'scale' : undefined
+      );
+      if (!url) return [];
+      if (source.size) {
+        const parsed = new URL(url);
+        parsed.searchParams.set('animated', String(animate));
+        url = parsed.href;
+      }
+      return [{ ...source, url, key: buildMediaCacheKey({ url, scope: packClientScope(mx) }) }];
+    });
+    type Source = typeof sources[number];
+    let preview: Blob | undefined;
+    let winner: Blob | undefined;
+    let cachedReady!: (blob: Blob) => void;
+    const cachedResult = new Promise<Blob>((resolve) => {
+      cachedReady = resolve;
+    });
+    const accept = async (blob: Blob | undefined, source: Source) => {
+      if (!blob || cancelled()) return;
+      await validatePackMedia(blob);
+      const animated = await packBlobAnimated(blob);
+      if (cancelled() || (!animate && animated)) return;
+      if (animate && packIsAnimated(info) === true && !animated && !source.original) {
+        preview ??= blob;
+        options.onPreview?.(blob);
+      } else {
+        winner ??= blob;
+        cachedReady(winner);
+        options.onPreview?.(blob);
+      }
+    };
+    const failure = (source: Source, error: unknown) => {
+      if (cancelled()) return;
+      if (error instanceof InvalidPackMediaError) {
+        invalidateCachedMedia(source.key);
+        if (persist) void removePackMedia(source.diskKey);
+      }
+      const status = error instanceof PackMediaLoadError ? error.status : undefined;
+      const delay =
+        status === 401 || status === 403
+          ? Infinity
+          : status === 404 || error instanceof InvalidPackMediaError
+          ? 300_000
+          : Math.max(1000, error instanceof PackMediaLoadError ? error.retryAfter : 0);
+      failedSources.set(source.key, { until: Date.now() + delay, error });
+      while (failedSources.size > 512) {
+        const oldest = failedSources.keys().next().value;
+        if (oldest === undefined) break;
+        failedSources.delete(oldest);
+      }
+      options.onFailure?.(error);
+    };
+    const read = (source: Source) => {
+      let pending = diskReads.get(source.key);
+      if (!pending) {
+        pending = getPackMedia(source.diskKey).then(async (blob) => {
+          if (!blob || generation !== packMediaGeneration()) return undefined;
+          await validatePackMedia(blob);
+          if (generation !== packMediaGeneration()) return undefined;
+          cacheMedia('pack', source.key, blob);
+          return blob;
+        });
+        diskReads.set(source.key, pending);
+        const done = () => {
+          if (diskReads.get(source.key) === pending) diskReads.delete(source.key);
+        };
+        pending.then(done, done);
+      }
+      return pending;
+    };
+    // Check every memory candidate before optional storage or network work.
+    for (const source of sources) {
+      try {
+        await accept(getCachedMedia('pack', source.key), source);
+      } catch (error) {
+        failure(source, error);
+      }
+      if (winner) return winner;
+    }
+    if (persist) {
+      let finish!: () => void;
+      const available = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const reads = Promise.all(
+        sources.map(async (source) => {
+          if (getCachedMedia('pack', source.key)) return;
+          try {
+            const blob = await read(source);
+            await accept(blob, source);
+            if (winner) finish();
+          } catch (error) {
+            failure(source, error);
+          }
+        })
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        reads,
+        available,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 100);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (winner) return winner;
+    }
+    for (const source of sources) {
+      if (cancelled()) return undefined;
+      try {
+        const cached = getCachedMedia('pack', source.key);
+        if (cached) {
+          await accept(cached, source);
+          if (winner) return winner;
+          continue;
+        }
+        if (!allowNetwork) continue;
         if (
           source.original &&
           !manual &&
-          stillFallback &&
-          (currentInfo?.size === undefined || currentInfo.size > 2 * 1024 * 1024)
+          preview &&
+          (info?.size === undefined || info.size > 2 * 1024 * 1024)
         )
           continue;
-        if (!manual && (failedSources.get(url) ?? 0) > Date.now()) continue;
-        const mediaUrl = url;
-        blob = await loadCachedMedia('pack', cacheKey, async () => {
-          const downloaded = await downloadMedia(
-            mediaUrl,
-            authentication ? mx.getAccessToken() : undefined
-          );
-          await validatePackMedia(downloaded);
-          if (persist && generation === packMediaGeneration())
-            await putPackMedia(source.diskKey, downloaded);
-          return downloaded;
-        });
+        const failed = failedSources.get(source.key);
+        if (!options.retry && failed && failed.until > Date.now()) {
+          options.onFailure?.(failed.error);
+          continue;
+        }
+        const blob = await Promise.race([
+          cachedResult,
+          transferPackMedia(
+            source.key,
+            source.url,
+            authentication ? mx.getAccessToken() : undefined,
+            source.original,
+            networkController.signal
+          ),
+        ]);
+        if (winner) return winner;
+        if (cancelled()) return undefined;
+        failedSources.delete(source.key);
+        if (persist) void putPackMedia(source.diskKey, blob);
+        await accept(blob, source);
+        if (winner) return winner;
+      } catch (error) {
+        failure(source, error);
       }
-      if (isCancelled()) return undefined;
-      await validatePackMedia(blob);
-      let animated = animationChecks.get(blob);
-      if (animated === undefined) {
-        animated = inspectAnimatedImageBytes(new Uint8Array(await blob.arrayBuffer())).animated;
-        animationChecks.set(blob, animated);
-      }
-      if (isCancelled()) return undefined;
-      if (!animate && animated) continue;
-      if (animate && packIsAnimated(currentInfo) === true && !animated && !source.original) {
-        // Some homeservers can only produce a still thumbnail. Prefer a usable
-        // animation when permitted, but do not discard the only valid preview.
-        stillFallback ??= blob;
-        continue;
-      }
-      return blob;
-    } catch (error) {
-      if (error instanceof InvalidPackMediaError) {
-        invalidateCachedMedia(cacheKey);
-        if (persist) await removePackMedia(source.diskKey);
-      }
-      failedSources.set(url, Date.now() + 30_000);
-      while (failedSources.size > 512) failedSources.delete(failedSources.keys().next().value!);
     }
+    return cancelled() ? undefined : preview;
+  } finally {
+    completed = true;
+    networkController.abort();
+    options.signal?.removeEventListener('abort', abort);
   }
-  return isCancelled() ? undefined : stillFallback;
 };

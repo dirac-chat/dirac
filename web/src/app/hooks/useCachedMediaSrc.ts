@@ -4,17 +4,19 @@ import { useMediaAuthentication } from './useMediaAuthentication';
 import { PackImage } from '../plugins/custom-emoji/types';
 import { getRegisteredPackMedia, subscribePackMedia } from '../utils/media/packMediaRegistry';
 import { packSourceSize } from '../utils/media/packMediaSource';
-import { loadPackMediaDisplay } from '../utils/media/loadPackMediaDisplay';
 import { useOptionalRoom } from './useRoom';
 import { useRoomMediaAutoLoad } from '../state/hooks/hiddenMedia';
+import { observeIntersection, packScrollRoot } from '../utils/media/packMediaVisibility';
 import {
-  observeIntersection,
-  selectCachedMediaSrc,
-  ResolvedObjectUrl,
-} from '../utils/media/packMediaVisibility';
+  demandPackResource,
+  getPackResource,
+  packResourceKey,
+  retryPackResource,
+  subscribePackResource,
+  retainPackUrls,
+} from '../utils/media/packMediaResource';
 
 export { observeIntersection, selectCachedMediaSrc } from '../utils/media/packMediaVisibility';
-
 export type UseCachedMediaSrcOptions = {
   autoLoad?: boolean;
   mimeType?: string;
@@ -27,11 +29,12 @@ export type UseCachedMediaSrcOptions = {
 };
 export type UseCachedMediaSrcResult = {
   src: string | undefined;
+  poster?: string;
   error: boolean;
   ref: (element: Element | null) => void;
   load: () => void;
+  onError: (src: string) => void;
 };
-
 const subscribeMotion = (listener: () => void) => {
   const query = window.matchMedia('(prefers-reduced-motion: reduce)');
   query.addEventListener('change', listener);
@@ -39,7 +42,6 @@ const subscribeMotion = (listener: () => void) => {
 };
 const reducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
 export const useReducedMotion = () =>
   useSyncExternalStore(subscribeMotion, reducedMotion, () => false);
 
@@ -55,7 +57,7 @@ export const useCachedMediaSrc = (
     subscribePackMedia,
     useCallback(() => getRegisteredPackMedia(mxcUrl), [mxcUrl])
   );
-  const info = opts?.info ?? registered;
+  const infoKey = JSON.stringify(opts?.info ?? registered ?? {});
   const persist = opts?.persist ?? registered !== undefined;
   const reduced = useReducedMotion();
   const [requested, setRequested] = useState<string>();
@@ -63,8 +65,6 @@ export const useCachedMediaSrc = (
   const manual = requested === mxcUrl && !!mxcUrl;
   const animate = !reduced || !!opts?.previewAnimation || manual;
   const allowNetwork = (autoLoad && opts?.autoLoad !== false) || manual;
-  // Hover/focus may upgrade a still preview while automatic loading is allowed.
-  // It must not bypass the user's data-saving setting as an explicit click can.
   const requestAnimation = !!opts?.previewAnimation && allowNetwork;
   const size = packSourceSize(
     opts?.size ?? 64,
@@ -72,79 +72,88 @@ export const useCachedMediaSrc = (
   );
   const eager = opts?.eager ?? false;
   const [visible, setVisible] = useState(eager);
+  const [near, setNear] = useState(eager);
   const observer = useRef<(() => void) | null>(null);
   const ref = useCallback(
     (element: Element | null) => {
       observer.current?.();
       observer.current = null;
-      if (element && !eager) observer.current = observeIntersection(null, element, setVisible);
+      if (element && !eager) {
+        const root = packScrollRoot(element);
+        const stopVisible = observeIntersection(root, element, setVisible);
+        const stopNear = observeIntersection(root, element, setNear, '600px 0px');
+        observer.current = () => {
+          stopVisible();
+          stopNear();
+        };
+      }
     },
     [eager]
   );
   useEffect(() => () => observer.current?.(), []);
-  const [resolved, setResolved] = useState<ResolvedObjectUrl>();
-  const [error, setError] = useState(false);
-  const infoKey = JSON.stringify(info ?? {});
-  const key = JSON.stringify([mxcUrl, size, animate, authentication, infoKey]);
+  const key = packResourceKey(mx, mxcUrl, size, authentication);
+  const snapshot = useSyncExternalStore(
+    useCallback((listener) => subscribePackResource(key, listener), [key]),
+    useCallback(() => getPackResource(key), [key])
+  );
+  const token = useRef(Symbol('pack consumer'));
+  const release = useRef<(() => void) | undefined>();
+  useEffect(
+    () => () => {
+      release.current?.();
+      release.current = undefined;
+    },
+    [key]
+  );
   useEffect(() => {
-    let cancelled = false;
-    setError(false);
-    if (!mxcUrl?.startsWith('mxc://') || (!visible && !eager)) {
-      setResolved(undefined);
-      return undefined;
-    }
-    const run = async () => {
-      const currentInfo: PackImage['info'] = JSON.parse(infoKey);
-      const blob = await loadPackMediaDisplay(mx, mxcUrl, {
-        info: currentInfo,
+    if (!mxcUrl?.startsWith('mxc://')) return;
+    release.current = demandPackResource(key, token.current, {
+      mx,
+      mxc: mxcUrl,
+      near: near || eager,
+      visible: visible || eager,
+      options: {
+        info: JSON.parse(infoKey),
         size,
         animate,
         authentication,
         persist,
         allowNetwork,
         manual: manual || requestAnimation,
-        isCancelled: () => cancelled,
-      });
-      if (cancelled) return;
-      setResolved(blob ? { key, src: URL.createObjectURL(blob) } : undefined);
-      setError(!blob && allowNetwork);
-    };
-    run().catch(() => {
-      if (!cancelled) setError(true);
+        retry: attempt > 0,
+      },
     });
-    return () => {
-      cancelled = true;
-    };
   }, [
-    mxcUrl,
-    mx,
-    authentication,
-    size,
-    infoKey,
     key,
+    mx,
+    mxcUrl,
+    infoKey,
+    size,
     animate,
+    authentication,
+    persist,
     allowNetwork,
     manual,
     requestAnimation,
+    near,
     visible,
     eager,
-    persist,
     attempt,
   ]);
-  useEffect(
-    () => () => {
-      if (resolved) URL.revokeObjectURL(resolved.src);
-    },
-    [resolved]
-  );
   const load = useCallback(() => {
     setRequested(mxcUrl);
     setAttempt((value) => value + 1);
-  }, [mxcUrl]);
-  return {
-    src: visible || eager ? selectCachedMediaSrc({ httpUrl: key, error, resolved }) : undefined,
-    error,
-    ref,
-    load,
-  };
+    retryPackResource(key);
+  }, [key, mxcUrl]);
+  const onError = useCallback((src: string) => retryPackResource(key, src), [key]);
+  // Visibility controls animation, not whether a ready static image can render.
+  const src =
+    snapshot.animated && (!animate || (!visible && !eager))
+      ? snapshot.poster
+      : snapshot.src ?? snapshot.poster;
+  useEffect(
+    () => retainPackUrls(key, token.current, [src, snapshot.poster]),
+    [key, src, snapshot.poster]
+  );
+  return { src, poster: snapshot.poster, error: snapshot.error && !src, ref, load, onError };
 };

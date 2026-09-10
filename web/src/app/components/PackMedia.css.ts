@@ -1,6 +1,7 @@
 import { style } from '@vanilla-extract/css';
 
 export const Slot = style({
+  position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',

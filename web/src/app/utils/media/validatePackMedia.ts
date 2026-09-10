@@ -1,10 +1,15 @@
 const validations = new WeakMap<Blob, Promise<void>>();
+const dimensions = new WeakMap<Blob, { width: number; height: number }>();
+const invalid = new WeakSet<Blob>();
+export const invalidatePackBlob = (blob: Blob) => invalid.add(blob);
+export const packBlobDimensions = (blob: Blob) => dimensions.get(blob);
 
 export class InvalidPackMediaError extends Error {}
 
 // Byte signatures cannot prove an image is decodable. Share one native decode
 // per Blob, then release its temporary image and object URL immediately.
 export const validatePackMedia = (blob: Blob): Promise<void> => {
+  if (invalid.has(blob)) return Promise.reject(new InvalidPackMediaError('Image failed display'));
   const cached = validations.get(blob);
   if (cached) return cached;
   const validation = (async () => {
@@ -19,6 +24,7 @@ export const validatePackMedia = (blob: Blob): Promise<void> => {
           timer = setTimeout(() => reject(new Error('Image decode timed out')), 10_000);
         }),
       ]);
+      dimensions.set(blob, { width: image.naturalWidth, height: image.naturalHeight });
     } catch {
       throw new InvalidPackMediaError('Image could not be decoded');
     } finally {

@@ -1,4 +1,9 @@
-import { packVariantOwner, clearPackMediaRegistry } from './media/packMediaRegistry';
+/* eslint-disable no-void */
+import {
+  packVariantOwner,
+  clearPackMediaRegistry,
+  packMediaGeneration,
+} from './media/packMediaRegistry';
 // On-disk (IndexedDB) cache for image-pack media only — emoji items, sticker
 // items, and pack avatar icons (everything that goes through
 // useCachedMediaSrc). Nothing else — never message attachments, never
@@ -29,7 +34,10 @@ import { packVariantOwner, clearPackMediaRegistry } from './media/packMediaRegis
 // surface as an error to them.
 
 const DB_NAME = 'dirac-pack-media';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const META = 'metadata';
+const TOTAL = 'accounting';
+const STORAGE_TIMEOUT = 2000;
 const STORE_NAME = 'media';
 const LAST_USED_INDEX = 'lastUsed';
 
@@ -115,182 +123,229 @@ export const shouldRefreshLastUsed = (
   throttleMs = LAST_USED_WRITE_THROTTLE_MS
 ): boolean => now - previousLastUsed >= throttleMs;
 
-// --- IndexedDB glue -------------------------------------------------------
-
+// Blob data and accounting commit atomically, including across tabs. Only the
+// v1 migration scans Blob-bearing records; ordinary writes inspect metadata.
+type Metadata = { bytes: number; lastUsed: number };
 let dbPromise: Promise<IDBDatabase> | undefined;
+let bypassUntil = 0;
+const transactions = new Set<IDBTransaction>();
 
 const openDb = (): Promise<IDBDatabase> => {
+  if (Date.now() < bypassUntil) return Promise.reject(new Error('Pack storage unavailable'));
   if (dbPromise) return dbPromise;
-
-  if (typeof indexedDB === 'undefined') {
-    return Promise.reject(new Error('IndexedDB is not available'));
-  }
-
-  dbPromise = new Promise((resolve, reject) => {
+  const pending = new Promise<IDBDatabase>((resolve, reject) => {
+    let abandoned = false;
+    const fail = () => {
+      abandoned = true;
+      bypassUntil = Date.now() + 30_000;
+      reject(new Error('Pack storage unavailable'));
+    };
+    const timer = setTimeout(fail, STORAGE_TIMEOUT);
     let request: IDBOpenDBRequest;
     try {
       request = indexedDB.open(DB_NAME, DB_VERSION);
-    } catch (error) {
-      reject(error);
+    } catch {
+      clearTimeout(timer);
+      fail();
       return;
     }
-
     request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        // Out-of-line keys: the mxc URI is passed explicitly to
-        // get/put/delete rather than living inside the stored value.
-        const store = db.createObjectStore(STORE_NAME);
-        store.createIndex(LAST_USED_INDEX, 'lastUsed', { unique: false });
+      if (abandoned) {
+        request.transaction?.abort();
+        return;
       }
-    };
-
-    request.onblocked = () => {
-      // Another tab still holds an older version open; the upgrade waits.
-    };
-
-    request.onsuccess = () => {
       const db = request.result;
-      // Another tab wants to upgrade (or clearLoginData wants to delete)
-      // this database: an open handle blocks it indefinitely, so close ours
-      // and drop the cached promise so the next call reopens.
+      const tx = request.transaction;
+      if (!tx) return;
+      const media = db.objectStoreNames.contains(STORE_NAME)
+        ? tx.objectStore(STORE_NAME)
+        : db.createObjectStore(STORE_NAME);
+      if (!media.indexNames.contains(LAST_USED_INDEX))
+        media.createIndex(LAST_USED_INDEX, 'lastUsed');
+      const meta = db.createObjectStore(META);
+      meta.createIndex(LAST_USED_INDEX, 'lastUsed');
+      const total = db.createObjectStore(TOTAL);
+      let bytes = 0;
+      const scan = media.openCursor();
+      scan.onsuccess = () => {
+        const cursor = scan.result;
+        if (cursor) {
+          const record = cursor.value as PackMediaRecord;
+          meta.put({ bytes: record.bytes, lastUsed: record.lastUsed }, cursor.primaryKey);
+          bytes += record.bytes;
+          cursor.continue();
+        } else total.put(bytes, 'bytes');
+      };
+    };
+    request.onblocked = () => {
+      /* The open deadline also covers blocked upgrades. */
+    };
+    request.onerror = () => {
+      clearTimeout(timer);
+      fail();
+    };
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      const db = request.result;
+      if (abandoned) {
+        db.close();
+        return;
+      }
       db.onversionchange = () => {
         db.close();
         dbPromise = undefined;
       };
-      // Forced close (storage eviction, or the close() above): same reset.
       db.onclose = () => {
         dbPromise = undefined;
       };
       resolve(db);
     };
-    request.onerror = () => {
-      dbPromise = undefined;
-      reject(request.error ?? new Error('Failed to open the pack media database'));
-    };
   });
-
-  return dbPromise;
+  dbPromise = pending;
+  pending.catch(() => {
+    if (dbPromise === pending) dbPromise = undefined;
+  });
+  return pending;
 };
 
-const runRequest = <T>(
+const transact = async <T>(
   mode: IDBTransactionMode,
-  execute: (store: IDBObjectStore) => IDBRequest<T>
-): Promise<T> =>
-  openDb().then(
-    (db) =>
-      new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, mode);
-        const request = execute(tx.objectStore(STORE_NAME));
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () =>
-          reject(request.error ?? new Error('pack media store request failed'));
-        // A quota failure can abort at *commit* time, after the request
-        // itself already reported success — without these the promise would
-        // never settle.
-        tx.onabort = () => reject(tx.error ?? new Error('pack media store transaction aborted'));
-        tx.onerror = () => reject(tx.error ?? new Error('pack media store transaction failed'));
-      })
-  );
-
-const deleteKeys = (keys: string[]): Promise<void> => {
-  if (keys.length === 0) return Promise.resolve();
-  return openDb().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        keys.forEach((key) => store.delete(key));
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error ?? new Error('pack media delete aborted'));
-        tx.onerror = () => reject(tx.error ?? new Error('pack media delete failed'));
-      })
-  );
+  run: (tx: IDBTransaction, result: (value: T) => void) => void,
+  generation = packMediaGeneration()
+): Promise<T> => {
+  const db = await openDb();
+  if (generation !== packMediaGeneration()) throw new Error('Pack session ended');
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction([STORE_NAME, META, TOTAL], mode);
+    transactions.add(tx);
+    let value: T;
+    const timer = setTimeout(() => {
+      bypassUntil = Date.now() + 30_000;
+      tx.abort();
+    }, STORAGE_TIMEOUT);
+    const finish = () => {
+      clearTimeout(timer);
+      transactions.delete(tx);
+    };
+    tx.oncomplete = () => {
+      finish();
+      resolve(value);
+    };
+    tx.onabort = () => {
+      finish();
+      reject(tx.error ?? new Error('Pack transaction aborted'));
+    };
+    tx.onerror = () => {
+      /* onabort handles request and commit failures. */
+    };
+    try {
+      run(tx, (next) => {
+        value = next;
+      });
+    } catch (error) {
+      tx.abort();
+    }
+  });
 };
 
-/** All entries, oldest `lastUsed` first — the order eviction walks in. */
-const listAllOldestFirst = (
-  db: IDBDatabase
-): Promise<Array<{ key: string; bytes: number; lastUsed: number }>> =>
-  new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const index = store.index(LAST_USED_INDEX);
-    const results: Array<{ key: string; bytes: number; lastUsed: number }> = [];
-    const request = index.openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (cursor) {
-        const record = cursor.value as PackMediaRecord;
-        results.push({
-          key: String(cursor.primaryKey),
-          bytes: record.bytes,
-          lastUsed: record.lastUsed,
-        });
-        cursor.continue();
-      }
+type PendingWrite = { blob: Blob; generation: number; done: Array<() => void> };
+const pendingWrites = new Map<string, PendingWrite>();
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let flushing: Promise<void> | undefined;
+
+const writeBatch = (batch: Array<[string, PendingWrite]>) =>
+  transact<void>('readwrite', (tx) => {
+    const media = tx.objectStore(STORE_NAME);
+    const meta = tx.objectStore(META);
+    const totals = tx.objectStore(TOTAL);
+    const totalRequest = totals.get('bytes');
+    totalRequest.onsuccess = () => {
+      let bytes = Number(totalRequest.result) || 0;
+      let remaining = batch.length;
+      const evict = () => {
+        if (bytes <= MAX_TOTAL_BYTES) {
+          totals.put(bytes, 'bytes');
+          return;
+        }
+        const scan = meta.index(LAST_USED_INDEX).openCursor();
+        scan.onsuccess = () => {
+          const cursor = scan.result;
+          if (cursor && bytes > MAX_TOTAL_BYTES) {
+            bytes -= (cursor.value as Metadata).bytes;
+            media.delete(cursor.primaryKey);
+            cursor.delete();
+            cursor.continue();
+          } else totals.put(bytes, 'bytes');
+        };
+      };
+      batch.forEach(([key, entry]) => {
+        const previous = meta.get(key);
+        previous.onsuccess = () => {
+          if (entry.generation === packMediaGeneration()) {
+            bytes += entry.blob.size - ((previous.result as Metadata | undefined)?.bytes ?? 0);
+            const record = { bytes: entry.blob.size, lastUsed: Date.now() };
+            meta.put(record, key);
+            media.put({ ...record, blob: entry.blob }, key);
+          }
+          remaining -= 1;
+          if (remaining === 0) evict();
+        };
+      });
     };
-    request.onerror = () => reject(request.error ?? new Error('pack media list failed'));
-    tx.oncomplete = () => resolve(results);
-    tx.onabort = () => reject(tx.error ?? new Error('pack media list aborted'));
   });
 
-// --- Mutex ----------------------------------------------------------------
-//
-// Every *mutating* operation (put, sweep, clear, and the throttled lastUsed
-// refresh) is serialized through this in-module promise chain. Without it,
-// concurrent putPackMedia calls — the emoji board fires one per item as
-// packs resolve — each read the store, decide independently what to evict,
-// and write back, which both corrupts any cached running total and can
-// evict an entry a concurrent call just wrote (it reads stale "current
-// total" before the other call's write lands). Serializing means each
-// operation sees a store state that reflects every operation before it, so
-// the total is computed fresh from the store within the critical section
-// (see the `all` scans in putPackMedia/sweepPackMedia below) rather than
-// trusted from a counter that could drift out of sync with reality.
-//
-// Reads (getPackMedia's `get`) are deliberately NOT serialized — only its
-// best-effort lastUsed write goes through the mutex.
-let mutexTail: Promise<unknown> = Promise.resolve();
-
-const withMutex = <T>(fn: () => Promise<T>): Promise<T> => {
-  // `mutexTail` is always kept settled-resolved (see below), so `fn` only
-  // ever runs as the fulfillment handler — chaining after the previous
-  // operation, whatever its outcome.
-  const run = mutexTail.then(fn);
-  // The tail itself must never reject — a rejected tail would permanently
-  // wedge every later operation behind it. Each caller still observes its
-  // own outcome via the returned `run` promise.
-  mutexTail = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
+const flush = (): Promise<void> => {
+  clearTimeout(flushTimer);
+  flushTimer = undefined;
+  if (flushing) return flushing.then(() => flush());
+  const batch = Array.from(pendingWrites).slice(0, 32);
+  if (!batch.length) return Promise.resolve();
+  batch.forEach(([key]) => pendingWrites.delete(key));
+  flushing = writeBatch(batch)
+    .catch(() => undefined)
+    .finally(() => {
+      batch.forEach(([, entry]) => entry.done.forEach((done) => done()));
+      flushing = undefined;
+    });
+  return flushing.then(() => flush());
 };
 
-// --- Public API -------------------------------------------------------
-
-/**
- * Read a cached pack image, if present. Refreshes the entry's `lastUsed`
- * (throttled — see LAST_USED_WRITE_THROTTLE_MS) so it survives future
- * eviction longer than an entry nobody has asked for. Resolves undefined on
- * a miss *or* on any failure (including IndexedDB being unavailable) —
- * callers always fall back to network.
- */
-export const getPackMedia = async (mxc: string): Promise<Blob | undefined> => {
+export const getPackMedia = async (key: string): Promise<Blob | undefined> => {
+  const generation = packMediaGeneration();
   try {
-    const record = await runRequest<PackMediaRecord | undefined>('readonly', (store) =>
-      store.get(mxc)
+    const record = await transact<PackMediaRecord | undefined>(
+      'readonly',
+      (tx, result) => {
+        const request = tx.objectStore(STORE_NAME).get(key);
+        request.onsuccess = () => {
+          const stored = request.result as PackMediaRecord | undefined;
+          if (!stored) {
+            result(undefined);
+            return;
+          }
+          const metadata = tx.objectStore(META).get(key);
+          metadata.onsuccess = () =>
+            result({ ...stored, lastUsed: metadata.result?.lastUsed ?? stored.lastUsed });
+        };
+      },
+      generation
     );
-    if (!record) return undefined;
-    const now = Date.now();
-    if (shouldRefreshLastUsed(record.lastUsed, now)) {
-      // Best-effort: a failed touch must not fail the read that triggered it.
-      // Goes through the mutex — it's the one mutating side-effect of an
-      // otherwise-unserialized read — so it can't race a concurrent
-      // putPackMedia/sweepPackMedia touching the same key.
-      withMutex(() =>
-        runRequest('readwrite', (store) => store.put({ ...record, lastUsed: now }, mxc))
+    if (!record || generation !== packMediaGeneration()) return undefined;
+    if (shouldRefreshLastUsed(record.lastUsed, Date.now())) {
+      // Re-read metadata in the transaction: a delayed touch must never resurrect
+      // an evicted image or overwrite a newer replacement with an older Blob.
+      void transact<void>(
+        'readwrite',
+        (tx) => {
+          const meta = tx.objectStore(META);
+          const request = meta.get(key);
+          request.onsuccess = () => {
+            const current = request.result as Metadata | undefined;
+            if (current && shouldRefreshLastUsed(current.lastUsed, Date.now()))
+              meta.put({ ...current, lastUsed: Date.now() }, key);
+          };
+        },
+        generation
       ).catch(() => undefined);
     }
     return record.blob;
@@ -299,83 +354,91 @@ export const getPackMedia = async (mxc: string): Promise<Blob | undefined> => {
   }
 };
 
-/**
- * Write-through a freshly downloaded pack image. Skipped entirely for a blob
- * over MAX_ENTRY_BYTES. Otherwise enforces the MAX_TOTAL_BYTES budget first,
- * evicting the least-recently-used entries (by `lastUsed`) until the new
- * entry fits. Never throws — a failed write just means the next read misses
- * and re-downloads, same as today.
- */
-export const putPackMedia = async (mxc: string, blob: Blob): Promise<void> => {
-  if (!isWithinEntryBudget(blob.size)) return;
-  try {
-    await withMutex(async () => {
-      const db = await openDb();
-      // The running total is computed fresh from this scan every time,
-      // rather than trusted from a cached counter: with every mutation now
-      // serialized through the mutex, this scan always reflects the state
-      // left by the operation immediately before it, so there is nothing
-      // left to drift.
-      const all = await listAllOldestFirst(db);
-      const others = all.filter((entry) => entry.key !== mxc);
-      const currentTotalExcludingThis = others.reduce((sum, entry) => sum + entry.bytes, 0);
-
-      const evictKeys = computeEvictions(others, currentTotalExcludingThis, blob.size);
-      if (evictKeys.length > 0) await deleteKeys(evictKeys);
-
-      await runRequest('readwrite', (store) =>
-        store.put({ blob, bytes: blob.size, lastUsed: Date.now() }, mxc)
-      );
-    });
-  } catch {
-    // Degrade silently — see module header.
-  }
+export const putPackMedia = (key: string, blob: Blob): Promise<void> => {
+  if (!isWithinEntryBudget(blob.size)) return Promise.resolve();
+  const generation = packMediaGeneration();
+  return new Promise<void>((resolve) => {
+    const previous = pendingWrites.get(key);
+    const queuedBytes = Array.from(pendingWrites.values()).reduce(
+      (total, entry) => total + entry.blob.size,
+      0
+    );
+    if (queuedBytes - (previous?.blob.size ?? 0) + blob.size > 16 * 1024 * 1024) {
+      resolve();
+      return;
+    }
+    pendingWrites.set(key, { blob, generation, done: [...(previous?.done ?? []), resolve] });
+    if (!flushTimer)
+      flushTimer = setTimeout(() => {
+        void flush();
+      }, 50);
+    if (pendingWrites.size >= 32) void flush();
+  });
 };
 
-/**
- * Delete every stored entry whose mxc URI is not in `referencedMxcs` — the
- * set of every pack avatar and pack image the caller could currently render
- * — and whose `lastUsed` is at least SWEEP_MIN_AGE_MS old. This is how the
- * store stays garbage-collected instead of growing forever (entries are
- * never proactively invalidated; see the module header). A no-op when
- * `referencedMxcs` is empty, so a transient render with no packs resolved
- * yet can never wipe the store; the age floor is further defense in depth
- * against a reference set that is momentarily incomplete.
- */
+const removeWhere = (select: (key: string, value: Metadata) => boolean, key?: string) =>
+  transact<void>('readwrite', (tx) => {
+    const media = tx.objectStore(STORE_NAME);
+    const meta = tx.objectStore(META);
+    const totals = tx.objectStore(TOTAL);
+    const total = totals.get('bytes');
+    total.onsuccess = () => {
+      let bytes = Number(total.result) || 0;
+      const scan = meta.openCursor(key);
+      scan.onsuccess = () => {
+        const cursor = scan.result;
+        if (!cursor) {
+          totals.put(bytes, 'bytes');
+          return;
+        }
+        const value = cursor.value as Metadata;
+        if (select(String(cursor.primaryKey), value)) {
+          bytes -= value.bytes;
+          media.delete(cursor.primaryKey);
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    };
+  });
+
 export const sweepPackMedia = async (
   referencedMxcs: Set<string>,
-  now: number = Date.now(),
-  minAgeMs: number = SWEEP_MIN_AGE_MS
+  now = Date.now(),
+  minAgeMs = SWEEP_MIN_AGE_MS
 ): Promise<void> => {
-  if (referencedMxcs.size === 0) return;
-  try {
-    await withMutex(async () => {
-      const db = await openDb();
-      const all = await listAllOldestFirst(db);
-      const toDelete = computeSweepDeletions(all, referencedMxcs, now, minAgeMs);
-      if (toDelete.length === 0) return;
-      await deleteKeys(toDelete);
-    });
-  } catch {
-    // Degrade silently — see module header.
-  }
+  if (!referencedMxcs.size) return;
+  await flush();
+  await removeWhere(
+    (key, value) => !referencedMxcs.has(packVariantOwner(key)) && now - value.lastUsed >= minAgeMs
+  ).catch(() => undefined);
 };
 
-/** Remove a cached representation that the browser could not decode. */
 export const removePackMedia = async (key: string): Promise<void> => {
-  try {
-    await withMutex(() => deleteKeys([key]));
-  } catch {
-    // A failed cache eviction must not prevent the next display fallback.
-  }
+  const pending = pendingWrites.get(key);
+  pendingWrites.delete(key);
+  pending?.done.forEach((done) => done());
+  // Existing transactions precede this transaction in IndexedDB's ordering.
+  await removeWhere(() => true, key).catch(() => undefined);
 };
 
-/** Delete every entry. Called from the same logout/clear sites as clearMediaCache(). */
 export const clearPackMediaStore = async (): Promise<void> => {
   clearPackMediaRegistry();
-  try {
-    await withMutex(() => runRequest('readwrite', (store) => store.clear()));
-  } catch {
-    // Degrade silently — see module header.
-  }
+  pendingWrites.forEach((entry) => entry.done.forEach((done) => done()));
+  pendingWrites.clear();
+  clearTimeout(flushTimer);
+  flushTimer = undefined;
+  transactions.forEach((tx) => {
+    try {
+      tx.abort();
+    } catch {
+      /* Already committed. */
+    }
+  });
+  await flushing;
+  await transact<void>('readwrite', (tx) => {
+    tx.objectStore(STORE_NAME).clear();
+    tx.objectStore(META).clear();
+    tx.objectStore(TOTAL).put(0, 'bytes');
+  }).catch(() => undefined);
 };

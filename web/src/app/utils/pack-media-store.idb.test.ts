@@ -134,3 +134,102 @@ test('clearPackMediaStore removes every entry from the real store', async () => 
   assert.equal(await getPackMedia('mxc://server/a'), undefined);
   assert.equal(await getPackMedia('mxc://server/b'), undefined);
 });
+
+test('v1 migration retains blobs and ordinary batched writes do not scan blob records', async () => {
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase('dirac-pack-media');
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('dirac-pack-media', 1);
+    request.onupgradeneeded = () => {
+      const media = request.result.createObjectStore('media');
+      media.createIndex('lastUsed', 'lastUsed');
+      media.put({ blob: makeBlob(64), bytes: 64, lastUsed: 1 }, 'legacy');
+    };
+    request.onsuccess = () => {
+      request.result.close();
+      resolve();
+    };
+    request.onerror = () => reject(request.error);
+  });
+  moduleCase += 1;
+  const mod: PackMediaStoreModule = await import(`./pack-media-store.ts?idbcase=${moduleCase}`);
+  assert.equal((await mod.getPackMedia('legacy'))?.size, 64);
+  const original = IDBObjectStore.prototype.openCursor;
+  let scans = 0;
+  IDBObjectStore.prototype.openCursor = function openCursor(...args) {
+    if (this.name === 'media') scans += 1;
+    return original.apply(this, args);
+  };
+  try {
+    await Promise.all(
+      Array.from({ length: 8000 }, (_, i) => mod.putPackMedia(`batch-${i}`, makeBlob(10)))
+    );
+    assert.equal(scans, 0);
+    assert.equal((await mod.getPackMedia('batch-7999'))?.size, 10);
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('dirac-pack-media');
+      request.onsuccess = () => resolve(request.result);
+    });
+    const bytes = await new Promise<number>((resolve) => {
+      const request = db.transaction('accounting').objectStore('accounting').get('bytes');
+      request.onsuccess = () => resolve(request.result);
+    });
+    db.close();
+    assert.equal(bytes, 80064);
+  } finally {
+    IDBObjectStore.prototype.openCursor = original;
+  }
+});
+
+test('clear discards pending batches and delayed writes cannot resurrect entries', async () => {
+  const mod = await loadFresh();
+  const writes = Array.from({ length: 65 }, (_, i) =>
+    mod.putPackMedia(`pending-${i}`, makeBlob(10))
+  );
+  await mod.clearPackMediaStore();
+  await Promise.all(writes);
+  assert.equal(await mod.getPackMedia('pending-64'), undefined);
+  await mod.putPackMedia('new-session', makeBlob(5));
+  assert.equal((await mod.getPackMedia('new-session'))?.size, 5);
+});
+
+test('independent tabs update byte accounting atomically', async () => {
+  const first = await loadFresh();
+  moduleCase += 1;
+  const second: PackMediaStoreModule = await import(`./pack-media-store.ts?idbcase=${moduleCase}`);
+  await Promise.all([
+    ...Array.from({ length: 40 }, (_, i) => first.putPackMedia(`first-${i}`, makeBlob(100))),
+    ...Array.from({ length: 40 }, (_, i) => second.putPackMedia(`second-${i}`, makeBlob(100))),
+  ]);
+  await Promise.all([
+    first.putPackMedia('replace', makeBlob(20)),
+    second.putPackMedia('replace', makeBlob(30)),
+  ]);
+  await second.removePackMedia('first-0');
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const request = indexedDB.open('dirac-pack-media');
+    request.onsuccess = () => resolve(request.result);
+  });
+  const totals = await new Promise<{ bytes: number; records: number }>((resolve) => {
+    const tx = db.transaction(['accounting', 'metadata']);
+    let bytes = 0;
+    let records = 0;
+    tx.objectStore('accounting').get('bytes').onsuccess = (event) => {
+      bytes = (event.target as IDBRequest).result;
+    };
+    const scan = tx.objectStore('metadata').openCursor();
+    scan.onsuccess = () => {
+      if (scan.result) {
+        records += scan.result.value.bytes;
+        scan.result.continue();
+      }
+    };
+    tx.oncomplete = () => resolve({ bytes, records });
+  });
+  db.close();
+  assert.equal(totals.bytes, totals.records);
+  assert.ok(totals.bytes === 7920 || totals.bytes === 7930);
+});

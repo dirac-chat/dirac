@@ -205,11 +205,11 @@ try {
   await page.mouse.move(900, 700);
   requests = [];
   await run('mountMedia', 1, false, largeGif);
-  await page.locator('img').waitFor();
+  await page.locator('img:not([data-pack-poster])').waitFor();
   assert.ok(requests.every((request) => new URL(request.url).searchParams.get('width')));
   await page.locator('#root span[data-mxc]').first().hover();
   await page.waitForFunction(async () => {
-    const img = document.querySelector('img');
+    const img = document.querySelector('img:not([data-pack-poster])');
     return img && (await (await fetch(img.src)).blob()).type === 'image/gif';
   });
   assert.ok(
@@ -232,16 +232,16 @@ try {
   // Both non-interactive drawer tiles and the actual timeline sticker component
   // must show a GIF without hover/click when the server has no usable thumbnail.
   await run('mountMedia', 1, false, largeGif);
-  await page.locator('img').waitFor();
+  await page.locator('img:not([data-pack-poster])').waitFor();
   await run('reset');
   await run('mountSticker', largeGif);
-  await page.locator('img').waitFor();
+  await page.locator('img:not([data-pack-poster])').waitFor();
   await run('reset');
   await run('setting', 'mediaAutoLoad', 'never');
   requests = [];
   await run('mountMedia', 1, false, largeGif);
   await page.locator('#root span[data-mxc]').first().hover();
-  assert.equal(await page.locator('img').count(), 0);
+  assert.equal(await page.locator('img:not([data-pack-poster])').count(), 0);
   assert.equal(requests.length, 0, 'hover bypassed data saver');
   failThumbnail = false;
   animatedResponses = false;
@@ -250,10 +250,15 @@ try {
   await run('setting', 'mediaAutoLoad', 'always');
   await run('mountMedia', 400);
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
-  assert.ok((await page.locator('img').count()) < 25, 'offscreen images are decoding');
+  const firstStaticSrc = await page.locator('#root img').first().getAttribute('src');
   assert.equal(requests.length, 1);
   await page.evaluate(() => window.scrollTo(0, 15000));
-  await page.waitForFunction(() => !document.querySelector('#root > div > div:first-child img'));
+  await page.waitForTimeout(100);
+  assert.equal(
+    await page.locator('#root > div > div:first-child img').getAttribute('src'),
+    firstStaticSrc,
+    'scrolling discarded a ready static image'
+  );
   await run('setting', 'mediaAutoLoad', 'never');
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
@@ -264,7 +269,7 @@ try {
   await page.getByRole('button', { name: 'Load smile' }).waitFor();
   assert.equal(requests.length, 0);
   await page.getByRole('button', { name: 'Load smile' }).click();
-  await page.locator('img').waitFor();
+  await page.locator('img:not([data-pack-poster])').waitFor();
   assert.ok(requests.length > 0);
   await run('reset');
   requests = [];
@@ -279,9 +284,13 @@ try {
   await run('setting', 'mediaAutoLoad', 'always');
   await run('mountMedia');
   await page.getByRole('button', { name: 'Load smile' }).waitFor();
-  assert.equal(await page.locator('img').count(), 0, 'reduced-motion renderer started animation');
+  assert.equal(
+    await page.locator('img:not([data-pack-poster])').count(),
+    0,
+    'reduced-motion renderer started animation'
+  );
   await page.locator('#root span[data-mxc]').first().hover();
-  await page.locator('img').waitFor();
+  await page.locator('img:not([data-pack-poster])').waitFor();
   animatedResponses = false;
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 390, height: 844 });

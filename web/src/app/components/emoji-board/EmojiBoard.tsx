@@ -291,7 +291,7 @@ type EmojiGroupHolderProps = {
   children?: ReactNode;
   onGroupItemClick: MouseEventHandler;
 };
-function EmojiGroupHolder({
+export function EmojiGroupHolder({
   contentScrollRef,
   previewAtom,
   onGroupItemClick,
