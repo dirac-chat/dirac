@@ -147,6 +147,7 @@ const RoomMentionsContent = forwardRef<
   const space = useSpaceOptionally();
   const {
     mentions,
+    indexedResults: indexMode,
     loading,
     loadingMore,
     hasMore,
@@ -161,10 +162,6 @@ const RoomMentionsContent = forwardRef<
     startAutoScan,
     stopAutoScan,
   } = useRoomMentions(room, includeNames);
-  // Encrypted rooms backed by the local index get infinite scroll; unencrypted
-  // rooms and the encrypted live-scan fallback use an explicit "scan more"
-  // button, since each scan is comparatively expensive.
-  const indexMode = room.hasEncryptionStateEvent() && !fallbackActive && !includeNames;
   const {
     renderMatrixEvent,
     getMemberPowerTag,

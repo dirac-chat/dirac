@@ -5,7 +5,7 @@ import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBacken
 import { useMatrixClient } from './useMatrixClient';
 import { extractIndexableEvent } from '../features/message-index/eventExtractor';
 import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
-import type { RoomIndexStatus, StoredMessage } from '../features/message-index/types';
+import type { RoomIndexStatus, MentionCursor } from '../features/message-index/types';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 import { getMxIdLocalPart } from '../utils/matrix';
@@ -16,6 +16,8 @@ import {
   emptyIndexedMentionProgress,
   IndexedMentionProgress,
 } from '../features/message-index/indexedMentionScanner';
+
+import { canSearchMentionNames } from '../features/message-index/nameMentionsQuery';
 
 const indexedScanCache = new Map<string, IndexedMentionProgress>();
 
@@ -34,6 +36,7 @@ export type RoomMentionItem = {
 
 type RoomMentionsState = {
   mentions: RoomMentionItem[];
+  indexedResults: boolean;
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
@@ -94,22 +97,6 @@ const getMentionFromEvent = (
   };
 };
 
-const mapStoredMentions = (
-  results: StoredMessage[],
-  myUserId: string,
-  names: string[]
-): RoomMentionItem[] =>
-  results
-    .filter(
-      (msg) =>
-        msg.sender !== myUserId &&
-        matchesRecentMention(JSON.parse(msg.effective_content_json), myUserId, names)
-    )
-    .map((msg) => ({
-      eventId: msg.event_id,
-      originServerTs: msg.origin_server_ts,
-    }));
-
 type ScanMode = 'unknown' | 'index' | 'live';
 
 type RoomMentionsControls = {
@@ -139,15 +126,18 @@ export function useRoomMentions(
       : []
   );
   const activeRef = useRef(true);
+  const requestAbortRef = useRef<AbortController>();
   useEffect(() => {
     activeRef.current = true;
     return () => {
       activeRef.current = false;
+      requestAbortRef.current?.abort();
     };
   }, []);
 
   const [state, setState] = useState<RoomMentionsState>({
     mentions: [],
+    indexedResults: false,
     loading: true,
     loadingMore: false,
     hasMore: true,
@@ -173,8 +163,8 @@ export function useRoomMentions(
   const decryptionFailuresRef = useRef(0);
   // Oldest origin_server_ts seen across all scanned events; how far back we reached.
   const oldestScannedTsRef = useRef<number | undefined>();
-  // Index-path paging offset into the local SQLite results.
-  const localOffsetRef = useRef(0);
+  // Chronological result cursor, independent of fallback scan progress.
+  const resultCursorRef = useRef<MentionCursor>();
   const indexedProgressRef = useRef<IndexedMentionProgress>();
   const scanProgressRef = useRef(0);
   const modeRef = useRef<ScanMode>('unknown');
@@ -196,7 +186,7 @@ export function useRoomMentions(
     pendingTopRef.current = undefined;
     decryptionFailuresRef.current = 0;
     oldestScannedTsRef.current = undefined;
-    localOffsetRef.current = 0;
+    resultCursorRef.current = undefined;
     indexedProgressRef.current = undefined;
     scanProgressRef.current = 0;
     modeRef.current = 'unknown';
@@ -206,6 +196,7 @@ export function useRoomMentions(
     setAutoScanning(false);
     setState({
       mentions: [],
+      indexedResults: false,
       loading: true,
       loadingMore: false,
       hasMore: true,
@@ -223,9 +214,11 @@ export function useRoomMentions(
     if (found.length === 0) return;
     const byId = new Map(mentionsRef.current.map((m) => [m.eventId, m]));
     found.forEach((m) => byId.set(m.eventId, m));
-    mentionsRef.current = Array.from(byId.values()).sort(
-      (a, b) => b.originServerTs - a.originServerTs
-    );
+    mentionsRef.current = Array.from(byId.values()).sort((a, b) => {
+      if (a.originServerTs !== b.originServerTs) return b.originServerTs - a.originServerTs;
+      if (a.eventId === b.eventId) return 0;
+      return a.eventId < b.eventId ? 1 : -1;
+    });
   }, []);
 
   // Decide once per menu session whether to read the local index or scan live.
@@ -257,7 +250,10 @@ export function useRoomMentions(
   const loadMore = useCallback(
     async (count: number = HISTORY_BATCH_SIZE, extend = true) => {
       if (!userId || loadingRef.current) return;
+      if (!activeRef.current) return;
       loadingRef.current = true;
+      const controller = new AbortController();
+      requestAbortRef.current = controller;
       setState((current) => ({
         ...current,
         error: undefined,
@@ -266,6 +262,7 @@ export function useRoomMentions(
 
       try {
         const mode = await resolveMode();
+        if (!activeRef.current) return;
 
         if (mode === 'index') {
           // A stale fallback cache from a previous session is never read here, but
@@ -274,8 +271,9 @@ export function useRoomMentions(
 
           const client = getMessageIndexClient();
           await client.init(userId);
+          if (!activeRef.current) return;
 
-          if (includeNames) {
+          if (includeNames && !canSearchMentionNames(names)) {
             const key = liveCacheKey(userId, room.roomId, names);
             if (!indexedProgressRef.current) {
               const cached = indexedScanCache.get(key);
@@ -320,19 +318,24 @@ export function useRoomMentions(
 
           const [status, result] = await Promise.all([
             client.getRoomStatus(room.roomId),
-            client.listMentions(room.roomId, PAGE_SIZE, localOffsetRef.current, names),
+            client.mentionPage(
+              room.roomId,
+              names,
+              PAGE_SIZE,
+              resultCursorRef.current,
+              controller.signal
+            ),
           ]);
-
           if (!activeRef.current) return;
-          commitMentions(mapStoredMentions(result.results, userId, names));
-          localOffsetRef.current += result.results.length;
-
-          hasMoreRef.current = localOffsetRef.current < result.total;
+          commitMentions(result.mentions);
+          resultCursorRef.current = result.cursor ?? resultCursorRef.current;
+          hasMoreRef.current = result.hasMore;
           setState((current) => ({
             ...current,
+            indexedResults: true,
             loading: false,
             loadingMore: false,
-            hasMore: localOffsetRef.current < result.total,
+            hasMore: result.hasMore,
             incomplete: !(status?.isBackwardComplete ?? false),
             roomIndexStatus: status,
             mentions: mentionsRef.current,
@@ -562,6 +565,7 @@ export function useRoomMentions(
           oldestScannedTs: oldestScannedTsRef.current,
         }));
       } catch (err) {
+        if (!activeRef.current || controller.signal.aborted) return;
         setState((current) => ({
           ...current,
           loading: false,
@@ -569,6 +573,7 @@ export function useRoomMentions(
           error: err instanceof Error ? err.message : 'Failed to load mentions.',
         }));
       } finally {
+        if (requestAbortRef.current === controller) requestAbortRef.current = undefined;
         loadingRef.current = false;
       }
     },
@@ -630,6 +635,7 @@ export function useRoomMentions(
     if (!userId) {
       setState({
         mentions: [],
+        indexedResults: false,
         loading: false,
         loadingMore: false,
         hasMore: false,

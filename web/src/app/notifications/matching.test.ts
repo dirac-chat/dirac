@@ -3,6 +3,16 @@ import test from 'node:test';
 import { getMatchedKeywords, getNotificationText } from './matching';
 import { getNotificationTraits } from './matrix';
 
+test('HTML5 table repair preserves the renderer visible word boundaries', () => {
+  const content = {
+    format: 'org.matrix.custom.html',
+    body: 'fallback',
+    formatted_body: '<table>Bob<tr><td>Hi</td></tr>by</table>',
+  };
+  assert.equal(getNotificationText(content), 'bobby hi');
+  assert.deepEqual(getMatchedKeywords(content, ['Bob', 'Bobby']), ['bobby']);
+});
+
 test('matches visible HTML text and entities, not attributes, scripts or reply fallbacks', () => {
   const content = {
     format: 'org.matrix.custom.html',
