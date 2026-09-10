@@ -121,6 +121,7 @@ export interface Settings {
   // Opt-in original-image compression + unconditional geo-strip. Per-device.
   imageCompression: ImageCompressionSettings;
   optimizePackImages: boolean;
+  optimizeAvatars: boolean;
 
   developerTools: boolean;
 }
@@ -183,6 +184,7 @@ const defaultSettings: Settings = {
 
   imageCompression: DEFAULT_IMAGE_COMPRESSION_SETTINGS,
   optimizePackImages: true,
+  optimizeAvatars: true,
 
   developerTools: false,
 };

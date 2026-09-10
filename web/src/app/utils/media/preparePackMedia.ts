@@ -27,6 +27,9 @@ export type PackPreparationOptions = {
   usage?: ImageUsage[] | 'avatar';
   optimize: boolean;
   signal: AbortSignal;
+  // Shared preparation policy for consumers that publish only a canonical MXC.
+  targets?: { original: number; preview: number };
+  generatePreview?: boolean;
 };
 
 // Serialize expensive work across uploads, avatars, and existing-pack jobs.
@@ -154,7 +157,7 @@ const prepare = async (file: File, options: PackPreparationOptions): Promise<Pre
     ) {
       return { ...result, reason: 'Image exceeds safe decoding budget' };
     }
-    const targets = packMediaTargets(options.usage);
+    const targets = options.targets ?? packMediaTargets(options.usage);
     const candidate = await encode(file, classification, targets.original, signal);
     if (
       acceptPackCandidate(
@@ -166,7 +169,10 @@ const prepare = async (file: File, options: PackPreparationOptions): Promise<Pre
     ) {
       result = { ...result, ...candidate, outcome: 'optimized' };
     } else result.outcome = 'efficient';
-    if (Math.max(result.info.w ?? 0, result.info.h ?? 0) > targets.preview) {
+    if (
+      options.generatePreview !== false &&
+      Math.max(result.info.w ?? 0, result.info.h ?? 0) > targets.preview
+    ) {
       // Encode previews from the source, avoiding a second lossy generation.
       try {
         const thumbnail = await encode(file, classification, targets.preview, signal);

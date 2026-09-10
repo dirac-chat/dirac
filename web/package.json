@@ -20,7 +20,9 @@
     "check:eslint": "eslint src --ext .js,.jsx,.ts,.tsx",
     "check:prettier": "prettier --check .",
     "fix:prettier": "prettier --write .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
+    "test:avatar-media:browser": "node tests/avatar-media.browser.mjs"
   },
   "keywords": [],
   "author": "Dirac contributors",

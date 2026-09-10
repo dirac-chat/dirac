@@ -9,6 +9,8 @@ import { destroyBackfillManager } from '../app/features/message-index/BackfillMa
 import { clearMessageCache } from '../app/plugins/message-cache';
 import { clearMediaCache } from '../app/utils/media-cache';
 import { clearPackMediaStore } from '../app/utils/pack-media-store';
+import { clearAvatarMediaStore } from '../app/utils/avatar-media-store';
+import { invalidateAvatarSession } from '../app/utils/media/avatarSession';
 
 type Session = {
   baseUrl: string;
@@ -54,6 +56,8 @@ export const startClient = async (mx: MatrixClient) => {
 };
 
 export const clearCacheAndReload = async (mx: MatrixClient) => {
+  invalidateAvatarSession(mx);
+  await Promise.all([clearAvatarMediaStore(), clearPackMediaStore()]);
   mx.stopClient();
   clearNavToActivePathStore(mx.getSafeUserId());
   deleteLastActivePath();
@@ -62,6 +66,8 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
 };
 
 export const logoutClient = async (mx: MatrixClient) => {
+  invalidateAvatarSession(mx);
+  await clearAvatarMediaStore();
   syncSessionToSW();
   mx.stopClient();
 
@@ -86,13 +92,14 @@ export const logoutClient = async (mx: MatrixClient) => {
   window.localStorage.clear();
   clearMessageCache();
   clearMediaCache();
-  // Fire-and-forget: clearPackMediaStore() never throws (see its own module
-  // doc), but the reload below shouldn't wait on an IndexedDB round trip.
-  clearPackMediaStore().catch(() => undefined);
+  // Finish persistent clearing before navigation tears down the page.
+  await clearPackMediaStore();
   window.location.reload();
 };
 
 export const clearLoginData = async () => {
+  invalidateAvatarSession();
+  await clearAvatarMediaStore();
   syncSessionToSW();
   const dbs = await window.indexedDB.databases();
 

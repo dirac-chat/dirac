@@ -92,3 +92,11 @@ test('keyword matching defaults to whole words and preserves an explicit substri
     'substring'
   );
 });
+
+test('avatar optimization defaults on and keeps an independent opt-out', async () => {
+  assert.equal((await loadSettings()).optimizeAvatars, true);
+  assert.equal((await loadSettings({ optimizePackImages: false })).optimizeAvatars, true);
+  const settings = await loadSettings({ optimizeAvatars: false });
+  assert.equal(settings.optimizeAvatars, false);
+  assert.equal(settings.optimizePackImages, true);
+});

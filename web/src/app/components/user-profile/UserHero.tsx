@@ -8,10 +8,10 @@ import { getMxIdLocalPart } from '../../utils/matrix';
 import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
-import { ImageViewer } from '../image-viewer';
-import { AttachmentViewerOverlay } from '../attachment-viewer';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { useAvatarMedia } from '../../hooks/useAvatarMedia';
+import { AvatarViewer } from '../avatar/AvatarViewer';
 
 type UserHeroProps = {
   userId: string;
@@ -21,6 +21,7 @@ type UserHeroProps = {
 export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
   const [viewAvatar, setViewAvatar] = useState(false);
   const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
+  const preview = useAvatarMedia(avatarUrl, { size: 128, eager: true });
   const avatarRadii = roundAvatars ? 'Pill' : '400';
 
   return (
@@ -32,8 +33,14 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
           filter: avatarUrl ? undefined : 'brightness(50%)',
         }}
       >
-        {avatarUrl && (
-          <img className={css.UserHeroCover} src={avatarUrl} alt={userId} draggable="false" />
+        {preview.src && (
+          <img
+            className={css.UserHeroCover}
+            src={preview.src}
+            alt=""
+            decoding="async"
+            draggable="false"
+          />
         )}
       </div>
       <div className={css.UserHeroAvatarContainer}>
@@ -57,16 +64,14 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
             <UserAvatar
               className={css.UserHeroAvatarImg}
               userId={userId}
-              src={avatarUrl}
+              src={preview.src}
               alt={userId}
               renderFallback={() => <Icon size="500" src={Icons.User} filled />}
             />
           </Avatar>
         </AvatarPresence>
         {viewAvatar && avatarUrl && (
-          <AttachmentViewerOverlay open requestClose={() => setViewAvatar(false)}>
-            <ImageViewer src={avatarUrl} alt={userId} requestClose={() => setViewAvatar(false)} />
-          </AttachmentViewerOverlay>
+          <AvatarViewer source={avatarUrl} alt={userId} requestClose={() => setViewAvatar(false)} />
         )}
       </div>
     </Box>

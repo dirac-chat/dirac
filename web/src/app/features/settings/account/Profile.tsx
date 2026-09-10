@@ -3,7 +3,6 @@ import React, {
   FormEventHandler,
   useCallback,
   useEffect,
-  useMemo,
   useState,
 } from 'react';
 import {
@@ -15,16 +14,11 @@ import {
   Input,
   Avatar,
   Button,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Modal,
   Dialog,
   Header,
   config,
   Spinner,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
@@ -37,12 +31,15 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { useObjectURL } from '../../../hooks/useObjectURL';
 import { stopPropagation } from '../../../utils/keyboard';
-import { ImageEditor } from '../../../components/image-editor';
-import { ModalWide } from '../../../styles/Modal.css';
-import { createUploadAtom, UploadSuccess } from '../../../state/upload';
-import { CompactUploadCardRenderer } from '../../../components/upload-card';
+import {
+  AvatarUpload,
+  AvatarUploadItem,
+  AvatarOptimizationSwitch,
+} from '../../../components/avatar/AvatarUpload';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
+import { updateUserProfile } from '../../../utils/profileQueries';
 import { useCapabilities } from '../../../hooks/useCapabilities';
 
 type ProfileProps = {
@@ -61,31 +58,32 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
     ? mxcUrlToHttp(mx, profile.avatarUrl, useAuthentication, 96, 96, 'crop') ?? undefined
     : undefined;
 
-  const [imageFile, setImageFile] = useState<File>();
-  const imageFileURL = useObjectURL(imageFile);
-  const uploadAtom = useMemo(() => {
-    if (imageFile) return createUploadAtom(imageFile);
-    return undefined;
-  }, [imageFile]);
-
-  const pickFile = useFilePicker(setImageFile, false);
-
-  const handleRemoveUpload = useCallback(() => {
-    setImageFile(undefined);
-  }, []);
-
+  const [item, setItem] = useState<AvatarUploadItem>();
+  const [label, setLabel] = useState<string>();
+  const [removeError, setRemoveError] = useState<string>();
+  const [optimize] = useSetting(settingsAtom, 'optimizeAvatars');
+  const pickFile = useFilePicker((file) => {
+    setLabel(undefined);
+    setItem({ id: crypto.randomUUID(), file, optimize });
+  }, false);
   const handleUploaded = useCallback(
-    (upload: UploadSuccess) => {
-      const { mxc } = upload;
-      mx.setAvatarUrl(mxc);
-      handleRemoveUpload();
+    async (mxc: string, result: string) => {
+      await mx.setAvatarUrl(mxc);
+      updateUserProfile(mx, userId, { avatarUrl: mxc });
+      setItem(undefined);
+      setLabel(result);
     },
-    [mx, handleRemoveUpload]
+    [mx, userId]
   );
-
-  const handleRemoveAvatar = () => {
-    mx.setAvatarUrl('');
-    setAlertRemove(false);
+  const handleRemoveAvatar = async () => {
+    try {
+      await mx.setAvatarUrl('');
+      updateUserProfile(mx, userId, { avatarUrl: '' });
+      setAlertRemove(false);
+      setRemoveError(undefined);
+    } catch (error) {
+      setRemoveError(error instanceof Error ? error.message : 'Unable to remove avatar');
+    }
   };
 
   return (
@@ -105,11 +103,12 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
         </Avatar>
       }
     >
-      {uploadAtom ? (
+      {item ? (
         <Box gap="200" direction="Column">
-          <CompactUploadCardRenderer
-            uploadAtom={uploadAtom}
-            onRemove={handleRemoveUpload}
+          <AvatarUpload
+            key={item.id}
+            item={item}
+            onRemove={() => setItem(undefined)}
             onComplete={handleUploaded}
           />
         </Box>
@@ -141,28 +140,12 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
         </Box>
       )}
 
-      {imageFileURL && (
-        <Overlay open={false} backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                onDeactivate: handleRemoveUpload,
-                clickOutsideDeactivates: true,
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <Modal className={ModalWide} variant="Surface" size="500">
-                <ImageEditor
-                  name={imageFile?.name ?? 'Unnamed'}
-                  url={imageFileURL}
-                  requestClose={handleRemoveUpload}
-                />
-              </Modal>
-            </FocusTrap>
-          </OverlayCenter>
-        </Overlay>
+      {label && (
+        <Text size="T200" role="status">
+          {label}
+        </Text>
       )}
+      <AvatarOptimizationSwitch />
 
       <DrawerOrModal
         open={alertRemove}
@@ -196,6 +179,7 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
             <Box direction="Column" gap="200">
               <Text priority="400">Are you sure you want to remove profile avatar?</Text>
             </Box>
+            {removeError && <Text role="alert">{removeError}</Text>}
             <Button variant="Critical" onClick={handleRemoveAvatar}>
               <Text size="B400">Remove</Text>
             </Button>
@@ -215,7 +199,13 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
   const [displayName, setDisplayName] = useState<string>(defaultDisplayName);
 
   const [changeState, changeDisplayName] = useAsyncCallback(
-    useCallback((name: string) => mx.setDisplayName(name), [mx])
+    useCallback(
+      async (name: string) => {
+        await mx.setDisplayName(name);
+        updateUserProfile(mx, userId, { displayName: name });
+      },
+      [mx, userId]
+    )
   );
   const changingDisplayName = changeState.status === AsyncStatus.Loading;
 

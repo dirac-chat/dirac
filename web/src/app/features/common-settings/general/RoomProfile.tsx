@@ -11,7 +11,7 @@ import {
   Text,
   TextArea,
 } from 'folds';
-import React, { FormEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import Linkify from 'linkify-react';
 import classNames from 'classnames';
@@ -33,11 +33,15 @@ import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { StateEvent } from '../../../../types/matrix/room';
-import { CompactUploadCardRenderer } from '../../../components/upload-card';
-import { useObjectURL } from '../../../hooks/useObjectURL';
-import { createUploadAtom, UploadSuccess } from '../../../state/upload';
 import { useFilePicker } from '../../../hooks/useFilePicker';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import {
+  AvatarUpload,
+  AvatarUploadItem,
+  AvatarOptimizationSwitch,
+} from '../../../components/avatar/AvatarUpload';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
 import { useAlive } from '../../../hooks/useAlive';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 
@@ -70,23 +74,19 @@ export function RoomProfileEdit({
     ? mxcUrlToHttp(mx, roomAvatar, useAuthentication) ?? undefined
     : undefined;
 
-  const [imageFile, setImageFile] = useState<File>();
-  const avatarFileUrl = useObjectURL(imageFile);
-  const uploadingAvatar = avatarFileUrl ? roomAvatar === avatar : false;
-  const uploadAtom = useMemo(() => {
-    if (imageFile) return createUploadAtom(imageFile);
-    return undefined;
-  }, [imageFile]);
-
-  const pickFile = useFilePicker(setImageFile, false);
-
-  const handleRemoveUpload = useCallback(() => {
-    setImageFile(undefined);
-    setRoomAvatar(avatar);
-  }, [avatar]);
-
-  const handleUploaded = useCallback((upload: UploadSuccess) => {
-    setRoomAvatar(upload.mxc);
+  const [item, setItem] = useState<AvatarUploadItem>();
+  const [label, setLabel] = useState<string>();
+  const [optimize] = useSetting(settingsAtom, 'optimizeAvatars');
+  const uploadingAvatar = !!item;
+  const pickFile = useFilePicker((file) => {
+    setLabel(undefined);
+    setItem({ id: crypto.randomUUID(), file, optimize });
+  }, false);
+  const handleRemoveUpload = useCallback(() => setItem(undefined), []);
+  const handleUploaded = useCallback((mxc: string, result: string) => {
+    setRoomAvatar(mxc);
+    setItem(undefined);
+    setLabel(result);
   }, []);
 
   const [submitState, submit] = useAsyncCallback(
@@ -141,10 +141,11 @@ export function RoomProfileEdit({
       <Box gap="400">
         <Box grow="Yes" direction="Column" gap="100">
           <Text size="L400">Avatar</Text>
-          {uploadAtom ? (
+          {item ? (
             <Box gap="200" direction="Column">
-              <CompactUploadCardRenderer
-                uploadAtom={uploadAtom}
+              <AvatarUpload
+                key={item.id}
+                item={item}
                 onRemove={handleRemoveUpload}
                 onComplete={handleUploaded}
               />
@@ -209,6 +210,12 @@ export function RoomProfileEdit({
           </Avatar>
         </Box>
       </Box>
+      {label && (
+        <Text size="T200" role="status">
+          {label}
+        </Text>
+      )}
+      {canEditAvatar && <AvatarOptimizationSwitch />}
       <Box direction="Inherit" gap="100">
         <Text size="L400">Name</Text>
         <Input
