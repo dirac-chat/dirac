@@ -1,12 +1,11 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { UserEvent, UserEventHandlerMap } from 'matrix-js-sdk';
 import { useMatrixClient } from './useMatrixClient';
 import {
   profileKey,
   profileQueries,
   profileRevision,
-  updateUserProfile,
+  ensureProfileUpdates,
   UserProfile,
 } from '../utils/profileQueries';
 import {
@@ -39,20 +38,7 @@ export const useUserProfile = (userId: string): UserProfile => {
     profileQueries
   );
   useEffect(() => {
-    const avatar: UserEventHandlerMap[UserEvent.AvatarUrl] = (_event, changed) => {
-      if (changed.userId === userId)
-        updateUserProfile(mx, userId, { avatarUrl: changed.avatarUrl });
-    };
-    const name: UserEventHandlerMap[UserEvent.DisplayName] = (_event, changed) => {
-      if (changed.userId === userId)
-        updateUserProfile(mx, userId, { displayName: changed.displayName });
-    };
-    mx.on(UserEvent.AvatarUrl, avatar);
-    mx.on(UserEvent.DisplayName, name);
-    return () => {
-      mx.removeListener(UserEvent.AvatarUrl, avatar);
-      mx.removeListener(UserEvent.DisplayName, name);
-    };
-  }, [mx, userId]);
+    if (avatarSessionActive(mx, generation)) ensureProfileUpdates(mx);
+  }, [mx, generation]);
   return data ?? seed;
 };

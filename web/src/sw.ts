@@ -218,6 +218,9 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   const { url, method } = event.request;
 
   if (method !== 'GET') return;
+  // Blob loaders already authorize their requests and own cancellation. Let
+  // the browser execute those unchanged; this bridge serves plain image URLs.
+  if (event.request.headers.has('Authorization')) return;
   if (!event.clientId) return;
   if (!isMediaRequest(url)) return;
 
