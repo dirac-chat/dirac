@@ -30,15 +30,20 @@ import { useOptimizePack } from './useOptimizePack';
 import { suffixRename, replaceSpaceWithDash } from '../../utils/common';
 import { getFileNameWithoutExt } from '../../utils/mimeTypes';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { PackDestructiveAction } from './PackDestructiveAction';
 
 export type ImagePackContentProps = {
   imagePack: ImagePack;
   canEdit?: boolean;
   onUpdate?: (packContent: PackContent, base: PackContent) => Promise<void>;
+  onDelete?: (reviewed: PackContent) => Promise<void>;
+  sourceName?: string;
 };
 
 export const ImagePackContent = as<'div', ImagePackContentProps>(
-  ({ imagePack, canEdit, onUpdate, ...props }, ref) => {
+  ({ imagePack, canEdit: editAllowed, onUpdate, onDelete, sourceName, ...props }, ref) => {
+    const [destructiveOpen, setDestructiveOpen] = useState(false);
+    const canEdit = editAllowed && !destructiveOpen;
     const [metaEditing, setMetaEditing] = useState(false);
     const [savedMeta, setSavedMeta] = useState<PackMetaReader>();
     const currentMeta = savedMeta ?? imagePack.meta;
@@ -257,6 +262,13 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
       imagesEditing.size === 0 &&
       files.length === 0;
     const applying = applyState.status === AsyncStatus.Loading;
+    let destructiveDisabledReason: string | undefined;
+    if (savedChanges || metaEditing || imagesEditing.size > 0) {
+      destructiveDisabledReason = 'Apply or discard your pending edits first.';
+    }
+    if (applying || optimizer.running || files.length > 0) {
+      destructiveDisabledReason = 'Finish or cancel saving, uploads, and optimization first.';
+    }
 
     const renderImage = (image: PackImageReader) => (
       <SequenceCard
@@ -344,6 +356,16 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
         )}
         <Box direction="Column" gap="100">
           <Text size="L400">Pack</Text>
+          {onDelete && (
+            <PackDestructiveAction
+              imagePack={imagePack}
+              sourceName={sourceName}
+              canEdit={!!editAllowed}
+              onDelete={onDelete}
+              onOpenChange={setDestructiveOpen}
+              disabledReason={destructiveDisabledReason}
+            />
+          )}
           <SequenceCard
             style={{ padding: config.space.S300 }}
             variant="SurfaceVariant"

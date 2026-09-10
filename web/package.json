@@ -15,6 +15,8 @@
     "test:settings": "tsx --test src/app/state/*.test.ts",
     "test:pack-media": "tsx --test src/app/utils/media/packMedia.test.ts src/app/utils/media-cache.test.ts src/app/utils/pack-media-store*.test.ts src/app/hooks/useCachedMediaSrc.test.ts src/app/utils/media/gifLoopCount.test.ts src/app/utils/media/codecs/*.test.ts src/app/utils/media/animatedThumbnailPolicy.test.ts",
     "test:pack-media:browser": "node tests/pack-media.browser.mjs",
+    "test:pack-management": "tsx --test src/app/plugins/custom-emoji/managePack.test.ts",
+    "test:pack-management:browser": "node tests/pack-management.browser.mjs",
     "test:pack-media:latency": "node tests/pack-media-latency.browser.mjs",
     "test:editor:browser": "node tests/editor.browser.mjs",
     "lint": "npm run check:eslint && npm run check:prettier",

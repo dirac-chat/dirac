@@ -13,6 +13,22 @@ type ImagePackViewProps = {
 export function ImagePackView({ address, requestClose }: ImagePackViewProps) {
   const mx = useMatrixClient();
   const room = address && mx.getRoom(address.roomId);
+  let content = <UserImagePack onDeleted={requestClose} />;
+  if (address) {
+    content = room ? (
+      <RoomImagePack
+        key={`${address.roomId}/${address.stateKey}`}
+        room={room}
+        stateKey={address.stateKey}
+        onDeleted={requestClose}
+      />
+    ) : (
+      <Text role="status">
+        This pack&apos;s room is unavailable. Return to Emojis &amp; Stickers to select another
+        pack.
+      </Text>
+    );
+  }
 
   return (
     <Page>
@@ -37,13 +53,7 @@ export function ImagePackView({ address, requestClose }: ImagePackViewProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
-            {room && address ? (
-              <RoomImagePack room={room} stateKey={address.stateKey} />
-            ) : (
-              <UserImagePack />
-            )}
-          </PageContent>
+          <PageContent>{content}</PageContent>
         </Scroll>
       </Box>
     </Page>

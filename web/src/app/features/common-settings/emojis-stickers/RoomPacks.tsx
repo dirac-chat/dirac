@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { FormEventHandler, useCallback, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Text,
@@ -12,7 +12,6 @@ import {
   Input,
   Spinner,
   color,
-  IconButton,
   Menu,
 } from 'folds';
 import { MatrixError } from 'matrix-js-sdk';
@@ -40,6 +39,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
 import { useRoomCreators } from '../../../hooks/useRoomCreators';
 import { useRoomPermissions } from '../../../hooks/useRoomPermissions';
+import { deleteRoomPack } from '../../../plugins/custom-emoji/managePack';
 
 type CreatePackTileProps = {
   packs: ImagePack[];
@@ -82,11 +82,13 @@ function CreatePackTile({ packs, roomId }: CreatePackTileProps) {
       packKey = suffixRename(packKey, hasPack);
     }
 
-    addPack(packKey, name).then(() => {
-      if (alive()) {
-        nameInput.value = '';
-      }
-    });
+    addPack(packKey, name)
+      .then(() => {
+        if (alive()) {
+          nameInput.value = '';
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -152,40 +154,66 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const canEdit = permissions.stateEvent(StateEvent.PoniesRoomEmotes, mx.getSafeUserId());
+  const permissionRef = useRef(canEdit);
+  permissionRef.current = canEdit;
+  const running = useRef(false);
 
   const unfilteredPacks = useRoomImagePacks(room);
   const packs = useMemo(() => unfilteredPacks.filter((pack) => !pack.deleted), [unfilteredPacks]);
 
-  const [removedPacks, setRemovedPacks] = useState<PackAddress[]>([]);
+  const [removedPacks, setRemovedPacks] = useState<ImagePack[]>([]);
+  const [completed, setCompleted] = useState(0);
   const hasChanges = removedPacks.length > 0;
 
   const [applyState, applyChanges] = useAsyncCallback(
     useCallback(async () => {
       for (let i = 0; i < removedPacks.length; i += 1) {
-        const addr = removedPacks[i];
+        const pack = removedPacks[i];
+        if (!pack.address)
+          throw new Error('This pack has no room address. Cancel and reselect it.');
         // eslint-disable-next-line no-await-in-loop
-        await mx.sendStateEvent(room.roomId, StateEvent.PoniesRoomEmotes as any, {}, addr.stateKey);
+        await deleteRoomPack(mx, pack.address, pack.content, () => permissionRef.current);
+        if (alive()) {
+          setRemovedPacks((pending) =>
+            pending.filter((p) => !packAddressEqual(p.address, pack.address))
+          );
+          setCompleted((count) => count + 1);
+        }
       }
-    }, [mx, room, removedPacks])
+    }, [mx, removedPacks, alive])
   );
   const applyingChanges = applyState.status === AsyncStatus.Loading;
 
-  const handleRemove = (address: PackAddress) => {
-    setRemovedPacks((addresses) => [...addresses, address]);
+  const handleRemove = (pack: ImagePack) => {
+    if (running.current) return;
+    if (removedPacks.length === 0) setCompleted(0);
+    setRemovedPacks((packsToRemove) =>
+      packsToRemove.some((p) => packAddressEqual(p.address, pack.address))
+        ? packsToRemove
+        : [...packsToRemove, pack]
+    );
   };
 
   const handleUndoRemove = (address: PackAddress) => {
-    setRemovedPacks((addresses) => addresses.filter((addr) => !packAddressEqual(addr, address)));
+    if (running.current) return;
+    setRemovedPacks((packsToRemove) =>
+      packsToRemove.filter((pack) => !packAddressEqual(pack.address, address))
+    );
   };
 
-  const handleCancelChanges = () => setRemovedPacks([]);
+  const handleCancelChanges = () => {
+    setRemovedPacks([]);
+    setCompleted(0);
+  };
 
   const handleApplyChanges = () => {
-    applyChanges().then(() => {
-      if (alive()) {
-        setRemovedPacks([]);
-      }
-    });
+    if (running.current || !permissionRef.current) return;
+    running.current = true;
+    applyChanges()
+      .catch(() => undefined)
+      .finally(() => {
+        running.current = false;
+      });
   };
 
   const renderPack = (pack: ImagePack) => {
@@ -193,7 +221,7 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
     const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
     const { address } = pack;
     if (!address) return null;
-    const removed = !!removedPacks.find((addr) => packAddressEqual(addr, address));
+    const removed = !!removedPacks.find((p) => packAddressEqual(p.address, address));
 
     return (
       <SequenceCard
@@ -214,25 +242,25 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
             <Box alignItems="Center" gap="300">
               {canEdit &&
                 (removed ? (
-                  <IconButton
+                  <Button
                     size="300"
                     radii="Pill"
                     variant="Critical"
                     onClick={() => handleUndoRemove(address)}
                     disabled={applyingChanges}
                   >
-                    <Icon src={Icons.Plus} size="100" />
-                  </IconButton>
+                    <Text size="B300">Undo</Text>
+                  </Button>
                 ) : (
-                  <IconButton
+                  <Button
                     size="300"
                     radii="Pill"
                     variant="Secondary"
-                    onClick={() => handleRemove(address)}
+                    onClick={() => handleRemove(pack)}
                     disabled={applyingChanges}
                   >
-                    <Icon src={Icons.Cross} size="100" />
-                  </IconButton>
+                    <Text size="B300">Delete…</Text>
+                  </Button>
                 ))}
               <Avatar size="300" radii="300">
                 {avatarUrl ? (
@@ -274,7 +302,9 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
     <>
       <Box direction="Column" gap="100">
         <Text size="L400">Packs</Text>
-        {canEdit && <CreatePackTile roomId={room.roomId} packs={packs} />}
+        {canEdit && !applyingChanges && (
+          <CreatePackTile roomId={room.roomId} packs={unfilteredPacks} />
+        )}
         {packs.map(renderPack)}
         {packs.length === 0 && (
           <SequenceCard
@@ -317,15 +347,32 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
           }}
           variant="Critical"
         >
-          <Box alignItems="Center" gap="400">
+          <Box alignItems="Center" gap="400" wrap="Wrap">
             <Box grow="Yes" direction="Column">
               {applyState.status === AsyncStatus.Error ? (
                 <Text size="T200">
-                  <b>Failed to remove packs! Please try again.</b>
+                  <b>
+                    {applyState.error instanceof Error
+                      ? applyState.error.message
+                      : 'Failed to remove packs. Please try again.'}
+                  </b>
                 </Text>
               ) : (
                 <Text size="T200">
-                  <b>Delete selected packs. ({removedPacks.length} selected)</b>
+                  <b>Delete selected packs? ({removedPacks.length} remaining)</b>
+                </Text>
+              )}
+              <Text size="T200">
+                {completed} deleted. Selected:{' '}
+                {removedPacks.map((p) => p.meta.name ?? 'Unnamed pack').join(', ')}.
+              </Text>
+              <Text size="T200">
+                This affects everyone using these packs. Previously sent messages, recent emoji
+                shortcuts, and uploaded files will remain.
+              </Text>
+              {!canEdit && (
+                <Text role="alert" size="T200">
+                  You no longer have permission to delete packs.
                 </Text>
               )}
             </Box>
@@ -344,11 +391,11 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
                 size="300"
                 variant="Critical"
                 radii="300"
-                disabled={applyingChanges}
+                disabled={applyingChanges || !canEdit}
                 before={applyingChanges && <Spinner variant="Critical" fill="Solid" size="100" />}
                 onClick={handleApplyChanges}
               >
-                <Text size="B300">Delete</Text>
+                <Text size="B300">Delete packs</Text>
               </Button>
             </Box>
           </Box>
