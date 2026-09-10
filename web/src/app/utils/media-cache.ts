@@ -280,6 +280,12 @@ export const getMediaCacheStats = (pool: MediaPool): { entries: number; bytes: n
   return { entries: p.cache.size, bytes: p.totalBytes };
 };
 
+// A validated disk hit must be usable even if a slower network load is already
+// in flight. The caller checks its session generation before promoting it.
+export const cacheMedia = (pool: MediaPool, key: string, blob: Blob): void => {
+  setCacheEntry(pools[pool], key, blob);
+};
+
 /**
  * Drop every cached Blob (in every pool) and all in-flight bookkeeping.
  * Called from the same logout/clear sites as clearMessageCache() — decrypted

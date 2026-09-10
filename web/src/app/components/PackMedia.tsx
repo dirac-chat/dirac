@@ -23,10 +23,10 @@ export function PackMedia({
 }: PackMediaProps) {
   const [hovered, setHovered] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [failedSrc, setFailedSrc] = useState<string>();
+  const [ready, setReady] = useState<string>();
   const reducedMotion = useReducedMotion();
   const [element, setElement] = useState<HTMLSpanElement | null>(null);
-  const { src, ref, load, error } = useCachedMediaSrc(mxc, {
+  const { src, poster, ref, load, error, onError } = useCachedMediaSrc(mxc, {
     info,
     size,
     persist,
@@ -46,19 +46,40 @@ export function PackMedia({
     };
   }, [element]);
   let content = <span className={css.Placeholder}>{alt ? `:${alt}:` : 'View'}</span>;
-  if (src && src !== failedSrc)
+  if (src)
     content = (
-      <img
-        {...props}
-        src={src}
-        alt={alt}
-        decoding="async"
-        data-mxc={mxc}
-        onError={(event) => {
-          setFailedSrc(src);
-          props.onError?.(event);
-        }}
-      />
+      <>
+        {poster && poster !== src && (
+          <img {...props} src={poster} alt="" aria-hidden data-pack-poster decoding="async" />
+        )}
+        <img
+          {...props}
+          src={src}
+          alt={alt}
+          decoding="async"
+          data-mxc={mxc}
+          style={
+            poster && poster !== src
+              ? {
+                  ...props.style,
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  opacity: ready === src ? 1 : 0,
+                }
+              : props.style
+          }
+          onLoad={(event) => {
+            setReady(src);
+            props.onLoad?.(event);
+          }}
+          onError={(event) => {
+            onError(src);
+            props.onError?.(event);
+          }}
+        />
+      </>
     );
   else if (interactive)
     content = (

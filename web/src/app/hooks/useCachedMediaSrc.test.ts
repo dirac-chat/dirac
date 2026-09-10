@@ -207,3 +207,20 @@ test('unsubscribe is idempotent: calling it twice does not double-disconnect or 
     assert.equal(FakeIntersectionObserver.instances[0].disconnected, true);
   });
 });
+
+test('prefetch and playback observers have independent callbacks on the same element', () => {
+  withFakeIntersectionObserver(() => {
+    const root = fakeElement();
+    const target = fakeElement();
+    const calls: string[] = [];
+    const stopVisible = observeIntersection(root, target, () => calls.push('visible'));
+    const stopNear = observeIntersection(root, target, () => calls.push('near'), '600px 0px');
+    assert.equal(FakeIntersectionObserver.instances.length, 2);
+    FakeIntersectionObserver.instances[0].trigger(target, true);
+    FakeIntersectionObserver.instances[1].trigger(target, true);
+    assert.deepEqual(calls, ['visible', 'near']);
+    stopVisible();
+    assert.equal(FakeIntersectionObserver.instances[1].disconnected, false);
+    stopNear();
+  });
+});

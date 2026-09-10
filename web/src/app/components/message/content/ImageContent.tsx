@@ -56,6 +56,7 @@ type RenderViewerProps = {
   requestClose: () => void;
 };
 type RenderImageProps = {
+  style?: React.CSSProperties;
   alt: string;
   title: string;
   src: string;
@@ -138,6 +139,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     const useAuthentication = useMediaAuthentication();
     const [hovered, setHovered] = useState(false);
     const cachedPack = packMedia && !encInfo;
+    const [packReady, setPackReady] = useState<string>();
     const packDisplay = useCachedMediaSrc(cachedPack ? url : undefined, {
       info,
       size: 160,
@@ -517,14 +519,41 @@ export const ImageContent = as<'div', ImageContentProps>(
           )}
         {typeof srcForCurrent === 'string' && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
+            {cachedPack && packDisplay.poster && packDisplay.poster !== srcForCurrent && (
+              <img
+                src={packDisplay.poster}
+                alt=""
+                aria-hidden
+                data-pack-poster
+                decoding="async"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'contain',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
             {renderImage({
               alt: body,
               title: body,
               src: srcForCurrent,
               loading: 'lazy',
               decoding: 'async',
-              onLoad: handleLoad,
-              onError: handleError,
+              style:
+                cachedPack && packDisplay.poster && packDisplay.poster !== srcForCurrent
+                  ? { opacity: packReady === srcForCurrent ? 1 : 0 }
+                  : undefined,
+              onLoad: () => {
+                handleLoad();
+                if (cachedPack) setPackReady(srcForCurrent);
+              },
+              onError: () => {
+                handleError();
+                if (cachedPack) packDisplay.onError(srcForCurrent);
+              },
               onClick: () => {
                 if (onImageViewerRequest) {
                   onImageViewerRequest(body);
