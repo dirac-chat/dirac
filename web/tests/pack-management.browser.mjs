@@ -79,7 +79,7 @@ try {
 
   await mount('room', true);
   await button('Edit').first().click();
-  assert.equal(await button('Delete pack…').isDisabled(), true);
+  assert.equal(await button('Delete pack…').count(), 0);
   await run('remoteDelete');
   await page.getByRole('status').filter({ hasText: 'deleted or is unavailable' }).waitFor();
   assert.equal(await button('Apply Changes').count(), 0);

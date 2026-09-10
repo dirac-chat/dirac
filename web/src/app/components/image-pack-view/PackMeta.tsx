@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, ReactNode, useCallback, useState } from 'react';
 import {
   Box,
   Text,
@@ -63,8 +63,9 @@ type ImagePackProfileProps = {
   meta: PackMetaReader;
   canEdit?: boolean;
   onEdit?: () => void;
+  actions?: ReactNode;
 };
-export function ImagePackProfile({ meta, canEdit, onEdit }: ImagePackProfileProps) {
+export function ImagePackProfile({ meta, canEdit, onEdit, actions }: ImagePackProfileProps) {
   const avatarUrl = meta.avatar;
 
   return (
@@ -80,18 +81,21 @@ export function ImagePackProfile({ meta, canEdit, onEdit }: ImagePackProfileProp
             </Text>
           )}
         </Box>
-        {canEdit && (
-          <Box gap="200">
-            <Chip
-              variant="Secondary"
-              fill="Soft"
-              radii="300"
-              before={<Icon size="50" src={Icons.Pencil} />}
-              onClick={onEdit}
-              outlined
-            >
-              <Text size="B300">Edit</Text>
-            </Chip>
+        {(canEdit || actions) && (
+          <Box gap="200" wrap="Wrap" alignItems="Start">
+            {canEdit && (
+              <Chip
+                variant="Secondary"
+                fill="Soft"
+                radii="300"
+                before={<Icon size="50" src={Icons.Pencil} />}
+                onClick={onEdit}
+                outlined
+              >
+                <Text size="B300">Edit</Text>
+              </Chip>
+            )}
+            {actions}
           </Box>
         )}
       </Box>
