@@ -275,7 +275,7 @@ const drive = (entry: Resource) => {
     });
     if (blob) preview(blob);
     await publications;
-    if (version !== entry.version) return;
+    if (version !== entry.version || controller.signal.aborted) return;
     const upgradeFailed =
       blob &&
       options.animate &&
@@ -311,7 +311,7 @@ const drive = (entry: Resource) => {
     }
   })()
     .catch(() => {
-      if (version !== entry.version) return;
+      if (version !== entry.version || controller.signal.aborted) return;
       entry.retryAt = Date.now() + 3000;
       emit(entry, { ...entry.snapshot, error: true });
       scheduleRetry(entry);
@@ -320,7 +320,12 @@ const drive = (entry: Resource) => {
       entry.running = undefined;
       if (background) speculative -= 1;
       // A network/policy change that arrived during this load must be observed.
-      if (version === entry.version) drive(entry);
+      if (version === entry.version) {
+        // Last-consumer cancellation is not a failure. A remount that arrived
+        // during cancellation must start immediately without retry backoff.
+        if (controller.signal.aborted) entry.signature = undefined;
+        drive(entry);
+      }
       pump();
       prune();
     });

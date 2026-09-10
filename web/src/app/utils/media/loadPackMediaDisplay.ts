@@ -17,6 +17,9 @@ import { packClientScope, PackMediaLoadError, transferPackMedia } from './packMe
 
 const failedSources = new Map<string, { until: number; error: unknown }>();
 const diskReads = new Map<string, Promise<Blob | undefined>>();
+// Blob identity and the session-scoped source key deduplicate persistence when
+// a later consumer makes an already-loaded image eligible for the disk cache.
+const persisted = new WeakMap<Blob, Set<string>>();
 let failedGeneration = packMediaGeneration();
 const animationChecks = new WeakMap<Blob, Promise<boolean>>();
 export const packBlobAnimated = (blob: Blob): Promise<boolean> => {
@@ -85,6 +88,12 @@ export const loadPackMediaDisplay = async (
       return [{ ...source, url, key: buildMediaCacheKey({ url, scope: packClientScope(mx) }) }];
     });
     type Source = typeof sources[number];
+    const rememberPersisted = (blob: Blob, source: Source) => {
+      const keys = persisted.get(blob) ?? new Set<string>();
+      persisted.set(blob, keys);
+      keys.add(source.key);
+      return keys;
+    };
     let preview: Blob | undefined;
     let winner: Blob | undefined;
     let cachedReady!: (blob: Blob) => void;
@@ -95,7 +104,14 @@ export const loadPackMediaDisplay = async (
       if (!blob || cancelled()) return;
       await validatePackMedia(blob);
       const animated = await packBlobAnimated(blob);
-      if (cancelled() || (!animate && animated)) return;
+      if (cancelled()) return;
+      if (persist && !persisted.get(blob)?.has(source.key)) {
+        const keys = rememberPersisted(blob, source);
+        void putPackMedia(source.diskKey, blob).then((stored) => {
+          if (!stored) keys.delete(source.key);
+        });
+      }
+      if (!animate && animated) return;
       if (animate && packIsAnimated(info) === true && !animated && !source.original) {
         preview ??= blob;
         options.onPreview?.(blob);
@@ -133,6 +149,7 @@ export const loadPackMediaDisplay = async (
           if (!blob || generation !== packMediaGeneration()) return undefined;
           await validatePackMedia(blob);
           if (generation !== packMediaGeneration()) return undefined;
+          rememberPersisted(blob, source);
           cacheMedia('pack', source.key, blob);
           return blob;
         });
@@ -171,13 +188,16 @@ export const loadPackMediaDisplay = async (
         })
       );
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        reads,
-        available,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, 100);
-        }),
-      ]);
+      const diskResults = [reads, available];
+      // The head start limits network delay, not cache-only visibility. Storage
+      // already bounds unavailable/blocked operations with its own deadline.
+      if (allowNetwork)
+        diskResults.push(
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 100);
+          })
+        );
+      await Promise.race(diskResults);
       clearTimeout(timer);
       if (winner) return winner;
     }
@@ -216,7 +236,6 @@ export const loadPackMediaDisplay = async (
         if (winner) return winner;
         if (cancelled()) return undefined;
         failedSources.delete(source.key);
-        if (persist) void putPackMedia(source.diskKey, blob);
         await accept(blob, source);
         if (winner) return winner;
       } catch (error) {
