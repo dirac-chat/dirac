@@ -28,6 +28,7 @@ import { EmojiGroupHolder } from '../src/app/components/emoji-board/EmojiBoard';
 import { EmojiGroup } from '../src/app/components/emoji-board/components/Group';
 import { CustomEmojiItem } from '../src/app/components/emoji-board/components/Item';
 import { packResourceStats } from '../src/app/utils/media/packMediaResource';
+import * as resourceModule from '../src/app/utils/media/packMediaResource';
 import * as memoryModule from '../src/app/utils/media-cache';
 import * as diskModule from '../src/app/utils/pack-media-store';
 
@@ -126,7 +127,12 @@ async function frames(blob: Blob) {
   return output;
 }
 const api = {
-  modules: { memory: memoryModule, disk: diskModule, load: loadPackMediaDisplay },
+  modules: {
+    memory: memoryModule,
+    disk: diskModule,
+    load: loadPackMediaDisplay,
+    resource: resourceModule,
+  },
   resourceStats: packResourceStats,
   unmount: () => root.render(null),
   drawerScroll: (top: number) => {

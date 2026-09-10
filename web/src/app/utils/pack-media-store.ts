@@ -27,7 +27,7 @@ import {
 // auth-mode-dependent URL happened to resolve it that session; the mxc URI is
 // invariant to that.
 //
-// Every exported function degrades to a no-op — resolving undefined/void
+// Every exported function degrades to a no-op — resolving undefined/false/void
 // rather than throwing — when IndexedDB is unavailable (private browsing,
 // disabled storage, a quota error, ...). Callers always have a fallback (the
 // network, or a plain <img src>), so a store that can't open must never
@@ -248,7 +248,7 @@ const transact = async <T>(
   });
 };
 
-type PendingWrite = { blob: Blob; generation: number; done: Array<() => void> };
+type PendingWrite = { blob: Blob; generation: number; done: Array<(stored: boolean) => void> };
 const pendingWrites = new Map<string, PendingWrite>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let flushing: Promise<void> | undefined;
@@ -302,9 +302,14 @@ const flush = (): Promise<void> => {
   if (!batch.length) return Promise.resolve();
   batch.forEach(([key]) => pendingWrites.delete(key));
   flushing = writeBatch(batch)
-    .catch(() => undefined)
-    .finally(() => {
-      batch.forEach(([, entry]) => entry.done.forEach((done) => done()));
+    .then(
+      () => true,
+      () => false
+    )
+    .then((stored) => {
+      batch.forEach(([, entry]) =>
+        entry.done.forEach((done) => done(stored && entry.generation === packMediaGeneration()))
+      );
       flushing = undefined;
     });
   return flushing.then(() => flush());
@@ -354,17 +359,19 @@ export const getPackMedia = async (key: string): Promise<Blob | undefined> => {
   }
 };
 
-export const putPackMedia = (key: string, blob: Blob): Promise<void> => {
-  if (!isWithinEntryBudget(blob.size)) return Promise.resolve();
+// Return whether the batch committed so best-effort callers can retry a skipped
+// or failed write without repeating successful writes on every memory hit.
+export const putPackMedia = (key: string, blob: Blob): Promise<boolean> => {
+  if (!isWithinEntryBudget(blob.size)) return Promise.resolve(false);
   const generation = packMediaGeneration();
-  return new Promise<void>((resolve) => {
+  return new Promise<boolean>((resolve) => {
     const previous = pendingWrites.get(key);
     const queuedBytes = Array.from(pendingWrites.values()).reduce(
       (total, entry) => total + entry.blob.size,
       0
     );
     if (queuedBytes - (previous?.blob.size ?? 0) + blob.size > 16 * 1024 * 1024) {
-      resolve();
+      resolve(false);
       return;
     }
     pendingWrites.set(key, { blob, generation, done: [...(previous?.done ?? []), resolve] });
@@ -372,7 +379,7 @@ export const putPackMedia = (key: string, blob: Blob): Promise<void> => {
       flushTimer = setTimeout(() => {
         void flush();
       }, 50);
-    if (pendingWrites.size >= 32) void flush();
+    if (pendingWrites.size >= 32 && !flushing) void flush();
   });
 };
 
@@ -417,14 +424,14 @@ export const sweepPackMedia = async (
 export const removePackMedia = async (key: string): Promise<void> => {
   const pending = pendingWrites.get(key);
   pendingWrites.delete(key);
-  pending?.done.forEach((done) => done());
+  pending?.done.forEach((done) => done(false));
   // Existing transactions precede this transaction in IndexedDB's ordering.
   await removeWhere(() => true, key).catch(() => undefined);
 };
 
 export const clearPackMediaStore = async (): Promise<void> => {
   clearPackMediaRegistry();
-  pendingWrites.forEach((entry) => entry.done.forEach((done) => done()));
+  pendingWrites.forEach((entry) => entry.done.forEach((done) => done(false)));
   pendingWrites.clear();
   clearTimeout(flushTimer);
   flushTimer = undefined;

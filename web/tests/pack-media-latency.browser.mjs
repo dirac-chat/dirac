@@ -125,6 +125,128 @@ try {
       decodes = 0;
       await Promise.all(Array.from({ length: 12 }, () => load(mx, 'mxc://warm/item', small)));
       check(gets === 0 && decodes === 0 && requests === 0, 'warm memory repeated work');
+      {
+        // Adversarial regression: a cache-only consumer must receive a slow disk
+        // hit without needing another scroll or mount to publish it.
+        await reset();
+        await disk.putPackMedia('mxc://cache-only/slow', png);
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open('dirac-pack-media', 2);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const hold = db.transaction(['media', 'metadata', 'accounting'], 'readwrite');
+        const holdUntil = performance.now() + 350;
+        const keepAlive = () => {
+          if (performance.now() < holdUntil)
+            hold.objectStore('media').get('hold').onsuccess = keepAlive;
+        };
+        hold.oncomplete = () => db.close();
+        keepAlive();
+        let published = 0;
+        check(
+          await load(mx, 'mxc://cache-only/slow', {
+            ...small,
+            allowNetwork: false,
+            onPreview: () => {
+              published += 1;
+            },
+          }),
+          'slow cache-only hit left the mounted consumer stuck'
+        );
+        check(published > 0 && requests === 0, 'cache-only result was not published locally');
+
+        // Adversarial regression: a transient memory-only consumer can be followed
+        // by a persistent consumer. Promotion writes once, without refetching.
+        await reset();
+        let writes = 0;
+        let rejectWrite = false;
+        const oldPut = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (this.name === 'media') {
+            writes += 1;
+            if (rejectWrite) {
+              const request = oldPut.apply(this, args);
+              queueMicrotask(() => this.transaction.abort());
+              return request;
+            }
+          }
+          return oldPut.apply(this, args);
+        };
+        check(await load(mx, 'mxc://promotion/item', { ...small, persist: false }), 'initial load');
+        await Promise.all(
+          Array.from({ length: 12 }, () => load(mx, 'mxc://promotion/item', small))
+        );
+        await wait(150);
+        check(
+          await disk.getPackMedia('mxc://promotion/item'),
+          'eligible memory hit was not persisted'
+        );
+        await load(mx, 'mxc://promotion/item', small);
+        await wait(100);
+        check(
+          writes === 1 && requests === 1,
+          'persistence promotion repeated disk or network work'
+        );
+        rejectWrite = true;
+        await load(mx, 'mxc://promotion/retry', small);
+        await wait(150);
+        check(
+          !(await disk.getPackMedia('mxc://promotion/retry')),
+          'failed write unexpectedly persisted'
+        );
+        rejectWrite = false;
+        await load(mx, 'mxc://promotion/retry', small);
+        await wait(150);
+        check(
+          await disk.getPackMedia('mxc://promotion/retry'),
+          'failed persistence was never retried'
+        );
+        check(requests === 2, 'retrying persistence refetched memory content');
+        IDBObjectStore.prototype.put = oldPut;
+
+        // Adversarial regression: releasing the last demand and immediately
+        // remounting during cancellation is not an error or a retryable failure.
+        await reset();
+        const resource = window.packTests.modules.resource;
+        const requestTimes = [];
+        const startRemount = performance.now();
+        respond = (url, init) =>
+          new Promise((resolve, reject) => {
+            requestTimes.push(performance.now() - startRemount);
+            const timer = setTimeout(() => resolve(new Response(png)), 150);
+            init.signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(new DOMException('Cancelled', 'AbortError'));
+            });
+          });
+        const key = resource.packResourceKey(mx, 'mxc://remount/item', 64, true);
+        const demand = {
+          mx,
+          mxc: 'mxc://remount/item',
+          near: true,
+          visible: true,
+          options: { ...small, persist: false },
+        };
+        const unsubscribe = resource.subscribePackResource(key, () => {});
+        let release = resource.demandPackResource(key, Symbol(), demand);
+        await wait(30);
+        release();
+        release = resource.demandPackResource(key, Symbol(), demand);
+        await wait(350);
+        const remounted = resource.getPackResource(key);
+        check(remounted.src && !remounted.error, 'cancellation delayed or errored the remount');
+        check(requestTimes.length === 2 && requestTimes[1] < 250, 'cancellation imposed backoff');
+        release();
+        unsubscribe();
+        respond = async () => {
+          await wait(10);
+          return new Response(png);
+        };
+        console.log(
+          'Adversarial regressions: cache-only, persistence promotion/retry, immediate remount passed'
+        );
+      }
       await reset();
       const mixed = await Promise.all([
         load(mx, 'mxc://mixed/item', { ...small, allowNetwork: false }),
