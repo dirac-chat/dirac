@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import type { MatrixClient } from 'matrix-js-sdk';
+import { MatrixClient, UserEvent, UserEventHandlerMap } from 'matrix-js-sdk';
 import { avatarClientScope, subscribeAvatarSession } from './media/avatarSession';
 
 export type UserProfile = { avatarUrl?: string; displayName?: string };
@@ -28,6 +28,28 @@ export const updateUserProfile = (
     ...patch,
   }));
 };
+// Query entries outlive their views. Keep one SDK subscription per client until
+// session invalidation, so changes while a profile is closed still update it.
+const subscriptions = new Map<MatrixClient, () => void>();
+export const ensureProfileUpdates = (mx: MatrixClient) => {
+  if (subscriptions.has(mx)) return;
+  const avatar: UserEventHandlerMap[UserEvent.AvatarUrl] = (_event, user) => {
+    if (profileQueries.getQueryState(profileKey(mx, user.userId)))
+      updateUserProfile(mx, user.userId, { avatarUrl: user.avatarUrl });
+  };
+  const name: UserEventHandlerMap[UserEvent.DisplayName] = (_event, user) => {
+    if (profileQueries.getQueryState(profileKey(mx, user.userId)))
+      updateUserProfile(mx, user.userId, { displayName: user.displayName });
+  };
+  mx.on(UserEvent.AvatarUrl, avatar);
+  mx.on(UserEvent.DisplayName, name);
+  subscriptions.set(mx, () => {
+    mx.removeListener(UserEvent.AvatarUrl, avatar);
+    mx.removeListener(UserEvent.DisplayName, name);
+  });
+};
 subscribeAvatarSession(() => {
+  subscriptions.forEach((unsubscribe) => unsubscribe());
+  subscriptions.clear();
   profileQueries.clear();
 });

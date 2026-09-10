@@ -41,13 +41,19 @@ const channel =
     ? new BroadcastChannel('dirac-avatar-session')
     : undefined;
 channel?.addEventListener('message', (event) => {
-  if (typeof event.data?.account === 'string') blockedAccounts.add(event.data.account);
-  else ended = true;
+  if (event.data?.type !== 'clear') {
+    if (typeof event.data?.account === 'string') blockedAccounts.add(event.data.account);
+    else ended = true;
+  }
   invalidate();
 });
-export const invalidateAvatarSession = (mx?: MatrixClient) => {
+export const invalidateAvatarSession = (mx?: MatrixClient, broadcast = true) => {
   if (mx) blocked.add(mx);
   else ended = true;
   invalidate();
-  channel?.postMessage({ account: mx ? avatarAccountScope(mx) : undefined });
+  if (broadcast)
+    channel?.postMessage({ type: 'logout', account: mx ? avatarAccountScope(mx) : undefined });
 };
+// Publish only after the disk clear commits. Peer tabs may then reload their
+// previews without reading old disk entries or treating this as a logout.
+export const broadcastAvatarCacheClear = () => channel?.postMessage({ type: 'clear' });

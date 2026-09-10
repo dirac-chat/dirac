@@ -13,12 +13,33 @@ page.on('pageerror', (error) => errors.push(error.message));
 const graphic = await readFile(new URL('./fixtures/pack-media/small.png', import.meta.url));
 const animation = await readFile(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
 const base = process.env.AVATAR_TEST_URL ?? 'http://127.0.0.1:8087';
+const bmp = Buffer.alloc(58);
+bmp.write('BM');
+bmp.writeUInt32LE(58, 2);
+bmp.writeUInt32LE(54, 10);
+bmp.writeUInt32LE(40, 14);
+bmp.writeInt32LE(1, 18);
+bmp.writeInt32LE(1, 22);
+bmp.writeUInt16LE(1, 26);
+bmp.writeUInt16LE(24, 28);
+bmp[56] = 255;
 let requests = [];
 await context.route('**/_matrix/**', async (route) => {
   const request = route.request();
   const url = new URL(request.url());
   requests.push({ url: request.url(), auth: request.headers().authorization });
   if (url.pathname.endsWith('/slow')) await new Promise((resolve) => setTimeout(resolve, 500));
+  if (url.pathname.endsWith('/bmp')) {
+    await route.fulfill({ contentType: 'image/bmp', body: bmp });
+    return;
+  }
+  if (url.pathname.endsWith('/svg')) {
+    await route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red" /></svg>',
+    });
+    return;
+  }
   if (url.pathname.endsWith('/denied')) {
     await route.fulfill({ status: 401, body: 'Expired' });
     return;
@@ -94,6 +115,10 @@ try {
     false,
     'preview failures do not fetch originals'
   );
+  assert.equal(await run('load', 'mxc://server/bmp', { original: true }), bmp.length);
+  await run('load', 'mxc://server/bmp', { animated: false });
+  await run('load', 'mxc://server/svg', { original: true });
+  await run('load', 'mxc://server/svg', { animated: false });
   const deniedBefore = requests.length;
   await assert.rejects(run('load', 'mxc://server/denied'));
   assert.equal(
@@ -190,6 +215,28 @@ try {
   await run('profiles', '@two:test');
   await page.waitForFunction(() => window.avatarTests.profileRequests() === 2);
   assert.doesNotMatch(await page.locator('[data-profile]').first().textContent(), /New name/);
+  await run('profiles', '@closed:test');
+  await page.waitForFunction(() => window.avatarTests.profileRequests() === 3);
+  await run('profileResolve', { displayname: 'Old', avatar_url: 'mxc://server/old' });
+  await page.waitForFunction(() =>
+    document.querySelector('[data-profile]')?.textContent.startsWith('Old|')
+  );
+  await run('unmount');
+  await page.waitForTimeout(50);
+  await run('sdkUpdate', '@closed:test', 'New', 'mxc://server/new');
+  await run('profiles', '@closed:test');
+  await page.waitForFunction(
+    () => document.querySelector('[data-profile]')?.textContent === 'New|mxc://server/new'
+  );
+  assert.equal(await run('profileRequests'), 3, 'SDK updates remain subscribed between mounts');
+  const clearingPeer = await context.newPage();
+  await clearingPeer.goto(`${base}/tests/avatar-media.html`);
+  await clearingPeer.waitForFunction(() => window.avatarTests);
+  await clearingPeer.evaluate(() => window.avatarTests.cacheClear());
+  await page.waitForFunction(() => window.avatarTests.stats().entries === 0);
+  await run('load', 'mxc://server/after-clear');
+  assert.ok((await run('stats')).entries > 0, 'peer cache clear preserves authenticated loading');
+  await clearingPeer.close();
   const icon = await run('icon');
   assert.ok(icon.url.startsWith('blob:') && icon.size > 0);
   const peer = await context.newPage();

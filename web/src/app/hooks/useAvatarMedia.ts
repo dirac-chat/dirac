@@ -5,6 +5,7 @@ import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
 import { avatarMxc, avatarSize } from '../utils/media/avatarSource';
 import {
+  avatarClientScope,
   avatarGeneration,
   avatarSessionActive,
   subscribeAvatarSession,
@@ -48,7 +49,14 @@ export const useAvatarMedia = (
   const size = eager ? avatarSize(options?.size ?? 64, window.devicePixelRatio) : pixels;
   const original = !!options?.original;
   const animated = original || !reduced;
-  const key = JSON.stringify([source, size, authentication, animated, original, generation]);
+  const key = JSON.stringify([
+    source,
+    size,
+    authentication,
+    animated,
+    original,
+    avatarClientScope(mx),
+  ]);
   const [resolved, setResolved] = useState<{ key: string; src: string }>();
   const [failedKey, setFailedKey] = useState<string>();
   const [attempt, setAttempt] = useState(0);

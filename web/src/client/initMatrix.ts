@@ -10,7 +10,10 @@ import { clearMessageCache } from '../app/plugins/message-cache';
 import { clearMediaCache } from '../app/utils/media-cache';
 import { clearPackMediaStore } from '../app/utils/pack-media-store';
 import { clearAvatarMediaStore } from '../app/utils/avatar-media-store';
-import { invalidateAvatarSession } from '../app/utils/media/avatarSession';
+import {
+  broadcastAvatarCacheClear,
+  invalidateAvatarSession,
+} from '../app/utils/media/avatarSession';
 
 type Session = {
   baseUrl: string;
@@ -56,8 +59,9 @@ export const startClient = async (mx: MatrixClient) => {
 };
 
 export const clearCacheAndReload = async (mx: MatrixClient) => {
-  invalidateAvatarSession(mx);
+  invalidateAvatarSession(mx, false);
   await Promise.all([clearAvatarMediaStore(), clearPackMediaStore()]);
+  broadcastAvatarCacheClear();
   mx.stopClient();
   clearNavToActivePathStore(mx.getSafeUserId());
   deleteLastActivePath();

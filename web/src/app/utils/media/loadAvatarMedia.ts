@@ -16,6 +16,7 @@ import {
 import { avatarSource } from './avatarSource';
 import { validatePackMedia } from './validatePackMedia';
 import { inspectPackMedia } from './inspectPackMedia';
+import { rasterAvatarPreview, withNativeAvatar } from './nativeAvatar';
 
 export class AvatarLoadError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -41,8 +42,11 @@ const validate = (blob: Blob, original: boolean, animated: boolean): Promise<voi
   const validation = (async () => {
     const info = inspectPackMedia(new Uint8Array(await blob.arrayBuffer()), blob.type);
     const pixels = (info.width ?? 0) * (info.height ?? 0);
+    if (!pixels) {
+      await withNativeAvatar(blob, original ? 24_000_000 : 4_000_000, async () => undefined);
+      return;
+    }
     if (
-      !pixels ||
       pixels > (original ? 24_000_000 : 4_000_000) ||
       (info.animated && pixels * (info.frameCount ?? Infinity) > 64_000_000)
     )
@@ -204,6 +208,12 @@ export const loadAvatarMedia = async (
               throw new AvatarCorsError(keys.url);
             throw error;
           }
+          const inspection = inspectPackMedia(
+            new Uint8Array(await downloaded.arrayBuffer()),
+            downloaded.type
+          );
+          if (!options.original && (!inspection.width || !inspection.height))
+            downloaded = await rasterAvatarPreview(downloaded, options.size);
           await validate(downloaded, !!options.original, animated);
           if (!active()) throw new AvatarLoadError('Avatar session ended');
           if (!options.original) await writeAvatarMedia(keys.disk, downloaded, disk.epoch);

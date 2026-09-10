@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { EventEmitter } from 'events';
+import { UserEvent } from 'matrix-js-sdk';
 import { MemoryRouter } from 'react-router-dom';
 import { Avatar } from 'folds';
 import { createStore, Provider } from 'jotai';
@@ -22,7 +23,11 @@ import {
   seedAvatarMedia,
 } from '../src/app/utils/media/loadAvatarMedia';
 import { prepareAvatarMedia } from '../src/app/utils/media/prepareAvatarMedia';
-import { avatarGeneration, invalidateAvatarSession } from '../src/app/utils/media/avatarSession';
+import {
+  avatarGeneration,
+  invalidateAvatarSession,
+  broadcastAvatarCacheClear,
+} from '../src/app/utils/media/avatarSession';
 import { clearMediaCache, getMediaCacheStats } from '../src/app/utils/media-cache';
 import {
   readAvatarMedia,
@@ -37,12 +42,14 @@ let uploads: { size: number; url: string }[] = [];
 let failUpload = false;
 let profileRequests = 0;
 let resolveProfile: ((value: unknown) => void) | undefined;
+const sdkProfiles = new Map<string, any>();
 const mx: any = Object.assign(new EventEmitter(), {
   getHomeserverUrl: () => location.origin,
   getUserId: () => '@avatar:test',
   getSafeUserId: () => '@avatar:test',
   getAccessToken: () => 'avatar-test-token',
-  getUser: (id: string) => ({ avatarUrl: 'mxc://server/old', displayName: id }),
+  getUser: (id: string) =>
+    sdkProfiles.get(id) ?? { avatarUrl: 'mxc://server/old', displayName: id },
   getProfileInfo: () => {
     profileRequests += 1;
     return new Promise((resolve) => {
@@ -223,6 +230,17 @@ const file = async (name: string) => {
       avatarGeneration()
     );
     return (await loadAvatarMedia(mx, 'mxc://server/seed', options)).size;
+  },
+  sdkUpdate: (userId: string, displayName: string, avatarUrl: string) => {
+    const user = { userId, displayName, avatarUrl };
+    sdkProfiles.set(userId, user);
+    mx.emit(UserEvent.DisplayName, undefined, user);
+    mx.emit(UserEvent.AvatarUrl, undefined, user);
+  },
+  cacheClear: async () => {
+    invalidateAvatarSession(mx, false);
+    await clearAvatarMediaStore();
+    broadcastAvatarCacheClear();
   },
   localPreview: async () => {
     const input = await file('small.png');
