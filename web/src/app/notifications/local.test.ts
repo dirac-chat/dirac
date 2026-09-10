@@ -37,6 +37,7 @@ const fixture = (events: MatrixEvent[], encrypted = false) => {
   const threads: Thread[] = [];
   const accountData = new Map<string, MatrixEvent>();
   const room = {
+    getMember: () => null,
     roomId: '!room:example.org',
     accountData,
     getMyMembership: () => 'join',
@@ -262,6 +263,15 @@ test('thread mentions stay in the local inbox independently of main timeline cov
   assert.equal(getLocalNotifications(f.mx).getNotifications()[0].event.event_id, '$reply');
   f.read.add('$reply');
   assert.equal(f.refresh(), undefined); // A thread receipt clears stale server counts too.
+});
+
+test('room display names drive classification and invalidate cached outcomes when renamed', () => {
+  const f = fixture([message('ChannelAlias')]);
+  let name = 'ChannelAlias';
+  f.room.getMember = (() => ({ rawDisplayName: name })) as unknown as typeof f.room.getMember;
+  assert.equal(f.refresh()?.highlight, 1);
+  name = 'DifferentAlias';
+  assert.equal(f.refresh()?.highlight, 0);
 });
 
 test('cached outcomes and inbox objects refresh after content, preference or profile changes', () => {
