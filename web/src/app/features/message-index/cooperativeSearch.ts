@@ -271,12 +271,21 @@ export class CooperativeSearch {
 
   async page(
     options: PageOptions,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    filterCandidates?: (ids: number[]) => Promise<number[]>
   ): Promise<{ ids: number[]; hasMore: boolean }> {
     signal?.throwIfAborted();
     const limit = Math.max(1, Math.min(100, options.limit));
     if (options.roomIds.length === 0) return { ids: [], hasMore: false };
     const rank = options.orderBy === 'rank' && !!options.query.trim();
+    if (rank && filterCandidates)
+      throw new Error('Candidate verification requires chronological order');
+    const verify = async (rows: Candidate[]) => {
+      if (!filterCandidates || rows.length === 0) return rows;
+      const accepted = new Set(await filterCandidates(rows.map((row) => row.rowId)));
+      signal?.throwIfAborted();
+      return rows.filter((row) => accepted.has(row.rowId));
+    };
     if (rank) {
       // bm25 initializes phrase statistics per statement. Restarting it for each
       // rowid chunk is much slower than one compact ranking pass. Keep the exact
@@ -322,10 +331,12 @@ export class CooperativeSearch {
       let batch = fts ?? [];
       for (;;) {
         for (let chunk = 0; chunk < batch.length; chunk += BATCH) {
-          const found = this.matching(
-            options,
-            batch.slice(chunk, chunk + BATCH).map((row) => row[0] as number),
-            true
+          const found = await verify(
+            this.matching(
+              options,
+              batch.slice(chunk, chunk + BATCH).map((row) => row[0] as number),
+              true
+            )
           );
           candidates = candidates.concat(found.filter(withinPage)).sort(compare).slice(0, required);
           await this.pause(signal);
@@ -353,12 +364,15 @@ export class CooperativeSearch {
             batch.map((row) => row.rowId)
           ).map((row) => row.rowId)
         );
-        candidates.push(...batch.filter((row) => matches.has(row.rowId)));
+        candidates.push(...(await verify(batch.filter((row) => matches.has(row.rowId)))));
         const last = batch[batch.length - 1];
         cursor = { ts: last.ts, eventId: last.eventId };
         if (batch.length < BATCH || candidates.length >= required) break;
         probes += 1;
-        if (fts && probes >= 4) {
+        // Verified names can be sparse even when useful recent matches exist.
+        // Give those matches a few more bounded windows before a posting traversal.
+        const probeLimit = filterCandidates && candidates.length > 0 ? 16 : 4;
+        if (fts && probes >= probeLimit) {
           await collectPostings();
           break;
         }

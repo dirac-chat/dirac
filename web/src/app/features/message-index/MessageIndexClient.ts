@@ -2,6 +2,7 @@ import type {
   BackfillJob,
   MentionBatch,
   MentionCursor,
+  IndexedMentionPage,
   CustomEmojiAlias,
   IndexedRoomStatusPage,
   IndexableEvent,
@@ -259,16 +260,18 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
-  async listMentions(
+  async mentionPage(
     roomId: string,
-    limit = 20,
-    offset = 0,
-    names: string[] = []
-  ): Promise<{ results: StoredMessage[]; total: number }> {
-    const response = await this.request({ type: 'listMentions', roomId, limit, offset, names });
-    if (response.type === 'mentionResults') {
-      return { results: response.results, total: response.total };
-    }
+    names: string[],
+    limit?: number,
+    cursor?: MentionCursor,
+    signal?: AbortSignal
+  ): Promise<IndexedMentionPage> {
+    const response = await this.request(
+      { type: 'mentionPage', roomId, names, limit: limit ?? 20, cursor },
+      signal
+    );
+    if (response.type === 'mentionPage') return response.page;
     throw new Error('Unexpected response type');
   }
 

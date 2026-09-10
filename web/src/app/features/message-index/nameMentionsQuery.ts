@@ -1,10 +1,17 @@
 import { normalizeIndexText } from './searchText';
 
+// If any requested name has no searchable literal, scan the full visible text
+// instead of silently omitting that name while searching the others.
+export const canSearchMentionNames = (names: string[]): boolean =>
+  names.every((name) => /[\p{L}\p{N}]/u.test(normalizeIndexText(name)));
+
 /** FTS candidates are a superset; visible-text matching verifies them before display. */
 export const nameMentionFtsQuery = (names: string[]): string =>
   [
     ...new Set(
-      names.map((name) => normalizeIndexText(name).trim()).filter((name) => /[\p{L}\p{N}]/u.test(name))
+      names
+        .map((name) => normalizeIndexText(name).trim())
+        .filter((name) => /[\p{L}\p{N}]/u.test(name))
     ),
   ]
     .map((name) => `"${name.replace(/"/g, '""')}"`)

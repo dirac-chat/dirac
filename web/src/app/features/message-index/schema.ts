@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const CREATE_ROOMS_TABLE = `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -184,6 +184,10 @@ export const CREATE_INDEX_EVENTS_SENDER = `
 export const CREATE_INDEX_EVENTS_MENTIONS = `
   CREATE INDEX IF NOT EXISTS idx_events_mentions ON events(room_id, mentions_user) WHERE mentions_user = 1;
 `;
+export const CREATE_INDEX_EVENTS_MENTIONS_TS_ID = `
+  CREATE INDEX IF NOT EXISTS idx_events_mentions_ts_id ON events(room_id, origin_server_ts DESC, event_id DESC)
+  WHERE mentions_user = 1;
+`;
 
 export const CREATE_INDEX_EVENTS_THREAD = `
   CREATE INDEX IF NOT EXISTS idx_events_thread ON events(thread_root_id) WHERE thread_root_id IS NOT NULL;
@@ -304,6 +308,7 @@ export const ALL_SCHEMA_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_events_room_ts_id ON events(room_id, origin_server_ts DESC, event_id DESC);',
   CREATE_INDEX_EVENTS_SENDER,
   CREATE_INDEX_EVENTS_MENTIONS,
+  CREATE_INDEX_EVENTS_MENTIONS_TS_ID,
   CREATE_INDEX_EVENTS_THREAD,
   CREATE_INDEX_EVENTS_REPLY,
   CREATE_INDEX_EVENTS_HAS_URL,

@@ -3,6 +3,8 @@ import { M_POLL_KIND_UNDISCLOSED, M_POLL_START } from 'matrix-js-sdk/lib/@types/
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import sanitizeHtml from 'sanitize-html';
 import { normalizeIndexText } from './searchText';
+import { includeMentionSearchText } from './mentionSearchText';
+import { hasExplicitUserMention } from '../../notifications/mentions';
 import { URL_REG } from '../../utils/regex';
 import { sanitizeCustomHtml } from '../../utils/sanitize';
 import {
@@ -43,10 +45,7 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function sanitizeCloneableValue(
-  value: unknown,
-  seen: WeakSet<object> = new WeakSet()
-): unknown {
+function sanitizeCloneableValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
   if (
     value === null ||
     typeof value === 'string' ||
@@ -109,9 +108,9 @@ function getTextFromContent(content: Record<string, unknown>): string {
 }
 
 function normalizeSearchText(parts: Array<string | undefined>): string | undefined {
-  const text = normalizeIndexText(parts
-    .flatMap((part) => (typeof part === 'string' ? [part] : []))
-    .join('\n'))
+  const text = normalizeIndexText(
+    parts.flatMap((part) => (typeof part === 'string' ? [part] : [])).join('\n')
+  )
     .replace(/\s+/g, ' ')
     .trim();
   return text || undefined;
@@ -345,6 +344,7 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
     ? mentions.user_ids.filter((userId): userId is string => typeof userId === 'string')
     : [];
   const mentionsUser =
+    hasExplicitUserMention(effectiveContent, myUserId) ||
     mentionUserIds.includes(myUserId) ||
     (typeof body === 'string' && body.includes(myUserId)) ||
     (typeof formattedBody === 'string' && formattedBody.includes(myUserId));
@@ -360,14 +360,24 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
   // Only derive has:url from user-visible plaintext fields. `formatted_body`
   // can contain Matrix-generated links for mentions/replies that do not
   // represent an actual URL in the message body.
-  const urls = extractUrls([body, asString(effectiveContent.filename), poll?.question, ...(poll?.answers ?? [])]);
+  const urls = extractUrls([
+    body,
+    asString(effectiveContent.filename),
+    poll?.question,
+    ...(poll?.answers ?? []),
+  ]);
   const visibleBodyForSearch = visibleBody;
 
   const visibleFormattedBody = formattedBody
     ? extractVisibleTextFromFormattedBody(formattedBody)
     : undefined;
   const searchText = poll
-    ? normalizeSearchText([poll.question, ...poll.answers, visibleBodyForSearch, visibleFormattedBody])
+    ? normalizeSearchText([
+        poll.question,
+        ...poll.answers,
+        visibleBodyForSearch,
+        visibleFormattedBody,
+      ])
     : normalizeSearchText([
         visibleBodyForSearch,
         visibleFormattedBody,
@@ -390,7 +400,7 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
     msgtype,
     body,
     formattedBody,
-    searchText,
+    searchText: includeMentionSearchText(searchText ?? '', effectiveContent),
     effectiveContent,
     mentionsRoom,
     mentionsUser,

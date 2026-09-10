@@ -214,6 +214,11 @@ export type SearchOptions = {
 };
 
 export type MentionCursor = { ts: number; eventId: string };
+export type IndexedMentionPage = {
+  mentions: { eventId: string; originServerTs: number }[];
+  cursor?: MentionCursor;
+  hasMore: boolean;
+};
 export type MentionScanRow = {
   eventId: string;
   originServerTs: number;
@@ -230,6 +235,14 @@ export type MentionBatch = {
 };
 
 export type WorkerRequest =
+  | {
+      id: number;
+      type: 'mentionPage';
+      roomId: string;
+      names: string[];
+      limit: number;
+      cursor?: MentionCursor;
+    }
   | { id: number; type: 'cancel'; requestId: number }
   | {
       id: number;
@@ -318,14 +331,6 @@ export type WorkerRequest =
       query?: string;
       limit: number;
     }
-  | {
-      id: number;
-      type: 'listMentions';
-      roomId: string;
-      limit: number;
-      offset: number;
-      names?: string[];
-    }
   | { id: number; type: 'getStoredMessageDebug'; roomId: string; eventId: string }
   | { id: number; type: 'debugSearchMatch'; roomId: string; eventId: string; query: string }
   | { id: number; type: 'rebuildEventsFts' }
@@ -384,6 +389,7 @@ export type WorkerRequest =
 
 // Worker → Main thread
 export type WorkerResponse =
+  | { id: number; type: 'mentionPage'; page: IndexedMentionPage }
   | { id: number; type: 'ok' }
   | { id: number; type: 'ok'; value: boolean }
   | { id: number; type: 'backfillJob'; job: BackfillJob | null }
@@ -398,7 +404,6 @@ export type WorkerResponse =
   | { id: number; type: 'mentionedUserResults'; userIds: string[] }
   | { id: number; type: 'reactionSenderResults'; senders: string[] }
   | { id: number; type: 'urlDomainResults'; domains: string[] }
-  | { id: number; type: 'mentionResults'; results: StoredMessage[]; total: number }
   | { id: number; type: 'customEmojiResults'; aliases: CustomEmojiAlias[] }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }

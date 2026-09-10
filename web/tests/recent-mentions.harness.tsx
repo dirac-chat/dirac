@@ -2,10 +2,14 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import FocusTrap from 'focus-trap-react';
-import { createClient, Room } from 'matrix-js-sdk';
+import { createClient, Room, MatrixEvent, User } from 'matrix-js-sdk';
 import { MemoryRouter } from 'react-router-dom';
-import { Provider } from 'jotai';
+import { Provider, createStore } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
+import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
+import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
+import { settingsAtom } from '../src/app/state/settings';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -22,19 +26,88 @@ import { RoomMentionsMenu } from '../src/app/features/room/room-mentions-menu/Ro
 
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
+import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
+import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
+
+const overrides = makeRoomNotificationOverridesAtom('@me:test');
 const hiddenMedia = makeHiddenMediaAtom('@me:test');
-const mobile = new URLSearchParams(location.search).has('mobile');
+const mobile = new URLSearchParams(window.location.search).has('mobile');
 const mx = createClient({ baseUrl: 'https://example.invalid', userId: '@me:test' });
 const room = new Room('!mentions:test', mx, '@me:test');
+const params = new URLSearchParams(window.location.search);
+const indexed = params.has('indexed');
+const store = createStore();
+store.set(settingsAtom, {
+  ...store.get(settingsAtom),
+  encryptedSearchIndex: true,
+  recentMentionsIncludeNames: indexed,
+});
+const client = getMessageIndexClient();
+const user = new User('@me:test');
+if (params.has('symbols')) user.displayName = '🦊';
+mx.store.storeUser(user);
+const events = new Map<string, MatrixEvent>();
+mx.fetchRoomEvent = async (_roomId, id) => {
+  const event = events.get(id);
+  if (!event) throw new Error('Unknown fixture event');
+  return event.event;
+};
+async function prepare() {
+  if (!indexed) return;
+  room.currentState.setStateEvents([
+    new MatrixEvent({
+      type: 'm.room.encryption',
+      state_key: '',
+      room_id: room.roomId,
+      content: { algorithm: 'm.megolm.v1.aes-sha2' },
+    }),
+  ]);
+  await client.init('@me:test');
+  if (!client.isPersistentStorageAvailable()) throw new Error('OPFS unavailable');
+  const seed = Array.from({ length: 1500 }, (_, i) => {
+    const id = `$${String(i).padStart(4, '0')}`;
+    const content = { msgtype: 'm.text', body: i < 45 ? `me 🦊 mention ${i}` : `unrelated ${i}` };
+    events.set(
+      id,
+      new MatrixEvent({
+        event_id: id,
+        room_id: room.roomId,
+        sender: '@other:test',
+        origin_server_ts: i,
+        type: 'm.room.message',
+        content,
+      })
+    );
+    return buildIndexableEvent({
+      eventId: id,
+      roomId: room.roomId,
+      sender: '@other:test',
+      originServerTs: i,
+      type: 'm.room.message',
+      content,
+      myUserId: '@me:test',
+    })!;
+  });
+  // Seed sequential batches through the production worker.
+  // eslint-disable-next-line no-await-in-loop
+  for (let i = 0; i < seed.length; i += 100) await client.indexEvents(seed.slice(i, i + 100));
+  await client.setBackfetchEnabled(room.roomId, true, '$1499');
+  Object.assign(window, { mentionHarness: { client, events } });
+}
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
 function Harness() {
   const [anchor, setAnchor] = useState<DOMRect>();
   return (
     <>
-      <button onClick={(event) => setAnchor(event.currentTarget.getBoundingClientRect())}>
+      <button
+        type="button"
+        onClick={(event) => setAnchor(event.currentTarget.getBoundingClientRect())}
+      >
         Open mentions
       </button>
-      <button style={{ position: 'fixed', bottom: 0, left: 0 }}>Outside</button>
+      <button type="button" style={{ position: 'fixed', bottom: 0, left: 0 }}>
+        Outside
+      </button>
       <PopOut
         anchor={anchor}
         position="Bottom"
@@ -57,24 +130,30 @@ function Harness() {
     </>
   );
 }
-createRoot(document.getElementById('root')!).render(
-  <Provider>
-    <MemoryRouter>
-      <MatrixClientProvider value={mx}>
-        <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-          <PowerLevelsContextProvider value={{}}>
-            <ThemeContextProvider value={LightTheme}>
-              <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                  <HiddenMediaProvider value={hiddenMedia}>
-                    <Harness />
-                  </HiddenMediaProvider>
-                </OverlayContainerProvider>
-              </ScreenSizeProvider>
-            </ThemeContextProvider>
-          </PowerLevelsContextProvider>
-        </SpecVersionsProvider>
-      </MatrixClientProvider>
-    </MemoryRouter>
-  </Provider>
+prepare().then(() =>
+  createRoot(document.getElementById('root')!).render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <MatrixClientProvider value={mx}>
+            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+              <PowerLevelsContextProvider value={{}}>
+                <ThemeContextProvider value={LightTheme}>
+                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                      <HiddenMediaProvider value={hiddenMedia}>
+                        <RoomNotificationOverridesProvider value={overrides}>
+                          <Harness />
+                        </RoomNotificationOverridesProvider>
+                      </HiddenMediaProvider>
+                    </OverlayContainerProvider>
+                  </ScreenSizeProvider>
+                </ThemeContextProvider>
+              </PowerLevelsContextProvider>
+            </SpecVersionsProvider>
+          </MatrixClientProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>
+  )
 );

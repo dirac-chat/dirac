@@ -1,11 +1,12 @@
 /* eslint-disable no-restricted-globals, no-restricted-syntax */
 
 import sqlite3WasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
-import { mentionCandidateFilter } from './nameMentionsQuery';
 import { rebuildNormalizedSearchIndex } from './normalizeSearchIndex';
 import { normalizeIndexQuery } from './searchText';
 import { CooperativeSearch, installSearchTracking } from './cooperativeSearch';
 import { readMentionBatch } from './localMentionScan';
+import { indexedMentionPage } from './indexedMentionPage';
+import { upgradeMentionSearchText } from './mentionSearchText';
 import { buildIndexableEvent, reindexStoredEventContent } from './eventIndexUtils';
 import { ALL_SCHEMA_SQL, SCHEMA_VERSION } from './schema';
 import type {
@@ -260,6 +261,10 @@ function parseJsonRecord(json: unknown): Record<string, unknown> {
 function migrateSchema(existingVersion: number): void {
   if (existingVersion >= SCHEMA_VERSION) return;
   if (!currentUserId) throw new Error('Missing current user id');
+
+  // Repair derived candidates before advancing the version, without replacing
+  // indexed history or changing unrelated message/search facets.
+  if (existingVersion > 0) upgradeMentionSearchText(query, run, currentUserId);
 
   if (existingVersion === 4) {
     const rows = query(
@@ -1126,23 +1131,6 @@ function searchUrlDomains(
   return rows.map((row) => row[0] as string);
 }
 
-function listMentions(
-  roomId: string,
-  limit: number,
-  offset: number,
-  names: string[] = []
-): { results: StoredMessage[]; total: number } {
-  // The default path uses the partial mention-column index; names opt into FTS.
-  const { where, bind } = mentionCandidateFilter(roomId, names);
-  const total = (query(`SELECT COUNT(*) FROM events WHERE ${where};`, bind)[0]?.[0] as number) ?? 0;
-  const rows = query(
-    `SELECT ${getStoredMessageSelect()} FROM events WHERE ${where}
-     ORDER BY origin_server_ts DESC, event_id DESC LIMIT ? OFFSET ?;`,
-    [...bind, limit, offset]
-  );
-  return { results: rows.map((row) => mapStoredMessageRow(row)), total };
-}
-
 function lookupCustomEmoji(shortcodeQuery: string, limit: number): CustomEmojiAlias[] {
   const normalized = shortcodeQuery.trim().toLowerCase();
   if (!normalized) return [];
@@ -1794,10 +1782,23 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         searchJobs.get(msg.requestId)?.controller.abort();
         break;
       case 'search':
-      case 'searchCount': {
+      case 'searchCount':
+      case 'mentionPage': {
         const controller = new AbortController();
         const done = (async () => {
-          if (msg.type === 'searchCount') {
+          if (msg.type === 'mentionPage') {
+            const page = await indexedMentionPage(
+              query,
+              searchEngine,
+              msg.roomId,
+              currentUserId ?? '',
+              msg.names,
+              msg.limit,
+              msg.cursor,
+              controller.signal
+            );
+            send({ id: msg.id, type: 'mentionPage', page });
+          } else if (msg.type === 'searchCount') {
             const count = await searchEngine.count(msg, controller.signal);
             send({ id: msg.id, type: 'countResult', count });
           } else {
@@ -1879,16 +1880,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           domains: searchUrlDomains(msg.roomIds, msg.query, msg.limit),
         });
         break;
-      case 'listMentions': {
-        const mentionResult = listMentions(msg.roomId, msg.limit, msg.offset, msg.names);
-        send({
-          id: msg.id,
-          type: 'mentionResults',
-          results: mentionResult.results,
-          total: mentionResult.total,
-        });
-        break;
-      }
       case 'lookupCustomEmoji':
         send({
           id: msg.id,
