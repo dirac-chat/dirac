@@ -19,6 +19,7 @@ import { createRegularNotificationOutcome, resolveNotificationPolicy } from './p
 import { getMatchedKeywords } from './matching';
 import { hasExplicitUserMention } from './mentions';
 import { createTimelineUnreadLookup } from './readLookup';
+import { getNotificationDisplayName } from './displayName';
 
 const notificationThreadId = (room: Room, event: MatrixEvent): string | undefined => {
   const source = isNotificationEdit(event)
@@ -51,7 +52,7 @@ export const notificationClassificationKey = (
   const target = notificationTarget(room, directRooms);
   return JSON.stringify([
     userId,
-    userId ? mx.getUser(userId)?.displayName : undefined,
+    getNotificationDisplayName(mx, room),
     target,
     resolveNotificationPolicy(settings, room.roomId, target),
     settings.specials,
@@ -90,7 +91,7 @@ export const classifyMatrixNotification = (
   const traits = getNotificationTraits({
     content: event.getContent(),
     myUserId,
-    displayName: myUserId ? mx.getUser(myUserId)?.displayName : undefined,
+    displayName: getNotificationDisplayName(mx, room),
     username: getMxIdLocalPart(myUserId ?? ''),
     keywords: settings.keywords,
     keywordMatchMode: settings.keywordMatchMode,

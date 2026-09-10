@@ -18,6 +18,7 @@ import {
 } from '../features/message-index/indexedMentionScanner';
 
 import { canSearchMentionNames } from '../features/message-index/nameMentionsQuery';
+import { getNotificationDisplayName } from '../notifications/displayName';
 
 const indexedScanCache = new Map<string, IndexedMentionProgress>();
 
@@ -115,7 +116,7 @@ export function useRoomMentions(
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const userId = mx.getUserId();
   const isEncrypted = room.hasEncryptionStateEvent();
-  const displayName = userId ? mx.getUser(userId)?.displayName : undefined;
+  const displayName = getNotificationDisplayName(mx, room);
   // Keep the search criteria stable until this menu session closes. Room/tab
   // changes remount it, and a reopen picks up any updated profile name.
   const [names] = useState(() =>

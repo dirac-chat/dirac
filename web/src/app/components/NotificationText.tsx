@@ -2,6 +2,7 @@ import React, { createContext, ReactNode, useContext, useMemo } from 'react';
 import { Text as DomText } from 'domhandler';
 import { Options, Opts, tokenize } from 'linkifyjs';
 import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useRoomDisplayName } from '../hooks/useRoomDisplayName';
 import { useNotificationSettings } from '../hooks/useNotificationSettings';
 import { getMxIdLocalPart } from '../utils/matrix';
 import {
@@ -28,7 +29,7 @@ export function NotificationTextProvider({
   const mx = useMatrixClient();
   const settings = useNotificationSettings();
   const userId = mx.getUserId();
-  const displayName = userId ? mx.getUser(userId)?.displayName : undefined;
+  const displayName = useRoomDisplayName(mx.getRoom(roomId));
   const terms = useMemo(
     () =>
       !userId || senderId === userId

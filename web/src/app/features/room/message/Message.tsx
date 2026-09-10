@@ -53,6 +53,7 @@ import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useRoomDisplayName } from '../../../hooks/useRoomDisplayName';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import * as css from './styles.css';
 import { PackMedia } from '../../../components/PackMedia';
@@ -909,7 +910,7 @@ export const Message = as<'div', MessageProps>(
     const myUserId = mx.getUserId();
     const notificationSettings = useNotificationSettings();
     const content = mEvent.getContent();
-    const displayName = myUserId ? mx.getUser(myUserId)?.displayName : undefined;
+    const displayName = useRoomDisplayName(room);
     const notificationTraits = useMemo(
       () => getNotificationTraits({
         content,

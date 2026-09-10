@@ -22,6 +22,7 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
+import { useRoomDisplayName } from '../../../hooks/useRoomDisplayName';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
@@ -434,6 +435,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  const displayName = useRoomDisplayName(props.room);
   const focusTab = useRef(false);
   const selectTab = (value: boolean) => {
     focusTab.current = true;
@@ -449,7 +451,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     >
       <RoomMentionsContent
         {...props}
-        key={`${props.room.roomId}:${includeNames}`}
+        key={JSON.stringify([props.room.roomId, includeNames, includeNames ? displayName : null])}
         includeNames={includeNames}
         setIncludeNames={selectTab}
         focusTab={focusTab.current}
