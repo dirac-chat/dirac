@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Box, Button, Dialog, Text, Spinner, config } from 'folds';
+import { Box, Button, Chip, Dialog, Text, Spinner, Icon, Icons, config } from 'folds';
 import { ImagePack, PackContent } from '../../plugins/custom-emoji';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 
@@ -52,12 +52,15 @@ export function PackDestructiveAction({
   };
 
   return (
-    <Box direction="Column" gap="200">
+    <Box direction="Column" alignItems="Start" gap="200">
       {canEdit && (
-        <Button
-          variant="Critical"
+        <Chip
+          variant="Secondary"
           fill="Soft"
-          size="300"
+          radii="300"
+          outlined
+          before={<Icon size="50" src={Icons.Delete} />}
+          aria-label={`${label}…`}
           disabled={!!disabledReason || imagePack.deleted}
           onClick={() => {
             setReviewed(imagePack);
@@ -65,8 +68,8 @@ export function PackDestructiveAction({
             onOpenChange(true);
           }}
         >
-          <Text size="B300">{label}…</Text>
-        </Button>
+          <Text size="B300">{personal ? 'Reset…' : 'Delete…'}</Text>
+        </Chip>
       )}
       {canEdit && disabledReason && <Text size="T200">{disabledReason}</Text>}
       {reviewed && (

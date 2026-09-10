@@ -4,6 +4,9 @@ import {
   Text,
   Button,
   Icon,
+  IconButton,
+  Tooltip,
+  TooltipProvider,
   Icons,
   Avatar,
   AvatarFallback,
@@ -358,7 +361,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
               {pack.deleted
                 ? `The source pack in ${
                     mx.getRoom(address.roomId)?.name ?? address.roomId
-                  } was deleted. You can remove this favorite.`
+                  } was deleted.`
                 : pack.meta.attribution}
             </span>
           }
@@ -382,44 +385,45 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
             </Box>
           }
           after={
-            !removed &&
-            !pack.deleted && (
-              <Button
-                variant="Secondary"
-                fill="Soft"
-                size="300"
-                radii="300"
-                outlined
-                onClick={() => onViewPack(pack)}
+            <Box alignItems="Center" gap="200">
+              {!removed && !pack.deleted && (
+                <Button
+                  variant="Secondary"
+                  fill="Soft"
+                  size="300"
+                  radii="300"
+                  outlined
+                  onClick={() => onViewPack(pack)}
+                >
+                  <Text size="B300">View</Text>
+                </Button>
+              )}
+              <TooltipProvider
+                position="Top"
+                tooltip={
+                  <Tooltip>
+                    <Text size="T200">{removed ? 'Undo removal' : 'Remove from favorites'}</Text>
+                  </Tooltip>
+                }
               >
-                <Text size="B300">View</Text>
-              </Button>
-            )
+                {(triggerRef) => (
+                  <IconButton
+                    ref={triggerRef}
+                    size="300"
+                    radii="300"
+                    variant={removed ? 'Critical' : 'Secondary'}
+                    fill="None"
+                    aria-label={removed ? 'Undo removal' : 'Remove from favorites'}
+                    onClick={() => (removed ? handleUndoRemove(address) : handleRemove(address))}
+                    disabled={applyingChanges}
+                  >
+                    <Icon src={removed ? Icons.Plus : Icons.Cross} size="100" />
+                  </IconButton>
+                )}
+              </TooltipProvider>
+            </Box>
           }
         />
-        <Box justifyContent="End">
-          {removed ? (
-            <Button
-              size="300"
-              radii="Pill"
-              variant="Critical"
-              onClick={() => handleUndoRemove(address)}
-              disabled={applyingChanges}
-            >
-              <Text size="B300">Undo removal</Text>
-            </Button>
-          ) : (
-            <Button
-              size="300"
-              radii="Pill"
-              variant="Secondary"
-              onClick={() => handleRemove(address)}
-              disabled={applyingChanges}
-            >
-              <Text size="B300">Remove from favorites</Text>
-            </Button>
-          )}
-        </Box>
       </SequenceCard>
     );
   };

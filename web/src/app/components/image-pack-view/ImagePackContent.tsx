@@ -356,16 +356,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
         )}
         <Box direction="Column" gap="100">
           <Text size="L400">Pack</Text>
-          {onDelete && (
-            <PackDestructiveAction
-              imagePack={imagePack}
-              sourceName={sourceName}
-              canEdit={!!editAllowed}
-              onDelete={onDelete}
-              onOpenChange={setDestructiveOpen}
-              disabledReason={destructiveDisabledReason}
-            />
-          )}
+
           <SequenceCard
             style={{ padding: config.space.S300 }}
             variant="SurfaceVariant"
@@ -383,6 +374,18 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
                 meta={currentMeta}
                 canEdit={canEdit && !optimizer.running && !applying}
                 onEdit={() => setMetaEditing(true)}
+                actions={
+                  onDelete && (
+                    <PackDestructiveAction
+                      imagePack={imagePack}
+                      sourceName={sourceName}
+                      canEdit={!!editAllowed}
+                      onDelete={onDelete}
+                      onOpenChange={setDestructiveOpen}
+                      disabledReason={destructiveDisabledReason}
+                    />
+                  )
+                }
               />
             )}
           </SequenceCard>
@@ -427,24 +430,29 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
               >
                 <PackOptimizationSwitch />
                 {images.length > 0 && (
-                  <Button
-                    size="300"
-                    variant="Secondary"
-                    disabled={optimizer.running || !canApplyChanges || applying}
-                    onClick={() =>
-                      optimizer.start(
-                        images
-                          .filter((image) => !deleteImages.has(image.shortcode))
-                          .map((image) => ({
-                            key: image.shortcode,
-                            image: savedImages.get(image.shortcode) ?? image,
-                          })),
-                        currentMeta.usage
-                      )
-                    }
-                  >
-                    <Text size="B300">Optimize existing pack</Text>
-                  </Button>
+                  <Box alignItems="Start">
+                    <Button
+                      size="300"
+                      variant="Secondary"
+                      fill="Soft"
+                      radii="300"
+                      outlined
+                      disabled={optimizer.running || !canApplyChanges || applying}
+                      onClick={() =>
+                        optimizer.start(
+                          images
+                            .filter((image) => !deleteImages.has(image.shortcode))
+                            .map((image) => ({
+                              key: image.shortcode,
+                              image: savedImages.get(image.shortcode) ?? image,
+                            })),
+                          currentMeta.usage
+                        )
+                      }
+                    >
+                      <Text size="B300">Optimize existing pack</Text>
+                    </Button>
+                  </Box>
                 )}
                 <SettingTile
                   title="Upload Images"
