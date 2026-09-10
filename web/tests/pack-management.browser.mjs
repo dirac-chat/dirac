@@ -46,6 +46,27 @@ try {
   assert.deepEqual(await run('writes'), []);
   await button('Cancel').click();
 
+  // A slow failed request must retain keyboard focus even when all buttons
+  // are disabled. FocusTrap options are initialized before busy becomes true.
+  await mount('room', true);
+  await button('Delete pack…').click();
+  await run('delay', 2500);
+  await run('fail', '');
+  await button('Delete pack').click();
+  await page.keyboard.press('Tab');
+  const focusInConfirmation = () =>
+    page.evaluate(
+      () => !!document.activeElement?.closest('[aria-label="Delete pack"][tabindex="-1"]')
+    );
+  assert.equal(await focusInConfirmation(), true);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  assert.equal(await focusInConfirmation(), true);
+  await page.getByRole('alert').filter({ hasText: 'Simulated failure' }).waitFor();
+  assert.equal(await button('Cancel').isEnabled(), true);
+  await button('Cancel').click();
+  assert.deepEqual(await run('writes'), []);
+
   await mount('room', true);
   await button('Delete pack…').click();
   await run('delay', 500);

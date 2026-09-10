@@ -24,6 +24,7 @@ export function PackDestructiveAction({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const personal = !imagePack.address;
   const label = personal ? 'Reset personal pack' : 'Delete pack';
   const imageCount = reviewed?.images.collection.size ?? 0;
@@ -76,12 +77,18 @@ export function PackDestructiveAction({
           label={label}
           requestClose={close}
           focusTrapOptions={{
-            escapeDeactivates: !busy,
-            clickOutsideDeactivates: !busy,
+            // FocusTrap reads these options on mount. Callbacks must consult the
+            // live ref rather than capture the initial (idle) render's busy state.
+            escapeDeactivates: (event) => {
+              event.stopPropagation();
+              return !running.current;
+            },
+            clickOutsideDeactivates: () => !running.current,
+            fallbackFocus: () => dialogRef.current as HTMLDivElement,
             returnFocusOnDeactivate: true,
           }}
         >
-          <Dialog variant="Surface" aria-label={label}>
+          <Dialog ref={dialogRef} tabIndex={-1} variant="Surface" aria-label={label}>
             <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
               <Text size="H4">{label}</Text>
               <Text size="T300">
