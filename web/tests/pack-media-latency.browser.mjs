@@ -667,7 +667,9 @@ try {
   fail = false;
   await page.clock.fastForward(3500);
   await page.waitForFunction(() => document.querySelector('#root img')?.complete);
-  assert.equal(requests, 3, 'visible reactions failed to share automatic recovery');
+  await page.waitForFunction(() => window.packTests.resourceStats().running === 0);
+  // Recovery checks both the static thumbnail and unknown original once.
+  assert.equal(requests, 4, 'visible reactions failed to share automatic recovery');
   await page.evaluate(() => window.packTests.reset());
   animationUpgrade = true;
   failAnimation = true;

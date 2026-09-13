@@ -1,14 +1,45 @@
-/* eslint-disable no-use-before-define, no-nested-ternary */
+/* eslint-disable no-use-before-define, no-nested-ternary, no-await-in-loop, max-classes-per-file */
 import { MatrixClient } from 'matrix-js-sdk';
-import { loadCachedMedia } from '../media-cache';
+import { cacheMedia, getCachedMedia } from '../media-cache';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
-import { validatePackMedia } from './validatePackMedia';
+import { validatePackMedia, packBlobDimensions } from './validatePackMedia';
+import { inspectAnimatedImageBytes, isPathologicalResolution } from './animatedImage';
 
 export class PackMediaLoadError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAfter = 0) {
     super(message);
   }
 }
+export class PackMediaTooLargeError extends Error {}
+
+// Metadata is absent from reactions and many inline emoji. Bound automatic
+// original probes by bytes received, including servers without Content-Length.
+export const readPackMediaBody = async (response: Response, maxBytes: number): Promise<Blob> => {
+  if (Number(response.headers.get('Content-Length')) > maxBytes) {
+    await response.body?.cancel();
+    throw new PackMediaTooLargeError('Original exceeds automatic preview budget');
+  }
+  if (!response.body) return new Blob();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes)
+        throw new PackMediaTooLargeError('Original exceeds automatic preview budget');
+      chunks.push(value);
+    }
+    return new Blob(chunks, { type: response.headers.get('Content-Type') ?? '' });
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+};
 const clients = new WeakMap<MatrixClient, number>();
 let nextClient = 0;
 export const packClientScope = (mx: MatrixClient) => {
@@ -32,19 +63,25 @@ export const transferPackMedia = (
   url: string,
   token: string | undefined | null,
   original: boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes = Infinity,
+  automatic = false
 ): Promise<Blob> => {
   if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
-  let entry = transfers.get(key);
+  // A bounded automatic probe must not cancel/fail an explicit full preview.
+  const transferKey = JSON.stringify([key, maxBytes, automatic]);
+  let entry = transfers.get(transferKey);
   if (entry?.controller.signal.aborted) {
     return entry.promise
       .catch(() => undefined)
-      .then(() => transferPackMedia(key, url, token, original, signal));
+      .then(() => transferPackMedia(key, url, token, original, signal, maxBytes, automatic));
   }
   if (!entry) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), original ? 30_000 : 5_000);
-    const promise = loadCachedMedia('pack', key, async () => {
+    const promise = (async () => {
+      const cached = getCachedMedia('pack', key);
+      if (cached) return cached;
       const response = await fetch(url, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         signal: controller.signal,
@@ -63,18 +100,32 @@ export const transferPackMedia = (
           retryAfter
         );
       }
-      const blob = await response.blob();
+      const blob = Number.isFinite(maxBytes)
+        ? await readPackMediaBody(response, maxBytes)
+        : await response.blob();
       controller.signal.throwIfAborted();
+      let animated = false;
+      if (automatic) {
+        const inspection = inspectAnimatedImageBytes(new Uint8Array(await blob.arrayBuffer()));
+        animated = inspection.animated;
+        if (inspection.animated && inspection.pathologicallyLarge)
+          throw new PackMediaTooLargeError('Animation exceeds automatic resolution budget');
+      }
       await validatePackMedia(blob);
       controller.signal.throwIfAborted();
+      // Some containers (such as AVIF) obtain dimensions from native decoding.
+      const dimensions = packBlobDimensions(blob);
+      if (automatic && animated && isPathologicalResolution(dimensions?.width, dimensions?.height))
+        throw new PackMediaTooLargeError('Image exceeds automatic resolution budget');
+      cacheMedia('pack', key, blob);
       return blob;
-    });
+    })();
     entry = { controller, promise, users: 0 };
     const current = entry;
-    transfers.set(key, entry);
+    transfers.set(transferKey, entry);
     const finish = () => {
       clearTimeout(timer);
-      if (transfers.get(key) === current) transfers.delete(key);
+      if (transfers.get(transferKey) === current) transfers.delete(transferKey);
     };
     promise.then(finish, finish);
   }
@@ -87,7 +138,7 @@ export const transferPackMedia = (
       finished = true;
       signal?.removeEventListener('abort', abort);
       current.users -= 1;
-      if (!current.users && transfers.get(key) === current) current.controller.abort();
+      if (!current.users && transfers.get(transferKey) === current) current.controller.abort();
       if (blob) resolve(blob);
       else reject(error);
     };

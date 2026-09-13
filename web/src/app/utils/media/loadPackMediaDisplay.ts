@@ -2,7 +2,7 @@
 import { MatrixClient } from 'matrix-js-sdk';
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { packMediaSources, packIsAnimated } from './packMediaSource';
-import { inspectAnimatedImageBytes } from './animatedImage';
+import { inspectAnimatedImageBytes, isPathologicalResolution } from './animatedImage';
 import { getPackMedia, putPackMedia, removePackMedia } from '../pack-media-store';
 import {
   getCachedMedia,
@@ -12,8 +12,13 @@ import {
 } from '../media-cache';
 import { mxcUrlToHttp } from '../matrix';
 import { packMediaGeneration } from './packMediaRegistry';
-import { validatePackMedia, InvalidPackMediaError } from './validatePackMedia';
-import { packClientScope, PackMediaLoadError, transferPackMedia } from './packMediaTransfer';
+import { validatePackMedia, InvalidPackMediaError, packBlobDimensions } from './validatePackMedia';
+import {
+  packClientScope,
+  PackMediaLoadError,
+  PackMediaTooLargeError,
+  transferPackMedia,
+} from './packMediaTransfer';
 
 const failedSources = new Map<string, { until: number; error: unknown }>();
 const diskReads = new Map<string, Promise<Blob | undefined>>();
@@ -54,6 +59,7 @@ export const loadPackMediaDisplay = async (
   options: PackDisplayOptions
 ): Promise<Blob | undefined> => {
   const { info, size, animate, authentication, persist, allowNetwork, manual } = options;
+  const originalLimit = !manual && info?.size === undefined ? 2 * 1024 * 1024 : Infinity;
   const generation = packMediaGeneration();
   let completed = false;
   const networkController = new AbortController();
@@ -88,6 +94,7 @@ export const loadPackMediaDisplay = async (
       return [{ ...source, url, key: buildMediaCacheKey({ url, scope: packClientScope(mx) }) }];
     });
     type Source = typeof sources[number];
+    const failureKey = (source: Source) => `${source.key}:${manual ? 'manual' : 'automatic'}`;
     const rememberPersisted = (blob: Blob, source: Source) => {
       const keys = persisted.get(blob) ?? new Set<string>();
       persisted.set(blob, keys);
@@ -104,6 +111,9 @@ export const loadPackMediaDisplay = async (
       if (!blob || cancelled()) return;
       await validatePackMedia(blob);
       const animated = await packBlobAnimated(blob);
+      const dimensions = packBlobDimensions(blob);
+      if (animated && !manual && isPathologicalResolution(dimensions?.width, dimensions?.height))
+        return;
       if (cancelled()) return;
       if (persist && !persisted.get(blob)?.has(source.key)) {
         const keys = rememberPersisted(blob, source);
@@ -112,7 +122,7 @@ export const loadPackMediaDisplay = async (
         });
       }
       if (!animate && animated) return;
-      if (animate && packIsAnimated(info) === true && !animated && !source.original) {
+      if (animate && packIsAnimated(info) !== false && !animated && !source.original) {
         preview ??= blob;
         options.onPreview?.(blob);
       } else {
@@ -123,6 +133,15 @@ export const loadPackMediaDisplay = async (
     };
     const failure = (source: Source, error: unknown) => {
       if (cancelled()) return;
+      if (error instanceof PackMediaTooLargeError) {
+        failedSources.set(failureKey(source), { until: Date.now() + 300_000, error });
+        while (failedSources.size > 512) {
+          const oldest = failedSources.keys().next().value;
+          if (oldest === undefined) break;
+          failedSources.delete(oldest);
+        }
+        return;
+      }
       if (error instanceof InvalidPackMediaError) {
         invalidateCachedMedia(source.key);
         if (persist) void removePackMedia(source.diskKey);
@@ -134,7 +153,7 @@ export const loadPackMediaDisplay = async (
           : status === 404 || error instanceof InvalidPackMediaError
           ? 300_000
           : Math.max(1000, error instanceof PackMediaLoadError ? error.retryAfter : 0);
-      failedSources.set(source.key, { until: Date.now() + delay, error });
+      failedSources.set(failureKey(source), { until: Date.now() + delay, error });
       while (failedSources.size > 512) {
         const oldest = failedSources.keys().next().value;
         if (oldest === undefined) break;
@@ -214,13 +233,21 @@ export const loadPackMediaDisplay = async (
         if (
           source.original &&
           !manual &&
-          preview &&
-          (info?.size === undefined || info.size > 2 * 1024 * 1024)
+          packIsAnimated(info) !== false &&
+          isPathologicalResolution(info?.w, info?.h)
         )
           continue;
-        const failed = failedSources.get(source.key);
+        if (
+          source.original &&
+          !manual &&
+          preview &&
+          info?.size !== undefined &&
+          info.size > 2 * 1024 * 1024
+        )
+          continue;
+        const failed = failedSources.get(failureKey(source));
         if (!options.retry && failed && failed.until > Date.now()) {
-          options.onFailure?.(failed.error);
+          if (!(failed.error instanceof PackMediaTooLargeError)) options.onFailure?.(failed.error);
           continue;
         }
         const blob = await Promise.race([
@@ -230,12 +257,14 @@ export const loadPackMediaDisplay = async (
             source.url,
             authentication ? mx.getAccessToken() : undefined,
             source.original,
-            networkController.signal
+            networkController.signal,
+            source.original ? originalLimit : Infinity,
+            !manual
           ),
         ]);
         if (winner) return winner;
         if (cancelled()) return undefined;
-        failedSources.delete(source.key);
+        failedSources.delete(failureKey(source));
         await accept(blob, source);
         if (winner) return winner;
       } catch (error) {

@@ -25,6 +25,7 @@ import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
 import { ImageContent } from '../src/app/components/message/content/ImageContent';
 import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
 import { Image as MediaImage } from '../src/app/components/media/Image';
+import { Reaction } from '../src/app/components/message/Reaction';
 import { EmojiGroupHolder } from '../src/app/components/emoji-board/EmojiBoard';
 import { EmojiGroup } from '../src/app/components/emoji-board/components/Group';
 import { CustomEmojiItem } from '../src/app/components/emoji-board/components/Item';
@@ -263,6 +264,20 @@ const api = {
               renderViewer={() => null}
             />
           )}
+        />
+      )
+    ),
+  mountReaction: () =>
+    root.render(
+      providers(
+        <Reaction
+          reaction="mxc://fixture/graphic"
+          count={3}
+          shortcode="smile"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.currentTarget.setAttribute('data-context-opened', 'true');
+          }}
         />
       )
     ),

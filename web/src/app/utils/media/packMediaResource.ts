@@ -3,6 +3,7 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import { loadPackMediaDisplay, packBlobAnimated, PackDisplayOptions } from './loadPackMediaDisplay';
 import { packClientScope, PackMediaLoadError } from './packMediaTransfer';
 import { packIsAnimated } from './packMediaSource';
+import { isPathologicalResolution } from './animatedImage';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
 import {
   InvalidPackMediaError,
@@ -15,6 +16,7 @@ export type PackResourceSnapshot = {
   src?: string;
   poster?: string;
   animated?: boolean;
+  oversized?: boolean;
   error: boolean;
 };
 const EMPTY: PackResourceSnapshot = { error: false };
@@ -33,6 +35,7 @@ type Resource = {
   usedUrls: Map<symbol, Set<string>>;
   blob?: Blob;
   bytes: number;
+  decodedFrameBytes: number;
   touched: number;
   signature?: string;
   controller?: AbortController;
@@ -67,6 +70,7 @@ const ensure = (key: string) => {
       urls: new Set(),
       usedUrls: new Map(),
       bytes: 0,
+      decodedFrameBytes: 0,
       touched: Date.now(),
       failures: 0,
       retryAt: 0,
@@ -97,6 +101,7 @@ const dispose = (entry: Resource) => {
   clearTimeout(entry.retry);
   queue.delete(entry);
   entry.bytes = 0;
+  entry.decodedFrameBytes = 0;
   entry.blob = undefined;
   entry.signature = undefined;
   emit(entry, EMPTY);
@@ -175,9 +180,20 @@ const publish = async (entry: Resource, blob: Blob, size: number, version: numbe
   entry.blob = blob;
   const src = URL.createObjectURL(display);
   entry.urls.add(src);
+  const decodedBytes = dimensions ? dimensions.width * dimensions.height * 4 : size * size * 4;
+  // Offscreen consumers retain encoded bytes and a small poster, not an <img>
+  // playing the full animation. Keep that retention budget distinct from the
+  // native frame estimate for consumers actually displaying the animation.
   entry.bytes = Math.max(entry.bytes, size * size * 4 + blob.size);
+  entry.decodedFrameBytes = animated ? decodedBytes : 0;
   const oldPoster = entry.snapshot.poster;
-  emit(entry, { src, animated, poster: animated ? oldPoster : src, error: false });
+  emit(entry, {
+    src,
+    animated,
+    poster: animated ? oldPoster : src,
+    error: false,
+    oversized: animated && isPathologicalResolution(dimensions?.width, dimensions?.height),
+  });
   if (animated && !oldPoster) {
     try {
       const still = await poster(blob, size);
@@ -270,7 +286,11 @@ const drive = (entry: Resource) => {
     const blob = await loadPackMediaDisplay(demand.mx, demand.mxc, {
       ...options,
       signal: controller.signal,
-      onPreview: preview,
+      // A policy/visibility refresh must not replace an already-ready original
+      // with its provisional thumbnail, then install the same original again.
+      onPreview: (value) => {
+        if (!entry.blob) preview(value);
+      },
       onFailure: (error) => failures.push(error),
     });
     if (blob) preview(blob);
@@ -279,7 +299,7 @@ const drive = (entry: Resource) => {
     const upgradeFailed =
       blob &&
       options.animate &&
-      packIsAnimated(options.info) === true &&
+      packIsAnimated(options.info) !== false &&
       !entry.snapshot.animated &&
       failures.some(
         (error) =>
@@ -383,6 +403,19 @@ export const packResourceStats = () => ({
   running: Array.from(resources.values()).filter((entry) => entry.running).length,
   urls: Array.from(resources.values()).reduce((sum, entry) => sum + entry.urls.size, 0),
   bytes: Array.from(resources.values()).reduce((sum, entry) => sum + entry.bytes, 0),
+  decodedFrameBytes: Array.from(resources.values()).reduce(
+    (sum, entry) =>
+      sum +
+      (Array.from(entry.demands.values()).some(
+        (demand) =>
+          demand.visible &&
+          demand.options.animate &&
+          (!entry.snapshot.oversized || demand.options.manual)
+      )
+        ? entry.decodedFrameBytes
+        : 0),
+    0
+  ),
   queued: queue.size,
   speculative,
 });

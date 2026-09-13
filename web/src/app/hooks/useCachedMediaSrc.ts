@@ -148,7 +148,8 @@ export const useCachedMediaSrc = (
   const onError = useCallback((src: string) => retryPackResource(key, src), [key]);
   // Visibility controls animation, not whether a ready static image can render.
   const src =
-    snapshot.animated && (!animate || (!visible && !eager))
+    snapshot.animated &&
+    (!animate || (!visible && !eager) || (snapshot.oversized && !manual && !requestAnimation))
       ? snapshot.poster
       : snapshot.src ?? snapshot.poster;
   useEffect(

@@ -127,6 +127,7 @@ export function PackMedia({
       onFocus={() => setHovered(true)}
       onBlur={() => setHovered(false)}
       onContextMenu={(event) => {
+        if (!interactive) return;
         if (src && !reducedMotion) return;
         event.preventDefault();
         event.stopPropagation();

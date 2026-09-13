@@ -1,4 +1,4 @@
-export type AnimatedImageFormat = 'gif' | 'apng' | 'webp' | 'unknown';
+export type AnimatedImageFormat = 'gif' | 'apng' | 'webp' | 'avif' | 'unknown';
 
 export type AnimatedThumbnailPrepStatus =
   | 'idle'
@@ -9,11 +9,7 @@ export type AnimatedThumbnailPrepStatus =
   | 'failed'
   | 'cancelled';
 
-export type AnimatedThumbnailDecoder =
-  | 'image-decoder'
-  | 'gifuct-js'
-  | 'upng-js'
-  | 'wasm-webp';
+export type AnimatedThumbnailDecoder = 'image-decoder' | 'gifuct-js' | 'upng-js' | 'wasm-webp';
 
 export type AnimatedImageInspection = {
   format: AnimatedImageFormat;

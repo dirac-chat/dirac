@@ -31,7 +31,7 @@ const readUint32BE = (bytes: Uint8Array, start: number): number =>
   ((bytes[start] << 24) | (bytes[start + 1] << 16) | (bytes[start + 2] << 8) | bytes[start + 3]) >>>
   0;
 
-const isPathologicalResolution = (width?: number, height?: number): boolean => {
+export const isPathologicalResolution = (width?: number, height?: number): boolean => {
   if (!width || !height) return false;
   return (
     Math.max(width, height) > ANIMATED_THUMBNAIL_PATHOLOGICAL_LONG_EDGE ||
@@ -211,6 +211,22 @@ const inspectWebp = (bytes: Uint8Array, size: number): AnimatedImageInspection |
   };
 };
 
+const inspectAvif = (bytes: Uint8Array, size: number): AnimatedImageInspection | undefined => {
+  if (bytes.length < 16 || readAscii(bytes, 4, 4) !== 'ftyp') return undefined;
+  const length = readUint32BE(bytes, 0);
+  if (length < 16 || length > bytes.length || length % 4 !== 0) return undefined;
+  const brands = [readAscii(bytes, 8, 4)];
+  for (let offset = 16; offset < length; offset += 4) brands.push(readAscii(bytes, offset, 4));
+  if (!brands.includes('avif') && !brands.includes('avis')) return undefined;
+  return {
+    format: 'avif',
+    mimeType: 'image/avif',
+    animated: brands.includes('avis'),
+    size,
+    pathologicallyLarge: false,
+  };
+};
+
 export const inspectAnimatedImageBytes = (bytes: Uint8Array): AnimatedImageInspection => {
   const size = bytes.byteLength;
   const gif = inspectGif(bytes, size);
@@ -221,6 +237,9 @@ export const inspectAnimatedImageBytes = (bytes: Uint8Array): AnimatedImageInspe
 
   const webp = inspectWebp(bytes, size);
   if (webp) return webp;
+
+  const avif = inspectAvif(bytes, size);
+  if (avif) return avif;
 
   return {
     format: 'unknown',
@@ -243,5 +262,6 @@ export const getAnimatedImageMimeType = (format: AnimatedImageFormat): string | 
   if (format === 'gif') return 'image/gif';
   if (format === 'apng') return 'image/apng';
   if (format === 'webp') return 'image/webp';
+  if (format === 'avif') return 'image/avif';
   return undefined;
 };
