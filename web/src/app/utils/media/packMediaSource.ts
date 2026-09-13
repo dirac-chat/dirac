@@ -1,6 +1,7 @@
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { MATRIX_IMAGE_ANIMATED_PROPERTY_NAME } from '../../../types/matrix/common';
 import { packVariantKey } from './packMediaRegistry';
+import { isPathologicalResolution } from './animatedImage';
 
 export type PackMediaSource = {
   mxc: string;
@@ -29,7 +30,10 @@ export const packMediaSources = (
 ): PackMediaSource[] => {
   const original: PackMediaSource = { mxc, diskKey: mxc, original: true, animated };
   const sources: PackMediaSource[] = [];
-  const small = typeof info?.size === 'number' && info.size <= 2 * 1024 * 1024;
+  const small =
+    typeof info?.size === 'number' &&
+    info.size <= 2 * 1024 * 1024 &&
+    !isPathologicalResolution(info.w, info.h);
   const dimensionsFit = !!info?.w && !!info?.h && Math.max(info.w, info.h) <= size;
   if (small && dimensionsFit && (animated || packIsAnimated(info) === false))
     sources.push(original);

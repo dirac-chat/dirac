@@ -130,12 +130,16 @@ try {
   requests = [];
   const results = await Promise.all(Array.from({ length: 12 }, () => run('resolve')));
   assert.ok(results.every(Boolean));
-  assert.equal(requests.length, 1, 'cross-surface requests should deduplicate');
+  assert.equal(
+    requests.length,
+    2,
+    'cross-surface thumbnail and unknown original requests should deduplicate'
+  );
   assert.equal(requests[0].authorization, 'Bearer test-token');
   assert.equal(await run('disk'), false, 'unknown emoji persisted');
   const coldBytes = requests.reduce((sum, r) => sum + r.bytes, 0);
   await run('resolve', { allowNetwork: false });
-  assert.equal(requests.length, 1, 'warm load should use cache');
+  assert.equal(requests.length, 2, 'warm load should use cache');
   await run('reset');
   requests = [];
   assert.equal(await run('resolve', { allowNetwork: false }), undefined);
@@ -250,8 +254,10 @@ try {
   await run('setting', 'mediaAutoLoad', 'always');
   await run('mountMedia', 400);
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
+  // No pack metadata: probe the original once to establish animation status.
+  await page.waitForFunction(() => window.packTests.resourceStats().running === 0);
   const firstStaticSrc = await page.locator('#root img').first().getAttribute('src');
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
   await page.evaluate(() => window.scrollTo(0, 15000));
   await page.waitForTimeout(100);
   assert.equal(
@@ -262,7 +268,7 @@ try {
   await run('setting', 'mediaAutoLoad', 'never');
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
-  assert.equal(requests.length, 1, 'cached media should remain available with auto-load disabled');
+  assert.equal(requests.length, 2, 'cached media should remain available with auto-load disabled');
   await run('reset');
   requests = [];
   await run('mountMedia');
