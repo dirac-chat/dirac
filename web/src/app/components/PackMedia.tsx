@@ -50,7 +50,15 @@ export function PackMedia({
     content = (
       <>
         {poster && poster !== src && (
-          <img {...props} src={poster} alt="" aria-hidden data-pack-poster decoding="async" />
+          <img
+            {...props}
+            src={poster}
+            alt=""
+            aria-hidden
+            data-pack-poster
+            decoding="async"
+            style={{ ...props.style, visibility: ready === src ? 'hidden' : undefined }}
+          />
         )}
         <img
           {...props}

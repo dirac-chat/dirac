@@ -24,6 +24,7 @@ import { clearPackMediaStore, getPackMedia, putPackMedia } from '../src/app/util
 import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
 import { ImageContent } from '../src/app/components/message/content/ImageContent';
 import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
+import { Image as MediaImage } from '../src/app/components/media/Image';
 import { EmojiGroupHolder } from '../src/app/components/emoji-board/EmojiBoard';
 import { EmojiGroup } from '../src/app/components/emoji-board/components/Group';
 import { CustomEmojiItem } from '../src/app/components/emoji-board/components/Item';
@@ -258,7 +259,7 @@ const api = {
             <ImageContent
               {...props}
               autoPlay
-              renderImage={(imageProps) => <img {...imageProps} alt={imageProps.alt} />}
+              renderImage={(imageProps) => <MediaImage {...imageProps} />}
               renderViewer={() => null}
             />
           )}
