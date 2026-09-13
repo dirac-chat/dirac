@@ -533,6 +533,10 @@ export const ImageContent = as<'div', ImageContentProps>(
                   height: '100%',
                   objectFit: 'contain',
                   pointerEvents: 'none',
+                  // Positioned posters paint above the normal-flow image.
+                  // Retire the still frame once playback is ready, including
+                  // transparent animations that must reveal the background.
+                  visibility: packReady === srcForCurrent ? 'hidden' : undefined,
                 }}
               />
             )}
