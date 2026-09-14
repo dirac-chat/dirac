@@ -35,7 +35,8 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'video/quicktime': 'mov',
 };
 
-export const hasFileExtension = (name: string): boolean => /\.[a-z0-9]{1,5}$/i.test(name.trim());
+// Extensions are not limited to five characters (e.g. .mrpack, .torrent).
+export const hasFileExtension = (name: string): boolean => /\.[a-z0-9]+$/i.test(name.trim());
 
 export const looksLikeUrl = (value: string): boolean =>
   /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || /^www\./i.test(value.trim());
@@ -50,9 +51,9 @@ export const extensionFromUrl = (url?: string): string | undefined => {
   try {
     const parsed = new URL(url, 'https://invalid.local');
     const format = parsed.searchParams.get('format');
-    if (format && /^[a-z0-9]{1,5}$/i.test(format)) return format.toLowerCase();
+    if (format && /^[a-z0-9]+$/i.test(format)) return format.toLowerCase();
     const segment = parsed.pathname.split('/').pop() ?? '';
-    const match = segment.match(/\.([a-z0-9]{1,5})$/i);
+    const match = segment.match(/\.([a-z0-9]+)$/i);
     return match ? match[1].toLowerCase() : undefined;
   } catch {
     return undefined;
@@ -66,7 +67,7 @@ export const baseNameFromUrl = (url?: string): string => {
   try {
     const parsed = new URL(url, 'https://invalid.local');
     const segment = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '');
-    return segment.replace(/\.[a-z0-9]{1,5}$/i, '');
+    return segment.replace(/\.[a-z0-9]+$/i, '');
   } catch {
     return '';
   }
@@ -76,14 +77,13 @@ const sanitizeFileName = (name: string): string =>
   name.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 const extensionFromName = (name: string): string | undefined =>
-  name.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase();
+  name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
 
 // Names that clients auto-generate for pasted images / screenshots — not
 // something the uploader actually typed. Used only to decide whether the
 // 'generic' suffix mode applies; correctness on Android does not depend on this
 // list being complete (that mode is 'all' there).
-const GENERIC_NAME =
-  /^(image|photo|screenshot|video|audio|file|unnamed[ _-]?file)(\.[a-z0-9]{1,5})?$/i;
+const GENERIC_NAME = /^(image|photo|screenshot|video|audio|file|unnamed[ _-]?file)(\.[a-z0-9]+)?$/i;
 
 export const isGenericAttachmentName = (name?: string): boolean => {
   const trimmed = (name ?? '').trim();
@@ -112,7 +112,7 @@ export const shortDownloadToken = (input: string): string =>
   cyrb53(input).toString(36).padStart(4, '0').slice(-4);
 
 const insertBeforeExtension = (name: string, suffix: string): string => {
-  const match = name.match(/^(.*?)(\.[a-z0-9]{1,5})$/i);
+  const match = name.match(/^(.*?)(\.[a-z0-9]+)$/i);
   return match ? `${match[1]}-${suffix}${match[2]}` : `${name}-${suffix}`;
 };
 
