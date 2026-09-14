@@ -171,7 +171,9 @@ export const resolveDownloadName = ({
     // Link-preview style: no real filename, but the URL carries a usable base.
     const urlBase = sanitizeFileName(baseNameFromUrl(url));
     const label = urlBase || (kind === 'file' ? 'file' : 'image');
-    base = hasFileExtension(label) ? label : `${label}.${ext}`;
+    // The URL's final extension was already removed; dots in its stem are part
+    // of the name, not a replacement for the recovered extension.
+    base = `${label}.${ext}`;
   }
 
   const applySuffix = suffixMode === 'all' || (suffixMode === 'generic' && generic);
