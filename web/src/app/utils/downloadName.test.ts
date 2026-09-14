@@ -45,3 +45,15 @@ test('short extensions and extensionless download fallbacks still work', () => {
   assert.equal(resolveDownloadName({ filename: 'photo', mimeType: 'image/png' }), 'image.png');
   assert.equal(resolveDownloadName({ filename: 'Modpack', kind: 'file' }), 'Modpack.bin');
 });
+
+test('URL-derived downloads retain the final extension after dots in the stem', () => {
+  ['image.abcdef.png', 'My.Modpack.mrpack', 'photo.v2.png'].forEach((name) => {
+    const url = `https://example.com/${name}`;
+    assert.equal(resolveDownloadName({ url }), name);
+    const finalDot = name.lastIndexOf('.');
+    const withSuffix = resolveDownloadName({ url, suffixMode: 'all' });
+    assert.equal(withSuffix.slice(0, finalDot), name.slice(0, finalDot));
+    assert.match(withSuffix.slice(finalDot, finalDot + 5), /^-[a-z0-9]{4}$/);
+    assert.equal(withSuffix.slice(finalDot + 5), name.slice(finalDot));
+  });
+});
