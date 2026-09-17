@@ -2,6 +2,7 @@ import { atom } from 'jotai';
 import { MatrixEvent, Room } from 'matrix-js-sdk';
 import { Thread } from 'matrix-js-sdk/lib/models/thread';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
+import { MessageEmoji } from './messageEmojis';
 
 // A single "secondary" viewer (reactions / read receipts) opened from a message
 // menu or a reaction chip. It is held outside the menu's React subtree, so closing
@@ -9,7 +10,8 @@ import { Relations } from 'matrix-js-sdk/lib/models/relations';
 // viewer *replace* the menu rather than spawn behind it. Only one is open at a
 // time, so a single app-wide atom + a single renderer suffices.
 export type MessageViewerState =
-  | { kind: 'reactions'; room: Room; relations: Relations; initialKey?: string }
+  | { kind: 'reactions'; room: Room; relations: Relations; initialKey?: string; touch?: boolean }
+  | { kind: 'emojis'; roomId: string; emojis: MessageEmoji[] }
   | { kind: 'readReceipts'; room: Room; thread?: Thread | null; eventId: string }
   // Touch timeline disables text selection on the bubble (so long-press reliably
   // opens the menu), so snippet copying happens here: the message body in a

@@ -22,7 +22,7 @@ import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
-import { PackMedia } from '../components/PackMedia';
+import { CustomEmoji } from '../components/message/CustomEmoji';
 import { NotificationText } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
 import {
@@ -541,19 +541,7 @@ export const getReactCustomHtmlParser = (
             );
           }
           if (htmlSrc && 'data-mx-emoticon' in props) {
-            return (
-              <span className={css.EmoticonBase}>
-                <span className={css.Emoticon()}>
-                  <PackMedia
-                    {...props}
-                    className={css.EmoticonImg}
-                    mxc={props.src}
-                    size={64}
-                    roomId={roomId}
-                  />
-                </span>
-              </span>
-            );
+            return <CustomEmoji {...props} mxc={props.src} size={64} roomId={roomId} />;
           }
           if (htmlSrc) return <img {...props} className={css.Img} src={htmlSrc} />;
         }

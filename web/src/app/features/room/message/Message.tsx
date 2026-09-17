@@ -94,6 +94,7 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
+import { MessageEmojisItem } from './MessageEmojisItem';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -1471,6 +1472,7 @@ export const Message = as<'div', MessageProps>(
                             />
                           )}
                           <MessageCopyTextItem room={room} mEvent={mEvent} onClose={closeMenu} />
+                          <MessageEmojisItem room={room} mEvent={mEvent} onClose={closeMenu} />
                           {(screenSize === ScreenSize.Mobile || mobileOrTablet()) && (
                             <MessageSelectTextItem
                               room={room}
