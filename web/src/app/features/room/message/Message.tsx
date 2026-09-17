@@ -24,7 +24,7 @@ import React, {
   useState,
 } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { useHover, useFocusWithin } from 'react-aria';
+import { useHover, useFocusWithin, useFocusRing } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { EventStatus, MatrixClient, MatrixEvent, MsgType, Room, Thread } from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
@@ -930,7 +930,7 @@ export const Message = as<'div', MessageProps>(
     const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
     // One-way latch: has the hover toolbar ever been revealed for this row?
     // Once true, MessageOptionsBase (below) stays mounted for the rest of
-    // the row's lifetime and CSS alone (`:hover`/`:focus-within` in
+    // the row's lifetime and CSS alone (hover/keyboard-focus rules in
     // styles.css.ts, gated by the same media query as `autoRevealToolbar`)
     // drives showing/hiding it. That keeps the common pointerenter/leave
     // case from re-rendering this component or re-mounting the reaction
@@ -946,7 +946,10 @@ export const Message = as<'div', MessageProps>(
       [autoRevealToolbar]
     );
     const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
-    const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: handleAutoRevealChange });
+    const { focusProps, isFocusVisible } = useFocusRing({ within: true });
+    useEffect(() => {
+      handleAutoRevealChange(isFocusVisible);
+    }, [handleAutoRevealChange, isFocusVisible]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
 
@@ -1181,7 +1184,8 @@ export const Message = as<'div', MessageProps>(
         selected={!!menuAnchor || !!emojiBoardAnchor}
         {...props}
         {...hoverProps}
-        {...focusWithinProps}
+        {...focusProps}
+        data-keyboard-focus={isFocusVisible}
         onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
         ref={ref}
