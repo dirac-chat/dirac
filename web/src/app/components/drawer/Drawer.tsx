@@ -1,6 +1,6 @@
 import React, { ReactNode, createContext, useCallback, useContext } from 'react';
 import { Drawer as Vaul } from 'vaul';
-import { color } from 'folds';
+import { color, toRem } from 'folds';
 
 import * as css from './Drawer.css';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
@@ -23,6 +23,7 @@ type DrawerProps = {
    * Accessible label for the underlying Radix dialog title. Visually hidden.
    */
   label?: string;
+  maxWidth?: number;
 };
 
 /**
@@ -42,6 +43,7 @@ export function Drawer({
   requestClose,
   scope = 'drawer',
   label = 'Menu',
+  maxWidth,
 }: DrawerProps) {
   const close = useCallback(() => {
     requestClose?.();
@@ -113,6 +115,7 @@ export function Drawer({
         />
         <Vaul.Content
           className={css.DrawerContent}
+          style={maxWidth ? { maxWidth: toRem(maxWidth), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
           // Radix dismisses a drawer on any pointer-down outside its content.
           // Child drawers (e.g. the emoji board opened from the edit drawer)

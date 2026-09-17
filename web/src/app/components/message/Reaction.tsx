@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Box, Text, as } from 'folds';
 import classNames from 'classnames';
 import { MatrixEvent, Room } from 'matrix-js-sdk';
@@ -7,6 +7,7 @@ import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
 import { getMemberDisplayName } from '../../utils/room';
 import { eventWithShortcode, getMxIdLocalPart } from '../../utils/matrix';
+import { useTouchPreview } from '../../hooks/useTouchPreview';
 
 export const Reaction = as<
   'button',
@@ -15,38 +16,56 @@ export const Reaction = as<
     reaction: string;
     shortcode?: string;
     roomId?: string;
+    onInspect?: () => void;
   }
->(({ className, count, reaction, shortcode, roomId, ...props }, ref) => (
-  <Box
-    as="button"
-    className={classNames(css.Reaction, className)}
-    alignItems="Center"
-    shrink="No"
-    gap="200"
-    {...props}
-    ref={ref}
-  >
-    <Text className={css.ReactionText} as="span" size="T400">
-      {reaction.startsWith('mxc://') ? (
-        <PackMedia
-          interactive={false}
-          className={css.ReactionImg}
-          mxc={reaction}
-          roomId={roomId}
-          size={32}
-          alt={shortcode ?? 'emoji'}
-        />
-      ) : (
-        <Text as="span" size="Inherit" truncate>
-          {reaction}
-        </Text>
-      )}
-    </Text>
-    <Text as="span" size="T300">
-      {count}
-    </Text>
-  </Box>
-));
+>(({ className, count, reaction, shortcode, roomId, onInspect, ...props }, ref) => {
+  const hold = useTouchPreview(useCallback(() => onInspect?.(), [onInspect]));
+  return (
+    <Box
+      as="button"
+      className={classNames(css.Reaction, className)}
+      alignItems="Center"
+      shrink="No"
+      gap="200"
+      {...props}
+      onPointerDownCapture={(event) => {
+        if (event.pointerType !== 'touch') hold.suppressClick.current = false;
+        props.onPointerDownCapture?.(event);
+      }}
+      onTouchStart={onInspect ? hold.onTouchStart : props.onTouchStart}
+      onTouchMove={onInspect ? hold.onTouchMove : props.onTouchMove}
+      onTouchEnd={onInspect ? hold.onTouchEnd : props.onTouchEnd}
+      onTouchCancel={onInspect ? hold.onTouchCancel : props.onTouchCancel}
+      onClickCapture={(event) => {
+        if (onInspect && hold.suppressClick.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        } else props.onClickCapture?.(event);
+      }}
+      ref={ref}
+    >
+      <Text className={css.ReactionText} as="span" size="T400">
+        {reaction.startsWith('mxc://') ? (
+          <PackMedia
+            interactive={false}
+            className={css.ReactionImg}
+            mxc={reaction}
+            roomId={roomId}
+            size={32}
+            alt={shortcode ?? 'emoji'}
+          />
+        ) : (
+          <Text as="span" size="Inherit" truncate>
+            {reaction}
+          </Text>
+        )}
+      </Text>
+      <Text as="span" size="T300">
+        {count}
+      </Text>
+    </Box>
+  );
+});
 
 type ReactionTooltipMsgProps = {
   room: Room;

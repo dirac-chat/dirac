@@ -8,6 +8,8 @@ import { EventReaders } from '../../../components/event-readers';
 import { TextViewer } from '../../../components/text-viewer';
 import { MessageDeleteViewer } from './MessageDeleteViewer';
 import { MessageReportViewer } from './MessageReportViewer';
+import { Drawer } from '../../../components/drawer/Drawer';
+import { MessageEmojisViewer } from './MessageEmojisViewer';
 
 /**
  * Single host for the message reactions / read-receipts viewers. Mounted once
@@ -22,9 +24,24 @@ export function MessageViewerRenderer() {
 
   if (!viewer) return null;
 
+  if (viewer.kind === 'emojis') {
+    return (
+      <Drawer open requestClose={close} scope="message-emojis" label="Emojis" maxWidth={480}>
+        <MessageEmojisViewer emojis={viewer.emojis} roomId={viewer.roomId} requestClose={close} />
+      </Drawer>
+    );
+  }
+
   if (viewer.kind === 'reactions') {
     return (
-      <DrawerOrModal open requestClose={close} scope="message-reactions">
+      <DrawerOrModal
+        open
+        requestClose={close}
+        scope="message-reactions"
+        label="Reactions"
+        forceDrawer={viewer.touch}
+        drawerMaxWidth={480}
+      >
         <ReactionViewer
           room={viewer.room}
           relations={viewer.relations}

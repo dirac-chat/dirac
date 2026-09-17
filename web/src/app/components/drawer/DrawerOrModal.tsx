@@ -31,6 +31,9 @@ type DrawerOrModalProps = {
    * surfaces with scrollable lists that should fill the available height.
    */
   modalFlexHeight?: boolean;
+  /** A touch gesture uses a drawer even on a wide convertible display. */
+  forceDrawer?: boolean;
+  drawerMaxWidth?: number;
 };
 
 /**
@@ -50,9 +53,11 @@ export function DrawerOrModal({
   modalSize = '300',
   modalVariant = 'Surface',
   modalFlexHeight = false,
+  forceDrawer = false,
+  drawerMaxWidth,
 }: DrawerOrModalProps) {
   const screenSize = useScreenSizeContext();
-  const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const useDrawer = forceDrawer || screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   if (useDrawer) {
     if (mobilePresentation === 'fullscreen') {
@@ -68,7 +73,13 @@ export function DrawerOrModal({
       ) : null;
     }
     return (
-      <Drawer open={open} requestClose={requestClose} scope={scope} label={label}>
+      <Drawer
+        open={open}
+        requestClose={requestClose}
+        scope={scope}
+        label={label}
+        maxWidth={drawerMaxWidth}
+      >
         {children}
       </Drawer>
     );

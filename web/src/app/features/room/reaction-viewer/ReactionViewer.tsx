@@ -28,6 +28,7 @@ import { UserAvatar } from '../../../components/user-avatar';
 import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
 import { useSpaceOptionally } from '../../../hooks/useSpace';
 import { getMouseEventCords } from '../../../utils/dom';
+import { EmojiPreview } from '../../../components/EmojiPreview';
 
 export type ReactionViewerProps = {
   room: Room;
@@ -109,14 +110,14 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
             <Box grow="Yes">
               <Text size="H3" truncate>{`Reacted with :${selectedShortcode}:`}</Text>
             </Box>
-            <IconButton size="300" onClick={requestClose}>
+            <IconButton size="300" aria-label="Close reactions" onClick={requestClose}>
               <Icon src={Icons.Cross} />
             </IconButton>
           </Header>
-
           <Box grow="Yes">
             <Scroll visibility="Hover" hideTrack size="300">
               <Box className={css.Content} direction="Column">
+                <EmojiPreview emoji={selectedKey} roomId={room.roomId} />
                 {selectedReactions.map((mEvent) => {
                   const senderId = mEvent.getSender();
                   if (!senderId) return null;

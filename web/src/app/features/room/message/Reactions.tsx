@@ -1,5 +1,5 @@
-import React, { MouseEventHandler, useCallback } from 'react';
-import { Box, Text, Tooltip, TooltipProvider, as, toRem } from 'folds';
+import React, { MouseEventHandler, useCallback, useRef, useState } from 'react';
+import { Box, TooltipProvider, as } from 'folds';
 import { useSetAtom } from 'jotai';
 import classNames from 'classnames';
 import { Room } from 'matrix-js-sdk';
@@ -7,6 +7,7 @@ import { type Relations } from 'matrix-js-sdk/lib/models/relations';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { eventWithShortcode, factoryEventSentBy } from '../../../utils/matrix';
 import { Reaction, ReactionTooltipMsg } from '../../../components/message';
+import { EmojiTooltip } from '../../../components/EmojiTooltip';
 import { useRelations } from '../../../hooks/useRelations';
 import * as css from './styles.css';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
@@ -24,6 +25,8 @@ export const Reactions = as<'div', ReactionsProps>(
     const mx = useMatrixClient();
     const setViewer = useSetAtom(messageViewerAtom);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
+    const [touch, setTouch] = useState(false);
+    const touched = useRef(false);
     const myUserId = mx.getUserId();
     const reactions = useRelations(
       relations,
@@ -34,7 +37,13 @@ export const Reactions = as<'div', ReactionsProps>(
       evt.stopPropagation();
       evt.preventDefault();
       const key = evt.currentTarget.getAttribute('data-reaction-key');
-      setViewer({ kind: 'reactions', room, relations, initialKey: key ?? undefined });
+      setViewer({
+        kind: 'reactions',
+        room,
+        relations,
+        initialKey: key ?? undefined,
+        touch: touched.current,
+      });
     };
 
     return (
@@ -43,6 +52,16 @@ export const Reactions = as<'div', ReactionsProps>(
         gap="200"
         wrap="Wrap"
         {...props}
+        onTouchStartCapture={() => {
+          touched.current = true;
+          setTouch(true);
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType === 'mouse') {
+            touched.current = false;
+            setTouch(false);
+          }
+        }}
         ref={ref}
       >
         {reactions.map(([key, events]) => {
@@ -63,6 +82,9 @@ export const Reactions = as<'div', ReactionsProps>(
                 count={events.size}
                 onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
                 onContextMenu={handleViewReaction}
+                onInspect={() =>
+                  setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })
+                }
                 aria-disabled={!canSendReaction}
               />
             );
@@ -73,11 +95,11 @@ export const Reactions = as<'div', ReactionsProps>(
               key={key}
               position="Top"
               tooltip={
-                <Tooltip style={{ maxWidth: toRem(200) }}>
-                  <Text className={css.ReactionsTooltipText} size="T300">
+                !touch ? (
+                  <EmojiTooltip emoji={key} roomId={room.roomId}>
                     <ReactionTooltipMsg room={room} reaction={key} events={rEvents} />
-                  </Text>
-                </Tooltip>
+                  </EmojiTooltip>
+                ) : null
               }
             >
               {(targetRef) => (
@@ -92,6 +114,9 @@ export const Reactions = as<'div', ReactionsProps>(
                   count={events.size}
                   onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
                   onContextMenu={handleViewReaction}
+                  onInspect={() =>
+                    setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })
+                  }
                   aria-disabled={!canSendReaction}
                 />
               )}

@@ -1,0 +1,49 @@
+import React, { RefCallback, useState } from 'react';
+import { TooltipProvider } from 'folds';
+import { PackMedia, PackMediaProps } from '../PackMedia';
+import { EmojiTooltip } from '../EmojiTooltip';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import * as css from '../../styles/CustomHtml.css';
+
+export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
+  const showTooltip = useMediaQuery('(hover: hover) and (pointer: fine)');
+  const [touch, setTouch] = useState(false);
+  const shortcode = (alt || title || '').replace(/^:|:$/g, '');
+  const renderEmoji = (ref?: RefCallback<HTMLSpanElement>) => (
+    <span
+      className={css.EmoticonBase}
+      ref={ref}
+      onTouchStart={() => setTouch(true)}
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'mouse') {
+          setTouch(false);
+        }
+      }}
+    >
+      <span className={css.Emoticon()}>
+        <PackMedia
+          {...props}
+          interactive={false}
+          alt={alt}
+          title={undefined}
+          className={css.EmoticonImg}
+        />
+      </span>
+    </span>
+  );
+
+  return (
+    <TooltipProvider
+      position="Top"
+      tooltip={
+        showTooltip && !touch ? (
+          <EmojiTooltip emoji={props.mxc} roomId={props.roomId}>
+            :<b>{shortcode}</b>:
+          </EmojiTooltip>
+        ) : null
+      }
+    >
+      {renderEmoji}
+    </TooltipProvider>
+  );
+}
