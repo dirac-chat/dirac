@@ -500,9 +500,21 @@ const useEventTimelineLoader = (
   onLoad: (eventId: string, linkedTimelines: EventTimeline[], evtAbsIndex: number) => void,
   onError: (eventId: string, err: Error | null) => void
 ) => {
+  // Only the latest request may land: a load that finishes after a newer load
+  // or after `cancelEventTimelineLoad` (the user navigated elsewhere in the
+  // meantime) is dropped instead of pulling the timeline back to its event.
+  const loadRequestIdRef = useRef(0);
+
+  const cancelEventTimelineLoad = useCallback(() => {
+    loadRequestIdRef.current += 1;
+  }, []);
+
   const loadEventTimeline = useCallback(
     async (eventId: string) => {
+      loadRequestIdRef.current += 1;
+      const requestId = loadRequestIdRef.current;
       const [err, replyEvtTimeline] = await to(mx.getEventTimeline(timelineSet, eventId));
+      if (requestId !== loadRequestIdRef.current) return false;
       if (!replyEvtTimeline) {
         onError(eventId, err ?? null);
         return false;
@@ -521,8 +533,11 @@ const useEventTimelineLoader = (
     [mx, timelineSet, onLoad, onError]
   );
 
-  return loadEventTimeline;
+  return { loadEventTimeline, cancelEventTimelineLoad };
 };
+
+const isSameTimelineChain = (a: EventTimeline[], b: EventTimeline[]): boolean =>
+  a.length === b.length && a.every((evtTimeline, index) => evtTimeline === b[index]);
 
 const useTimelinePagination = (
   mx: MatrixClient,
@@ -535,7 +550,12 @@ const useTimelinePagination = (
   const alive = useAlive();
 
   const handleTimelinePagination = useMemo(() => {
-    let fetching = false;
+    // Chains with a fetch in flight. A fetch only blocks further fetches for
+    // its own chain: once the view has moved to another part of history (jump
+    // to latest, open event) that window paginates independently.
+    const fetchingChains = new Set<EventTimeline[]>();
+    const isFetchingChain = (chain: EventTimeline[]): boolean =>
+      Array.from(fetchingChains).some((fetchingChain) => isSameTimelineChain(fetchingChain, chain));
 
     const recalibratePagination = (
       linkedTimelines: EventTimeline[],
@@ -553,21 +573,29 @@ const useTimelinePagination = (
         timelineToEventsCount(newLTimelines[topTmIndex]) - timelinesEventsCount[0];
       const offsetRange = getTimelinesEventsCount(topAddedTm) + (backwards ? topTmAddedEvt : 0);
 
-      setTimeline((currentTimeline) => ({
-        linkedTimelines: newLTimelines,
-        range:
-          offsetRange > 0
-            ? {
-                start: currentTimeline.range.start + offsetRange,
-                end: currentTimeline.range.end + offsetRange,
-              }
-            : { ...currentTimeline.range },
-      }));
+      setTimeline((currentTimeline) => {
+        // The view left this chain while the fetch was in flight. Applying the
+        // result would swap the old chain back in and throw the user back to
+        // the part of history they just navigated away from.
+        if (!isSameTimelineChain(currentTimeline.linkedTimelines, linkedTimelines)) {
+          return currentTimeline;
+        }
+        return {
+          linkedTimelines: newLTimelines,
+          range:
+            offsetRange > 0
+              ? {
+                  start: currentTimeline.range.start + offsetRange,
+                  end: currentTimeline.range.end + offsetRange,
+                }
+              : { ...currentTimeline.range },
+        };
+      });
     };
 
     return async (backwards: boolean) => {
-      if (fetching) return;
       const { linkedTimelines: lTimelines } = timelineRef.current;
+      if (isFetchingChain(lTimelines)) return;
       const timelinesEventsCount = lTimelines.map(timelineToEventsCount);
 
       const timelineToPaginate = backwards ? lTimelines[0] : lTimelines[lTimelines.length - 1];
@@ -585,30 +613,33 @@ const useTimelinePagination = (
         return;
       }
 
-      fetching = true;
-      const [err] = await to(
-        mx.paginateEventTimeline(timelineToPaginate, {
-          backwards,
-          limit,
-        })
-      );
-      if (err) {
-        // TODO: handle pagination error.
-        return;
-      }
-      const fetchedTimeline =
-        timelineToPaginate.getNeighbouringTimeline(
-          backwards ? Direction.Backward : Direction.Forward
-        ) ?? timelineToPaginate;
-      // Decrypt all event ahead of render cycle
-      const roomId = fetchedTimeline.getRoomId();
-      const room = roomId ? mx.getRoom(roomId) : null;
+      fetchingChains.add(lTimelines);
+      try {
+        const [err] = await to(
+          mx.paginateEventTimeline(timelineToPaginate, {
+            backwards,
+            limit,
+          })
+        );
+        if (err) {
+          // TODO: handle pagination error.
+          return;
+        }
+        const fetchedTimeline =
+          timelineToPaginate.getNeighbouringTimeline(
+            backwards ? Direction.Backward : Direction.Forward
+          ) ?? timelineToPaginate;
+        // Decrypt all event ahead of render cycle
+        const roomId = fetchedTimeline.getRoomId();
+        const room = roomId ? mx.getRoom(roomId) : null;
 
-      if (room?.hasEncryptionStateEvent()) {
-        await to(decryptAllTimelineEvent(mx, fetchedTimeline));
+        if (room?.hasEncryptionStateEvent()) {
+          await to(decryptAllTimelineEvent(mx, fetchedTimeline));
+        }
+      } finally {
+        fetchingChains.delete(lTimelines);
       }
 
-      fetching = false;
       if (alive()) {
         recalibratePagination(lTimelines, timelinesEventsCount, backwards);
       }
@@ -1458,6 +1489,20 @@ export function RoomTimeline({
     | undefined
   >();
   const focusPreserveRafRef = useRef<number>();
+  // Event the timeline is allowed to keep in place while content around it
+  // loads (re-center on range change, hold its offset on resize). It is a grant,
+  // not a fact about `focusItem`: any sign that the user wants to be elsewhere
+  // (scroll gesture, jump to latest/unread) revokes it, and nothing may scroll
+  // toward the focused event without it. The highlight itself is unaffected.
+  const focusPinEventIdRef = useRef<string | undefined>();
+  const releaseFocusPin = useCallback(() => {
+    focusPinEventIdRef.current = undefined;
+    focusedEventViewportOffsetRef.current = undefined;
+    if (focusPreserveRafRef.current !== undefined) {
+      cancelAnimationFrame(focusPreserveRafRef.current);
+      focusPreserveRafRef.current = undefined;
+    }
+  }, []);
   const [imageViewer, setImageViewer] = useState<TimelineImageViewerState | null>(null);
   const imageViewerRef = useRef<TimelineImageViewerState | null>(null);
   imageViewerRef.current = imageViewer;
@@ -1574,7 +1619,7 @@ export function RoomTimeline({
     );
   }, []);
   const syncFocusedEventViewportOffset = useCallback(() => {
-    if (!focusItem?.highlight) {
+    if (!focusItem?.highlight || focusPinEventIdRef.current !== focusItem.eventId) {
       focusedEventViewportOffsetRef.current = undefined;
       return;
     }
@@ -2287,7 +2332,7 @@ export function RoomTimeline({
     []
   );
 
-  const loadEventTimeline = useEventTimelineLoader(
+  const { loadEventTimeline, cancelEventTimelineLoad } = useEventTimelineLoader(
     mx,
     room,
     activeTimelineSet,
@@ -2302,6 +2347,7 @@ export function RoomTimeline({
         pendingLinkedEventRetriesRef.current = 0;
         setPendingLinkedEventId((current) => (current === evtId ? undefined : current));
 
+        focusPinEventIdRef.current = evtId;
         setFocusItem({
           eventId: evtId,
           index: evtAbsIndex,
@@ -2338,6 +2384,22 @@ export function RoomTimeline({
       [alive, room, activeTimelineSet, threadMode, eventId]
     )
   );
+  // Abandon whatever event the timeline is still trying to reach or hold: the
+  // in-flight load, the linked-event retry loop and the focus pin. Called by
+  // every navigation that supersedes it, so a slow target can never pull the
+  // view back after the user has moved on.
+  const cancelPendingEventNavigation = useCallback(() => {
+    cancelEventTimelineLoad();
+    if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
+      window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
+      pendingLinkedEventRetryTimeoutRef.current = undefined;
+    }
+    pendingLinkedEventRetriesRef.current = 0;
+    setPendingLinkedEventId(undefined);
+    releaseFocusPin();
+  }, [cancelEventTimelineLoad, releaseFocusPin]);
+  const loadEventTimelineRef = useRef(loadEventTimeline);
+  loadEventTimelineRef.current = loadEventTimeline;
 
   useEffect(() => {
     if (threadMode) return undefined;
@@ -2581,6 +2643,7 @@ export function RoomTimeline({
       const absoluteIndex =
         evtTimeline && getEventIdAbsoluteIndex(timeline.linkedTimelines, evtTimeline, evtId);
 
+      cancelPendingEventNavigation();
       if (typeof absoluteIndex === 'number') {
         const scrolled = scrollToItem(absoluteIndex, {
           behavior: 'smooth',
@@ -2588,6 +2651,7 @@ export function RoomTimeline({
           stopInView: true,
         });
         if (onScroll) onScroll(scrolled);
+        focusPinEventIdRef.current = evtId;
         setFocusItem({
           eventId: evtId,
           index: absoluteIndex,
@@ -2599,7 +2663,14 @@ export function RoomTimeline({
         loadEventTimeline(evtId);
       }
     },
-    [room, timeline, scrollToItem, loadEventTimeline, activeTimelineSet]
+    [
+      room,
+      timeline,
+      scrollToItem,
+      loadEventTimeline,
+      cancelPendingEventNavigation,
+      activeTimelineSet,
+    ]
   );
 
   useLiveTimelineRefresh(
@@ -2668,6 +2739,35 @@ export function RoomTimeline({
     isScrollElementPinnedToBottom,
     syncTimelineScrollMetrics,
   ]);
+
+  // Revoke the focus pin as soon as the user scrolls on their own. `scroll`
+  // events cannot tell user scrolling from the pin's own corrections, so this
+  // keys off the input that causes it: wheel, touch drag, scroll keys, and a
+  // press on the scroll container itself (scrollbar drag).
+  useEffect(() => {
+    const scrollElement = getScrollElement();
+    if (!scrollElement) return undefined;
+
+    const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+    const handleKeyDown = (evt: KeyboardEvent) => {
+      if (scrollKeys.has(evt.key)) releaseFocusPin();
+    };
+    const handlePointerDown = (evt: PointerEvent) => {
+      if (evt.target === scrollElement) releaseFocusPin();
+    };
+
+    scrollElement.addEventListener('wheel', releaseFocusPin, { passive: true });
+    scrollElement.addEventListener('touchmove', releaseFocusPin, { passive: true });
+    scrollElement.addEventListener('keydown', handleKeyDown);
+    scrollElement.addEventListener('pointerdown', handlePointerDown);
+
+    return () => {
+      scrollElement.removeEventListener('wheel', releaseFocusPin);
+      scrollElement.removeEventListener('touchmove', releaseFocusPin);
+      scrollElement.removeEventListener('keydown', handleKeyDown);
+      scrollElement.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [getScrollElement, releaseFocusPin]);
 
   useEffect(() => {
     completeAutoFollow();
@@ -2768,6 +2868,7 @@ export function RoomTimeline({
         if (!heightIncreased || !wasPinnedToBottom) {
           if (
             focusItem?.highlight &&
+            focusPinEventIdRef.current === focusItem.eventId &&
             focusedEventViewportOffsetRef.current?.eventId === focusItem.eventId
           ) {
             if (focusPreserveRafRef.current !== undefined) {
@@ -2775,6 +2876,7 @@ export function RoomTimeline({
             }
             focusPreserveRafRef.current = requestAnimationFrame(() => {
               focusPreserveRafRef.current = undefined;
+              if (focusPinEventIdRef.current !== focusItem.eventId) return;
               const focusedElement = getMessageElementById(focusItem.eventId);
               const previousFocusedOffset = focusedEventViewportOffsetRef.current;
               if (!focusedElement || !previousFocusedOffset) return;
@@ -2966,7 +3068,7 @@ export function RoomTimeline({
       pendingLinkedEventRetriesRef.current = 0;
       setPendingLinkedEventId(eventId);
       setTimeline(getEmptyTimeline());
-      loadEventTimeline(eventId);
+      loadEventTimelineRef.current(eventId);
       return;
     }
     if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
@@ -2975,7 +3077,10 @@ export function RoomTimeline({
     }
     pendingLinkedEventRetriesRef.current = 0;
     setPendingLinkedEventId(undefined);
-  }, [eventId, loadEventTimeline]);
+    // Keyed on the linked event alone: the loader is rebuilt for unrelated
+    // reasons, and re-running this would drag the view back to an event the
+    // user has already left (its id stays in the URL).
+  }, [eventId]);
 
   useEffect(() => {
     if (!threadMode || !eventId || pendingLinkedEventId !== eventId) return undefined;
@@ -3154,7 +3259,11 @@ export function RoomTimeline({
   }, [alive, focusItem, scrollToItem]);
 
   useLayoutEffect(() => {
-    if (!focusItem?.highlight || focusItem.scrollTo) {
+    if (
+      !focusItem?.highlight ||
+      focusItem.scrollTo ||
+      focusPinEventIdRef.current !== focusItem.eventId
+    ) {
       syncFocusedEventViewportOffset();
       return;
     }
@@ -3272,6 +3381,8 @@ export function RoomTimeline({
     if (eventId && !threadMode) {
       navigateRoom(room.roomId, undefined, { replace: true });
     }
+    cancelPendingEventNavigation();
+    setFocusItem(undefined);
     setFollowingLive(true);
     setTimeline(getInitialTimeline(room, activeTimelineSet));
     scrollToBottomRef.current.count += 1;
@@ -3280,6 +3391,7 @@ export function RoomTimeline({
 
   const handleJumpToUnread = () => {
     if (unreadInfo?.readUptoEventId) {
+      cancelPendingEventNavigation();
       setTimeline(getEmptyTimeline());
       loadEventTimeline(unreadInfo.readUptoEventId);
     }
