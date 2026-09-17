@@ -106,7 +106,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
   ({ onReaction, roomId, ...props }, ref) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
-    const recentEmojis = useRecentEmoji(mx, 4);
+    const recentEmojis = useRecentEmoji(mx, 4, 'reaction', true);
 
     if (recentEmojis.length === 0) return <span />;
     return (
@@ -834,7 +834,7 @@ export type MessageProps = {
   canToggleHiddenContent?: boolean;
   hiddenContentVisible?: boolean;
   onToggleHiddenContent?: (eventId: string) => void;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
   reply?: ReactNode;
   reactions?: ReactNode;
   threadSummary?: ReactNode;
@@ -888,7 +888,6 @@ export const Message = as<'div', MessageProps>(
   ) => {
     const mx = useMatrixClient();
     const useAuthentication = useMediaAuthentication();
-    const recentEmojis = useRecentEmoji(mx, 3);
     const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
     const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = mEvent.getSender() ?? '';
@@ -945,13 +944,19 @@ export const Message = as<'div', MessageProps>(
       },
       [autoRevealToolbar]
     );
-    const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
+    const { hoverProps, isHovered } = useHover({ onHoverChange: handleAutoRevealChange });
     const { focusProps, isFocusVisible } = useFocusRing({ within: true });
     useEffect(() => {
       handleAutoRevealChange(isFocusVisible);
     }, [handleAutoRevealChange, isFocusVisible]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+    const recentEmojis = useRecentEmoji(
+      mx,
+      3,
+      'reaction',
+      isHovered || isFocusVisible || !!menuAnchor || !!emojiBoardAnchor
+    );
 
     useEffect(
       () => () => {
@@ -1241,6 +1246,7 @@ export const Message = as<'div', MessageProps>(
                     anchor={emojiBoardAnchor}
                     content={
                       <EmojiBoard
+                        suggestionContext="reaction"
                         imagePackRooms={imagePackRooms ?? []}
                         returnFocusOnDeactivate={false}
                         allowTextCustomEmoji

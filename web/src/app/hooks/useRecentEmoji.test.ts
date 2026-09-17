@@ -1,120 +1,251 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ClientEvent, MatrixClient, MatrixEvent } from 'matrix-js-sdk';
+import { EventEmitter } from 'node:events';
+import { ClientEvent, EventStatus, MatrixClient, MatrixEvent, RoomEvent } from 'matrix-js-sdk';
 import { getRecentEmojiSnapshot, subscribeRecentEmoji } from './useRecentEmoji';
-import { AccountDataEvent } from '../../types/matrix/accountData';
+import {
+  flushEmojiUsage,
+  getEmojiUsageOperations,
+  observeEmojiUsageEvent,
+  prepareReactionUsage,
+  recordEmojiUsage,
+  startEmojiUsageTracking,
+} from '../plugins/emoji-usage-store';
+import {
+  EMOJI_USAGE_PREFIX,
+  EmojiUsageOperation,
+  normalizeEmojiKey,
+  scoreEmojiUsage,
+} from '../plugins/emoji-usage';
 
-type Handler = (event: MatrixEvent) => void;
-
-// Minimal stand-in for the client: account-data lookup plus the listener
-// bookkeeping the store relies on.
-const makeClient = (recent: unknown[] | undefined) => {
-  const handlers = new Set<Handler>();
-  let event =
-    recent === undefined
-      ? undefined
-      : new MatrixEvent({
-          type: AccountDataEvent.ElementRecentEmoji,
-          content: { recent_emoji: recent },
-        });
-  const mx = {
-    getAccountData: (type: string) =>
-      type === AccountDataEvent.ElementRecentEmoji ? event : undefined,
-    on: (name: string, handler: Handler) => {
-      assert.equal(name, ClientEvent.AccountData);
-      handlers.add(handler);
+// Local storage survives simulated client restarts; each test uses its own account.
+const memory = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: {
+    get length() {
+      return memory.size;
     },
-    removeListener: (name: string, handler: Handler) => {
-      assert.equal(name, ClientEvent.AccountData);
-      handlers.delete(handler);
+    key: (index: number) => [...memory.keys()][index] ?? null,
+    getItem: (key: string) => memory.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      memory.set(key, value);
     },
+    removeItem: (key: string) => {
+      memory.delete(key);
+    },
+  },
+});
+let account = 0;
+const makeClient = (
+  user = `@test${(account += 1)}:server`,
+  initial = new Map<string, MatrixEvent>()
+) => {
+  const emitter = new EventEmitter();
+  const writes: Array<{ type: string; content: unknown }> = [];
+  let fail = false;
+  const mx = Object.assign(emitter, {
+    store: { accountData: initial },
+    getUserId: () => user,
+    getHomeserverUrl: () => 'https://server',
+    getRoom: () => undefined,
+    setAccountDataRaw: async (type: string, content: unknown) => {
+      if (fail) throw new Error('offline');
+      writes.push({ type, content });
+    },
+  }) as unknown as MatrixClient;
+  const stop = startEmojiUsageTracking(mx);
+  const receive = (type: string, content: unknown) => {
+    const event = new MatrixEvent({ type, content } as never);
+    initial.set(type, event);
+    emitter.emit(ClientEvent.AccountData, event);
   };
   return {
-    mx: mx as unknown as MatrixClient,
-    listenerCount: () => handlers.size,
-    // Replaces the account-data event, as the SDK does on a sync update, then
-    // emits it.
-    update: (nextRecent: unknown[]) => {
-      event = new MatrixEvent({
-        type: AccountDataEvent.ElementRecentEmoji,
-        content: { recent_emoji: nextRecent },
-      });
-      handlers.forEach((h) => h(event as MatrixEvent));
-    },
-    emitOther: () => {
-      const other = new MatrixEvent({ type: 'm.other', content: {} });
-      handlers.forEach((h) => h(other));
+    mx,
+    emitter,
+    writes,
+    stop,
+    receive,
+    setOffline: (value: boolean) => {
+      fail = value;
     },
   };
 };
+const operation = (
+  id: string,
+  kind: EmojiUsageOperation['kind'],
+  key = '😂'
+): EmojiUsageOperation => ({ id, target: id, at: Date.now(), kind, emojis: [{ key }] });
+const event = (
+  mx: MatrixClient,
+  id: string,
+  type: string,
+  content: object,
+  sender = mx.getUserId()
+) =>
+  new MatrixEvent({
+    event_id: id,
+    room_id: '!room:server',
+    sender,
+    type,
+    content,
+    origin_server_ts: Date.now(),
+    unsigned: { transaction_id: `txn-${id}` },
+  } as never);
+const message = (mx: MatrixClient, id: string, body: string) =>
+  event(mx, id, 'm.room.message', { msgtype: 'm.text', body });
 
-test('one client listener is shared by all subscribers and removed with the last one', () => {
-  const client = makeClient([['😀', 3]]);
-  const unsubA = subscribeRecentEmoji(client.mx, () => undefined);
-  const unsubB = subscribeRecentEmoji(client.mx, () => undefined);
-  const unsubC = subscribeRecentEmoji(client.mx, () => undefined);
-  assert.equal(client.listenerCount(), 1);
-  unsubA();
-  unsubB();
-  assert.equal(client.listenerCount(), 1);
-  unsubC();
-  assert.equal(client.listenerCount(), 0);
-  // Re-subscribing after teardown attaches again.
-  const unsubD = subscribeRecentEmoji(client.mx, () => undefined);
-  assert.equal(client.listenerCount(), 1);
-  unsubD();
-  assert.equal(client.listenerCount(), 0);
-});
-
-test('snapshot is parsed once per account-data event and sorted by usage', () => {
-  const client = makeClient([
-    ['😀', 3],
-    ['🎉', 9],
-    ['mxc://x/y', 5, 'party'],
-  ]);
-  const first = getRecentEmojiSnapshot(client.mx);
-  assert.equal(getRecentEmojiSnapshot(client.mx), first, 'same reference while unchanged');
-  assert.deepEqual(
-    first.map((e) => ('url' in e ? e.shortcode : e.unicode)),
-    ['🎉', 'party', '😀']
-  );
-});
-
-test('an account-data update notifies subscribers and yields a fresh snapshot', () => {
-  const client = makeClient([['😀', 1]]);
-  let notified = 0;
-  const unsub = subscribeRecentEmoji(client.mx, () => {
-    notified += 1;
-  });
+test('all subscribers share one tracker listener and cached lists; cleanup detaches it', () => {
+  const client = makeClient();
+  const a = subscribeRecentEmoji(client.mx, () => undefined);
+  const b = subscribeRecentEmoji(client.mx, () => undefined);
+  assert.equal(client.emitter.listenerCount(ClientEvent.AccountData), 1);
   const before = getRecentEmojiSnapshot(client.mx);
-
-  client.emitOther();
-  assert.equal(notified, 0, 'unrelated account data is ignored');
   assert.equal(getRecentEmojiSnapshot(client.mx), before);
+  recordEmojiUsage(client.mx, operation('$a', 'message'));
+  assert.notEqual(getRecentEmojiSnapshot(client.mx), before);
+  assert.equal(getRecentEmojiSnapshot(client.mx), getRecentEmojiSnapshot(client.mx));
+  a();
+  b();
+  client.stop();
+  assert.equal(client.emitter.listenerCount(ClientEvent.AccountData), 0);
+  assert.equal(client.emitter.listenerCount(RoomEvent.LocalEchoUpdated), 0);
+});
 
-  client.update([['🎉', 2]]);
-  assert.equal(notified, 1);
-  const after = getRecentEmojiSnapshot(client.mx);
-  assert.notEqual(after, before);
-  assert.deepEqual(
-    after.map((e) => ('url' in e ? e.shortcode : e.unicode)),
-    ['🎉']
+test('legacy counts are ignored and contextual snapshots are ranked independently', () => {
+  const client = makeClient();
+  client.receive('io.element.recent_emoji', { recent_emoji: [['👍', 10000]] });
+  assert.deepEqual(getRecentEmojiSnapshot(client.mx), []);
+  recordEmojiUsage(client.mx, operation('$message', 'message', '😂'));
+  recordEmojiUsage(client.mx, operation('$reaction', 'reaction', '👍'));
+  const key = (emoji: ReturnType<typeof getRecentEmojiSnapshot>[number]) =>
+    'url' in emoji ? emoji.url : normalizeEmojiKey(emoji.unicode);
+  assert.equal(key(getRecentEmojiSnapshot(client.mx, 'message')[0]), '😂');
+  assert.equal(key(getRecentEmojiSnapshot(client.mx, 'reaction')[0]), '👍');
+  client.stop();
+});
+
+test('failed/pending sends and other people never teach; success/retry/echo counts once', () => {
+  const client = makeClient();
+  const pending = message(client.mx, '$sent', '😂😂');
+  pending.status = EventStatus.NOT_SENT;
+  client.emitter.emit(RoomEvent.LocalEchoUpdated, pending);
+  observeEmojiUsageEvent(
+    client.mx,
+    event(client.mx, '$other', 'm.room.message', { msgtype: 'm.text', body: '👍' }, '@other:server')
   );
-  unsub();
+  assert.deepEqual(getEmojiUsageOperations(client.mx), []);
+  pending.status = EventStatus.SENT;
+  client.emitter.emit(RoomEvent.LocalEchoUpdated, pending);
+  pending.status = null;
+  client.emitter.emit(RoomEvent.Timeline, pending);
+  assert.equal(getEmojiUsageOperations(client.mx).length, 1);
+  assert.equal(getEmojiUsageOperations(client.mx)[0].emojis.length, 1);
+  client.stop();
 });
 
-test('an update that lands while nobody is subscribed is still picked up', () => {
-  const client = makeClient([['😀', 1]]);
-  const before = getRecentEmojiSnapshot(client.mx);
-  client.update([['🎉', 2]]);
-  const after = getRecentEmojiSnapshot(client.mx);
-  assert.notEqual(after, before);
-  assert.equal(after.length, 1);
+test('existing-chip provenance survives confirmation and repeated echoes', () => {
+  const client = makeClient();
+  const reaction = event(client.mx, '$join', 'm.reaction', {
+    'm.relates_to': { rel_type: 'm.annotation', key: '👍', event_id: '$target' },
+  });
+  prepareReactionUsage(client.mx, 'txn-$join', true);
+  observeEmojiUsageEvent(client.mx, reaction);
+  observeEmojiUsageEvent(client.mx, reaction);
+  assert.equal(getEmojiUsageOperations(client.mx)[0].kind, 'join');
+  const picker = event(client.mx, '$picker', 'm.reaction', {
+    'm.relates_to': { rel_type: 'm.annotation', key: '👍', event_id: '$target' },
+  });
+  prepareReactionUsage(client.mx, 'txn-$picker', false);
+  observeEmojiUsageEvent(client.mx, picker);
+  assert.equal(getEmojiUsageOperations(client.mx)[1].kind, 'reaction');
+  client.stop();
 });
 
-test('no account data yields a stable empty list', () => {
-  const client = makeClient(undefined);
-  const a = getRecentEmojiSnapshot(client.mx);
-  assert.deepEqual(a, []);
-  assert.equal(getRecentEmojiSnapshot(client.mx), a);
+test('confirmed redaction undoes a joined reaction, not an unrelated message', () => {
+  const client = makeClient();
+  recordEmojiUsage(client.mx, operation('$reaction', 'join', '👍'));
+  recordEmojiUsage(client.mx, operation('$message', 'message', '👍'));
+  const removal = event(client.mx, '$redaction', 'm.room.redaction', {});
+  removal.event.redacts = '$reaction';
+  removal.status = EventStatus.NOT_SENT;
+  observeEmojiUsageEvent(client.mx, removal);
+  assert.equal(getEmojiUsageOperations(client.mx).length, 2);
+  removal.status = EventStatus.SENT;
+  observeEmojiUsageEvent(client.mx, removal);
+  const score = scoreEmojiUsage(getEmojiUsageOperations(client.mx), Date.now())[0];
+  assert.ok(Math.abs(score.message - 1) < 0.00001);
+  assert.ok(Math.abs(score.reaction - 0.25) < 0.00001);
+  client.stop();
+});
+
+test('captions count; sticker and filename emojis do not', () => {
+  const client = makeClient();
+  observeEmojiUsageEvent(
+    client.mx,
+    event(client.mx, '$caption', 'm.room.message', {
+      msgtype: 'm.image',
+      filename: 'photo.png',
+      body: '😂',
+    })
+  );
+  observeEmojiUsageEvent(
+    client.mx,
+    event(client.mx, '$file', 'm.room.message', {
+      msgtype: 'm.image',
+      filename: '👍.png',
+      body: '👍.png',
+    })
+  );
+  observeEmojiUsageEvent(client.mx, event(client.mx, '$sticker', 'm.sticker', { body: '🎉' }));
+  assert.equal(getEmojiUsageOperations(client.mx).length, 1);
+  assert.equal(getEmojiUsageOperations(client.mx)[0].emojis[0].key, '😂');
+  client.stop();
+});
+
+test('cross-device concurrent chunks merge and stale echoes cannot overwrite learned actions', async () => {
+  const a = makeClient();
+  const b = makeClient();
+  recordEmojiUsage(a.mx, operation('$a', 'message', '😂'));
+  recordEmojiUsage(b.mx, operation('$b', 'reaction', '👍'));
+  await Promise.all([flushEmojiUsage(a.mx), flushEmojiUsage(b.mx)]);
+  const [aw] = a.writes;
+  const [bw] = b.writes;
+  assert.notEqual(aw.type, bw.type);
+  a.receive(bw.type, bw.content);
+  b.receive(aw.type, aw.content);
+  assert.deepEqual(getRecentEmojiSnapshot(a.mx), getRecentEmojiSnapshot(b.mx));
+  a.receive(aw.type, { operations: [] });
+  await flushEmojiUsage(a.mx);
+  assert.equal(getEmojiUsageOperations(a.mx).length, 2);
+  assert.equal(a.writes.length, 2);
+  a.stop();
+  b.stop();
+});
+
+test('offline writes remain pending and can be retried without counting again', async () => {
+  const client = makeClient();
+  client.setOffline(true);
+  recordEmojiUsage(client.mx, operation('$a', 'message'));
+  await flushEmojiUsage(client.mx);
+  assert.equal(client.writes.length, 0);
+  client.setOffline(false);
+  await flushEmojiUsage(client.mx);
+  assert.equal(client.writes.length, 1);
+  const [{ type, content }] = client.writes;
+  client.receive(type, content);
+  assert.equal(getEmojiUsageOperations(client.mx).length, 1);
+  client.stop();
+});
+
+test('loaded v1 account data is available immediately without subscribers', () => {
+  const type = `${EMOJI_USAGE_PREFIX}other.0`;
+  const client = makeClient(
+    undefined,
+    new Map([
+      [type, new MatrixEvent({ type, content: { operations: [operation('$a', 'message')] } })],
+    ])
+  );
+  assert.equal(getRecentEmojiSnapshot(client.mx).length, 1);
+  client.stop();
 });

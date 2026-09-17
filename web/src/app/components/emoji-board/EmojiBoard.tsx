@@ -31,7 +31,7 @@ import { editableActiveElement, targetFromEvent } from '../../utils/dom';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
-import { addRecentEmoji, addRecentCustomEmoji } from '../../plugins/recent-emoji';
+import { EmojiContext } from '../../plugins/emoji-usage';
 import {
   getGlobalImagePacks,
   getRoomImagePacks,
@@ -82,11 +82,12 @@ type StickerGroupItem = {
 
 const useGroups = (
   tab: EmojiBoardTab,
-  imagePacks: ImagePack[]
+  imagePacks: ImagePack[],
+  suggestionContext: EmojiContext
 ): [EmojiGroupItem[], StickerGroupItem[]] => {
   const mx = useMatrixClient();
 
-  const recentEmojis = useRecentEmoji(mx, 20);
+  const recentEmojis = useRecentEmoji(mx, 20, suggestionContext, true);
   const labels = useEmojiGroupLabels();
 
   const emojiGroupItems = useMemo(() => {
@@ -374,7 +375,7 @@ type EmojiBoardProps = {
     image?: PackImageReader
   ) => void;
   allowTextCustomEmoji?: boolean;
-  addToRecentEmoji?: boolean;
+  suggestionContext?: EmojiContext;
   /**
    * Render to fill an inline host panel (mobile keyboard-swap) rather than the
    * fixed-size popover/drawer. Disables the focus trap so it never steals focus
@@ -394,7 +395,7 @@ export function EmojiBoard({
   onCustomEmojiSelect,
   onStickerSelect,
   allowTextCustomEmoji,
-  addToRecentEmoji = true,
+  suggestionContext = 'message',
   inline = false,
 }: EmojiBoardProps) {
   const mx = useMatrixClient();
@@ -410,7 +411,7 @@ export function EmojiBoard({
   const activeGroupIdAtom = useMemo(() => atom<string | undefined>(undefined), []);
   const setActiveGroupId = useSetAtom(activeGroupIdAtom);
   const imagePacks = useRelevantImagePacks(usage, imagePackRooms);
-  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks);
+  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks, suggestionContext);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
   const renderItem = useItemRenderer(tab);
 
@@ -519,15 +520,9 @@ export function EmojiBoard({
 
     if (emojiInfo.type === EmojiType.Emoji) {
       onEmojiSelect?.(emojiInfo.data, emojiInfo.shortcode);
-      if (!evt.altKey && !evt.shiftKey && addToRecentEmoji) {
-        addRecentEmoji(mx, emojiInfo.data);
-      }
     }
     if (emojiInfo.type === EmojiType.CustomEmoji) {
       onCustomEmojiSelect?.(emojiInfo.data, emojiInfo.shortcode);
-      if (!evt.altKey && !evt.shiftKey && addToRecentEmoji) {
-        addRecentCustomEmoji(mx, emojiInfo.data, emojiInfo.shortcode);
-      }
     }
     if (emojiInfo.type === EmojiType.Sticker) {
       const image = imagePacks

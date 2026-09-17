@@ -58,6 +58,7 @@ import {
 } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import { Opts as LinkifyOpts } from 'linkifyjs';
+import { prepareReactionUsage } from '../../plugins/emoji-usage-store';
 import {
   decryptFile,
   downloadEncryptedMedia,
@@ -796,7 +797,7 @@ type TimelineRowContext = {
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReplyClick: MouseEventHandler<HTMLButtonElement>;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEditId: (editEvtId?: string) => void;
   onToggleHiddenContent: (targetEventId: string) => void;
   onOpenReply: MouseEventHandler;
@@ -3379,7 +3380,7 @@ export function RoomTimeline({
   );
 
   const handleReactionToggle = useCallback(
-    (targetEventId: string, key: string, shortcode?: string) => {
+    (targetEventId: string, key: string, shortcode?: string, source?: 'join') => {
       const relations = getEventReactions(activeTimelineSet, targetEventId);
       const allReactions = relations?.getSortedAnnotationsByKey() ?? [];
       const [, reactionsSet] = allReactions.find(([k]) => k === key) ?? [];
@@ -3393,11 +3394,14 @@ export function RoomTimeline({
       const rShortcode =
         shortcode ||
         (reactions.find(eventWithShortcode)?.getContent().shortcode as string | undefined);
+      const txnId = mx.makeTxnId();
+      prepareReactionUsage(mx, txnId, source === 'join');
       mx.sendEvent(
         room.roomId,
         MessageEvent.Reaction as any,
-        getReactionContent(targetEventId, key, rShortcode)
-      );
+        getReactionContent(targetEventId, key, rShortcode),
+        txnId
+      ).catch(() => undefined);
     },
     [mx, room, activeTimelineSet]
   );
