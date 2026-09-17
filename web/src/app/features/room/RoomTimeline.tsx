@@ -1478,7 +1478,10 @@ export function RoomTimeline({
       }
     | undefined
   >();
-  const [pendingLinkedEventId, setPendingLinkedEventId] = useState<string | undefined>(eventId);
+  // Linked event whose load failed and is being retried (thread mode). Only set
+  // by a failed load, never while one is still in flight: a retry supersedes
+  // the running load and would throw its result away.
+  const [pendingLinkedEventId, setPendingLinkedEventId] = useState<string | undefined>();
   const pendingLinkedEventRetriesRef = useRef(0);
   const pendingLinkedEventRetryTimeoutRef = useRef<number>();
   const focusedEventViewportOffsetRef = useRef<
@@ -2400,6 +2403,7 @@ export function RoomTimeline({
   }, [cancelEventTimelineLoad, releaseFocusPin]);
   const loadEventTimelineRef = useRef(loadEventTimeline);
   loadEventTimelineRef.current = loadEventTimeline;
+  const linkedEventIdRef = useRef<string | undefined>();
 
   useEffect(() => {
     if (threadMode) return undefined;
@@ -2743,31 +2747,43 @@ export function RoomTimeline({
   // Revoke the focus pin as soon as the user scrolls on their own. `scroll`
   // events cannot tell user scrolling from the pin's own corrections, so this
   // keys off the input that causes it: wheel, touch drag, scroll keys, and a
-  // press on the scroll container itself (scrollbar drag).
+  // press on the scroll container itself (scrollbar drag) or with the middle
+  // button (autoscroll).
+  //
+  // A load still in flight is abandoned too, but only while there is content
+  // to scroll (a timeline reset can repopulate the view mid-load): with an
+  // empty timeline the load is the only thing that will fill it.
   useEffect(() => {
     const scrollElement = getScrollElement();
     if (!scrollElement) return undefined;
 
+    const handleUserScroll = () => {
+      if (timelineStateRef.current.linkedTimelines.length > 0) {
+        cancelPendingEventNavigation();
+      } else {
+        releaseFocusPin();
+      }
+    };
     const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
     const handleKeyDown = (evt: KeyboardEvent) => {
-      if (scrollKeys.has(evt.key)) releaseFocusPin();
+      if (scrollKeys.has(evt.key)) handleUserScroll();
     };
     const handlePointerDown = (evt: PointerEvent) => {
-      if (evt.target === scrollElement) releaseFocusPin();
+      if (evt.target === scrollElement || evt.button === 1) handleUserScroll();
     };
 
-    scrollElement.addEventListener('wheel', releaseFocusPin, { passive: true });
-    scrollElement.addEventListener('touchmove', releaseFocusPin, { passive: true });
+    scrollElement.addEventListener('wheel', handleUserScroll, { passive: true });
+    scrollElement.addEventListener('touchmove', handleUserScroll, { passive: true });
     scrollElement.addEventListener('keydown', handleKeyDown);
     scrollElement.addEventListener('pointerdown', handlePointerDown);
 
     return () => {
-      scrollElement.removeEventListener('wheel', releaseFocusPin);
-      scrollElement.removeEventListener('touchmove', releaseFocusPin);
+      scrollElement.removeEventListener('wheel', handleUserScroll);
+      scrollElement.removeEventListener('touchmove', handleUserScroll);
       scrollElement.removeEventListener('keydown', handleKeyDown);
       scrollElement.removeEventListener('pointerdown', handlePointerDown);
     };
-  }, [getScrollElement, releaseFocusPin]);
+  }, [getScrollElement, cancelPendingEventNavigation, releaseFocusPin]);
 
   useEffect(() => {
     completeAutoFollow();
@@ -3066,21 +3082,29 @@ export function RoomTimeline({
         pendingLinkedEventRetryTimeoutRef.current = undefined;
       }
       pendingLinkedEventRetriesRef.current = 0;
-      setPendingLinkedEventId(eventId);
+      setPendingLinkedEventId(undefined);
       setTimeline(getEmptyTimeline());
       loadEventTimelineRef.current(eventId);
+      linkedEventIdRef.current = eventId;
       return;
     }
-    if (pendingLinkedEventRetryTimeoutRef.current !== undefined) {
-      window.clearTimeout(pendingLinkedEventRetryTimeoutRef.current);
-      pendingLinkedEventRetryTimeoutRef.current = undefined;
+    const leftLinkedEvent = linkedEventIdRef.current !== undefined;
+    linkedEventIdRef.current = undefined;
+    if (!leftLinkedEvent) return;
+
+    // The linked event was dropped from the URL, by whatever route: its load
+    // must not land any more. If the view was still waiting on it, fall back to
+    // the live end rather than staying blank.
+    cancelPendingEventNavigation();
+    if (timelineStateRef.current.linkedTimelines.length === 0) {
+      setTimeline(getInitialTimeline(room, activeTimelineSet));
+      scrollToBottomRef.current.count += 1;
+      scrollToBottomRef.current.smooth = false;
     }
-    pendingLinkedEventRetriesRef.current = 0;
-    setPendingLinkedEventId(undefined);
-    // Keyed on the linked event alone: the loader is rebuilt for unrelated
-    // reasons, and re-running this would drag the view back to an event the
-    // user has already left (its id stays in the URL).
-  }, [eventId]);
+    // The loader goes through a ref so this runs per linked event, not per
+    // loader identity: the id stays in the URL after the user has left the
+    // event, and a re-run would drag them back to it.
+  }, [eventId, cancelPendingEventNavigation, room, activeTimelineSet]);
 
   useEffect(() => {
     if (!threadMode || !eventId || pendingLinkedEventId !== eventId) return undefined;
