@@ -49,6 +49,17 @@ export const packMediaSources = (
   }
   // Known small animations stay animated even on servers that cannot thumbnail them.
   if (small && packIsAnimated(info) === true && animated && !sources.length) sources.push(original);
+  // Servers answer thumbnail requests with still images, so an emoji whose
+  // metadata cannot rule out animation always needed the original as well.
+  // Ask for a bounded original first and let one request settle both the
+  // picture and its animation. The server thumbnail remains the fallback for
+  // originals that are too large, missing or undecodable. Pack-authored
+  // thumbnails and known-still or oversized originals keep the thumbnail first.
+  const boundedOriginal =
+    info?.size === undefined ||
+    (info.size <= 2 * 1024 * 1024 && !isPathologicalResolution(info.w, info.h));
+  if (animated && packIsAnimated(info) === undefined && boundedOriginal && !sources.length)
+    sources.push(original);
   sources.push({
     mxc,
     size,

@@ -7,6 +7,7 @@ import { packSourceSize } from '../utils/media/packMediaSource';
 import { useOptionalRoom } from './useRoom';
 import { useRoomMediaAutoLoad } from '../state/hooks/hiddenMedia';
 import { observeIntersection, packScrollRoot } from '../utils/media/packMediaVisibility';
+import { MAX_UNREFERENCED_ENTRY_BYTES } from '../utils/pack-media-store';
 import {
   demandPackResource,
   getPackResource,
@@ -58,7 +59,12 @@ export const useCachedMediaSrc = (
     useCallback(() => getRegisteredPackMedia(mxcUrl), [mxcUrl])
   );
   const infoKey = JSON.stringify(opts?.info ?? registered ?? {});
-  const persist = opts?.persist ?? registered !== undefined;
+  // Every displayed pack-style image persists by default, including reactions
+  // and inline emoji from packs this session never loaded: those were the
+  // images re-downloaded on every launch. Unreferenced entries age out of the
+  // store a week after their last use.
+  const persist = opts?.persist ?? true;
+  const persistLimit = registered ? undefined : MAX_UNREFERENCED_ENTRY_BYTES;
   const reduced = useReducedMotion();
   const [requested, setRequested] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -118,6 +124,7 @@ export const useCachedMediaSrc = (
         animate,
         authentication,
         persist,
+        persistLimit,
         allowNetwork,
         manual: manual || requestAnimation,
         retry: attempt > 0,
@@ -132,6 +139,7 @@ export const useCachedMediaSrc = (
     animate,
     authentication,
     persist,
+    persistLimit,
     allowNetwork,
     manual,
     requestAnimation,

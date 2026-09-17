@@ -58,7 +58,26 @@ test('source identity, static policy, metadata and size buckets remain distinct'
   };
   assert.equal(packMediaSources(mxc, info, 64, true)[0].mxc, info.thumbnail_url);
   assert.equal(packMediaSources(mxc, info, 64, false)[0].size, 64);
-  assert.equal(packMediaSources(mxc, undefined, 64, true)[0].size, 64);
+  // Unknown animation: one bounded original request settles picture and
+  // animation; the still server thumbnail is only the fallback.
+  assert.deepEqual(
+    packMediaSources(mxc, undefined, 64, true).map((s) => [s.original, s.size]),
+    [
+      [true, undefined],
+      [false, 64],
+    ]
+  );
+  assert.equal(packMediaSources(mxc, { mimetype: 'image/png' }, 64, true)[0].original, true);
+  // Reduced motion, known-still, oversized and pack-authored thumbnails keep the
+  // thumbnail first.
+  assert.equal(packMediaSources(mxc, undefined, 64, false)[0].size, 64);
+  assert.equal(packMediaSources(mxc, { is_animated: false }, 64, true)[0].size, 64);
+  assert.equal(packMediaSources(mxc, { size: 3 * 1024 * 1024 }, 64, true)[0].size, 64);
+  assert.equal(packMediaSources(mxc, { w: 5000, h: 5000, size: 1000 }, 64, true)[0].size, 64);
+  assert.equal(
+    packMediaSources(mxc, { thumbnail_url: 'mxc://server/preview' }, 64, true)[0].mxc,
+    'mxc://server/preview'
+  );
   assert.equal(
     packIsAnimated({ is_animated: false, [MATRIX_IMAGE_ANIMATED_PROPERTY_NAME]: true }),
     false

@@ -49,6 +49,9 @@ type Resource = {
 const resources = new Map<string, Resource>();
 const MAX_PIXELS_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 1024;
+// Nearby-but-offscreen preparation runs this many loads at once. Each slot is
+// held for a whole transfer, so a small cap left scrolled-to content cold.
+const MAX_SPECULATIVE = 16;
 let generation = packMediaGeneration();
 let speculative = 0;
 const queue = new Set<Resource>();
@@ -166,19 +169,54 @@ const poster = async (blob: Blob, size: number): Promise<Blob> => {
     canvas.height = 0;
   }
 };
+// Retention keeps a display-sized still instead of a full-resolution decode.
+// The reduction is deferred and serialized so it never delays a first paint
+// or competes with other images' critical path; a stale result is dropped.
+let reductions = Promise.resolve();
+let reducing = 0;
+const reduce = (entry: Resource, blob: Blob, size: number, version: number) => {
+  reducing += 1;
+  reductions = reductions
+    .then(async () => {
+      await new Promise<void>((resolve) => {
+        if (typeof requestIdleCallback === 'function')
+          requestIdleCallback(() => resolve(), { timeout: 2000 });
+        else setTimeout(resolve, 0);
+      });
+      const stale = () => version !== entry.version || entry.blob !== blob || !entry.snapshot.src;
+      if (stale()) return;
+      try {
+        const still = await poster(blob, size);
+        await validatePackMedia(still);
+        if (stale()) return;
+        const url = URL.createObjectURL(still);
+        entry.urls.add(url);
+        emit(entry, { ...entry.snapshot, src: url, poster: url });
+        collectUrls(entry);
+      } catch {
+        /* Keep the full-resolution display if it cannot be reduced. */
+      }
+    })
+    .finally(() => {
+      reducing -= 1;
+    });
+};
 const publish = async (entry: Resource, blob: Blob, size: number, version: number) => {
   if (entry.blob === blob) return;
   const animated = await packBlobAnimated(blob);
   if (version !== entry.version || (entry.snapshot.animated && !animated)) return;
-  const dimensions = packBlobDimensions(blob);
-  let display = blob;
-  if (!animated && dimensions && Math.max(dimensions.width, dimensions.height) > size) {
-    display = await poster(blob, size);
-    await validatePackMedia(display);
-    if (version !== entry.version) return;
+  // A still original arriving behind a display-sized still preview adds nothing
+  // visible; keep the preview rather than decode and re-encode. An undersized
+  // preview (a pack-authored thumbnail without dimensions) is still replaced.
+  if (!animated && entry.snapshot.src && entry.snapshot.animated === false) {
+    const shown = entry.blob && packBlobDimensions(entry.blob);
+    if (shown && Math.max(shown.width, shown.height) >= size) return;
   }
+  const dimensions = packBlobDimensions(blob);
+  const reducible =
+    !animated && !!dimensions && Math.max(dimensions.width, dimensions.height) > size;
   entry.blob = blob;
-  const src = URL.createObjectURL(display);
+  const src = URL.createObjectURL(blob);
   entry.urls.add(src);
   const decodedBytes = dimensions ? dimensions.width * dimensions.height * 4 : size * size * 4;
   // Offscreen consumers retain encoded bytes and a small poster, not an <img>
@@ -205,7 +243,7 @@ const publish = async (entry: Resource, blob: Blob, size: number, version: numbe
     } catch {
       /* Keep the usable animation if a poster cannot be prepared. */
     }
-  }
+  } else if (reducible) reduce(entry, blob, size, version);
   prune();
 };
 const visible = (entry: Resource) => Array.from(entry.demands.values()).some((d) => d.visible);
@@ -220,7 +258,7 @@ const scheduleRetry = (entry: Resource) => {
 const pump = () => {
   if (!foreground()) return;
   Array.from(queue).forEach((entry) => {
-    if (speculative >= 4) return;
+    if (speculative >= MAX_SPECULATIVE) return;
     queue.delete(entry);
     entry.queued = false;
     drive(entry);
@@ -243,9 +281,15 @@ const drive = (entry: Resource) => {
     eligible.find((d) => d.options.animate) ??
     eligible[0] ??
     demands[0];
+  const persisting = demands.filter((d) => d.options.persist);
+  const persistLimit = persisting.reduce(
+    (limit, d) => Math.max(limit, d.options.persistLimit ?? Infinity),
+    0
+  );
   const options = {
     ...demand.options,
-    persist: demands.some((d) => d.options.persist),
+    persist: persisting.length > 0,
+    persistLimit: Number.isFinite(persistLimit) ? persistLimit : undefined,
     allowNetwork: !!eligible.length && !!online(),
   };
   const signature = JSON.stringify([
@@ -254,6 +298,7 @@ const drive = (entry: Resource) => {
     options.manual,
     options.allowNetwork,
     options.persist,
+    options.persistLimit ?? null,
   ]);
   if (entry.running) return;
   if (entry.signature === signature) {
@@ -264,7 +309,7 @@ const drive = (entry: Resource) => {
     scheduleRetry(entry);
     return;
   }
-  if (!visible(entry) && speculative >= 4) {
+  if (!visible(entry) && speculative >= MAX_SPECULATIVE) {
     queue.add(entry);
     entry.queued = true;
     return;
@@ -328,6 +373,10 @@ const drive = (entry: Resource) => {
     } else if (blob) {
       entry.failures = 0;
       entry.retryAt = 0;
+      // A success must clear an error left by an earlier failed attempt, or the
+      // entry keeps re-driving cheap reloads on every demand change.
+      if (entry.snapshot.error && entry.snapshot.src)
+        emit(entry, { ...entry.snapshot, error: false });
     }
   })()
     .catch(() => {
@@ -418,6 +467,7 @@ export const packResourceStats = () => ({
   ),
   queued: queue.size,
   speculative,
+  reducing,
 });
 subscribePackMedia(() => {
   if (generation === packMediaGeneration()) return;

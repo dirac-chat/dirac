@@ -4,18 +4,22 @@ import {
   clearPackMediaRegistry,
   packMediaGeneration,
 } from './media/packMediaRegistry';
-// On-disk (IndexedDB) cache for image-pack media only — emoji items, sticker
-// items, and pack avatar icons (everything that goes through
-// useCachedMediaSrc). Nothing else — never message attachments, never
-// anything from an encrypted room's timeline — ever reaches this store; see
+// On-disk (IndexedDB) cache for pack-style media only — emoji items, sticker
+// items, pack avatar icons, and the same images where they appear as
+// reactions, inline message emoji and unencrypted timeline stickers
+// (everything that goes through useCachedMediaSrc). Nothing else — never
+// message attachments, never an encrypted file — ever reaches this store; see
 // the module comment on ../hooks/useCachedMediaSrc for the call sites this
 // backs.
 //
-// Why packs specifically get a disk tier and other media doesn't: packs are
-// small, shared across every room that references them, and re-fetched from
-// scratch on *every* board open today (the in-memory pools in ./media-cache
-// are gone on reload). Attachments and timeline media are session-scoped by
-// nature and already covered by those in-memory pools.
+// Why pack-style media gets a disk tier and other media doesn't: these images
+// are small, shared across every room that references them, and were
+// re-fetched from scratch on every launch (the in-memory pools in
+// ./media-cache are gone on reload). Attachments and timeline media are
+// session-scoped by nature and already covered by those in-memory pools.
+// Images that no loaded pack references — a reaction from a pack this account
+// never opened, say — are kept until sweepPackMedia finds them unused for
+// SWEEP_MIN_AGE_MS, so a week of disuse ages them out.
 //
 // Keyed by the mxc URI (`mxc://server/id`), never the resolved http URL:
 // Matrix media is immutable — once uploaded, an mxc URI's content never
@@ -43,6 +47,10 @@ const LAST_USED_INDEX = 'lastUsed';
 
 export const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+// Media no loaded pack references — a reaction or inline emoji from an unknown
+// pack — persists only when small, so one message full of large "emoji" from
+// any sender cannot flush the packs this account actually uses out of the LRU.
+export const MAX_UNREFERENCED_ENTRY_BYTES = 512 * 1024;
 // getPackMedia() touches an entry's `lastUsed` on every read (so eviction
 // order reflects recency), but writing on literally every read is wasteful —
 // packs are opened repeatedly in a short span. Throttle that write to at most
@@ -125,7 +133,11 @@ export const shouldRefreshLastUsed = (
 
 // Blob data and accounting commit atomically, including across tabs. Only the
 // v1 migration scans Blob-bearing records; ordinary writes inspect metadata.
-type Metadata = { bytes: number; lastUsed: number };
+// `unreferenced` marks media written on behalf of consumers whose image no
+// loaded pack referenced (see MAX_UNREFERENCED_ENTRY_BYTES). Eviction spends
+// those entries first, so reactions and inline emoji from arbitrary senders can
+// only displace each other, never the packs this account uses.
+type Metadata = { bytes: number; lastUsed: number; unreferenced?: true };
 let dbPromise: Promise<IDBDatabase> | undefined;
 let bypassUntil = 0;
 const transactions = new Set<IDBTransaction>();
@@ -248,7 +260,12 @@ const transact = async <T>(
   });
 };
 
-type PendingWrite = { blob: Blob; generation: number; done: Array<(stored: boolean) => void> };
+type PendingWrite = {
+  blob: Blob;
+  generation: number;
+  unreferenced: boolean;
+  done: Array<(stored: boolean) => void>;
+};
 const pendingWrites = new Map<string, PendingWrite>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let flushing: Promise<void> | undefined;
@@ -267,23 +284,36 @@ const writeBatch = (batch: Array<[string, PendingWrite]>) =>
           totals.put(bytes, 'bytes');
           return;
         }
-        const scan = meta.index(LAST_USED_INDEX).openCursor();
-        scan.onsuccess = () => {
-          const cursor = scan.result;
-          if (cursor && bytes > MAX_TOTAL_BYTES) {
-            bytes -= (cursor.value as Metadata).bytes;
-            media.delete(cursor.primaryKey);
-            cursor.delete();
-            cursor.continue();
-          } else totals.put(bytes, 'bytes');
+        // Oldest unreferenced media goes first; referenced pack media is only
+        // evicted once no unreferenced entry remains.
+        const pass = (unreferencedOnly: boolean) => {
+          const scan = meta.index(LAST_USED_INDEX).openCursor();
+          scan.onsuccess = () => {
+            const cursor = scan.result;
+            if (cursor && bytes > MAX_TOTAL_BYTES) {
+              const value = cursor.value as Metadata;
+              if (!unreferencedOnly || value.unreferenced) {
+                bytes -= value.bytes;
+                media.delete(cursor.primaryKey);
+                cursor.delete();
+              }
+              cursor.continue();
+            } else if (bytes > MAX_TOTAL_BYTES && unreferencedOnly) pass(false);
+            else totals.put(bytes, 'bytes');
+          };
         };
+        pass(true);
       };
       batch.forEach(([key, entry]) => {
         const previous = meta.get(key);
         previous.onsuccess = () => {
           if (entry.generation === packMediaGeneration()) {
             bytes += entry.blob.size - ((previous.result as Metadata | undefined)?.bytes ?? 0);
-            const record = { bytes: entry.blob.size, lastUsed: Date.now() };
+            const record: Metadata = { bytes: entry.blob.size, lastUsed: Date.now() };
+            // An entry already stored as referenced stays referenced: a reaction
+            // that renders before its pack registers must not demote pack media.
+            const stored = previous.result as Metadata | undefined;
+            if (entry.unreferenced && (!stored || stored.unreferenced)) record.unreferenced = true;
             meta.put(record, key);
             media.put({ ...record, blob: entry.blob }, key);
           }
@@ -361,7 +391,7 @@ export const getPackMedia = async (key: string): Promise<Blob | undefined> => {
 
 // Return whether the batch committed so best-effort callers can retry a skipped
 // or failed write without repeating successful writes on every memory hit.
-export const putPackMedia = (key: string, blob: Blob): Promise<boolean> => {
+export const putPackMedia = (key: string, blob: Blob, unreferenced = false): Promise<boolean> => {
   if (!isWithinEntryBudget(blob.size)) return Promise.resolve(false);
   const generation = packMediaGeneration();
   return new Promise<boolean>((resolve) => {
@@ -374,7 +404,13 @@ export const putPackMedia = (key: string, blob: Blob): Promise<boolean> => {
       resolve(false);
       return;
     }
-    pendingWrites.set(key, { blob, generation, done: [...(previous?.done ?? []), resolve] });
+    pendingWrites.set(key, {
+      blob,
+      generation,
+      // A referenced write queued for the same key keeps the entry referenced.
+      unreferenced: unreferenced && (previous?.unreferenced ?? true),
+      done: [...(previous?.done ?? []), resolve],
+    });
     if (!flushTimer)
       flushTimer = setTimeout(() => {
         void flush();

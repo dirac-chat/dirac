@@ -132,24 +132,26 @@ try {
   assert.ok(results.every(Boolean));
   assert.equal(
     requests.length,
-    2,
-    'cross-surface thumbnail and unknown original requests should deduplicate'
+    1,
+    'cross-surface unknown original requests should deduplicate into one transfer'
   );
   assert.equal(requests[0].authorization, 'Bearer test-token');
   assert.equal(await run('disk'), false, 'unknown emoji persisted');
   const coldBytes = requests.reduce((sum, r) => sum + r.bytes, 0);
   await run('resolve', { allowNetwork: false });
-  assert.equal(requests.length, 2, 'warm load should use cache');
+  assert.equal(requests.length, 1, 'warm load should use cache');
   await run('reset');
   requests = [];
   assert.equal(await run('resolve', { allowNetwork: false }), undefined);
   assert.equal(requests.length, 0);
   failThumbnail = true;
-  assert.ok(await run('resolve'), 'auto-load did not fall back to original without metadata');
+  // A known-still image asks for the thumbnail first; its failure must fall back.
+  const knownStill = { info: { is_animated: false } };
+  assert.ok(await run('resolve', knownStill), 'auto-load did not fall back to original');
   const failedRequests = requests.length;
-  await run('resolve');
+  await run('resolve', knownStill);
   assert.equal(requests.length, failedRequests, 'failed thumbnail retried immediately');
-  assert.ok(await run('resolve', { manual: true }));
+  assert.ok(await run('resolve', { ...knownStill, manual: true }));
   failThumbnail = false;
   await run('reset');
   requests = [];
@@ -254,10 +256,15 @@ try {
   await run('setting', 'mediaAutoLoad', 'always');
   await run('mountMedia', 400);
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
-  // No pack metadata: probe the original once to establish animation status.
-  await page.waitForFunction(() => window.packTests.resourceStats().running === 0);
+  // No pack metadata: one bounded original request establishes animation status.
+  // Wait for the deferred display-size reduction so the src is final.
+  await page.waitForFunction(
+    () =>
+      window.packTests.resourceStats().running === 0 &&
+      window.packTests.resourceStats().reducing === 0
+  );
   const firstStaticSrc = await page.locator('#root img').first().getAttribute('src');
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1);
   await page.evaluate(() => window.scrollTo(0, 15000));
   await page.waitForTimeout(100);
   assert.equal(
@@ -268,7 +275,7 @@ try {
   await run('setting', 'mediaAutoLoad', 'never');
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
-  assert.equal(requests.length, 2, 'cached media should remain available with auto-load disabled');
+  assert.equal(requests.length, 1, 'cached media should remain available with auto-load disabled');
   await run('reset');
   requests = [];
   await run('mountMedia');
