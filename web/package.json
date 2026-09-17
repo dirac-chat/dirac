@@ -11,6 +11,8 @@
     "start": "vite",
     "build": "vite build",
     "postinstall": "patch-package",
+    "test:emoji-usage": "tsx --test src/app/plugins/emoji-usage.test.ts src/app/hooks/useRecentEmoji.test.ts",
+    "test:emoji-usage:browser": "node tests/emoji-usage.browser.mjs",
     "test:message-index": "tsx --test src/app/features/message-index/*.test.ts",
     "test:settings": "tsx --test src/app/state/*.test.ts",
     "test:pack-media": "tsx --test src/app/utils/media/packMedia.test.ts src/app/utils/media/packMediaTransfer.test.ts src/app/utils/media-cache.test.ts src/app/utils/pack-media-store*.test.ts src/app/hooks/useCachedMediaSrc.test.ts src/app/utils/media/gifLoopCount.test.ts src/app/utils/media/codecs/*.test.ts src/app/utils/media/animatedThumbnailPolicy.test.ts",

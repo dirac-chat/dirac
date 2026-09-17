@@ -209,7 +209,6 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
                           imagePackRooms={imagePackRooms}
                           returnFocusOnDeactivate={false}
                           allowTextCustomEmoji={false}
-                          addToRecentEmoji={false}
                           onEmojiSelect={(key) => {
                             setTagIcon({ key });
                             setCords(undefined);

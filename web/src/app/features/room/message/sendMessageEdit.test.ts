@@ -4,6 +4,11 @@ import { EventStatus, MatrixClient, MatrixEvent, MatrixEventEvent, Room } from '
 import { getMessageEditKey, sendMessageEdit, waitForMessageEditTarget } from './sendMessageEdit';
 
 const roomId = '!room:test';
+const usageClientFields = () => ({
+  getHomeserverUrl: () => 'https://test',
+  getUserId: () => '@me:test',
+  store: { accountData: new Map() },
+});
 const message = () => {
   const event = new MatrixEvent({
     event_id: `~${roomId}:original`,
@@ -45,6 +50,7 @@ test('saving immediately waits for the original server ID, without waiting for s
   const event = message();
   const sends: unknown[][] = [];
   const mx = {
+    ...usageClientFields(),
     makeTxnId: () => 'edit',
     sendMessage: async (...args: unknown[]) => {
       sends.push(args);
@@ -139,6 +145,7 @@ test('a rejected edit removes its failed echo and the same draft can be retried'
   let attempts = 0;
   let cancelled = false;
   const mx = {
+    ...usageClientFields(),
     makeTxnId: () => 'edit',
     sendMessage: async () => {
       attempts += 1;

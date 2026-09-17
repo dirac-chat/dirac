@@ -18,7 +18,7 @@ export type ReactionsProps = {
   mEventId: string;
   canSendReaction?: boolean;
   relations: Relations;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
 };
 export const Reactions = as<'div', ReactionsProps>(
   ({ className, room, relations, mEventId, canSendReaction, onReactionToggle, ...props }, ref) => {
@@ -80,7 +80,7 @@ export const Reactions = as<'div', ReactionsProps>(
                 reaction={key}
                 shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
                 count={events.size}
-                onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
+                onClick={canSendReaction ? () => onReactionToggle(mEventId, key, undefined, 'join') : undefined}
                 onContextMenu={handleViewReaction}
                 onInspect={() =>
                   setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })
@@ -112,7 +112,7 @@ export const Reactions = as<'div', ReactionsProps>(
                   reaction={key}
                   shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
                   count={events.size}
-                  onClick={canSendReaction ? () => onReactionToggle(mEventId, key) : undefined}
+                  onClick={canSendReaction ? () => onReactionToggle(mEventId, key, undefined, 'join') : undefined}
                   onContextMenu={handleViewReaction}
                   onInspect={() =>
                     setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })

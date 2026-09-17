@@ -54,7 +54,7 @@ export type CompactedImageGroupProps = {
     ev: Parameters<MouseEventHandler<HTMLButtonElement>>[0],
     startThread?: boolean
   ) => void;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
@@ -79,7 +79,7 @@ type CompactedImageTileProps = {
     ev: Parameters<MouseEventHandler<HTMLButtonElement>>[0],
     startThread?: boolean
   ) => void;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEditId?: (eventId?: string) => void;
   outlineAttachment?: boolean;
   onImageViewerRequest?: (mEvent: MatrixEvent, alt: string) => void;
@@ -338,6 +338,7 @@ function CompactedImageTile({
           anchor={emojiBoardAnchor}
           content={
             <EmojiBoard
+              suggestionContext="reaction"
               imagePackRooms={imagePackRooms ?? []}
               returnFocusOnDeactivate={false}
               allowTextCustomEmoji
