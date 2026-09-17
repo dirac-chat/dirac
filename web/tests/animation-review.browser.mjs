@@ -91,10 +91,11 @@ try {
   await run('mountReaction');
   await animatedReady();
   assert.ok((await frames()) > 1, 'uninstalled reaction pack stayed static');
-  assert.deepEqual(requests, ['thumbnail', 'original']);
+  // Unknown animation: one bounded original request settles picture and playback.
+  assert.deepEqual(requests, ['original']);
   await run('mountReaction');
   assert.ok((await frames()) > 1);
-  assert.equal(requests.length, 2, 'warm reaction repeated downloads');
+  assert.equal(requests.length, 1, 'warm reaction repeated downloads');
 
   await reset();
   await run('setting', 'mediaAutoLoad', 'never');
@@ -110,7 +111,8 @@ try {
     () => window.packTests.resourceStats().running === 0 && document.querySelector('#root img')
   );
   assert.equal(await frames(), 1, 'oversized unknown original auto-played');
-  assert.deepEqual(requests, ['thumbnail', 'original']);
+  // The bounded original probe fails on size; the still thumbnail is the fallback.
+  assert.deepEqual(requests, ['original', 'thumbnail']);
   // A bounded probe failure must not poison the explicit preview transfer.
   oversizedHeader = false;
   await image.hover();

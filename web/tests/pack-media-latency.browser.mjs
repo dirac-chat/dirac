@@ -427,11 +427,117 @@ try {
         };
         const started = performance.now();
         check(
-          await load(mx, 'mxc://deadline/' + body, { ...opts, persist: false }),
+          await load(mx, 'mxc://deadline/' + body, {
+            ...opts,
+            persist: false,
+            // A known-still image keeps the thumbnail first so its deadline is exercised.
+            info: { is_animated: false },
+          }),
           'timeout did not fall back to original'
         );
         deadlineResults.push(performance.now() - started);
       }
+      // Adjudicated review regressions for original-first loading.
+      // 1. A hung metadata-less original must not hold the placeholder: the
+      //    still thumbnail is fetched after the head start and previewed.
+      await reset();
+      respond = (url, init) => {
+        if (new URL(url).searchParams.get('width')) return Promise.resolve(new Response(png));
+        return new Promise((resolve, reject) =>
+          init.signal.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError'))
+          )
+        );
+      };
+      const hung = new AbortController();
+      let hungPreviewMs = -1;
+      const hungStart = performance.now();
+      const hungLoad = load(mx, 'mxc://hung/original', {
+        ...opts,
+        persist: false,
+        signal: hung.signal,
+        onPreview: () => {
+          if (hungPreviewMs < 0) hungPreviewMs = performance.now() - hungStart;
+        },
+      });
+      while (hungPreviewMs < 0 && performance.now() - hungStart < 4000) await wait(10);
+      hung.abort();
+      await hungLoad;
+      check(
+        hungPreviewMs >= 0 && hungPreviewMs < 2500 && requests === 2,
+        'hung original blocked the still preview: ' + hungPreviewMs + ' ms, ' + requests
+      );
+      // 2. A wrong size claim cannot stream an unbounded original on the
+      //    critical path; the bounded probe fails over to the thumbnail.
+      await reset();
+      let lyingOrder = [];
+      respond = async (url) => {
+        const thumbnail = !!new URL(url).searchParams.get('width');
+        lyingOrder.push(thumbnail ? 'thumbnail' : 'original');
+        if (thumbnail) return new Response(png);
+        return new Response(png, { headers: { 'Content-Length': String(3 * 1024 * 1024) } });
+      };
+      check(
+        (await load(mx, 'mxc://lying/size', { ...opts, persist: false, info: { size: 1000 } })) &&
+          lyingOrder.join() === 'original,thumbnail',
+        'lying size did not fail over to the thumbnail: ' + lyingOrder.join()
+      );
+      respond = async () => {
+        await wait(10);
+        return new Response(png);
+      };
+      // 3. Unreferenced media persists only under its byte cap.
+      await reset();
+      await load(mx, 'mxc://limit/small', { ...small, persistLimit: png.size });
+      await load(mx, 'mxc://limit/large', { ...small, persistLimit: png.size - 1 });
+      await wait(150);
+      check(
+        (await disk.getPackMedia('mxc://limit/small')) &&
+          !(await disk.getPackMedia('mxc://limit/large')),
+        'persist limit was not honored'
+      );
+      // 4. An undersized pack-authored thumbnail is still replaced by the
+      //    reduced original, while a display-sized still preview is kept.
+      await reset();
+      respond = async (url) => {
+        if (url.includes('/tiny/preview')) return new Response(png);
+        if (new URL(url).searchParams.get('width')) return new Response('', { status: 404 });
+        return new Response(
+          await (await originalFetch('/tests/fixtures/pack-media/graphic.png')).blob()
+        );
+      };
+      {
+        const resource = window.packTests.modules.resource;
+        const key = resource.packResourceKey(mx, 'mxc://tiny/item', 64, true);
+        const unsubscribe = resource.subscribePackResource(key, () => {});
+        const release = resource.demandPackResource(key, Symbol(), {
+          mx,
+          mxc: 'mxc://tiny/item',
+          near: true,
+          visible: true,
+          options: { ...opts, persist: false, info: { thumbnail_url: 'mxc://tiny/preview' } },
+        });
+        const started = performance.now();
+        let width = 0;
+        while (performance.now() - started < 5000) {
+          const stats = window.packTests.resourceStats();
+          const { src } = resource.getPackResource(key);
+          if (src && stats.running === 0 && stats.reducing === 0) {
+            const bitmap = await createImageBitmap(await (await fetch(src)).blob());
+            width = bitmap.width;
+            bitmap.close();
+            if (width >= 64) break;
+          }
+          await wait(20);
+        }
+        release();
+        unsubscribe();
+        check(width >= 64, 'undersized authored thumbnail was kept: ' + width);
+      }
+      respond = async () => {
+        await wait(10);
+        return new Response(png);
+      };
       window.fetch = originalFetch;
       IDBObjectStore.prototype.get = oldGet;
       IDBObjectStore.prototype.openCursor = oldCursor;
@@ -445,6 +551,7 @@ try {
         deadlineResults,
         progressivePreview: true,
         sharedCancellation: true,
+        hungOriginalPreviewMs: hungPreviewMs,
       };
     });
     console.log('Loading:', JSON.stringify(loading));
@@ -506,12 +613,14 @@ try {
     }
     await page.evaluate(() => window.packTests.drawerScroll(0));
     await page.waitForFunction(sample);
-    // Let poster preparation and pending prefetch finish before the warm run.
+    // Let poster preparation, deferred still reduction and pending prefetch
+    // finish before the warm run.
     await page.waitForFunction(
       () =>
         window.packTests.resourceStats().queued === 0 &&
         window.packTests.resourceStats().speculative === 0 &&
         window.packTests.resourceStats().running === 0 &&
+        window.packTests.resourceStats().reducing === 0 &&
         window.packTests.resourceStats().ready === 400
     );
     await page.waitForTimeout(200);
@@ -668,8 +777,8 @@ try {
   await page.clock.fastForward(3500);
   await page.waitForFunction(() => document.querySelector('#root img')?.complete);
   await page.waitForFunction(() => window.packTests.resourceStats().running === 0);
-  // Recovery checks both the static thumbnail and unknown original once.
-  assert.equal(requests, 4, 'visible reactions failed to share automatic recovery');
+  // Recovery needs only the unknown original once; the thumbnail is not retried.
+  assert.equal(requests, 3, 'visible reactions failed to share automatic recovery');
   await page.evaluate(() => window.packTests.reset());
   animationUpgrade = true;
   failAnimation = true;

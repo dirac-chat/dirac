@@ -82,6 +82,31 @@ test('budget eviction removes the oldest entries first with the real store', asy
   assert.notEqual(await getPackMedia(`mxc://server/evict-${entryCount - 1}`), undefined);
 });
 
+test('budget eviction spends unreferenced media before referenced pack media', async () => {
+  const { putPackMedia, getPackMedia, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES } = await loadFresh();
+  const entryBytes = MAX_ENTRY_BYTES;
+  const capacity = Math.floor(MAX_TOTAL_BYTES / entryBytes);
+  // The oldest entries are referenced pack media; a flood of newer unreferenced
+  // media must displace only itself.
+  await putPackMedia('mxc://server/pack-0', makeBlob(entryBytes));
+  await putPackMedia('mxc://server/pack-1', makeBlob(entryBytes));
+  for (let i = 0; i < capacity + 2; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await putPackMedia(`mxc://server/flood-${i}`, makeBlob(entryBytes), true);
+  }
+  assert.notEqual(await getPackMedia('mxc://server/pack-0'), undefined);
+  assert.notEqual(await getPackMedia('mxc://server/pack-1'), undefined);
+  assert.equal(await getPackMedia('mxc://server/flood-0'), undefined);
+  assert.notEqual(await getPackMedia(`mxc://server/flood-${capacity + 1}`), undefined);
+  // An unreferenced rewrite of a referenced entry must not demote it.
+  await putPackMedia('mxc://server/pack-0', makeBlob(entryBytes), true);
+  for (let i = 0; i < 3; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await putPackMedia(`mxc://server/flood-late-${i}`, makeBlob(entryBytes), true);
+  }
+  assert.notEqual(await getPackMedia('mxc://server/pack-0'), undefined);
+});
+
 test('concurrent puts (20 at once) all land and none evicts a fresh entry', async () => {
   // This is the scenario the mutex fix targets directly: the emoji board
   // fires one putPackMedia call per intersecting item, all around the same

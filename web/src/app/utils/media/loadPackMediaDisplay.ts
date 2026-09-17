@@ -38,12 +38,20 @@ export const packBlobAnimated = (blob: Blob): Promise<boolean> => {
   return check;
 };
 
+// A metadata-less original settles animation in one request, but a slow or
+// hung original must not hold the placeholder: after this head start the still
+// server thumbnail is fetched in parallel so a preview appears while the
+// original continues (and upgrades the preview if it turns out animated).
+export const PREVIEW_HEAD_START_MS = 1000;
+
 export type PackDisplayOptions = {
   info?: PackImage['info'];
   size: number;
   animate: boolean;
   authentication: boolean;
   persist: boolean;
+  // Largest Blob this consumer may write to disk; unreferenced media stays small.
+  persistLimit?: number;
   allowNetwork: boolean;
   manual: boolean;
   retry?: boolean;
@@ -59,7 +67,13 @@ export const loadPackMediaDisplay = async (
   options: PackDisplayOptions
 ): Promise<Blob | undefined> => {
   const { info, size, animate, authentication, persist, allowNetwork, manual } = options;
-  const originalLimit = !manual && info?.size === undefined ? 2 * 1024 * 1024 : Infinity;
+  const unknownAnimation = packIsAnimated(info) === undefined;
+  // An original requested first only to settle unknown animation is a bounded
+  // probe even when metadata claims a size: a wrong size must not stream an
+  // unbounded body on the critical path. Known-large originals keep their
+  // existing automatic fallback behavior.
+  const probe = unknownAnimation && (info?.size === undefined || info.size <= 2 * 1024 * 1024);
+  const originalLimit = !manual && (info?.size === undefined || probe) ? 2 * 1024 * 1024 : Infinity;
   const generation = packMediaGeneration();
   let completed = false;
   const networkController = new AbortController();
@@ -115,11 +129,18 @@ export const loadPackMediaDisplay = async (
       if (animated && !manual && isPathologicalResolution(dimensions?.width, dimensions?.height))
         return;
       if (cancelled()) return;
-      if (persist && !persisted.get(blob)?.has(source.key)) {
+      if (
+        persist &&
+        blob.size <= (options.persistLimit ?? Infinity) &&
+        !persisted.get(blob)?.has(source.key)
+      ) {
         const keys = rememberPersisted(blob, source);
-        void putPackMedia(source.diskKey, blob).then((stored) => {
-          if (!stored) keys.delete(source.key);
-        });
+        // A byte-capped consumer is, by construction, one no pack references.
+        void putPackMedia(source.diskKey, blob, options.persistLimit !== undefined).then(
+          (stored) => {
+            if (!stored) keys.delete(source.key);
+          }
+        );
       }
       if (!animate && animated) return;
       if (animate && packIsAnimated(info) !== false && !animated && !source.original) {
@@ -220,8 +241,31 @@ export const loadPackMediaDisplay = async (
       clearTimeout(timer);
       if (winner) return winner;
     }
+    const token = authentication ? mx.getAccessToken() : undefined;
+    const previewFallback = async (source: Source) => {
+      if (cancelled() || winner || preview) return;
+      const failed = failedSources.get(failureKey(source));
+      if (!options.retry && failed && failed.until > Date.now()) return;
+      try {
+        const blob = await transferPackMedia(
+          source.key,
+          source.url,
+          token,
+          false,
+          networkController.signal,
+          Infinity,
+          !manual
+        );
+        if (cancelled() || winner) return;
+        failedSources.delete(failureKey(source));
+        await accept(blob, source);
+      } catch (error) {
+        failure(source, error);
+      }
+    };
     for (const source of sources) {
       if (cancelled()) return undefined;
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const cached = getCachedMedia('pack', source.key);
         if (cached) {
@@ -250,12 +294,21 @@ export const loadPackMediaDisplay = async (
           if (!(failed.error instanceof PackMediaTooLargeError)) options.onFailure?.(failed.error);
           continue;
         }
+        const index = sources.indexOf(source);
+        const fallback =
+          source.original && !manual && unknownAnimation
+            ? sources.find((candidate, i) => i > index && !candidate.original)
+            : undefined;
+        if (fallback)
+          fallbackTimer = setTimeout(() => {
+            void previewFallback(fallback);
+          }, PREVIEW_HEAD_START_MS);
         const blob = await Promise.race([
           cachedResult,
           transferPackMedia(
             source.key,
             source.url,
-            authentication ? mx.getAccessToken() : undefined,
+            token,
             source.original,
             networkController.signal,
             source.original ? originalLimit : Infinity,
@@ -269,6 +322,8 @@ export const loadPackMediaDisplay = async (
         if (winner) return winner;
       } catch (error) {
         failure(source, error);
+      } finally {
+        clearTimeout(fallbackTimer);
       }
     }
     return cancelled() ? undefined : preview;
