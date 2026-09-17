@@ -18,6 +18,44 @@ export type EmojiScore = UsageEmoji & { reaction: number; message: number; lastU
 
 export const EMOJI_HALF_LIFE = 14 * 24 * 60 * 60 * 1000;
 export const EMOJI_USAGE_PREFIX = 'chat.dirac.emoji_usage.v1.';
+// A year is >26 half-lives. Bound the private undo journal as well as its age.
+// The synchronized floor prevents an offline writer resurrecting evicted uses.
+export const EMOJI_HISTORY_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
+export const EMOJI_HISTORY_MAX_BYTES = 1500000;
+export type UsageFloor = { at: number; id: string };
+export const compareUsagePosition = (a: UsageFloor, b: UsageFloor): number =>
+  a.at - b.at || a.id.localeCompare(b.id);
+export const readUsageFloor = (content: unknown): UsageFloor => {
+  const floor = (content as { floor?: UsageFloor } | null)?.floor;
+  return floor && Number.isFinite(floor.at) && typeof floor.id === 'string'
+    ? floor
+    : { at: 0, id: '' };
+};
+
+export function compactEmojiUsage(
+  operations: EmojiUsageOperation[],
+  floor: UsageFloor,
+  now: number
+): { operations: EmojiUsageOperation[]; floor: UsageFloor } {
+  const ageFloor = { at: now - EMOJI_HISTORY_MAX_AGE, id: '' };
+  let nextFloor = compareUsagePosition(floor, ageFloor) > 0 ? floor : ageFloor;
+  const unique = new Map(operations.map((op) => [op.id, op]));
+  const sorted = [...unique.values()]
+    .filter((op) => compareUsagePosition(op, nextFloor) > 0)
+    .sort((a, b) => compareUsagePosition(b, a));
+  let size = 0;
+  const retained: EmojiUsageOperation[] = [];
+  sorted.some((op) => {
+    size += JSON.stringify(op).length * 2;
+    if (size > EMOJI_HISTORY_MAX_BYTES) {
+      nextFloor = { at: op.at, id: op.id };
+      return true;
+    }
+    retained.push(op);
+    return false;
+  });
+  return { operations: retained, floor: nextFloor };
+}
 export const EMOJI_WEIGHTS = {
   reaction: { reaction: 1, message: 0.25 },
   join: { reaction: 0.5, message: 0.125 },
@@ -51,7 +89,7 @@ export const usageEmoji = (key: string, shortcode?: string): UsageEmoji | undefi
 // Match complete sequences before looking them up, so an unknown joined emoji
 // cannot accidentally teach its individual constituent emojis.
 const unicodePattern = new RegExp(
-  '(?:[0-9#*]\\uFE0F?\\u20E3|[\\u{1F1E6}-\\u{1F1FF}]{2}|' +
+  '(?:[0-9#*]\\uFE0F?\\u20E3|[\\u{1F1E6}-\\u{1F1FF}]{1,2}|' +
     '\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})*' +
     '(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})*)*' +
     '(?:[\\u{E0020}-\\u{E007E}]+\\u{E007F})?)',

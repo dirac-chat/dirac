@@ -11,8 +11,10 @@ const mx = Object.assign(new EventEmitter(), {
   store: { accountData: new Map() },
   getUserId: () => '@emoji-test:server',
   getHomeserverUrl: () => 'https://server',
-  setAccountDataRaw: async () => {
-    throw new Error('offline');
+  secretStorage: {
+    store: async () => {
+      throw new Error('offline');
+    },
   },
 }) as unknown as MatrixClient;
 const stop = startEmojiUsageTracking(mx);

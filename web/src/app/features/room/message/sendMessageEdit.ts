@@ -7,6 +7,7 @@ import {
   Room,
 } from 'matrix-js-sdk';
 import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
+import { prepareMessageEditUsage } from '../../../plugins/emoji-usage-store';
 
 // Transaction IDs survive the local-echo -> server-ID transition. Include the
 // sender because transaction IDs are only unique within a sending client.
@@ -72,6 +73,7 @@ export const sendMessageEdit = async (
   const eventId = await waitForMessageEditTarget(event, signal);
   if (signal.aborted) throw new Error('Edit cancelled');
   const txnId = mx.makeTxnId();
+  prepareMessageEditUsage(mx, txnId, event.getContent());
   try {
     return await mx.sendMessage(
       room.roomId,

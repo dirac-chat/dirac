@@ -9,29 +9,38 @@ import {
 } from 'matrix-js-sdk';
 import {
   EMOJI_USAGE_PREFIX,
+  EMOJI_HISTORY_MAX_AGE,
   EmojiUsageOperation,
+  UsageFloor,
+  compactEmojiUsage,
+  compareUsagePosition,
   extractMessageEmojis,
+  readUsageFloor,
   readUsageOperations,
   usageEmoji,
 } from './emoji-usage';
+import { readEncryptedEmojiUsage, writeEncryptedEmojiUsage } from './emoji-usage-crypto';
 
 type Shard = { operations: EmojiUsageOperation[]; dirty: boolean };
 type UsageStore = {
   shards: Map<string, Shard>;
+  remote: Map<string, MatrixEvent>;
+  remoteVersion: number;
   listeners: Set<() => void>;
   revision: number;
   writer: string;
   chunk: number;
   since: number;
+  floor: UsageFloor;
   storagePrefix: string;
   reactions: Map<string, 'reaction' | 'join'>;
   timer?: ReturnType<typeof setTimeout>;
   flushing: boolean;
+  reading?: Promise<void>;
   stopped: boolean;
   cleanup?: () => void;
 };
 const stores = new WeakMap<MatrixClient, UsageStore>();
-
 const storageRead = (key: string): string | null => {
   try {
     return globalThis.localStorage?.getItem(key) ?? null;
@@ -44,14 +53,70 @@ const storageWrite = (key: string, value: string | null) => {
     if (value === null) globalThis.localStorage?.removeItem(key);
     else globalThis.localStorage?.setItem(key, value);
   } catch {
-    /* Storage failure must never prevent sending. */
+    /* Learning must never prevent sending. */
   }
 };
-
+const storageKeys = (): string[] => {
+  try {
+    const storage = globalThis.localStorage;
+    return Array.from({ length: storage?.length ?? 0 }, (_, i) => storage.key(i)).filter(
+      (key): key is string => !!key
+    );
+  } catch {
+    return [];
+  }
+};
+const readJson = (key: string): unknown => {
+  try {
+    return JSON.parse(storageRead(key) ?? '{}');
+  } catch {
+    return {};
+  }
+};
 const notify = (store: UsageStore) => {
   store.revision += 1;
   store.listeners.forEach((listener) => listener());
 };
+const persistShard = (store: UsageStore, type: string, shard: Shard) => {
+  storageWrite(
+    `${store.storagePrefix}${type}`,
+    JSON.stringify({
+      operations: shard.operations,
+      floor: store.floor,
+      dirty: shard.dirty,
+    })
+  );
+};
+
+function compactStore(store: UsageStore) {
+  const all: EmojiUsageOperation[] = [];
+  const owners = new Map<string, string>();
+  // Pick one physical copy, so replicas cannot multiply the storage budget.
+  [...store.shards.keys()].sort().forEach((type) => {
+    store.shards.get(type)?.operations.forEach((op) => {
+      if (!owners.has(op.id)) {
+        owners.set(op.id, type);
+        all.push(op);
+      }
+    });
+  });
+  const compacted = compactEmojiUsage(all, store.floor, Date.now());
+  store.floor = compacted.floor;
+  storageWrite(`${store.storagePrefix}floor`, JSON.stringify({ floor: store.floor }));
+  const keep = new Set(compacted.operations.map((op) => op.id));
+  let changed = false;
+  store.shards.forEach((shard, type) => {
+    const operations = shard.operations.filter(
+      (op) => keep.has(op.id) && owners.get(op.id) === type
+    );
+    if (operations.length === shard.operations.length) return;
+    shard.operations = operations;
+    shard.dirty = true;
+    persistShard(store, type, shard);
+    changed = true;
+  });
+  if (changed) notify(store);
+}
 
 const getStore = (mx: MatrixClient): UsageStore => {
   const existing = stores.get(mx);
@@ -63,81 +128,87 @@ const getStore = (mx: MatrixClient): UsageStore => {
   storageWrite(`${storagePrefix}since`, String(since));
   const store: UsageStore = {
     shards: new Map(),
+    remote: new Map(),
+    remoteVersion: 0,
     listeners: new Set(),
     revision: 0,
-    writer: globalThis.crypto.randomUUID(),
+    writer: crypto.randomUUID(),
     chunk: 0,
     since,
     storagePrefix,
+    floor: readUsageFloor(readJson(`${storagePrefix}floor`)),
     flushing: false,
     stopped: false,
     reactions: new Map(),
   };
   mx.store.accountData.forEach((event, type) => {
-    if (type.startsWith(EMOJI_USAGE_PREFIX)) {
-      store.shards.set(type, { operations: readUsageOperations(event.getContent()), dirty: false });
-    }
+    if (type.startsWith(EMOJI_USAGE_PREFIX)) store.remote.set(type, event);
   });
-  try {
-    const storage = globalThis.localStorage;
-    Array.from({ length: storage?.length ?? 0 }, (_, index) => storage.key(index)).forEach(
-      (key) => {
-        if (!key) return;
-        if (!key.startsWith(`${storagePrefix}${EMOJI_USAGE_PREFIX}`)) return;
-        const type = key.slice(storagePrefix.length);
-        const operations = readUsageOperations(JSON.parse(storageRead(key) ?? '{}'));
-        const known = new Map(store.shards.get(type)?.operations.map((op) => [op.id, op]));
-        operations.forEach((op) => known.set(op.id, op));
-        store.shards.set(type, { operations: [...known.values()], dirty: true });
-      }
-    );
-  } catch {
-    /* Ignore an unreadable local cache. The account data is authoritative. */
-  }
+  storageKeys().forEach((key) => {
+    if (key.startsWith(`${storagePrefix}reaction:`) || key.startsWith(`${storagePrefix}edit:`)) {
+      const intent = readJson(key) as { at?: number };
+      if (!intent.at || intent.at < Date.now() - EMOJI_HISTORY_MAX_AGE) storageWrite(key, null);
+      return;
+    }
+    if (!key.startsWith(`${storagePrefix}${EMOJI_USAGE_PREFIX}`)) return;
+    const data = readJson(key);
+    const floor = readUsageFloor(data);
+    if (compareUsagePosition(floor, store.floor) > 0) store.floor = floor;
+    store.shards.set(key.slice(storagePrefix.length), {
+      operations: readUsageOperations(data),
+      dirty: (data as { dirty?: boolean }).dirty !== false,
+    });
+  });
   stores.set(mx, store);
+  compactStore(store);
   return store;
 };
 
-const persistShard = (store: UsageStore, type: string, shard: Shard) => {
-  storageWrite(`${store.storagePrefix}${type}`, JSON.stringify({ operations: shard.operations }));
-};
-
-// Each live writer has its own small account-data chunks. Two devices/tabs never
-// overwrite a shared counter. Records are immutable and merge by event ID.
-// Retaining contributions also makes removals reverse the original decayed
-// weight instead of subtracting a fresh point from somebody else's usage.
+/** Encrypt the journal with existing SSSS keys; never fall back to plaintext.
+ * If recovery is locked/not configured, local learning and its durable queue
+ * keep working. A later unlock/sync retries without introducing any new UI.
+ */
 export async function flushEmojiUsage(mx: MatrixClient): Promise<void> {
   const store = getStore(mx);
   if (store.flushing || store.stopped) return;
   if (store.timer) clearTimeout(store.timer);
   store.timer = undefined;
   store.flushing = true;
+  compactStore(store);
   try {
-    const entries = [...store.shards.entries()].filter(([, shard]) => shard.dirty);
-    // Serialize writes to avoid bursting one request per restored chunk.
-    await entries.reduce(async (previous, [type, shard]) => {
-      await previous;
-      if (store.stopped) return;
-      shard.dirty = false;
-      const operations = shard.operations.slice();
-      try {
-        // One SDK write path; local snapshots update immediately without waiting
-        // for /sync. The durable cache stays until the remote echo includes it.
-        await mx.setAccountDataRaw(
-          type as Parameters<MatrixClient['setAccountDataRaw']>[0],
-          { operations } as never
-        );
-      } catch {
-        shard.dirty = true;
-      }
-    }, Promise.resolve());
+    await [...store.shards.entries()]
+      .filter(([, shard]) => shard.dirty)
+      .reduce(async (previous, [type, shard]) => {
+        await previous;
+        if (store.stopped) return;
+        shard.dirty = false;
+        const operations = shard.operations.slice();
+        try {
+          await writeEncryptedEmojiUsage(
+            mx,
+            type,
+            operations.length ? JSON.stringify({ operations, floor: store.floor }) : null
+          );
+          if (store.stopped) return;
+          if (!shard.dirty) {
+            if (operations.length) persistShard(store, type, shard);
+            else {
+              store.shards.delete(type);
+              storageWrite(`${store.storagePrefix}${type}`, null);
+            }
+          }
+        } catch {
+          shard.dirty = true;
+          persistShard(store, type, shard);
+        }
+      }, Promise.resolve());
   } finally {
     store.flushing = false;
     if (!store.stopped && [...store.shards.values()].some((shard) => shard.dirty)) {
       store.timer = setTimeout(() => {
         store.timer = undefined;
         flushEmojiUsage(mx).catch(() => undefined);
-      }, 5000);
+      }, 30000);
     }
   }
 }
@@ -150,9 +221,66 @@ function scheduleFlush(mx: MatrixClient, store: UsageStore) {
   }, 300);
 }
 
+/** Import encrypted chunks, retrying locked chunks after normal account sync. */
+export function readRemoteEmojiUsage(mx: MatrixClient): Promise<void> {
+  const store = getStore(mx);
+  if (store.reading) return store.reading;
+  if (store.stopped) return Promise.resolve();
+  const version = store.remoteVersion;
+  store.reading = (async () => {
+    try {
+      await [...store.remote.entries()].reduce(async (previousRead, [type, event]) => {
+        await previousRead;
+        if (store.stopped) return;
+        try {
+          // Empty account data is a deleted, compacted chunk. Never read the old
+          // pre-review plaintext format from the server.
+          const empty = Object.keys(event.getContent()).length === 0;
+          const text = empty ? undefined : await readEncryptedEmojiUsage(mx, type, event);
+          if (store.stopped) return;
+          const data = text ? JSON.parse(text) : {};
+          const incoming = readUsageOperations(data);
+          const floor = readUsageFloor(data);
+          if (compareUsagePosition(floor, store.floor) > 0) store.floor = floor;
+          const previous = store.shards.get(type);
+          const known = new Map(previous?.operations.map((op) => [op.id, op]));
+          const { size } = known;
+          incoming.forEach((op) => {
+            if (!known.has(op.id)) known.set(op.id, op);
+          });
+          const active = [...known.values()].filter(
+            (op) => compareUsagePosition(op, store.floor) > 0
+          );
+          const missing = active.some((op) => !incoming.some((other) => other.id === op.id));
+          const shard = previous ?? { operations: [], dirty: false };
+          shard.operations = active;
+          shard.dirty = missing || incoming.length !== active.length;
+          store.shards.set(type, shard);
+          compactStore(store);
+          if (shard.operations.length || shard.dirty) persistShard(store, type, shard);
+          else {
+            store.shards.delete(type);
+            storageWrite(`${store.storagePrefix}${type}`, null);
+          }
+          if (known.size !== size || active.length !== size) notify(store);
+          if (store.remote.get(type) === event) store.remote.delete(type);
+        } catch {
+          /* Keep pending until the existing recovery key is available. */
+        }
+      }, Promise.resolve());
+    } finally {
+      store.reading = undefined;
+      scheduleFlush(mx, store);
+    }
+    if (version !== store.remoteVersion) await readRemoteEmojiUsage(mx);
+  })();
+  return store.reading;
+}
+
 export function recordEmojiUsage(mx: MatrixClient, operation: EmojiUsageOperation): void {
   const store = getStore(mx);
   if (
+    compareUsagePosition(operation, store.floor) <= 0 ||
     [...store.shards.values()].some((shard) =>
       shard.operations.some((op) => op.id === operation.id)
     )
@@ -171,6 +299,7 @@ export function recordEmojiUsage(mx: MatrixClient, operation: EmojiUsageOperatio
   }
   shard.operations.push(operation);
   shard.dirty = true;
+  compactStore(store);
   persistShard(store, type, shard);
   notify(store);
   scheduleFlush(mx, store);
@@ -186,13 +315,27 @@ export const subscribeEmojiUsage = (mx: MatrixClient, listener: () => void): (()
     store.listeners.delete(listener);
   };
 };
-
 export function prepareReactionUsage(mx: MatrixClient, txnId: string, joined: boolean): void {
   const store = getStore(mx);
-  store.reactions.set(txnId, joined ? 'join' : 'reaction');
-  storageWrite(`${store.storagePrefix}reaction:${txnId}`, joined ? 'join' : 'reaction');
+  const kind = joined ? 'join' : 'reaction';
+  store.reactions.set(txnId, kind);
+  storageWrite(`${store.storagePrefix}reaction:${txnId}`, JSON.stringify({ kind, at: Date.now() }));
 }
 
+export function prepareMessageEditUsage(
+  mx: MatrixClient,
+  txnId: string,
+  previousContent: Record<string, unknown>
+): void {
+  const store = getStore(mx);
+  storageWrite(
+    `${store.storagePrefix}edit:${txnId}`,
+    JSON.stringify({
+      at: Date.now(),
+      emojis: extractMessageEmojis(previousContent),
+    })
+  );
+}
 /** Capture only confirmed own sends. Timeline reads and other senders teach nothing. */
 export function observeEmojiUsageEvent(
   mx: MatrixClient,
@@ -202,6 +345,12 @@ export function observeEmojiUsageEvent(
   const store = getStore(mx);
   const id = event.getId();
   const txnId = event.getTxnId() ?? event.getUnsigned().transaction_id;
+  if (txnId && event.getSender() === mx.getUserId() && event.status === EventStatus.CANCELLED) {
+    store.reactions.delete(txnId);
+    storageWrite(`${store.storagePrefix}reaction:${txnId}`, null);
+    storageWrite(`${store.storagePrefix}edit:${txnId}`, null);
+    return;
+  }
   if (
     !id ||
     id.startsWith('~') ||
@@ -214,7 +363,9 @@ export function observeEmojiUsageEvent(
   // The first v1 run starts fresh. Never import legacy picker counts or old
   // own events encountered while paging backwards through a room.
   if (!localEcho && event.getTs() < store.since) return;
-  const at = Math.min(event.getTs(), Date.now());
+  // A local event retains its construction timestamp through failed sends and
+  // retries. Learning begins at successful confirmation, not draft/send creation.
+  const at = localEcho ? Date.now() : Math.min(event.getTs(), Date.now());
   const content = event.getOriginalContent();
   if (event.isRedaction()) {
     const target = event.getAssociatedId();
@@ -226,11 +377,14 @@ export function observeEmojiUsageEvent(
     const emoji = typeof key === 'string' ? usageEmoji(key, content.shortcode) : undefined;
     if (!emoji) return;
     const source =
-      store.reactions.get(txnId) ?? storageRead(`${store.storagePrefix}reaction:${txnId}`);
+      store.reactions.get(txnId) ??
+      (readJson(`${store.storagePrefix}reaction:${txnId}`) as { kind?: string }).kind;
+    // Other tabs see the same transaction echo, but must not invent its source.
+    if (source !== 'join' && source !== 'reaction') return;
     const kind = source === 'join' ? 'join' : 'reaction';
     recordEmojiUsage(mx, { id, target: id, at, kind, emojis: [emoji] });
-    // Keep provenance for repeated echoes/recovery; removing it too early could
-    // turn a joined reaction into full credit after a crash before account sync.
+    store.reactions.delete(txnId);
+    storageWrite(`${store.storagePrefix}reaction:${txnId}`, null);
     return;
   }
   if (event.getType() !== 'm.room.message') return;
@@ -255,14 +409,31 @@ export function observeEmojiUsageEvent(
     ? mx.getRoom(event.getRoomId() ?? '')?.findEventById(editTarget)
     : undefined;
   if (!editing && extracted.length === 0) return;
+  const editIntent = readJson(`${store.storagePrefix}edit:${txnId}`) as { emojis?: unknown };
+  // Only the sending session/persisted intent knows the pre-edit content. An
+  // unrelated tab must wait for that contribution rather than guess a baseline.
+  if (editing && !localEcho && !Array.isArray(editIntent.emojis)) return;
+  const baseline =
+    readUsageOperations({
+      operations: [
+        {
+          id,
+          target: editTarget ?? id,
+          at,
+          kind: 'edit',
+          emojis: editIntent.emojis ?? extractMessageEmojis(original?.getOriginalContent() ?? {}),
+        },
+      ],
+    })[0]?.emojis ?? [];
   recordEmojiUsage(mx, {
     id,
     target: editTarget ?? id,
     at,
     kind: editing ? 'edit' : 'message',
     emojis: extracted,
-    ...(editing ? { baseline: extractMessageEmojis(original?.getOriginalContent() ?? {}) } : {}),
+    ...(editing ? { baseline } : {}),
   });
+  storageWrite(`${store.storagePrefix}edit:${txnId}`, null);
 }
 
 export function startEmojiUsageTracking(mx: MatrixClient): () => void {
@@ -270,35 +441,23 @@ export function startEmojiUsageTracking(mx: MatrixClient): () => void {
   if (store.cleanup) return store.cleanup;
   store.stopped = false;
   const onAccountData = (event: MatrixEvent) => {
-    const type = event.getType();
-    if (!type.startsWith(EMOJI_USAGE_PREFIX)) return;
-    const incoming = readUsageOperations(event.getContent());
-    const previous = store.shards.get(type);
-    const known = new Map(previous?.operations.map((op) => [op.id, op]));
-    const { size } = known;
-    incoming.forEach((op) => {
-      if (!known.has(op.id)) known.set(op.id, op);
-    });
-    const missing = [...known.keys()].some((id) => !incoming.some((op) => op.id === id));
-    const shard = previous ?? { operations: [], dirty: false };
-    shard.operations = [...known.values()];
-    shard.dirty = missing;
-    store.shards.set(type, shard);
-    if (missing) {
-      persistShard(store, type, shard);
-      scheduleFlush(mx, store);
-    } else storageWrite(`${store.storagePrefix}${type}`, null);
-    if (known.size !== size) notify(store);
+    if (!event.getType().startsWith(EMOJI_USAGE_PREFIX)) return;
+    store.remote.set(event.getType(), event);
+    store.remoteVersion += 1;
+    readRemoteEmojiUsage(mx).catch(() => undefined);
   };
   const observe = (event: MatrixEvent) => observeEmojiUsageEvent(mx, event);
   const observeLocal = (event: MatrixEvent) => observeEmojiUsageEvent(mx, event, true);
-  const onSync = () => scheduleFlush(mx, store);
+  const onSync = () => {
+    readRemoteEmojiUsage(mx).catch(() => undefined);
+    scheduleFlush(mx, store);
+  };
   mx.on(ClientEvent.AccountData, onAccountData);
   mx.on(RoomEvent.LocalEchoUpdated, observeLocal);
   mx.on(RoomEvent.Timeline, observe);
   mx.on(MatrixEventEvent.Decrypted, observe);
   mx.on(ClientEvent.Sync, onSync);
-  scheduleFlush(mx, store);
+  onSync();
   store.cleanup = () => {
     store.stopped = true;
     if (store.timer) clearTimeout(store.timer);
@@ -312,5 +471,4 @@ export function startEmojiUsageTracking(mx: MatrixClient): () => void {
   };
   return store.cleanup;
 }
-
 export const stopEmojiUsageTracking = (mx: MatrixClient): void => stores.get(mx)?.cleanup?.();

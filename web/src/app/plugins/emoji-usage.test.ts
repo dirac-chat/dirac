@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EMOJI_HALF_LIFE,
+  EMOJI_HISTORY_MAX_AGE,
+  EMOJI_HISTORY_MAX_BYTES,
   EmojiUsageOperation,
   extractMessageEmojis,
   normalizeEmojiKey,
+  nativeEmojiByKey,
   rankEmojiUsage,
   readUsageOperations,
   scoreEmojiUsage,
+  compactEmojiUsage,
 } from './emoji-usage';
 
 const time = 1800000000000;
@@ -153,4 +157,29 @@ test('bad stored data cannot introduce unknown emojis or nonfinite scores', () =
   });
   assert.equal(operations.length, 1);
   assert.deepEqual(operations[0].emojis, [{ key: '😂' }]);
+});
+
+test('every native emoji offered by the picker, including regional letters, counts in messages', () => {
+  nativeEmojiByKey.forEach((emoji, key) => {
+    assert.deepEqual(extractMessageEmojis({ body: emoji.unicode }), [{ key }], emoji.unicode);
+  });
+  assert.deepEqual(extractMessageEmojis({ body: '🇺🇸' }), [{ key: '🇺🇸' }]);
+});
+
+test('history is bounded and its floor rejects stale offline records after compaction', () => {
+  const large = Array.from({ length: 12000 }, (_, i) => op(`$${i}`, 'message', ['😂'], time + i));
+  const compacted = compactEmojiUsage(large, { at: 0, id: '' }, time + 12000);
+  assert.ok(compacted.operations.length < large.length);
+  assert.ok(
+    compacted.operations.reduce((bytes, entry) => bytes + JSON.stringify(entry).length * 2, 0) <=
+      EMOJI_HISTORY_MAX_BYTES
+  );
+  const restored = compactEmojiUsage(
+    [...compacted.operations, large[0]],
+    compacted.floor,
+    time + 12000
+  );
+  assert.deepEqual(restored, compacted);
+  const ancient = op('$ancient', 'message', ['👍'], time - EMOJI_HISTORY_MAX_AGE - 1);
+  assert.deepEqual(compactEmojiUsage([ancient], { at: 0, id: '' }, time).operations, []);
 });
