@@ -7,7 +7,7 @@ import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
 import { getMemberDisplayName } from '../../utils/room';
 import { eventWithShortcode, getMxIdLocalPart } from '../../utils/matrix';
-import { useTouchPreview } from '../../hooks/useTouchPreview';
+import { useLongPress } from '../../hooks/useLongPress';
 
 export const Reaction = as<
   'button',
@@ -19,7 +19,14 @@ export const Reaction = as<
     onInspect?: () => void;
   }
 >(({ className, count, reaction, shortcode, roomId, onInspect, ...props }, ref) => {
-  const hold = useTouchPreview(useCallback(() => onInspect?.(), [onInspect]));
+  const hold = useLongPress(
+    useCallback(() => onInspect?.(), [onInspect]),
+    {
+      ignoreInteractive: false,
+      disabled: !onInspect,
+      identity: reaction,
+    }
+  );
   return (
     <Box
       as="button"
@@ -28,19 +35,15 @@ export const Reaction = as<
       shrink="No"
       gap="200"
       {...props}
+      {...hold}
       onPointerDownCapture={(event) => {
-        if (event.pointerType !== 'touch') hold.suppressClick.current = false;
+        hold.onPointerDownCapture(event);
         props.onPointerDownCapture?.(event);
       }}
       onTouchStart={onInspect ? hold.onTouchStart : props.onTouchStart}
-      onTouchMove={onInspect ? hold.onTouchMove : props.onTouchMove}
-      onTouchEnd={onInspect ? hold.onTouchEnd : props.onTouchEnd}
-      onTouchCancel={onInspect ? hold.onTouchCancel : props.onTouchCancel}
       onClickCapture={(event) => {
-        if (onInspect && hold.suppressClick.current) {
-          event.preventDefault();
-          event.stopPropagation();
-        } else props.onClickCapture?.(event);
+        hold.onClickCapture(event);
+        if (!event.isPropagationStopped()) props.onClickCapture?.(event);
       }}
       ref={ref}
     >

@@ -27,7 +27,8 @@
     "fix:prettier": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
-    "test:avatar-media:browser": "node tests/avatar-media.browser.mjs"
+    "test:avatar-media:browser": "node tests/avatar-media.browser.mjs",
+    "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs"
   },
   "keywords": [],
   "author": "Dirac contributors",
