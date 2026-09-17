@@ -89,7 +89,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import { useLongPress } from '../../../hooks/useLongPress';
+import { isInteractivePressTarget, useLongPress } from '../../../hooks/useLongPress';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { mediaStableId } from '../../../utils/downloadName';
@@ -1116,8 +1116,7 @@ export const Message = as<'div', MessageProps>(
 
     const handleContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
       if (evt.altKey || !window.getSelection()?.isCollapsed || edit) return;
-      const tag = (evt.target as any).tagName;
-      if (typeof tag === 'string' && tag.toLowerCase() === 'a') return;
+      if (isInteractivePressTarget(evt.target)) return;
       evt.preventDefault();
       setMenuAnchor({
         x: evt.clientX,
@@ -1141,7 +1140,8 @@ export const Message = as<'div', MessageProps>(
           });
         },
         [edit]
-      )
+      ),
+      { identity: mEvent.getId(), disabled: edit }
     );
 
     const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -1601,8 +1601,7 @@ export const Event = as<'div', EventProps>(
 
     const handleContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
       if (evt.altKey || !window.getSelection()?.isCollapsed) return;
-      const tag = (evt.target as any).tagName;
-      if (typeof tag === 'string' && tag.toLowerCase() === 'a') return;
+      if (isInteractivePressTarget(evt.target)) return;
       evt.preventDefault();
       setMenuAnchor({
         x: evt.clientX,
@@ -1622,7 +1621,8 @@ export const Event = as<'div', EventProps>(
           width: 0,
           height: 0,
         });
-      }, [])
+      }, []),
+      { identity: mEvent.getId() }
     );
 
     const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {

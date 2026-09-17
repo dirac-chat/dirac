@@ -35,6 +35,7 @@ import {
 import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
 import { PopOut } from '../../../components/popout';
+import { isInteractivePressTarget, useLongPress } from '../../../hooks/useLongPress';
 
 export type CompactedImageGroupProps = {
   room: Room;
@@ -114,6 +115,11 @@ function CompactedImageTile({
   const content = mEvent.getContent<IImageContent>();
   const isThreadedMessage = mEvent.threadRootId !== undefined;
 
+  const longPressHandlers = useLongPress(
+    ({ x, y }) => setMenuAnchor({ x, y, width: 0, height: 0 }),
+    { identity: eventId }
+  );
+
   if (!eventId || content.msgtype !== MsgType.Image) return null;
 
   const closeMenu = () => {
@@ -124,6 +130,7 @@ function CompactedImageTile({
   };
 
   const handleTileContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
+    if (isInteractivePressTarget(evt.target)) return;
     evt.preventDefault();
     evt.stopPropagation();
     setMenuAnchor({
@@ -147,6 +154,7 @@ function CompactedImageTile({
       ref={tileRef}
       className={classNames(css.Tile, highlight && css.TileHighlight)}
       onContextMenu={handleTileContextMenu}
+      {...longPressHandlers}
     >
       <MImage
         content={content}
