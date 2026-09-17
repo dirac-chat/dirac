@@ -3,7 +3,7 @@ import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
 
 // Gate for the hover-revealed message toolbar: desktop viewport with a real
 // (non-touch) pointer that supports hover. Shared between this file's CSS
-// `:hover`/`:focus-within` reveal rules and the `useMediaQuery` check in
+// hover/keyboard-focus reveal rules and the `useMediaQuery` check in
 // Message.tsx that decides whether a hover/focus event is allowed to mount
 // the toolbar in the first place — both must agree on the same breakpoint.
 export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
@@ -52,7 +52,9 @@ export const MessageOptionsBase = style([
             visibility: 'visible',
             pointerEvents: 'auto',
           },
-          [`${MessageBase}:focus-within &`]: {
+          // Clicking the focusable row must not pin its toolbar open.
+          // Keep it revealed when tabbing into the row or any of its controls.
+          [`${MessageBase}[data-keyboard-focus="true"] &`]: {
             visibility: 'visible',
             pointerEvents: 'auto',
           },
@@ -93,7 +95,9 @@ export const MessageHoverSenderId = style({
     [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
       selectors: {
         [`${MessageBase}:hover &`]: { display: 'inline-flex' },
-        [`${MessageBase}:focus-within &`]: { display: 'inline-flex' },
+        [`${MessageBase}[data-keyboard-focus="true"] &`]: {
+          display: 'inline-flex',
+        },
       },
     },
   },
