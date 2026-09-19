@@ -792,10 +792,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
-      // No command: a message with attachments folds its text onto the first
-      // attachment as a caption (one event); any further files send bare. The
-      // caption travels with the entry, so it lives and dies with its media —
-      // you never get the message text without the image it belongs to.
+      // No command: a message with attachments hands its text to the outbox,
+      // which sends it as a caption on a single file or as its own text event
+      // after two or more (see `buildOutboxSendContents`). Either way the text
+      // travels with the entry, so it lives and dies with its media — you never
+      // get the message text without the files it belongs to.
       if (!commandName && hasFiles) {
         let caption: TUploadCaption | undefined;
         if (plainText !== '') {

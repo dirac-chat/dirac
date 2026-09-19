@@ -51,9 +51,12 @@ type OutboxEntryBase = {
 
 export type MediaOutboxEntry = OutboxEntryBase & {
   kind: 'media';
-  /** Composer text at submit time; folded onto the first item's event. */
+  /**
+   * Composer text at submit time: a caption on a single file, or its own text
+   * event after two or more files (see `buildOutboxSendContents`).
+   */
   caption?: TUploadCaption;
-  /** Reply draft snapshot; the relation rides the captioned (or first) event. */
+  /** Reply draft snapshot; the relation rides the event carrying the text (else the first file). */
   replyTo?: IReplyDraft;
   /**
    * Frozen copy of the staged upload items. The entry owns their upload atoms
