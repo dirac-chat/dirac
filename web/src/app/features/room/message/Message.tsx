@@ -71,14 +71,19 @@ import { useSetting } from '../../../state/hooks/settings';
 import { useNotificationSettings } from '../../../hooks/useNotificationSettings';
 import { getNotificationTraits } from '../../../notifications/matrix';
 import { shouldHighlightMessage } from '../../../notifications/policy';
-import { IImageContent } from '../../../../types/matrix/common';
+import { IImageContent, MATRIX_SPOILER_PROPERTY_NAME } from '../../../../types/matrix/common';
 import {
   HIDE_USER_MEDIA_TITLE,
   UNHIDE_USER_MEDIA_TITLE,
   hiddenMediaKey,
   hiddenUserMediaKey,
+  revealedMediaKey,
 } from '../../../state/hiddenMedia';
-import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import {
+  useIsMediaHidden,
+  useMediaVisibility,
+  useSetMediaHidden,
+} from '../../../state/hooks/hiddenMedia';
 import { MemberPowerTag, MessageEvent, StateEvent } from '../../../../types/matrix/room';
 import { PowerIcon } from '../../../components/power';
 import colorMXID from '../../../../util/colorMXID';
@@ -387,28 +392,41 @@ type MessageHideMediaItemProps = {
   mEvent: MatrixEvent;
   onClose?: () => void;
 };
+// Same resolution as the tile itself (state/mediaVisibility.ts): "Hide" only
+// when nothing already hides the media, "Re-hide" after a spoiler / filter
+// reveal, "Unhide" for a manual hide. Nothing is offered while a rule still
+// hides the item — the tile's tap is the reveal.
 export function MessageHideMediaItem({ mEvent, onClose }: MessageHideMediaItemProps) {
   const url = getMessageHidableMediaUrl(mEvent);
-  const key = url ? hiddenMediaKey(url) : '';
-  const hidden = useIsMediaHidden(key);
-  const setMediaHidden = useSetMediaHidden();
+  const content = mEvent.getContent<Record<string, unknown>>();
+  const visibility = useMediaVisibility({
+    hideKey: url ? hiddenMediaKey(url) : '',
+    revealKey: url ? revealedMediaKey(url) : '',
+    senderId: mEvent.getSender(),
+    markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
+  });
 
-  if (!url) return null;
+  if (!url || !visibility.hideLabel) return null;
 
-  const handleToggle = () => {
-    setMediaHidden({ type: hidden ? 'SHOW' : 'HIDE', key });
+  const handleClick = () => {
+    visibility.hide();
     onClose?.();
   };
 
   return (
     <MenuItem
       size="300"
-      after={<Icon size="100" src={hidden ? Icons.Eye : Icons.EyeBlind} />}
+      after={
+        <Icon
+          size="100"
+          src={visibility.hideAction === 'unhide' ? Icons.Eye : Icons.EyeBlind}
+        />
+      }
       radii="300"
-      onClick={handleToggle}
+      onClick={handleClick}
     >
       <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-        {hidden ? 'Unhide' : 'Hide'}
+        {visibility.hideLabel}
       </Text>
     </MenuItem>
   );

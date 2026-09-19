@@ -47,8 +47,9 @@ import {
 } from '../../../utils/media/codecs/heicCodec';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { validBlurHash } from '../../../utils/blurHash';
-import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
-import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
+import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
+import { mediaHideActionTooltip } from '../../../state/mediaVisibility';
 
 type RenderViewerProps = {
   src: string;
@@ -236,18 +237,18 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     const [viewer, setViewer] = useState(false);
-    // Locally hidden (the user-initiated "Hide image" action) is persistent and
-    // keyed by the mxc content-URI. The Matrix spoiler flag is server-set and
-    // only revealed for the session. The per-user media filter blurs everything
-    // a blacklisted sender posts; revealing one image is session-only and never
-    // clears the filter itself. An image is blurred if any of the three apply.
-    const localHidden = useIsMediaHidden(hiddenMediaKey(url));
-    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
-    const setMediaHidden = useSetMediaHidden();
-    const [sessionRevealed, setSessionRevealed] = useState(false);
-    const [filterRevealed, setFilterRevealed] = useState(false);
-    const spoilered = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
-    const blurred = spoilered || (senderFiltered && !filterRevealed);
+    // Poster spoiler, the viewer's per-user filter, or a manual per-image
+    // hide — resolved (and persisted) in one place so the timeline, the
+    // compacted group, the other views and the image viewer all agree. See
+    // state/mediaVisibility.ts for the rules.
+    const visibility = useMediaVisibility({
+      hideKey: hiddenMediaKey(url),
+      revealKey: revealedMediaKey(url),
+      senderId,
+      markedAsSpoiler,
+      spoilerReason,
+    });
+    const { blurred } = visibility;
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<{
@@ -449,27 +450,18 @@ export const ImageContent = as<'div', ImageContentProps>(
         ? `${developerSourceLabel} · ${developerSizeLabel}`
         : undefined;
 
-    // Revealing clears the persistent local hide (treated as the same undo as
-    // the menu action), reveals any Matrix spoiler for this session, and
-    // reveals a filtered sender's image for this session only — the per-user
-    // filter itself stays on.
+    // Revealing records a rule reveal (spoiler / filter) or drops a manual
+    // hide; either way it is remembered, so the image does not re-blur when
+    // the row remounts or the viewer opens on it.
     const handleReveal = () => {
-      setSessionRevealed(true);
-      setFilterRevealed(true);
-      if (localHidden) {
-        setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
-      }
+      visibility.reveal();
       if (!srcForCurrent && !requestInFlight) {
         loadCurrentSrc();
       }
     };
-    // "Spoiler" whenever sender intent or an explicit per-image hide is in
-    // play; "Filtered" only when the blur comes purely from the viewer's own
-    // per-user filter — so revealing a genuine spoiler is never an accident.
-    const revealChipLabel = spoilered ? 'Spoiler' : 'Filtered';
-    const revealTooltipText =
-      spoilerReason ??
-      (!spoilered && senderFiltered ? 'Hidden by your media filter for this sender' : undefined);
+    const revealChipLabel = visibility.label;
+    const revealTooltipText = visibility.tooltip;
+    const hideTooltipText = mediaHideActionTooltip(visibility.hideAction, visibility.reason);
 
     return (
       <Box
@@ -638,12 +630,12 @@ export const ImageContent = as<'div', ImageContentProps>(
             </TooltipProvider>
           </Box>
         )}
-        {hovered && !blurred && typeof srcForCurrent === 'string' && (
+        {hovered && !blurred && typeof srcForCurrent === 'string' && visibility.hideLabel && (
           <Box className={css.HideCorner}>
             <TooltipProvider
               tooltip={
                 <Tooltip variant="Secondary">
-                  <Text>Hide this image — blurs it everywhere until you unhide it</Text>
+                  <Text>{hideTooltipText}</Text>
                 </Tooltip>
               }
               position="Bottom"
@@ -655,8 +647,8 @@ export const ImageContent = as<'div', ImageContentProps>(
                   size="300"
                   radii="Pill"
                   variant="Secondary"
-                  onClick={() => setMediaHidden({ type: 'HIDE', key: hiddenMediaKey(url) })}
-                  aria-label="Hide image"
+                  onClick={visibility.hide}
+                  aria-label={visibility.hideLabel}
                 >
                   <Icon size="100" src={Icons.Cross} />
                 </IconButton>

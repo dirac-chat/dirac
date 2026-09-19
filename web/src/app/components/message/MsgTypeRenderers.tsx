@@ -3,6 +3,7 @@ import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
 import { IContent } from 'matrix-js-sdk';
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
+import { getSpoileredUrls } from '../../utils/spoilerUrls';
 import { trimReplyFromBody } from '../../utils/room';
 import { MessageTextBody } from './layout';
 import {
@@ -88,43 +89,57 @@ type RenderBodyProps = {
   customBody?: string;
 };
 
+/** URL → the spoiler reason (undefined when none given) for links inside spoiler spans. */
+export type SpoileredUrls = Map<string, string | undefined>;
+
 type TextBodyInfo = {
   trimmedBody: string;
   jumboEmoji: boolean;
   urls?: string[];
+  spoileredUrls?: SpoileredUrls;
 };
 /**
  * Reply trimming, the jumbo-emoji test and the URL scan are regex passes over
  * the whole body; memoized on the body string so a re-render that does not
  * change the message content (receipts, echo status, reactions) skips them.
  * Returns `undefined` when the body is not a string.
+ *
+ * Only the formatted body knows which links sit inside spoiler spans; that
+ * scan runs only when previews are wanted and the markup is present.
  */
-const useTextBodyInfo = (body: unknown, withUrls: boolean): TextBodyInfo | undefined =>
+const useTextBodyInfo = (
+  body: unknown,
+  formattedBody: unknown,
+  withUrls: boolean
+): TextBodyInfo | undefined =>
   useMemo(() => {
     if (typeof body !== 'string') return undefined;
     const trimmedBody = trimReplyFromBody(body);
     const urlsMatch = withUrls && trimmedBody.match(URL_REG);
     const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+    const spoileredUrls =
+      urls && typeof formattedBody === 'string' ? getSpoileredUrls(formattedBody) : undefined;
     return {
       trimmedBody,
       jumboEmoji: JUMBO_EMOJI_REG.test(trimmedBody),
       urls,
+      spoileredUrls: spoileredUrls && spoileredUrls.size > 0 ? spoileredUrls : undefined,
     };
-  }, [body, withUrls]);
+  }, [body, formattedBody, withUrls]);
 
 type MTextProps = {
   edited?: boolean;
   content: Record<string, unknown>;
   renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[]) => ReactNode;
+  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
   style?: CSSProperties;
 };
 export function MText({ edited, content, renderBody, renderUrlsPreview, style }: MTextProps) {
   const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
+  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
 
   if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
+  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
 
   return (
     <>
@@ -139,7 +154,7 @@ export function MText({ edited, content, renderBody, renderUrlsPreview, style }:
         })}
         {edited && <MessageEditedContent />}
       </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls)}
+      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
     </>
   );
 }
@@ -149,7 +164,7 @@ type MEmoteProps = {
   edited?: boolean;
   content: Record<string, unknown>;
   renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[]) => ReactNode;
+  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
 };
 export function MEmote({
   displayName,
@@ -159,10 +174,10 @@ export function MEmote({
   renderUrlsPreview,
 }: MEmoteProps) {
   const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
+  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
 
   if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
+  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
 
   return (
     <>
@@ -174,7 +189,7 @@ export function MEmote({
         })}
         {edited && <MessageEditedContent />}
       </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls)}
+      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
     </>
   );
 }
@@ -183,14 +198,14 @@ type MNoticeProps = {
   edited?: boolean;
   content: Record<string, unknown>;
   renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[]) => ReactNode;
+  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
 };
 export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNoticeProps) {
   const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, !!renderUrlsPreview);
+  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
 
   if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls } = bodyInfo;
+  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
 
   return (
     <>
@@ -201,7 +216,7 @@ export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNot
         })}
         {edited && <MessageEditedContent />}
       </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls)}
+      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
     </>
   );
 }
@@ -469,6 +484,8 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
         mimeType: imgInfo?.mimetype,
         url: mxcUrl,
         encInfo: content.file,
+        markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME],
+        spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
       })}
     </AttachmentBox>
   );
