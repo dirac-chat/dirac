@@ -1461,13 +1461,16 @@ export const UrlPreviewCard = as<
     };
   }, [galleryImageInfo, mx, useAuthentication]);
 
+  // A gated card (spoiler / filter, including after Re-hide) stays out of the
+  // gallery, or arrow-navigating from a neighboring preview would show it.
+  const galleryNavigable = !!galleryImageInfo && !filterGated && !collapsed;
   useEffect(() => {
     if (!gallery) return undefined;
-    gallery.registerResolver(url, galleryImageInfo ? resolveGalleryImage : undefined);
+    gallery.registerResolver(url, galleryNavigable ? resolveGalleryImage : undefined);
     return () => {
       gallery.registerResolver(url, undefined);
     };
-  }, [gallery, url, galleryImageInfo, resolveGalleryImage]);
+  }, [gallery, url, galleryNavigable, resolveGalleryImage]);
 
   const openPreviewImage = useCallback(
     (src: string, downloadUrls?: string[], altOverride?: string) => {

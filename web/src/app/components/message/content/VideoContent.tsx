@@ -185,9 +185,8 @@ export const VideoContent = as<'div', VideoContentProps>(
       loadCurrentSrc();
     }, [effectiveAutoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
 
-    // See ImageContent: when auto-play/auto-load flips off mid-session (or
-    // the video is re-hidden), re-gate content that only auto-load revealed;
-    // manual loads stay.
+    // See ImageContent: when auto-play/auto-load flips off mid-session,
+    // re-gate content that only auto-load revealed; manual loads stay.
     useEffect(() => {
       if (effectiveAutoPlay || autoLoadedKey === undefined) return;
       setAutoLoadedKey(undefined);
@@ -196,6 +195,20 @@ export const VideoContent = as<'div', VideoContentProps>(
       setError(false);
       setResolved(undefined);
     }, [effectiveAutoPlay, autoLoadedKey]);
+
+    // Hiding (Hide / Re-hide) tears the player down whether it was auto-loaded
+    // or started with Watch: a blur is only a CSS filter, so a player left
+    // mounted would keep playing — audibly — underneath it. Revealing again
+    // starts over (autoplay, or the Watch button).
+    useEffect(() => {
+      if (!blurred) return;
+      if (pendingKey === undefined && resolved === undefined) return;
+      setAutoLoadedKey(undefined);
+      setPendingKey(undefined);
+      setLoad(false);
+      setError(false);
+      setResolved(undefined);
+    }, [blurred, pendingKey, resolved]);
 
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;

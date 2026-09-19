@@ -33,3 +33,10 @@ test('links outside the span are not spoilered', () => {
   );
   assert.equal(urls.size, 0);
 });
+
+test('attribute name is matched case-insensitively', () => {
+  assert.equal(
+    getSpoileredUrls('<span DATA-MX-SPOILER>https://x.example</span>').has('https://x.example'),
+    true
+  );
+});
