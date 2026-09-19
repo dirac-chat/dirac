@@ -41,6 +41,10 @@ export const UploadBoardHeaderContent = style({
 
 export const UploadBoardContent = style({
   padding: config.space.S200,
-  paddingBottom: 0,
   paddingRight: 0,
+  // Symmetric with the top: the reorder drop indicator is drawn in the gap
+  // outside the card (see `UploadCardReorderTarget`), so a drop below the last
+  // card needs this much room or the line falls into the scroll container's
+  // clipped overflow.
+  paddingBottom: config.space.S200,
 });

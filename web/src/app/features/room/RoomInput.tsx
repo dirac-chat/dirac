@@ -30,6 +30,8 @@ import {
   config,
   toRem,
 } from 'folds';
+import { monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
 import { PackImageReader } from '../../plugins/custom-emoji';
 
 import { useMatrixClient } from '../../hooks/useMatrixClient';
@@ -77,6 +79,7 @@ import {
   roomUploadAtomFamily,
 } from '../../state/room/roomInputDrafts';
 import { UploadCardRenderer } from '../../components/upload-card';
+import { isUploadItemDragData, reorderIndex } from '../../components/upload-card/reorder';
 import { UploadBoard, UploadBoardContent, UploadBoardHeader } from '../../components/upload-board';
 import { Upload, UploadStatus, createUploadFamilyObserverAtom } from '../../state/upload';
 import { useImageCompression } from './useImageCompression';
@@ -331,6 +334,55 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useEffect(() => {
       selectedFilesRef.current = selectedFiles;
     }, [selectedFiles]);
+
+    // The board lists files in send order, top to bottom — the same order they
+    // will take in the timeline right above it — so a new file is appended at
+    // the bottom, nearest the composer. A plain overflow container keeps the
+    // viewport where it was (and Chrome's scroll anchoring pins it to the cards
+    // already in view), so once the list overflows a new file would land
+    // off-screen with no cue. Follow the list whenever it grows, chat-log
+    // style; removals, reorders and in-place replacements leave the scroll
+    // position alone.
+    const uploadBoardScrollRef = useRef<HTMLDivElement>(null);
+    const uploadBoardCountRef = useRef(selectedFiles.length);
+    useLayoutEffect(() => {
+      const grew = selectedFiles.length > uploadBoardCountRef.current;
+      uploadBoardCountRef.current = selectedFiles.length;
+      const scroll = uploadBoardScrollRef.current;
+      if (grew && scroll) {
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+    }, [selectedFiles]);
+
+    const handleMoveUpload = useCallback(
+      (itemId: string, toIndex: number) => {
+        const item = selectedFilesRef.current.find((candidate) => candidate.id === itemId);
+        if (!item) return;
+        setSelectedFiles({ type: 'MOVE', item, index: toIndex });
+      },
+      [setSelectedFiles]
+    );
+
+    // Card-to-card drags inside the board. The monitor is app-global, so it is
+    // keyed on the upload-item payload; a drop belonging to another mounted
+    // composer falls through `handleMoveUpload`'s id lookup as a no-op.
+    useEffect(
+      () =>
+        monitorForElements({
+          canMonitor: ({ source }) => isUploadItemDragData(source.data),
+          onDrop: ({ source, location }) => {
+            const target = location.current.dropTargets[0];
+            if (!target) return;
+            if (!isUploadItemDragData(source.data) || !isUploadItemDragData(target.data)) return;
+            const edge = extractClosestEdge(target.data);
+            handleMoveUpload(
+              source.data.itemId,
+              reorderIndex(source.data.index, target.data.index, edge)
+            );
+          },
+        }),
+      [handleMoveUpload]
+    );
 
     // The draft atom is a hand-off, not a live mirror: consume it into the
     // editor and clear it, so text staged while we're mounted (e.g. an Android
@@ -1153,22 +1205,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             }
           >
             {uploadBoard && (
-              <Scroll size="300" hideTrack visibility="Hover">
+              <Scroll ref={uploadBoardScrollRef} size="300" hideTrack visibility="Hover">
                 <UploadBoardContent>
-                  {Array.from(selectedFiles)
-                    .reverse()
-                    .map((fileItem, index) => (
-                      <UploadCardRenderer
-                        // eslint-disable-next-line react/no-array-index-key
-                        key={index}
-                        isEncrypted={!!fileItem.encInfo}
-                        fileItem={fileItem}
-                        setMetadata={handleFileMetadata}
-                        onRemove={handleRemoveUpload}
-                        onToggleCompression={toggleCompressionVariant}
-                        onRescueCompression={rescueCompression}
-                      />
-                    ))}
+                  {selectedFiles.map((fileItem, index) => (
+                    <UploadCardRenderer
+                      key={fileItem.id}
+                      index={index}
+                      count={selectedFiles.length}
+                      onMove={handleMoveUpload}
+                      isEncrypted={!!fileItem.encInfo}
+                      fileItem={fileItem}
+                      setMetadata={handleFileMetadata}
+                      onRemove={handleRemoveUpload}
+                      onToggleCompression={toggleCompressionVariant}
+                      onRescueCompression={rescueCompression}
+                    />
+                  ))}
                 </UploadBoardContent>
               </Scroll>
             )}
