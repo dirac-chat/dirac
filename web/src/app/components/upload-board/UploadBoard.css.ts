@@ -20,10 +20,21 @@ export const UploadBoardContainer = style([
   },
 ]);
 
+// The board floats over the timeline from the top of the composer, so its
+// ceiling is expressed as a share of the timeline's own height (published as
+// `--room-timeline-height` by RoomView): it can grow on tall viewports but never
+// reaches up under the room header. The fixed floor is the pre-existing cap and
+// wins on small viewports, where the share comes out below it — so nothing
+// changes there.
+const UPLOAD_BOARD_FLOOR_PX = 450;
+export const UPLOAD_BOARD_TIMELINE_SHARE = 0.6;
+
 export const UploadBoard = style({
   maxWidth: toRem(400),
   width: '100%',
-  maxHeight: toRem(450),
+  maxHeight: `max(${toRem(
+    UPLOAD_BOARD_FLOOR_PX
+  )}, calc(var(--room-timeline-height, 0px) * ${UPLOAD_BOARD_TIMELINE_SHARE}))`,
   height: '100%',
   backgroundColor: color.Surface.Container,
   color: color.Surface.OnContainer,
@@ -41,6 +52,10 @@ export const UploadBoardHeaderContent = style({
 
 export const UploadBoardContent = style({
   padding: config.space.S200,
-  paddingBottom: 0,
   paddingRight: 0,
+  // Symmetric with the top: the reorder drop indicator is drawn in the gap
+  // outside the card (see `UploadCardReorderTarget`), so a drop below the last
+  // card needs this much room or the line falls into the scroll container's
+  // clipped overflow.
+  paddingBottom: config.space.S200,
 });

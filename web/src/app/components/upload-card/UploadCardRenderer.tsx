@@ -1,6 +1,30 @@
-import React, { ReactNode, useEffect } from 'react';
-import { Box, Chip, Icon, IconButton, Icons, Spinner, Text, color, config, toRem } from 'folds';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import {
+  Badge,
+  Box,
+  Chip,
+  Icon,
+  IconButton,
+  Icons,
+  Spinner,
+  Text,
+  color,
+  config,
+  toRem,
+} from 'folds';
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
+import {
+  draggable,
+  dropTargetForElements,
+} from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+import {
+  attachClosestEdge,
+  extractClosestEdge,
+  type Edge,
+} from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
 import { UploadCard, UploadCardError, UploadCardProgress } from './UploadCard';
+import * as css from './UploadCard.css';
+import { UPLOAD_ITEM_DRAG_TYPE, UploadItemDragData, isUploadItemDragData } from './reorder';
 import { UploadStatus, UploadSuccess, useBindUploadAtom } from '../../state/upload';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { TUploadContent } from '../../utils/matrix';
@@ -13,6 +37,22 @@ import {
 } from '../../state/room/roomInputDrafts';
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
+
+// Six-dot grip in folds' own icon idiom (the 4x4 squares of Icons.VerticalDots,
+// doubled up): the universal "drag me" affordance, which the vertical-dots
+// glyph is not - that reads as an overflow menu.
+function GripIcon() {
+  return (
+    <>
+      <rect x="7" y="3" width="4" height="4" fill="currentColor" />
+      <rect x="13" y="3" width="4" height="4" fill="currentColor" />
+      <rect x="7" y="10" width="4" height="4" fill="currentColor" />
+      <rect x="13" y="10" width="4" height="4" fill="currentColor" />
+      <rect x="7" y="17" width="4" height="4" fill="currentColor" />
+      <rect x="13" y="17" width="4" height="4" fill="currentColor" />
+    </>
+  );
+}
 
 type PreviewImageProps = {
   fileItem: TUploadItem;
@@ -107,6 +147,12 @@ type UploadCardRendererProps = {
   onComplete?: (upload: UploadSuccess) => void;
   onToggleCompression?: (id: string) => void;
   onRescueCompression?: (id: string) => void;
+  // Position in the send order (0-based) and the number of staged files. With
+  // two or more, the card shows its ordinal and — given `onMove` — a drag
+  // handle that also takes ArrowUp/ArrowDown when focused.
+  index?: number;
+  count?: number;
+  onMove?: (itemId: string, toIndex: number) => void;
 };
 export function UploadCardRenderer({
   isEncrypted,
@@ -116,6 +162,9 @@ export function UploadCardRenderer({
   onComplete,
   onToggleCompression,
   onRescueCompression,
+  index,
+  count,
+  onMove,
 }: UploadCardRendererProps) {
   const mx = useMatrixClient();
   const mediaConfig = useMediaConfig();
@@ -154,146 +203,250 @@ export function UploadCardRenderer({
     }
   }, [upload, onComplete]);
 
+  const ordered = index !== undefined && count !== undefined && count > 1;
+  const canReorder = ordered && onMove !== undefined;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLButtonElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [dropEdge, setDropEdge] = useState<Edge | null>(null);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    const handle = handleRef.current;
+    if (!canReorder || index === undefined || !root || !handle) return undefined;
+    const data: UploadItemDragData = { type: UPLOAD_ITEM_DRAG_TYPE, itemId: fileItem.id, index };
+    return combine(
+      draggable({
+        element: root,
+        dragHandle: handle,
+        getInitialData: () => ({ ...data }),
+        onDragStart: () => setDragging(true),
+        onDrop: () => setDragging(false),
+      }),
+      dropTargetForElements({
+        element: root,
+        canDrop: ({ source }) =>
+          isUploadItemDragData(source.data) && source.data.itemId !== fileItem.id,
+        getData: ({ input, element }) =>
+          attachClosestEdge({ ...data }, { input, element, allowedEdges: ['top', 'bottom'] }),
+        onDrag: ({ self }) => setDropEdge(extractClosestEdge(self.data)),
+        onDragLeave: () => setDropEdge(null),
+        onDrop: () => setDropEdge(null),
+      })
+    );
+  }, [canReorder, fileItem.id, index]);
+
+  const handleReorderKey = (evt: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!onMove || index === undefined || count === undefined) return;
+    if (evt.key === 'ArrowUp' && index > 0) {
+      evt.preventDefault();
+      onMove(fileItem.id, index - 1);
+    } else if (evt.key === 'ArrowDown' && index < count - 1) {
+      evt.preventDefault();
+      onMove(fileItem.id, index + 1);
+    }
+  };
+
   return (
-    <UploadCard
-      radii="300"
-      before={<Icon src={getFileTypeIcon(Icons, file.type)} />}
-      after={
-        <>
-          {upload.status === UploadStatus.Error && (
-            <Chip
-              as="button"
-              onClick={startUpload}
-              aria-label="Retry Upload"
-              variant="Critical"
-              radii="Pill"
-              outlined
-            >
-              <Text size="B300">Retry</Text>
-            </Chip>
-          )}
-          <IconButton
-            onClick={removeUpload}
-            aria-label="Cancel Upload"
-            variant="SurfaceVariant"
-            radii="Pill"
-            size="300"
-          >
-            <Icon src={Icons.Cross} size="200" />
-          </IconButton>
-        </>
-      }
-      bottom={
-        <>
-          {fileItem.originalFile.type.startsWith('image') && (
-            <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
-              <PreviewImage fileItem={fileItem} />
-            </MediaPreview>
-          )}
-          {fileItem.originalFile.type.startsWith('video') && (
-            <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
-              <PreviewVideo fileItem={fileItem} />
-            </MediaPreview>
-          )}
-          {upload.status === UploadStatus.Idle && !fileSizeExceeded && !held && (
-            <UploadCardProgress sentBytes={0} totalBytes={file.size} />
-          )}
-          {held && (
-            <Box alignItems="Center" gap="200">
-              <Spinner size="100" variant="Secondary" />
-              <Text size="T200" priority="300">
-                {heldStatusText}
-              </Text>
-            </Box>
-          )}
-          {!held && compression?.undoable && (
-            <Box alignItems="Center" gap="200" wrap="Wrap">
-              <Box shrink="No">
-                <Chip
-                  as="button"
-                  variant="Secondary"
-                  fill="Soft"
+    <div
+      ref={rootRef}
+      className={css.UploadCardReorderTarget}
+      data-dragging={dragging ? 'true' : undefined}
+      data-drop-edge={dropEdge ?? undefined}
+    >
+      <UploadCard
+        radii="300"
+        before={
+          <>
+            {ordered && (
+              <Badge
+                className={css.UploadCardOrdinal}
+                variant="Secondary"
+                fill="Solid"
+                radii="Pill"
+                title="Position in the send order"
+              >
+                <Text size="L400">{(index ?? 0) + 1}</Text>
+              </Badge>
+            )}
+            <Icon src={getFileTypeIcon(Icons, file.type)} />
+          </>
+        }
+        after={
+          <>
+            {canReorder && index !== undefined && count !== undefined && (
+              <>
+                <IconButton
+                  onClick={() => onMove?.(fileItem.id, index - 1)}
+                  disabled={index === 0}
+                  aria-label="Move up"
+                  title="Move up"
+                  variant="SurfaceVariant"
                   radii="Pill"
-                  onClick={() => onToggleCompression?.(fileItem.id)}
-                  before={<Icon size="50" src={Icons.ArrowRight} />}
+                  size="300"
                 >
-                  <Text size="B300" truncate>
+                  <Icon src={Icons.ChevronTop} size="200" />
+                </IconButton>
+                <IconButton
+                  onClick={() => onMove?.(fileItem.id, index + 1)}
+                  disabled={index === count - 1}
+                  aria-label="Move down"
+                  title="Move down"
+                  variant="SurfaceVariant"
+                  radii="Pill"
+                  size="300"
+                >
+                  <Icon src={Icons.ChevronBottom} size="200" />
+                </IconButton>
+                <IconButton
+                  ref={handleRef}
+                  className={css.UploadCardDragHandle}
+                  onKeyDown={handleReorderKey}
+                  aria-label="Drag to reorder"
+                  title="Drag to reorder, or focus and use the arrow keys"
+                  variant="SurfaceVariant"
+                  radii="Pill"
+                  size="300"
+                >
+                  <Icon src={GripIcon} size="200" />
+                </IconButton>
+              </>
+            )}
+            {upload.status === UploadStatus.Error && (
+              <Chip
+                as="button"
+                onClick={startUpload}
+                aria-label="Retry Upload"
+                variant="Critical"
+                radii="Pill"
+                outlined
+              >
+                <Text size="B300">Retry</Text>
+              </Chip>
+            )}
+            <IconButton
+              onClick={removeUpload}
+              aria-label="Cancel Upload"
+              variant="SurfaceVariant"
+              radii="Pill"
+              size="300"
+            >
+              <Icon src={Icons.Cross} size="200" />
+            </IconButton>
+          </>
+        }
+        bottom={
+          <>
+            {fileItem.originalFile.type.startsWith('image') && (
+              <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
+                <PreviewImage fileItem={fileItem} />
+              </MediaPreview>
+            )}
+            {fileItem.originalFile.type.startsWith('video') && (
+              <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
+                <PreviewVideo fileItem={fileItem} />
+              </MediaPreview>
+            )}
+            {upload.status === UploadStatus.Idle && !fileSizeExceeded && !held && (
+              <UploadCardProgress sentBytes={0} totalBytes={file.size} />
+            )}
+            {held && (
+              <Box alignItems="Center" gap="200">
+                <Spinner size="100" variant="Secondary" />
+                <Text size="T200" priority="300">
+                  {heldStatusText}
+                </Text>
+              </Box>
+            )}
+            {!held && compression?.undoable && (
+              <Box alignItems="Center" gap="200" wrap="Wrap">
+                <Box shrink="No">
+                  <Chip
+                    as="button"
+                    variant="Secondary"
+                    fill="Soft"
+                    radii="Pill"
+                    onClick={() => onToggleCompression?.(fileItem.id)}
+                    before={<Icon size="50" src={Icons.ArrowRight} />}
+                  >
+                    <Text size="B300" truncate>
+                      {/* eslint-disable-next-line no-nested-ternary */}
+                      {isHeicConvert
+                        ? compression.variant === 'compressed'
+                          ? 'Send as file'
+                          : 'Convert to JPEG'
+                        : compression.variant === 'compressed'
+                        ? 'Undo compression'
+                        : 'Compress'}
+                    </Text>
+                  </Chip>
+                </Box>
+                {compression.variant === 'compressed' && compression.compressedSize ? (
+                  <Text size="T200" priority="300">
+                    {isHeicConvert
+                      ? `Converted HEIC → JPEG · ${bytesToSize(
+                          compression.originalSize
+                        )} → ${bytesToSize(compression.compressedSize)}`
+                      : `Compressed · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
+                          compression.compressedSize
+                        )}`}
+                  </Text>
+                ) : (
+                  <Text size="T200" priority="300">
                     {/* eslint-disable-next-line no-nested-ternary */}
                     {isHeicConvert
-                      ? compression.variant === 'compressed'
-                        ? 'Send as file'
-                        : 'Convert to JPEG'
-                      : compression.variant === 'compressed'
-                      ? 'Undo compression'
-                      : 'Compress'}
+                      ? `Original HEIC · ${bytesToSize(compression.originalSize)} · sends as file`
+                      : compression.compressedSize
+                      ? `Original · ${bytesToSize(compression.originalSize)} (→ ${bytesToSize(
+                          compression.compressedSize
+                        )} if compressed)`
+                      : `Original · ${bytesToSize(compression.originalSize)}`}
                   </Text>
-                </Chip>
+                )}
               </Box>
-              {compression.variant === 'compressed' && compression.compressedSize ? (
-                <Text size="T200" priority="300">
-                  {isHeicConvert
-                    ? `Converted HEIC → JPEG · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
-                        compression.compressedSize
-                      )}`
-                    : `Compressed · ${bytesToSize(compression.originalSize)} → ${bytesToSize(
-                        compression.compressedSize
-                      )}`}
+            )}
+            {upload.status === UploadStatus.Idle && fileSizeExceeded && compression && !held && (
+              <Chip
+                as="button"
+                variant="Primary"
+                radii="Pill"
+                onClick={() => onRescueCompression?.(fileItem.id)}
+              >
+                <Text size="B300">Compress to send</Text>
+              </Chip>
+            )}
+            {upload.status === UploadStatus.Loading && (
+              <UploadCardProgress sentBytes={upload.progress.loaded} totalBytes={file.size} />
+            )}
+            {upload.status === UploadStatus.Error && (
+              <UploadCardError>
+                <Text size="T200">{upload.error.message}</Text>
+              </UploadCardError>
+            )}
+            {(fileItem.animatedThumbnail.status === 'queued' ||
+              fileItem.animatedThumbnail.status === 'detecting' ||
+              fileItem.animatedThumbnail.status === 'generating') && (
+              <Text size="T200">Preparing animated thumbnail...</Text>
+            )}
+            {upload.status === UploadStatus.Idle && fileSizeExceeded && (
+              <UploadCardError>
+                <Text size="T200">
+                  The file size exceeds the limit. Maximum allowed size is{' '}
+                  <b>{bytesToSize(allowSize)}</b>, but the uploaded file is{' '}
+                  <b>{bytesToSize(file.size)}</b>.
                 </Text>
-              ) : (
-                <Text size="T200" priority="300">
-                  {/* eslint-disable-next-line no-nested-ternary */}
-                  {isHeicConvert
-                    ? `Original HEIC · ${bytesToSize(compression.originalSize)} · sends as file`
-                    : compression.compressedSize
-                    ? `Original · ${bytesToSize(compression.originalSize)} (→ ${bytesToSize(
-                        compression.compressedSize
-                      )} if compressed)`
-                    : `Original · ${bytesToSize(compression.originalSize)}`}
-                </Text>
-              )}
-            </Box>
-          )}
-          {upload.status === UploadStatus.Idle && fileSizeExceeded && compression && !held && (
-            <Chip
-              as="button"
-              variant="Primary"
-              radii="Pill"
-              onClick={() => onRescueCompression?.(fileItem.id)}
-            >
-              <Text size="B300">Compress to send</Text>
-            </Chip>
-          )}
-          {upload.status === UploadStatus.Loading && (
-            <UploadCardProgress sentBytes={upload.progress.loaded} totalBytes={file.size} />
-          )}
-          {upload.status === UploadStatus.Error && (
-            <UploadCardError>
-              <Text size="T200">{upload.error.message}</Text>
-            </UploadCardError>
-          )}
-          {(fileItem.animatedThumbnail.status === 'queued' ||
-            fileItem.animatedThumbnail.status === 'detecting' ||
-            fileItem.animatedThumbnail.status === 'generating') && (
-            <Text size="T200">Preparing animated thumbnail...</Text>
-          )}
-          {upload.status === UploadStatus.Idle && fileSizeExceeded && (
-            <UploadCardError>
-              <Text size="T200">
-                The file size exceeds the limit. Maximum allowed size is{' '}
-                <b>{bytesToSize(allowSize)}</b>, but the uploaded file is{' '}
-                <b>{bytesToSize(file.size)}</b>.
-              </Text>
-            </UploadCardError>
-          )}
-        </>
-      }
-    >
-      <Text size="H6" truncate>
-        {getFileName(file)}
-      </Text>
-      {upload.status === UploadStatus.Success && (
-        <Icon style={{ color: color.Success.Main }} src={Icons.Check} size="100" />
-      )}
-    </UploadCard>
+              </UploadCardError>
+            )}
+          </>
+        }
+      >
+        <Text size="H6" truncate>
+          {getFileName(file)}
+        </Text>
+        {upload.status === UploadStatus.Success && (
+          <Icon style={{ color: color.Success.Main }} src={Icons.Check} size="100" />
+        )}
+      </UploadCard>
+    </div>
   );
 }

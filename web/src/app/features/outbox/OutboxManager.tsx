@@ -20,7 +20,7 @@ import {
 import { TUploadItem, roomUploadAtomFamily } from '../../state/room/roomInputDrafts';
 import { UploadStatus } from '../../state/upload';
 import { TUploadContent, encryptFile, uploadContent } from '../../utils/matrix';
-import { getMentionContent } from '../../utils/room';
+import { buildOutboxSendContents } from '../../state/outbox/sends';
 import { bytesToSize } from '../../utils/common';
 import {
   getAudioMsgContent,
@@ -309,38 +309,12 @@ export function OutboxManager() {
     };
 
     const issueSends = (entry: MediaOutboxEntry, contents: IContent[]) => {
-      const { caption, replyTo, roomId, threadId } = entry;
-      // The composer text rides on the first attachment, and the reply relation
-      // goes on that same event — so a reply + image is a single message, not
-      // two events (which would fire reply-triggered bots twice). No caption
-      // (image-only) keeps the legacy "reply on the first file".
-      const captionIndex = caption ? 0 : -1;
-      const replyIndex = captionIndex >= 0 ? captionIndex : 0;
-
-      const sends = contents.map((baseContent, index) => {
-        const content: IContent = { ...baseContent };
-        if (index === captionIndex && caption) {
-          // `filename` (set by the content builders) stays the file name, so a
-          // differing `body` renders as a caption on spec-compliant clients.
-          content.body = caption.body;
-          if (caption.formattedBody !== undefined) {
-            content.format = 'org.matrix.custom.html';
-            content.formatted_body = caption.formattedBody;
-          }
-          if (caption.mentions) {
-            content['m.mentions'] = caption.mentions;
-          }
-        }
-        if (index === replyIndex && replyTo) {
-          content['m.relates_to'] = {
-            'm.in_reply_to': {
-              event_id: replyTo.eventId,
-            },
-          };
-          if (!caption && replyTo.userId !== mx.getUserId()) {
-            content['m.mentions'] = getMentionContent([replyTo.userId], false);
-          }
-        }
+      const { roomId, threadId } = entry;
+      // Caption vs. trailing text, and where the reply relation goes, are
+      // decided in `buildOutboxSendContents`. Every event is journaled and
+      // issued here in one synchronous loop, so a trailing text event is only
+      // one send round-trip behind the last file on the wire.
+      const sends = buildOutboxSendContents(entry, contents, mx.getUserId()).map((content) => {
         const txnId = mx.makeTxnId();
         // Journal hand-off: from here the entry is indistinguishable from a
         // plain text send — a built content plus a txn id — so it rides the
