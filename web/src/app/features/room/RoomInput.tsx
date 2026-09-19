@@ -356,16 +356,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const handleMoveUpload = useCallback(
       (itemId: string, toIndex: number) => {
-        const item = selectedFilesRef.current.find((candidate) => candidate.id === itemId);
-        if (!item) return;
-        setSelectedFiles({ type: 'MOVE', item, index: toIndex });
+        // By id, not by object: compression, encryption and thumbnail work all
+        // REPLACE items asynchronously, so a reference taken from the render
+        // (or from `selectedFilesRef`) can be stale by the time a drop lands.
+        setSelectedFiles({ type: 'MOVE', match: (item) => item.id === itemId, index: toIndex });
       },
       [setSelectedFiles]
     );
 
     // Card-to-card drags inside the board. The monitor is app-global, so it is
     // keyed on the upload-item payload; a drop belonging to another mounted
-    // composer falls through `handleMoveUpload`'s id lookup as a no-op.
+    // composer matches nothing in this room's list and the MOVE is a no-op.
     useEffect(
       () =>
         monitorForElements({

@@ -91,8 +91,7 @@ const reorderListWithEdge = <T,>({
   if (moved === undefined) return list;
 
   const shiftedTarget = startIndex < indexOfTarget ? indexOfTarget - 1 : indexOfTarget;
-  const insertIndex =
-    closestEdgeOfTarget === 'bottom' ? shiftedTarget + 1 : shiftedTarget;
+  const insertIndex = closestEdgeOfTarget === 'bottom' ? shiftedTarget + 1 : shiftedTarget;
 
   result.splice(insertIndex, 0, moved);
   return result;
@@ -158,7 +157,10 @@ function PinnedRoomRow({
 
     return dropTargetForElements({
       element: target,
-      canDrop: ({ source }) => (source.data as DragData).roomId !== room.roomId,
+      canDrop: ({ source }) => {
+        const data = source.data as DragData;
+        return data.type === 'pinned-room' && data.roomId !== room.roomId;
+      },
       getData: ({ input, element }) => {
         const data = attachClosestEdge(
           {
@@ -222,9 +224,12 @@ export function PinnedRoomsCategory({
   const [hoverState, setHoverState] = useState<HoverState>();
   const hoverStateRef = useRef<HoverState>();
   const [reorderState, reorderPinnedRooms] = useAsyncCallback<void, Error, [string[]]>(
-    useCallback(async (nextPinnedRooms) => {
-      await setPinnedRooms(nextPinnedRooms);
-    }, [setPinnedRooms])
+    useCallback(
+      async (nextPinnedRooms) => {
+        await setPinnedRooms(nextPinnedRooms);
+      },
+      [setPinnedRooms]
+    )
   );
 
   useEffect(() => {

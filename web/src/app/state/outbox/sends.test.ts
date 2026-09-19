@@ -40,7 +40,7 @@ test('two or more files with text: files go bare, then one trailing m.text', () 
     assert.equal(content.msgtype, MsgType.Image);
     assert.equal(content.body, inputs[i].filename);
     assert.equal(content['m.relates_to'], undefined);
-    assert.equal(content['m.mentions'], undefined);
+    assert.deepEqual(content['m.mentions'], {});
     assert.equal(content.format, undefined);
   });
   const text = out[3];
@@ -60,7 +60,7 @@ test('plain-text caption sets no format on the trailing text', () => {
   );
   assert.equal(out[2].format, undefined);
   assert.equal(out[2].formatted_body, undefined);
-  assert.equal(out[2]['m.mentions'], undefined);
+  assert.deepEqual(out[2]['m.mentions'], {});
 });
 
 test('no text: the reply rides the first file and mentions the replied-to user', () => {
@@ -69,18 +69,21 @@ test('no text: the reply rides the first file and mentions the replied-to user',
   assert.deepEqual(out[0]['m.relates_to'], { 'm.in_reply_to': { event_id: reply.eventId } });
   assert.deepEqual(out[0]['m.mentions'], { user_ids: [reply.userId] });
   assert.equal(out[1]['m.relates_to'], undefined);
-  assert.equal(out[1]['m.mentions'], undefined);
+  assert.deepEqual(out[1]['m.mentions'], {});
 });
 
 test('no text, replying to yourself: no self-mention', () => {
   const out = buildOutboxSendContents({ replyTo: selfReply }, [image('a.png')], ME);
   assert.deepEqual(out[0]['m.relates_to'], { 'm.in_reply_to': { event_id: selfReply.eventId } });
-  assert.equal(out[0]['m.mentions'], undefined);
+  assert.deepEqual(out[0]['m.mentions'], {});
 });
 
-test('no text, no reply: contents pass through untouched and uncopied in shape', () => {
+test('no text, no reply: bare files gain only an empty mentions block', () => {
   const inputs = [image('a.png'), image('b.png')];
   const out = buildOutboxSendContents({}, inputs, ME);
-  assert.deepEqual(out, inputs);
+  assert.deepEqual(
+    out,
+    inputs.map((content) => ({ ...content, 'm.mentions': {} }))
+  );
   assert.notEqual(out[0], inputs[0]);
 });

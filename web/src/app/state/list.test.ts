@@ -13,20 +13,20 @@ const listOf = (...items: string[]) => {
 
 test('MOVE moves an item to the given index of the resulting list', () => {
   const { store, listAtom } = listOf('a', 'b', 'c', 'd');
-  store.set(listAtom, { type: 'MOVE', item: 'a', index: 2 });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'a', index: 2 });
   assert.deepEqual(store.get(listAtom), ['b', 'c', 'a', 'd']);
-  store.set(listAtom, { type: 'MOVE', item: 'd', index: 0 });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'd', index: 0 });
   assert.deepEqual(store.get(listAtom), ['d', 'b', 'c', 'a']);
 });
 
 test('MOVE clamps out-of-range indexes and ignores unknown items', () => {
   const { store, listAtom } = listOf('a', 'b', 'c');
-  store.set(listAtom, { type: 'MOVE', item: 'a', index: 99 });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'a', index: 99 });
   assert.deepEqual(store.get(listAtom), ['b', 'c', 'a']);
-  store.set(listAtom, { type: 'MOVE', item: 'c', index: -5 });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'c', index: -5 });
   assert.deepEqual(store.get(listAtom), ['c', 'b', 'a']);
   const before = store.get(listAtom);
-  store.set(listAtom, { type: 'MOVE', item: 'zzz', index: 0 });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'zzz', index: 0 });
   assert.equal(store.get(listAtom), before);
 });
 
@@ -47,9 +47,13 @@ test('reorderIndex maps a drop edge to the MOVE index', () => {
 test('MOVE + reorderIndex round-trip matches the visual drop', () => {
   const { store, listAtom } = listOf('a', 'b', 'c', 'd');
   // Drop 'd' on the bottom edge of 'a'.
-  store.set(listAtom, { type: 'MOVE', item: 'd', index: reorderIndex(3, 0, 'bottom') });
+  store.set(listAtom, {
+    type: 'MOVE',
+    match: (i) => i === 'd',
+    index: reorderIndex(3, 0, 'bottom'),
+  });
   assert.deepEqual(store.get(listAtom), ['a', 'd', 'b', 'c']);
   // Drop 'a' on the top edge of 'c' (now at index 3).
-  store.set(listAtom, { type: 'MOVE', item: 'a', index: reorderIndex(0, 3, 'top') });
+  store.set(listAtom, { type: 'MOVE', match: (i) => i === 'a', index: reorderIndex(0, 3, 'top') });
   assert.deepEqual(store.get(listAtom), ['d', 'b', 'a', 'c']);
 });
