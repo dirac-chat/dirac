@@ -38,7 +38,10 @@ import {
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import {
   useOrphanSpaces,
   useRecursiveChildScopeFactory,
@@ -253,6 +256,14 @@ type FolderDraggable = {
 };
 type SidebarDraggable = string | FolderDraggable;
 
+// Pragmatic's drop targets and monitors are app-global, so a drag that started
+// elsewhere (an upload card in the composer, a pinned room) reaches them too.
+// Tag the sidebar's own payload and refuse everything else, or a foreign drop
+// lights up the tabs and hands the monitor an `undefined` item.
+const SIDEBAR_DRAG_TYPE = 'sidebar-item';
+const isSidebarDragSource = (data: Record<string, unknown>): boolean =>
+  data.type === SIDEBAR_DRAG_TYPE;
+
 const useDraggableItem = (
   item: SidebarDraggable,
   targetRef: RefObject<HTMLElement>,
@@ -270,7 +281,7 @@ const useDraggableItem = (
       : draggable({
           element: target,
           dragHandle,
-          getInitialData: () => ({ item }),
+          getInitialData: () => ({ type: SIDEBAR_DRAG_TYPE, item }),
           onDragStart: () => {
             setDragging(true);
             onDragging?.(item);
@@ -298,6 +309,7 @@ const useDropTarget = (
     return dropTargetForElements({
       element: target,
       canDrop: ({ source }) => {
+        if (!isSidebarDragSource(source.data)) return false;
         const dragItem = source.data.item as SidebarDraggable;
         return dragItem !== item;
       },
@@ -347,6 +359,7 @@ function useDropTargetInstruction<T extends InstructionType>(
     return dropTargetForElements({
       element: target,
       canDrop: ({ source }) => {
+        if (!isSidebarDragSource(source.data)) return false;
         const dragItem = source.data.item as SidebarDraggable;
         return dragItem !== item;
       },
@@ -383,6 +396,7 @@ const useDnDMonitor = (
 
     return combine(
       monitorForElements({
+        canMonitor: ({ source }) => isSidebarDragSource(source.data),
         onDrop: ({ source, location }) => {
           onDragging(undefined);
           const { dropTargets } = location.current;

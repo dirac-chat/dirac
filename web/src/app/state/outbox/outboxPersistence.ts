@@ -293,6 +293,28 @@ const RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * without it that record would be restored as a "failed" message the user has
  * actually already sent.
  */
+// `makeTxnId` is "m<ms>.<counter>", so a lexical compare puts ".10" before
+// ".9" and the restored tray would show the events of one send out of order.
+const txnOrder = (txnId: string): [number, number] => {
+  const match = /^m(\d+)\.(\d+)$/.exec(txnId);
+  return match ? [Number(match[1]), Number(match[2])] : [0, 0];
+};
+
+// Oldest first. Every text record of one `issueSends` loop shares a
+// `createdAt` millisecond, so ties fall back to the txn id, parsed numerically.
+// A media record only ties with text records in theory (it is written at
+// submit, they at send); it sorts before them so the comparator stays total.
+const compareOutboxRecords = (a: OutboxRecord, b: OutboxRecord): number => {
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  if (a.kind !== 'text' || b.kind !== 'text') {
+    if (a.kind === b.kind) return 0;
+    return a.kind === 'media' ? -1 : 1;
+  }
+  const [aTs, aCounter] = txnOrder(a.txnId);
+  const [bTs, bCounter] = txnOrder(b.txnId);
+  return aTs - bTs || aCounter - bCounter;
+};
+
 export const restoreOutboxEntries = async (
   mx: MatrixClient,
   isSettled?: (txnId: string) => boolean
@@ -323,7 +345,7 @@ export const restoreOutboxEntries = async (
 
   records
     .slice()
-    .sort((a, b) => a.createdAt - b.createdAt)
+    .sort(compareOutboxRecords)
     .forEach((record) => {
       if (record.kind === 'media' && issuedEntryIds.has(record.entryId)) {
         deleteOutboxRecord(record.id).catch(journalError);

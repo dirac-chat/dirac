@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -207,6 +207,28 @@ export function UploadCardRenderer({
   const canReorder = ordered && onMove !== undefined;
   const rootRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<HTMLButtonElement>(null);
+  const moveUpRef = useRef<HTMLButtonElement>(null);
+  const moveDownRef = useRef<HTMLButtonElement>(null);
+  // A move that lands the card at either end disables the button that was just
+  // pressed, and browsers drop focus from a button that becomes disabled — so
+  // hand it to the opposite button once the re-render has enabled it. On coarse
+  // pointers the buttons are the only reorder control, so this is the whole
+  // keyboard story there.
+  const [refocus, setRefocus] = useState<'up' | 'down'>();
+  useLayoutEffect(() => {
+    if (!refocus) return;
+    (refocus === 'up' ? moveUpRef : moveDownRef).current?.focus();
+    setRefocus(undefined);
+  }, [refocus]);
+
+  const handleMove = (evt: React.MouseEvent<HTMLButtonElement>, direction: -1 | 1) => {
+    if (index === undefined || count === undefined) return;
+    const toIndex = index + direction;
+    onMove?.(fileItem.id, toIndex);
+    if (document.activeElement !== evt.currentTarget) return;
+    if (direction === -1 && toIndex === 0) setRefocus('down');
+    if (direction === 1 && toIndex === count - 1) setRefocus('up');
+  };
   const [dragging, setDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<Edge | null>(null);
 
@@ -277,7 +299,8 @@ export function UploadCardRenderer({
             {canReorder && index !== undefined && count !== undefined && (
               <>
                 <IconButton
-                  onClick={() => onMove?.(fileItem.id, index - 1)}
+                  ref={moveUpRef}
+                  onClick={(evt) => handleMove(evt, -1)}
                   disabled={index === 0}
                   aria-label="Move up"
                   title="Move up"
@@ -288,7 +311,8 @@ export function UploadCardRenderer({
                   <Icon src={Icons.ChevronTop} size="200" />
                 </IconButton>
                 <IconButton
-                  onClick={() => onMove?.(fileItem.id, index + 1)}
+                  ref={moveDownRef}
+                  onClick={(evt) => handleMove(evt, 1)}
                   disabled={index === count - 1}
                   aria-label="Move down"
                   title="Move down"

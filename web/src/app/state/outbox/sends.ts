@@ -37,7 +37,10 @@ export const buildOutboxSendContents = (
   const replyIndex = textIndex >= 0 ? textIndex : 0;
 
   return all.map((baseContent, index) => {
-    const content: IContent = { ...baseContent };
+    // Always ship an `m.mentions` (empty when nothing else sets one): its
+    // absence makes servers fall back to the legacy body-matching push rules,
+    // which would ping people whose name happens to be in a file name.
+    const content: IContent = { ...baseContent, 'm.mentions': {} };
     if (index === textIndex && caption) {
       // On a file, `filename` (set by the content builders) stays the file
       // name, so a differing `body` renders as a caption on spec-compliant
