@@ -27,6 +27,7 @@ import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { PerfProfiler } from '../../perf/PerfProbe';
+import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -72,6 +73,17 @@ export function RoomView({
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
+  // The upload board caps its height at a share of the timeline's (see
+  // `UploadBoard.css`). Publish that height as a CSS variable on the room view
+  // so the board — a floating overlay under the composer — reads it straight
+  // from CSS, with no React round-trip per resize.
+  const timelineAreaRef = useRef<HTMLDivElement>(null);
+  useElementSizeObserver(
+    useCallback(() => timelineAreaRef.current, []),
+    useCallback((_width: number, height: number) => {
+      roomViewRef.current?.style.setProperty('--room-timeline-height', `${height}px`);
+    }, [])
+  );
 
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
 
@@ -228,7 +240,7 @@ export function RoomView({
       {threadMode && selectedThread && (
         <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
       )}
-      <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
+      <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <PerfProfiler id="RoomTimeline">
           <RoomTimeline
             key={`${roomId}:${selectedThread?.id ?? 'main'}`}
