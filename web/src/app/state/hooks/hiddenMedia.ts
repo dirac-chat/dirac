@@ -6,7 +6,15 @@ import {
   HiddenMediaAction,
   HiddenMediaAtom,
   hiddenRoomMediaKey,
+  hiddenUserMediaKey,
 } from '../hiddenMedia';
+import {
+  MEDIA_HIDE_ACTION_LABEL,
+  MEDIA_HIDE_REASON_LABEL,
+  MediaVisibility,
+  mediaHideReasonTooltip,
+  resolveMediaVisibility,
+} from '../mediaVisibility';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
 import { useMeteredConnection } from './meteredConnection';
@@ -38,6 +46,29 @@ export const useIsMediaHidden = (key: string): boolean => {
 
 export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
   useSetAtom(useHiddenMediaAtom());
+
+export type UseMediaVisibilityInput = {
+  /** `media:<mxc>` or `url:<url>` — the manual-hide key for this item. */
+  hideKey: string;
+  /** The matching `revealed:` key. */
+  revealKey: string;
+  senderId?: string;
+  markedAsSpoiler?: boolean;
+  spoilerReason?: string;
+};
+
+export type UseMediaVisibilityResult = MediaVisibility & {
+  /** Chip text for the blur ("Spoiler" / "Filtered" / "Hidden"). */
+  label: string | undefined;
+  /** Hover text for the chip. */
+  tooltip: string | undefined;
+  /** Label for `hide()` — "Hide", "Re-hide" or "Unhide" — when it applies. */
+  hideLabel: string | undefined;
+  /** Tap on the blur: record a rule reveal, or drop a manual hide. */
+  reveal: () => void;
+  /** Hover ×/menu action: manual hide, re-hide after a rule reveal, or unhide. */
+  hide: () => void;
+};
 
 /**
  * Effective media auto-load for a room: the global "Media Auto Load" setting,
@@ -88,4 +119,56 @@ export const useHiddenMediaSnapshot = (): (() => Set<string>) => {
   const hiddenMediaAtom = useHiddenMediaAtom();
   const store = useStore();
   return useCallback(() => store.get(hiddenMediaAtom), [store, hiddenMediaAtom]);
+};
+
+/**
+ * Reactive visibility of one media item plus the two actions on it, resolved
+ * through `resolveMediaVisibility` so every surface agrees. Three cheap
+ * per-key subscriptions, safe in the timeline hot path.
+ */
+export const useMediaVisibility = ({
+  hideKey,
+  revealKey,
+  senderId,
+  markedAsSpoiler,
+  spoilerReason,
+}: UseMediaVisibilityInput): UseMediaVisibilityResult => {
+  const localHidden = useIsMediaHidden(hideKey);
+  const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
+  const revealed = useIsMediaHidden(revealKey);
+  const setMediaHidden = useSetMediaHidden();
+
+  const visibility = useMemo(
+    () => resolveMediaVisibility({ markedAsSpoiler, senderFiltered, localHidden, revealed }),
+    [markedAsSpoiler, senderFiltered, localHidden, revealed]
+  );
+  const { reason, hideAction } = visibility;
+
+  const reveal = useCallback(() => {
+    if (reason === 'hidden') {
+      setMediaHidden({ type: 'SHOW', key: hideKey });
+      return;
+    }
+    if (reason !== undefined) {
+      setMediaHidden({ type: 'HIDE', key: revealKey });
+    }
+  }, [reason, hideKey, revealKey, setMediaHidden]);
+
+  const hide = useCallback(() => {
+    if (hideAction === 'hide') setMediaHidden({ type: 'HIDE', key: hideKey });
+    else if (hideAction === 'rehide') setMediaHidden({ type: 'SHOW', key: revealKey });
+    else if (hideAction === 'unhide') setMediaHidden({ type: 'SHOW', key: hideKey });
+  }, [hideAction, hideKey, revealKey, setMediaHidden]);
+
+  return useMemo(
+    () => ({
+      ...visibility,
+      label: reason ? MEDIA_HIDE_REASON_LABEL[reason] : undefined,
+      tooltip: mediaHideReasonTooltip(reason, spoilerReason),
+      hideLabel: hideAction ? MEDIA_HIDE_ACTION_LABEL[hideAction] : undefined,
+      reveal,
+      hide,
+    }),
+    [visibility, reason, hideAction, spoilerReason, reveal, hide]
+  );
 };

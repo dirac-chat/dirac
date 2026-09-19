@@ -430,6 +430,9 @@ export type ImageViewerProps = {
   galleryItems?: ImageViewerGalleryItem[];
   galleryCurrentId?: string;
   onGalleryItemSelect?: (itemId: string) => void;
+  // Called when the viewer reveals a spoilered gallery item, so the host can
+  // record the reveal wherever the timeline reads it from.
+  onGalleryItemReveal?: (itemId: string) => void;
   // When the displayed image is a composite (e.g. an X/Twitter multi-photo
   // mosaic), these are the individual source images to actually download —
   // saving the composite itself is impossible (its host sends no CORS headers).
@@ -492,6 +495,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       galleryItems,
       galleryCurrentId,
       onGalleryItemSelect,
+      onGalleryItemReveal,
       downloadUrls,
       ...props
     },
@@ -547,6 +551,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     // The image the viewer was opened on is revealed by definition (you reveal a
     // spoiler in the timeline before you can click through to it). Images reached
     // afterward via navigation/gallery stay gated until explicitly revealed.
+    // `galleryItems[].spoiler` already reflects reveals recorded before the
+    // viewer opened; this set covers reveals made inside it, which are also
+    // reported to the host so the timeline agrees once the viewer closes.
     const [revealedIds, setRevealedIds] = useState<Set<string>>(
       () => new Set(galleryCurrentId ? [galleryCurrentId] : [])
     );
@@ -563,7 +570,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         next.add(id);
         return next;
       });
-    }, [galleryCurrentId]);
+      onGalleryItemReveal?.(id);
+    }, [galleryCurrentId, onGalleryItemReveal]);
     const metadataPanelVisible = showMetadataPanel;
     const characterCardCacheKey = metadata?.eventId ?? src ?? '';
     const generationMetadataCacheKey = metadata?.eventId ?? src ?? '';

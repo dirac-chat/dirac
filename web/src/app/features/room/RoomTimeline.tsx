@@ -150,8 +150,13 @@ import {
   IThumbnailContent,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
-import { hiddenMediaKey, hiddenUserMediaKey } from '../../state/hiddenMedia';
-import { useHiddenMediaSnapshot, useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
+import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../state/hiddenMedia';
+import {
+  useHiddenMediaSnapshot,
+  useRoomMediaAutoLoad,
+  useSetMediaHidden,
+} from '../../state/hooks/hiddenMedia';
+import { resolveMediaVisibility } from '../../state/mediaVisibility';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -2180,6 +2185,21 @@ export function RoomTimeline({
   }, []);
 
   const getHiddenMediaSnapshot = useHiddenMediaSnapshot();
+  const setMediaHidden = useSetMediaHidden();
+  // Same resolution as the tiles (state/mediaVisibility.ts), against a
+  // snapshot of the hidden-media set.
+  const resolveTimelineImageVisibility = useCallback(
+    (imageEvent: TimelineImageEvent, hidden: Set<string>) =>
+      resolveMediaVisibility({
+        markedAsSpoiler: imageEvent.markedAsSpoiler,
+        senderFiltered:
+          typeof imageEvent.senderId === 'string' &&
+          hidden.has(hiddenUserMediaKey(imageEvent.senderId)),
+        localHidden: hidden.has(hiddenMediaKey(imageEvent.url)),
+        revealed: hidden.has(revealedMediaKey(imageEvent.url)),
+      }),
+    []
+  );
   // Only whether the viewer is open matters here, not which image it shows —
   // `imageViewer` gets a new object on every navigation/src update, and
   // depending on it directly used to re-walk the whole timeline 3-4x per
@@ -2197,11 +2217,7 @@ export function RoomTimeline({
     for (let index = 0; index < eventsLength; index += 1) {
       const imageEvent = getTimelineImageEventByIndex(index);
       if (imageEvent) {
-        const spoiler =
-          imageEvent.markedAsSpoiler === true ||
-          hidden.has(hiddenMediaKey(imageEvent.url)) ||
-          (typeof imageEvent.senderId === 'string' &&
-            hidden.has(hiddenUserMediaKey(imageEvent.senderId)));
+        const spoiler = resolveTimelineImageVisibility(imageEvent, hidden).blurred;
         entries.push({
           index,
           eventId: imageEvent.eventId,
@@ -2221,6 +2237,7 @@ export function RoomTimeline({
     getTimelineImageEventByIndex,
     resolveTimelineImageThumbnail,
     getHiddenMediaSnapshot,
+    resolveTimelineImageVisibility,
   ]);
 
   const timelineImageGalleryItems = useMemo(
@@ -2235,6 +2252,29 @@ export function RoomTimeline({
     });
     return map;
   }, [timelineImageGalleryEntries]);
+
+  // A reveal inside the viewer is recorded exactly as a tap on the tile would
+  // record it, so the timeline shows the image revealed once the viewer closes.
+  const handleTimelineGalleryReveal = useCallback(
+    (targetEventId: string) => {
+      const index = timelineImageIndexByEventId.get(targetEventId);
+      const imageEvent = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
+      if (!imageEvent) return;
+      const { reason } = resolveTimelineImageVisibility(imageEvent, getHiddenMediaSnapshot());
+      if (reason === 'hidden') {
+        setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(imageEvent.url) });
+      } else if (reason !== undefined) {
+        setMediaHidden({ type: 'HIDE', key: revealedMediaKey(imageEvent.url) });
+      }
+    },
+    [
+      timelineImageIndexByEventId,
+      getTimelineImageEventByIndex,
+      resolveTimelineImageVisibility,
+      getHiddenMediaSnapshot,
+      setMediaHidden,
+    ]
+  );
 
   const handleTimelineGallerySelect = useCallback(
     async (targetEventId: string) => {
@@ -4927,6 +4967,7 @@ export function RoomTimeline({
             galleryItems={timelineImageGalleryItems}
             galleryCurrentId={imageViewer.eventId}
             onGalleryItemSelect={handleTimelineGallerySelect}
+            onGalleryItemReveal={handleTimelineGalleryReveal}
           />
         </AttachmentViewerOverlay>
       )}

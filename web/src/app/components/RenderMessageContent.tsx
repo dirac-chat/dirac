@@ -25,6 +25,7 @@ import {
   UnsupportedContent,
   VideoContent,
   ImageThumbnailPreference,
+  SpoileredUrls,
 } from './message';
 import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
 import { Image, MediaControl, Video } from './media';
@@ -77,7 +78,7 @@ function MessageContent({
   imageThumbnailPreference,
   showDeveloperTools,
 }: RenderMessageContentProps) {
-  const renderUrlsPreview = (urls: string[]) => {
+  const renderUrlsPreview = (urls: string[], spoileredUrls?: SpoileredUrls) => {
     const filteredUrls = urls.filter((url) => !testMatrixTo(url));
     if (filteredUrls.length === 0) return undefined;
     return (
@@ -89,6 +90,10 @@ function MessageContent({
             ts={ts}
             senderId={senderId}
             mediaAutoLoad={mediaAutoLoad}
+            // A link inside a spoiler span: the whole card is a spoiler, same
+            // handling as a spoilered attachment.
+            markedAsSpoiler={spoileredUrls?.has(url)}
+            spoilerReason={spoileredUrls?.get(url)}
           />
         ))}
       </UrlPreviewHolder>

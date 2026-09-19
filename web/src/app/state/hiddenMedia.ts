@@ -40,6 +40,21 @@ export const hiddenMediaKey = (mxcUrl: string): string => `media:${mxcUrl}`;
 export const hiddenUrlKey = (url: string): string => `url:${url}`;
 
 /**
+ * Build the storage key recording that the viewer revealed an item a *rule*
+ * hides — a poster spoiler or the per-user media filter. Same identity as the
+ * matching hide key (mxc for attachments, URL for previews) so a reveal
+ * follows the media across reposts, timeline windows, room switches and the
+ * image viewer alike. The rule itself is untouched; "Re-hide" removes this
+ * key. Device-local like `media:` / `url:`, and never written for a manual
+ * hide, which is a plain toggle on its own key (see state/mediaVisibility.ts).
+ */
+export const REVEALED_MEDIA_PREFIX = 'revealed:';
+export const revealedMediaKey = (mxcUrl: string): string =>
+  `${REVEALED_MEDIA_PREFIX}${hiddenMediaKey(mxcUrl)}`;
+export const revealedUrlKey = (url: string): string =>
+  `${REVEALED_MEDIA_PREFIX}${hiddenUrlKey(url)}`;
+
+/**
  * Build the storage key for a per-user media filter ("blacklist"). When a
  * sender's key is in the set, all their image/video/sticker media renders
  * blurred by default and must be revealed per item (session only) — the

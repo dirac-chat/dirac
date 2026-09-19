@@ -17,8 +17,8 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
-import { hiddenUrlKey, hiddenUserMediaKey } from '../../state/hiddenMedia';
-import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
+import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
+import { useMediaVisibility } from '../../state/hooks/hiddenMedia';
 import {
   getIntersectionObserverEntry,
   useIntersectionObserver,
@@ -1227,8 +1227,16 @@ type UrlPreviewGalleryViewerState = {
 
 export const UrlPreviewCard = as<
   'div',
-  { url: string; ts: number; senderId?: string; mediaAutoLoad?: boolean }
->(({ url, ts, senderId, mediaAutoLoad, ...props }, ref) => {
+  {
+    url: string;
+    ts: number;
+    senderId?: string;
+    mediaAutoLoad?: boolean;
+    /** The link sits inside a spoiler span in the message text. */
+    markedAsSpoiler?: boolean;
+    spoilerReason?: string;
+  }
+>(({ url, ts, senderId, mediaAutoLoad, markedAsSpoiler, spoilerReason, ...props }, ref) => {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
@@ -1252,16 +1260,20 @@ export const UrlPreviewCard = as<
     downloadUrls?: string[];
   } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
-  // Locally collapsed (the × button) is persistent and keyed by the URL, so
-  // collapsing a link collapses every preview of that URL, everywhere.
-  const collapseKey = hiddenUrlKey(url);
-  const collapsed = useIsMediaHidden(collapseKey);
-  const setMediaHidden = useSetMediaHidden();
-  // Per-user media filter: a filtered sender's link previews render blurred
-  // behind a click-to-reveal gate (session only), same as their attachments.
-  const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
-  const [filterRevealed, setFilterRevealed] = useState(false);
-  const filterGated = senderFiltered && !filterRevealed;
+  // Same resolution as attachments (state/mediaVisibility.ts), keyed by the
+  // URL so it follows the link everywhere. A manual collapse (the × button)
+  // is the "hidden" reason and renders the collapsed bar; a spoilered link
+  // or a filtered sender ("spoiler" / "filtered") renders the whole card
+  // blurred behind a click-to-reveal gate, and the reveal is remembered.
+  const visibility = useMediaVisibility({
+    hideKey: hiddenUrlKey(url),
+    revealKey: revealedUrlKey(url),
+    senderId,
+    markedAsSpoiler,
+    spoilerReason,
+  });
+  const collapsed = visibility.reason === 'hidden';
+  const filterGated = visibility.blurred && !collapsed;
   // Media auto-load off (global setting or per-room switch): preview *text*
   // still loads — the metadata fetches (Synapse preview JSON, fxTwitter API)
   // are cheap text requests and users still want to read/judge the preview.
@@ -1274,14 +1286,11 @@ export const UrlPreviewCard = as<
   const [viewRevealed, setViewRevealed] = useState(false);
   const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
   const revealMedia = useCallback(() => setViewRevealed(true), []);
-  const collapse = useCallback(
-    () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
-    [setMediaHidden, collapseKey]
-  );
-  const expand = useCallback(
-    () => setMediaHidden({ type: 'SHOW', key: collapseKey }),
-    [setMediaHidden, collapseKey]
-  );
+  // The × collapses an unhidden card, or re-hides one revealed from under a
+  // spoiler / filter; expanding a collapsed card drops the manual hide.
+  const collapse = visibility.hide;
+  const expand = visibility.reveal;
+  const collapseLabel = visibility.hideLabel ?? 'Hide';
   // Direct image links collapse to a compact restore chip rather than a URL bar.
   const isImageLink = useMemo(() => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url), [url]);
   const [previewStatus, loadPreview] = useAsyncCallback(
@@ -1867,7 +1876,8 @@ export const UrlPreviewCard = as<
           radii="Pill"
           variant="Secondary"
           onClick={collapse}
-          aria-label="Hide image"
+          aria-label={collapseLabel}
+          title={collapseLabel}
         >
           <Icon size="100" src={Icons.Cross} />
         </IconButton>
@@ -1878,7 +1888,8 @@ export const UrlPreviewCard = as<
           type="button"
           className={urlPreviewCss.UrlPreviewClose}
           onClick={collapse}
-          aria-label="Collapse preview"
+          aria-label={collapseLabel}
+          title={collapseLabel}
         >
           <Icon size="50" src={Icons.Cross} />
         </button>
@@ -1909,7 +1920,7 @@ export const UrlPreviewCard = as<
         // the blurred content is inert (pointer-events none) so the link and
         // collapse controls can't be hit until revealed.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
-        <div className={urlPreviewCss.FilterGate} onClick={() => setFilterRevealed(true)}>
+        <div className={urlPreviewCss.FilterGate} onClick={visibility.reveal}>
           <div className={urlPreviewCss.FilterGateContent} aria-hidden>
             {cardNode}
           </div>
@@ -1918,8 +1929,14 @@ export const UrlPreviewCard = as<
             alignItems="Center"
             justifyContent="Center"
           >
-            <Chip variant="Secondary" radii="Pill" size="500" outlined>
-              <Text size="B300">Filtered</Text>
+            <Chip
+              variant="Secondary"
+              radii="Pill"
+              size="500"
+              outlined
+              title={visibility.tooltip}
+            >
+              <Text size="B300">{visibility.label}</Text>
             </Chip>
           </Box>
         </div>

@@ -32,8 +32,8 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { validBlurHash } from '../../../utils/blurHash';
-import { hiddenMediaKey, hiddenUserMediaKey } from '../../../state/hiddenMedia';
-import { useIsMediaHidden, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
+import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { nextVideoVolume } from '../../../state/videoVolume';
 import { useVideoVolume } from '../../../state/hooks/videoVolume';
 
@@ -90,16 +90,20 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
-    // See ImageContent: locally hidden is persistent (keyed by mxc), the Matrix
-    // spoiler flag is revealed for the session only, and the per-user media
-    // filter blurs a blacklisted sender's media with session-only reveals.
-    const localHidden = useIsMediaHidden(hiddenMediaKey(url));
-    const senderFiltered = useIsMediaHidden(senderId ? hiddenUserMediaKey(senderId) : '');
-    const setMediaHidden = useSetMediaHidden();
-    const [sessionRevealed, setSessionRevealed] = useState(false);
-    const [filterRevealed, setFilterRevealed] = useState(false);
-    const spoilered = localHidden || ((markedAsSpoiler ?? false) && !sessionRevealed);
-    const blurred = spoilered || (senderFiltered && !filterRevealed);
+    // See ImageContent / state/mediaVisibility.ts.
+    const visibility = useMediaVisibility({
+      hideKey: hiddenMediaKey(url),
+      revealKey: revealedMediaKey(url),
+      senderId,
+      markedAsSpoiler,
+      spoilerReason,
+    });
+    const { blurred } = visibility;
+    // The short-video autoplay rule never runs while the video is hidden for
+    // any reason: nothing is fetched and nothing plays under the blur. It
+    // kicks in on reveal, and re-hiding tears the player down again through
+    // the same re-gate path as auto-load flipping off.
+    const effectiveAutoPlay = !!autoPlay && !blurred;
     const [autoPlayMuted, setAutoPlayMuted] = useState(!!autoPlay);
     const [videoVolume, setVideoVolume] = useVideoVolume();
     // Only read when a fresh element attaches, which is a later commit than any
@@ -175,22 +179,23 @@ export const VideoContent = as<'div', VideoContentProps>(
     }, [requestKey]);
 
     useEffect(() => {
-      if (!autoPlay) return;
+      if (!effectiveAutoPlay) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
       loadCurrentSrc();
-    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
+    }, [effectiveAutoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
 
-    // See ImageContent: when auto-play/auto-load flips off mid-session,
-    // re-gate content that only auto-load revealed; manual loads stay.
+    // See ImageContent: when auto-play/auto-load flips off mid-session (or
+    // the video is re-hidden), re-gate content that only auto-load revealed;
+    // manual loads stay.
     useEffect(() => {
-      if (autoPlay || autoLoadedKey === undefined) return;
+      if (effectiveAutoPlay || autoLoadedKey === undefined) return;
       setAutoLoadedKey(undefined);
       setPendingKey(undefined);
       setLoad(false);
       setError(false);
       setResolved(undefined);
-    }, [autoPlay, autoLoadedKey]);
+    }, [effectiveAutoPlay, autoLoadedKey]);
 
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
@@ -219,11 +224,8 @@ export const VideoContent = as<'div', VideoContentProps>(
       }
     }, [autoPlay, requestKey, pendingKey, srcState.status]);
 
-    // See ImageContent for the "Spoiler" vs "Filtered" labeling rationale.
-    const revealChipLabel = spoilered ? 'Spoiler' : 'Filtered';
-    const revealTooltipText =
-      spoilerReason ??
-      (!spoilered && senderFiltered ? 'Hidden by your media filter for this sender' : undefined);
+    const revealChipLabel = visibility.label;
+    const revealTooltipText = visibility.tooltip;
 
     return (
       <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
@@ -245,7 +247,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             {renderThumbnail()}
           </Box>
         )}
-        {!autoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
+        {!effectiveAutoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <Button
               variant="Secondary"
@@ -295,13 +297,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             style={{ cursor: 'pointer' }}
             alignItems="Center"
             justifyContent="Center"
-            onClick={() => {
-              setSessionRevealed(true);
-              setFilterRevealed(true);
-              if (localHidden) {
-                setMediaHidden({ type: 'SHOW', key: hiddenMediaKey(url) });
-              }
-            }}
+            onClick={visibility.reveal}
           >
             <TooltipProvider
               tooltip={
