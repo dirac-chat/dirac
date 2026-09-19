@@ -4,7 +4,7 @@ import { IContent } from 'matrix-js-sdk';
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
 import { getSpoileredUrls } from '../../utils/spoilerUrls';
-import { trimReplyFromBody } from '../../utils/room';
+import { trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
 import { MessageTextBody } from './layout';
 import {
   MessageBadEncryptedContent,
@@ -117,8 +117,12 @@ const useTextBodyInfo = (
     const trimmedBody = trimReplyFromBody(body);
     const urlsMatch = withUrls && trimmedBody.match(URL_REG);
     const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+    // The quoted <mx-reply> is trimmed like the plain body, so a spoiler in
+    // the message being replied to never marks the reply's own links.
     const spoileredUrls =
-      urls && typeof formattedBody === 'string' ? getSpoileredUrls(formattedBody) : undefined;
+      urls && typeof formattedBody === 'string'
+        ? getSpoileredUrls(trimReplyFromFormattedBody(formattedBody))
+        : undefined;
     return {
       trimmedBody,
       jumboEmoji: JUMBO_EMOJI_REG.test(trimmedBody),
@@ -258,7 +262,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
           mimeType: imgInfo?.mimetype,
           url: mxcUrl,
           encInfo: content.file,
-          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME],
+          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
           spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
         })}
       </AttachmentBox>
@@ -324,7 +328,7 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
           mimeType: safeMimeType,
           url: mxcUrl,
           encInfo: content.file,
-          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME],
+          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
           spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
         })}
       </AttachmentBox>
@@ -484,7 +488,7 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
         mimeType: imgInfo?.mimetype,
         url: mxcUrl,
         encInfo: content.file,
-        markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME],
+        markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
         spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
       })}
     </AttachmentBox>

@@ -50,7 +50,10 @@ export const getSpoileredUrls = (
   formattedBody: string | undefined
 ): Map<string, string | undefined> => {
   const result = new Map<string, string | undefined>();
-  if (typeof formattedBody !== 'string' || !formattedBody.includes(SPOILER_ATTR)) return result;
+  // Attribute names are case-insensitive in HTML (the parser lowercases them).
+  if (typeof formattedBody !== 'string' || !formattedBody.toLowerCase().includes(SPOILER_ATTR)) {
+    return result;
+  }
 
   let nodes: ChildNode[];
   try {
