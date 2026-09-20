@@ -106,6 +106,9 @@ export const FilterGateOverlay = style([
 // The × overlay on a directly-embedded image link. Hover-only on devices that
 // can hover (desktop): hidden until the image is hovered or the button focused.
 // Touch/mobile devices can't hover, so it stays always-visible there.
+// Re-hide control sitting left of the × (same look, shifted one slot).
+export const UrlPreviewRehide = style([UrlPreviewClose, { right: toRem(26) }]);
+
 export const ImageEmbedClose = style([
   DefaultReset,
   {
@@ -164,3 +167,5 @@ export const UrlPreviewDescription = style([
     overflow: 'hidden',
   },
 ]);
+
+export const ImageEmbedRehide = style([ImageEmbedClose, { right: toRem(40) }]);
