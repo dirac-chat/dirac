@@ -1526,7 +1526,7 @@ export const UrlPreviewCard = as<
 
   // A gated card (spoiler / filter, including after Re-hide) stays out of the
   // gallery, or arrow-navigating from a neighboring preview would show it.
-  const galleryNavigable = !!galleryImageInfo && !spoilerGated && !filterMediaGated && !collapsed;
+  const galleryNavigable = !!galleryImageInfo && !mediaGated && !collapsed;
   useEffect(() => {
     if (!gallery) return undefined;
     gallery.registerResolver(url, galleryNavigable ? resolveGalleryImage : undefined);
@@ -1887,6 +1887,23 @@ export const UrlPreviewCard = as<
     );
   }
 
+  if (autoLoadFetchGated && spoilerGated) {
+    // Spoilered direct image link: the image is the whole card, so the chip
+    // *is* the spoiler gate — no "View image" step in front of it.
+    return (
+      <Chip
+        variant="Secondary"
+        radii="Pill"
+        outlined
+        onClick={visibility.reveal}
+        before={<Icon size="100" src={Icons.EyeBlind} />}
+        title={visibility.tooltip}
+      >
+        <Text size="B300">{visibility.label}</Text>
+      </Chip>
+    );
+  }
+
   if (autoLoadFetchGated) {
     // Direct image link with media auto-load off or the sender filtered: the
     // image is the whole preview, so nothing has been fetched — a compact chip
@@ -1992,9 +2009,8 @@ export const UrlPreviewCard = as<
         >
           <Icon size="50" src={Icons.Cross} />
         </button>
-        {!loading ? (
-          previewContent?.node
-        ) : (
+        {!loading && previewContent?.node}
+        {loading && !spoilerGated && (
           <Box grow="Yes" alignItems="Center" justifyContent="Center">
             <Spinner variant="Secondary" size="400" />
           </Box>
@@ -2022,7 +2038,13 @@ export const UrlPreviewCard = as<
         // text stays loaded but the media slots are gated again.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
         <div className={urlPreviewCss.FilterGate} onClick={visibility.reveal}>
-          <div className={urlPreviewCss.FilterGateContent} aria-hidden>
+          <div
+            className={urlPreviewCss.FilterGateContent}
+            aria-hidden
+            // `inert` keeps Tab from reaching the × and the link behind the
+            // gate; React 18 has no typed prop for it, hence the spread.
+            {...({ inert: '' } as Record<string, string>)}
+          >
             {cardNode}
           </div>
           <Box
