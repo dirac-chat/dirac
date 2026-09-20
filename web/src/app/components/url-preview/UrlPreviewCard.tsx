@@ -1909,21 +1909,37 @@ export const UrlPreviewCard = as<
     // image is the whole preview, so nothing has been fetched — a compact chip
     // stands in for it. Other previews render normally (text loads) and gate
     // media per slot.
+    // A spoiler revealed a moment ago still needs its Re-hide here: the
+    // image embed that normally carries it has not mounted yet.
     return (
-      <Chip
-        variant="Secondary"
-        radii="Pill"
-        outlined
-        onClick={revealMedia}
-        before={<Icon size="100" src={filterMediaGated ? Icons.EyeBlind : Icons.Photo} />}
-        title={
-          filterMediaGated
-            ? FILTERED_MEDIA_TITLE
-            : 'Media auto-load is off — click to load this image'
-        }
-      >
-        <Text size="B300">{filterMediaGated ? 'Filtered' : 'View image'}</Text>
-      </Chip>
+      <Box alignItems="Center" gap="100">
+        <Chip
+          variant="Secondary"
+          radii="Pill"
+          outlined
+          onClick={revealMedia}
+          before={<Icon size="100" src={filterMediaGated ? Icons.EyeBlind : Icons.Photo} />}
+          title={
+            filterMediaGated
+              ? FILTERED_MEDIA_TITLE
+              : 'Media auto-load is off — click to load this image'
+          }
+        >
+          <Text size="B300">{filterMediaGated ? 'Filtered' : 'View image'}</Text>
+        </Chip>
+        {rehideLabel && (
+          <IconButton
+            size="300"
+            radii="Pill"
+            variant="Secondary"
+            onClick={visibility.hide}
+            aria-label={rehideLabel}
+            title={rehideTitle}
+          >
+            <Icon size="100" src={Icons.EyeBlind} />
+          </IconButton>
+        )}
+      </Box>
     );
   }
 
