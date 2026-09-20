@@ -1,4 +1,12 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
 import {
   Box,
@@ -18,7 +26,12 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
 import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
-import { useMediaVisibility } from '../../state/hooks/hiddenMedia';
+import {
+  useIsMediaHidden,
+  useMediaVisibility,
+  useSetMediaHidden,
+} from '../../state/hooks/hiddenMedia';
+import { mediaHideActionTooltip } from '../../state/mediaVisibility';
 import {
   getIntersectionObserverEntry,
   useIntersectionObserver,
@@ -642,11 +655,24 @@ function TwitterVideoFrame({
   );
 }
 
-// In-card "View" chip shown in place of a single media element (image, video,
-// embed) when media auto-load is off. The preview's text always renders; only
-// the media slots gate, and revealing any one of them loads all media in the
-// card (session only).
+// True while the card's media slots are gated by the viewer's per-user media
+// filter rather than (only) by media auto-load being off. Read by the slot
+// chips so they say "Filtered" instead of "View"; provided by the card so the
+// embed renderers need not thread it through.
+const MediaGateFilteredContext = createContext(false);
+
+const FILTERED_MEDIA_TITLE = 'Hidden by your media filter for this sender — click to load';
+
+// In-card chip shown in place of a single media element (image, video, embed)
+// when media auto-load is off or the sender's media is filtered. The preview's
+// text always renders; only the media slots gate, and revealing any one of
+// them loads all media in the card (session only for auto-load; remembered
+// for the filter, like any other filter reveal).
 function MediaAutoLoadGate({ video, onReveal }: { video?: boolean; onReveal: () => void }) {
+  const filtered = useContext(MediaGateFilteredContext);
+  const noun = video ? 'video' : 'image';
+  let icon = video ? Icons.Play : Icons.Photo;
+  if (filtered) icon = Icons.EyeBlind;
   return (
     <Box alignItems="Start" shrink="No" style={{ marginTop: '4px' }}>
       <Chip
@@ -654,10 +680,12 @@ function MediaAutoLoadGate({ video, onReveal }: { video?: boolean; onReveal: () 
         radii="Pill"
         outlined
         onClick={onReveal}
-        before={<Icon size="100" src={video ? Icons.Play : Icons.Photo} />}
-        title={`Media auto-load is off — click to load this ${video ? 'video' : 'image'}`}
+        before={<Icon size="100" src={icon} />}
+        title={
+          filtered ? FILTERED_MEDIA_TITLE : `Media auto-load is off — click to load this ${noun}`
+        }
       >
-        <Text size="B300">{video ? 'View video' : 'View image'}</Text>
+        <Text size="B300">{filtered ? 'Filtered' : `View ${noun}`}</Text>
       </Chip>
     </Box>
   );
@@ -1260,20 +1288,33 @@ export const UrlPreviewCard = as<
     downloadUrls?: string[];
   } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
-  // Same resolution as attachments (state/mediaVisibility.ts), keyed by the
-  // URL so it follows the link everywhere. A manual collapse (the × button)
-  // is the "hidden" reason and renders the collapsed bar; a spoilered link
-  // or a filtered sender ("spoiler" / "filtered") renders the whole card
-  // blurred behind a click-to-reveal gate, and the reveal is remembered.
+  // Rule-based hiding resolves like attachments (state/mediaVisibility.ts),
+  // keyed by the URL so it follows the link everywhere, but the two rules
+  // gate different things:
+  //  - a spoilered link: the whole card, text included, behind a
+  //    click-to-reveal gate with nothing fetched — the link itself is what
+  //    the poster hid;
+  //  - a filtered sender: only the media slots, exactly like the auto-load
+  //    gate. Their text is not hidden anywhere else, and the preview text is
+  //    what lets you judge the blurred media before revealing it.
+  // Either reveal is remembered (`revealed:` key) and undone by the Re-hide
+  // button next to the ×. The × itself always collapses the card (the
+  // `url:` key): that is the manual whole-card hide, independent of the
+  // rules, so it is read directly rather than through the resolver.
+  const collapseKey = hiddenUrlKey(url);
+  const collapsed = useIsMediaHidden(collapseKey);
+  const setMediaHidden = useSetMediaHidden();
   const visibility = useMediaVisibility({
-    hideKey: hiddenUrlKey(url),
+    hideKey: collapseKey,
     revealKey: revealedUrlKey(url),
     senderId,
     markedAsSpoiler,
     spoilerReason,
   });
-  const collapsed = visibility.reason === 'hidden';
-  const filterGated = visibility.blurred && !collapsed;
+  const spoilerGated = visibility.reason === 'spoiler' && visibility.blurred;
+  const filterMediaGated = visibility.reason === 'filtered' && visibility.blurred;
+  const rehideLabel = visibility.hideAction === 'rehide' ? visibility.hideLabel : undefined;
+  const rehideTitle = mediaHideActionTooltip(visibility.hideAction, visibility.reason);
   // Media auto-load off (global setting or per-room switch): preview *text*
   // still loads — the metadata fetches (Synapse preview JSON, fxTwitter API)
   // are cheap text requests and users still want to read/judge the preview.
@@ -1285,12 +1326,21 @@ export const UrlPreviewCard = as<
   // setting keep the old behavior.
   const [viewRevealed, setViewRevealed] = useState(false);
   const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
-  const revealMedia = useCallback(() => setViewRevealed(true), []);
-  // The × collapses an unhidden card, or re-hides one revealed from under a
-  // spoiler / filter; expanding a collapsed card drops the manual hide.
-  const collapse = visibility.hide;
-  const expand = visibility.reveal;
-  const collapseLabel = visibility.hideLabel ?? 'Hide';
+  // Media slots gate for either reason; one click on any slot clears both.
+  const mediaGated = autoLoadGated || filterMediaGated;
+  const revealFilter = visibility.reveal;
+  const revealMedia = useCallback(() => {
+    setViewRevealed(true);
+    if (filterMediaGated) revealFilter();
+  }, [filterMediaGated, revealFilter]);
+  const collapse = useCallback(
+    () => setMediaHidden({ type: 'HIDE', key: collapseKey }),
+    [setMediaHidden, collapseKey]
+  );
+  const expand = useCallback(
+    () => setMediaHidden({ type: 'SHOW', key: collapseKey }),
+    [setMediaHidden, collapseKey]
+  );
   // Direct image links collapse to a compact restore chip rather than a URL bar.
   const isImageLink = useMemo(() => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url), [url]);
   const [previewStatus, loadPreview] = useAsyncCallback(
@@ -1299,7 +1349,7 @@ export const UrlPreviewCard = as<
   // Direct image links whole-gate: there is no text to show, so skip even the
   // metadata fetch until the chip is clicked. All other links fetch metadata
   // normally and gate only their media slots.
-  const autoLoadFetchGated = autoLoadGated && isImageLink;
+  const autoLoadFetchGated = mediaGated && isImageLink;
 
   // fxTwitter is the primary source for X/Twitter links. The Synapse preview
   // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
@@ -1316,13 +1366,13 @@ export const UrlPreviewCard = as<
     // per-user filter, or whole-gated (direct image link with auto-load
     // off) — nothing to render; the gate reveal triggers the fetch via
     // this effect's deps.
-    if (collapsed || filterGated || autoLoadFetchGated) return;
+    if (collapsed || spoilerGated || autoLoadFetchGated) return;
     // Failures land in previewStatus; nothing else consumes the rejection.
     if (needsSynapsePreview) loadPreview().catch(() => undefined);
-  }, [collapsed, filterGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
+  }, [collapsed, spoilerGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
 
   useEffect(() => {
-    if (collapsed || filterGated) return undefined;
+    if (collapsed || spoilerGated) return undefined;
     if (!profileHandle) {
       setProfile(null);
       setProfileSettled(true);
@@ -1356,10 +1406,10 @@ export const UrlPreviewCard = as<
     return () => {
       disposed = true;
     };
-  }, [collapsed, filterGated, profileHandle]);
+  }, [collapsed, spoilerGated, profileHandle]);
 
   useEffect(() => {
-    if (collapsed || filterGated) return undefined;
+    if (collapsed || spoilerGated) return undefined;
     if (!twitterStatusApiUrl) {
       setStatus(null);
       setStatusSettled(true);
@@ -1393,7 +1443,7 @@ export const UrlPreviewCard = as<
     return () => {
       disposed = true;
     };
-  }, [collapsed, filterGated, twitterStatusApiUrl]);
+  }, [collapsed, spoilerGated, twitterStatusApiUrl]);
 
   const getGalleryImageInfo = useCallback(
     (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
@@ -1463,7 +1513,7 @@ export const UrlPreviewCard = as<
 
   // A gated card (spoiler / filter, including after Re-hide) stays out of the
   // gallery, or arrow-navigating from a neighboring preview would show it.
-  const galleryNavigable = !!galleryImageInfo && !filterGated && !collapsed;
+  const galleryNavigable = !!galleryImageInfo && !spoilerGated && !filterMediaGated && !collapsed;
   useEffect(() => {
     if (!gallery) return undefined;
     gallery.registerResolver(url, galleryNavigable ? resolveGalleryImage : undefined);
@@ -1535,7 +1585,7 @@ export const UrlPreviewCard = as<
             profile={profile}
             isProfileLink={Boolean(profileHandle)}
             status={status}
-            mediaGated={autoLoadGated}
+            mediaGated={mediaGated}
             onRevealMedia={revealMedia}
           />
         ),
@@ -1570,7 +1620,7 @@ export const UrlPreviewCard = as<
                 <b>{previewTitle}</b>
               </Text>
             )}
-            {autoLoadGated ? (
+            {mediaGated ? (
               <MediaAutoLoadGate video onReveal={revealMedia} />
             ) : (
               <iframe
@@ -1594,7 +1644,7 @@ export const UrlPreviewCard = as<
     }
 
     if (isImageOnly) {
-      if (autoLoadGated) {
+      if (mediaGated) {
         // The whole preview is one image — show the URL plus a View chip in a
         // regular card instead of fetching it.
         return {
@@ -1688,8 +1738,8 @@ export const UrlPreviewCard = as<
       withoutContainer: false,
       node: (
         <>
-          {autoLoadGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
-          {!autoLoadGated && imgUrl && !videoUrl && (
+          {mediaGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
+          {!mediaGated && imgUrl && !videoUrl && (
             <AuthImg
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
@@ -1756,8 +1806,8 @@ export const UrlPreviewCard = as<
                 )}
               </Box>
             )}
-            {autoLoadGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
-            {!autoLoadGated && videoUrl && (
+            {mediaGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
+            {!mediaGated && videoUrl && (
               <iframe
                 srcDoc={iframeHtml}
                 title="Video player"
@@ -1825,19 +1875,24 @@ export const UrlPreviewCard = as<
   }
 
   if (autoLoadFetchGated) {
-    // Direct image link with media auto-load off: the image is the whole
-    // preview, so nothing has been fetched — a compact chip stands in for it.
-    // Other previews render normally (text loads) and gate media per slot.
+    // Direct image link with media auto-load off or the sender filtered: the
+    // image is the whole preview, so nothing has been fetched — a compact chip
+    // stands in for it. Other previews render normally (text loads) and gate
+    // media per slot.
     return (
       <Chip
         variant="Secondary"
         radii="Pill"
         outlined
         onClick={revealMedia}
-        before={<Icon size="100" src={Icons.Photo} />}
-        title="Media auto-load is off — click to load this image"
+        before={<Icon size="100" src={filterMediaGated ? Icons.EyeBlind : Icons.Photo} />}
+        title={
+          filterMediaGated
+            ? FILTERED_MEDIA_TITLE
+            : 'Media auto-load is off — click to load this image'
+        }
       >
-        <Text size="B300">View image</Text>
+        <Text size="B300">{filterMediaGated ? 'Filtered' : 'View image'}</Text>
       </Chip>
     );
   }
@@ -1873,26 +1928,50 @@ export const UrlPreviewCard = as<
     !loading && previewContent?.withoutContainer ? (
       <Box className={urlPreviewCss.ImageEmbedWrap}>
         {previewContent.node}
+        {rehideLabel && (
+          <IconButton
+            className={urlPreviewCss.ImageEmbedRehide}
+            size="300"
+            radii="Pill"
+            variant="Secondary"
+            onClick={visibility.hide}
+            aria-label={rehideLabel}
+            title={rehideTitle}
+          >
+            <Icon size="100" src={Icons.EyeBlind} />
+          </IconButton>
+        )}
         <IconButton
           className={urlPreviewCss.ImageEmbedClose}
           size="300"
           radii="Pill"
           variant="Secondary"
           onClick={collapse}
-          aria-label={collapseLabel}
-          title={collapseLabel}
+          aria-label="Hide image"
+          title="Hide image"
         >
           <Icon size="100" src={Icons.Cross} />
         </IconButton>
       </Box>
     ) : (
       <UrlPreview {...props} ref={ref}>
+        {rehideLabel && (
+          <button
+            type="button"
+            className={urlPreviewCss.UrlPreviewRehide}
+            onClick={visibility.hide}
+            aria-label={rehideLabel}
+            title={rehideTitle}
+          >
+            <Icon size="50" src={Icons.EyeBlind} />
+          </button>
+        )}
         <button
           type="button"
           className={urlPreviewCss.UrlPreviewClose}
           onClick={collapse}
-          aria-label={collapseLabel}
-          title={collapseLabel}
+          aria-label="Collapse preview"
+          title="Collapse preview"
         >
           <Icon size="50" src={Icons.Cross} />
         </button>
@@ -1918,10 +1997,11 @@ export const UrlPreviewCard = as<
           />
         </AttachmentViewerOverlay>
       )}
-      {filterGated ? (
-        // Whole-card click-to-reveal gate, matching ImageContent's behavior:
-        // the blurred content is inert (pointer-events none) so the link and
-        // collapse controls can't be hit until revealed.
+      {spoilerGated ? (
+        // Spoilered link: whole-card click-to-reveal gate, matching
+        // ImageContent's behavior. The (unfetched) card is inert
+        // (pointer-events none) so the link and the corner controls can't be
+        // hit until revealed.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
         <div className={urlPreviewCss.FilterGate} onClick={visibility.reveal}>
           <div className={urlPreviewCss.FilterGateContent} aria-hidden>
@@ -1932,19 +2012,15 @@ export const UrlPreviewCard = as<
             alignItems="Center"
             justifyContent="Center"
           >
-            <Chip
-              variant="Secondary"
-              radii="Pill"
-              size="500"
-              outlined
-              title={visibility.tooltip}
-            >
+            <Chip variant="Secondary" radii="Pill" size="500" outlined title={visibility.tooltip}>
               <Text size="B300">{visibility.label}</Text>
             </Chip>
           </Box>
         </div>
       ) : (
-        cardNode
+        <MediaGateFilteredContext.Provider value={filterMediaGated}>
+          {cardNode}
+        </MediaGateFilteredContext.Provider>
       )}
     </>
   );
