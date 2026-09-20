@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import {
+  HIDDEN_ROOM_MEDIA_PREFIX,
   HIDDEN_USER_MEDIA_PREFIX,
   HiddenMediaAction,
   HiddenMediaAtom,
@@ -32,18 +33,26 @@ export const useHiddenMediaAtom = (): HiddenMediaAtom => {
   return anAtom;
 };
 
-// One selector per key, shared by every subscriber. `selectAtom` caches its
-// derived atom on the selector's identity, so this makes all tiles that
-// watch the same key (every image from one sender watches `user:<id>`, every
-// tile with no sender watches '') share one derived atom instead of each
-// running its own `Set.has` on every write. Entries are tiny closures and
-// the map only grows with distinct keys seen this session.
-const membershipSelectors = new Map<string, (hidden: Set<string>) => boolean>();
-const membershipSelector = (key: string) => {
-  let selector = membershipSelectors.get(key);
+// Keys that many tiles watch at once — every image from one sender watches
+// `user:<id>`, every room tile watches `room:<id>`, every tile without a
+// sender watches '' — get one selector each, shared by all subscribers.
+// `selectAtom` caches its derived atom on the selector's identity, so the
+// tiles then share one derived atom instead of each running its own
+// `Set.has` on every write. The set of such keys is small and bounded
+// (senders and rooms), which matters because a selector held here keeps its
+// derived atom and that atom's last snapshot alive for the session. Per-item
+// keys (`media:`, `url:`, `revealed:`) have one subscriber each, so sharing
+// would buy nothing and the map would grow with every media item ever seen;
+// those keep a per-component selector that dies with the tile.
+const SHARED_SELECTOR_PREFIXES = [HIDDEN_USER_MEDIA_PREFIX, HIDDEN_ROOM_MEDIA_PREFIX];
+const isSharedSelectorKey = (key: string): boolean =>
+  key === '' || SHARED_SELECTOR_PREFIXES.some((prefix) => key.startsWith(prefix));
+const sharedSelectors = new Map<string, (hidden: Set<string>) => boolean>();
+const sharedSelector = (key: string) => {
+  let selector = sharedSelectors.get(key);
   if (!selector) {
     selector = (hidden: Set<string>) => hidden.has(key);
-    membershipSelectors.set(key, selector);
+    sharedSelectors.set(key, selector);
   }
   return selector;
 };
@@ -56,7 +65,12 @@ const membershipSelector = (key: string) => {
  */
 export const useIsMediaHidden = (key: string): boolean => {
   const hiddenMediaAtom = useHiddenMediaAtom();
-  return useAtomValue(selectAtom(hiddenMediaAtom, membershipSelector(key)));
+  const selector = useMemo(
+    () =>
+      isSharedSelectorKey(key) ? sharedSelector(key) : (hidden: Set<string>) => hidden.has(key),
+    [key]
+  );
+  return useAtomValue(selectAtom(hiddenMediaAtom, selector));
 };
 
 export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
