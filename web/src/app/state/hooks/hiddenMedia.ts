@@ -32,6 +32,22 @@ export const useHiddenMediaAtom = (): HiddenMediaAtom => {
   return anAtom;
 };
 
+// One selector per key, shared by every subscriber. `selectAtom` caches its
+// derived atom on the selector's identity, so this makes all tiles that
+// watch the same key (every image from one sender watches `user:<id>`, every
+// tile with no sender watches '') share one derived atom instead of each
+// running its own `Set.has` on every write. Entries are tiny closures and
+// the map only grows with distinct keys seen this session.
+const membershipSelectors = new Map<string, (hidden: Set<string>) => boolean>();
+const membershipSelector = (key: string) => {
+  let selector = membershipSelectors.get(key);
+  if (!selector) {
+    selector = (hidden: Set<string>) => hidden.has(key);
+    membershipSelectors.set(key, selector);
+  }
+  return selector;
+};
+
 /**
  * Reactive membership check for a single key. Backed by `selectAtom`, so a
  * component only re-renders when *its own* key's hidden status flips — toggling
@@ -40,8 +56,7 @@ export const useHiddenMediaAtom = (): HiddenMediaAtom => {
  */
 export const useIsMediaHidden = (key: string): boolean => {
   const hiddenMediaAtom = useHiddenMediaAtom();
-  const selector = useMemo(() => (hidden: Set<string>) => hidden.has(key), [key]);
-  return useAtomValue(selectAtom(hiddenMediaAtom, selector));
+  return useAtomValue(selectAtom(hiddenMediaAtom, membershipSelector(key)));
 };
 
 export const useSetMediaHidden = (): ((action: HiddenMediaAction) => void) =>
@@ -58,6 +73,8 @@ export type UseMediaVisibilityInput = {
 };
 
 export type UseMediaVisibilityResult = MediaVisibility & {
+  /** Raw `hideKey` membership, for surfaces that treat the manual hide separately from the rules. */
+  localHidden: boolean;
   /** Chip text for the blur ("Spoiler" / "Filtered" / "Hidden"). */
   label: string | undefined;
   /** Hover text for the chip. */
@@ -163,12 +180,13 @@ export const useMediaVisibility = ({
   return useMemo(
     () => ({
       ...visibility,
+      localHidden,
       label: reason ? MEDIA_HIDE_REASON_LABEL[reason] : undefined,
       tooltip: mediaHideReasonTooltip(reason, spoilerReason),
       hideLabel: hideAction ? MEDIA_HIDE_ACTION_LABEL[hideAction] : undefined,
       reveal,
       hide,
     }),
-    [visibility, reason, hideAction, spoilerReason, reveal, hide]
+    [visibility, localHidden, reason, hideAction, spoilerReason, reveal, hide]
   );
 };

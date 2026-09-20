@@ -27,11 +27,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
 import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
-import {
-  useIsMediaHidden,
-  useMediaVisibility,
-  useSetMediaHidden,
-} from '../../state/hooks/hiddenMedia';
+import { useMediaVisibility, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { mediaHideActionTooltip } from '../../state/mediaVisibility';
 import {
   getIntersectionObserverEntry,
@@ -1311,9 +1307,8 @@ export const UrlPreviewCard = as<
   // Either reveal is remembered (`revealed:` key) and undone by the Re-hide
   // button next to the ×. The × itself always collapses the card (the
   // `url:` key): that is the manual whole-card hide, independent of the
-  // rules, so it is read directly rather than through the resolver.
+  // rules, so the raw key membership is used rather than the resolved reason.
   const collapseKey = hiddenUrlKey(url);
-  const collapsed = useIsMediaHidden(collapseKey);
   const setMediaHidden = useSetMediaHidden();
   const visibility = useMediaVisibility({
     hideKey: collapseKey,
@@ -1322,6 +1317,7 @@ export const UrlPreviewCard = as<
     markedAsSpoiler,
     spoilerReason,
   });
+  const collapsed = visibility.localHidden;
   const spoilerGated = visibility.reason === 'spoiler' && visibility.blurred;
   const filterMediaGated = visibility.reason === 'filtered' && visibility.blurred;
   const rehideLabel = visibility.hideAction === 'rehide' ? visibility.hideLabel : undefined;
