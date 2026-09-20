@@ -147,6 +147,10 @@ export const ClickableUrlPreviewImg = style({
   cursor: 'pointer',
 });
 
+// Set on the card root while the Re-hide button sits beside the ×, so the
+// content reserves clearance for both corner buttons.
+export const UrlPreviewWithRehide = style({});
+
 export const UrlPreviewContent = style([
   DefaultReset,
   {
@@ -154,6 +158,11 @@ export const UrlPreviewContent = style([
     // Reserve top-right clearance for the absolute collapse (×) button so it
     // never overlaps the link text / title (both single-line truncated).
     paddingRight: config.space.S600,
+    selectors: {
+      [`${UrlPreviewWithRehide} &`]: {
+        paddingRight: toRem(48),
+      },
+    },
   },
 ]);
 

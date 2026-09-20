@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
+import classNames from 'classnames';
 import {
   Box,
   Chip,
@@ -267,7 +268,12 @@ function useAuthenticatedImgSrc(
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!httpUrl) return undefined;
+    if (!httpUrl) {
+      // Gated again (Re-hide): the previous run's cleanup revoked its blob,
+      // so the stale URL must not survive to be handed to an <img> later.
+      setBlobUrl(null);
+      return undefined;
+    }
     // Only homeserver media needs (or may see) the token. Third-party image
     // hosts (fxTwitter mosaics, remote og:image URLs) get the plain URL: a
     // bearer header there would leak the token and trips a CORS preflight the
@@ -776,6 +782,11 @@ function TwitterEmbed({
   );
   const usefulTitle = hasUsefulTitle(previewTitle, url);
   const [imgErrored, setImgErrored] = useState(false);
+  // A load failure belongs to one src; a fresh src (after a media re-gate and
+  // reveal) gets to try again.
+  useEffect(() => {
+    setImgErrored(false);
+  }, [imgSrc]);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isOriginalExpanded, setIsOriginalExpanded] = useState(false);
   const [isTranslationExpanded, setIsTranslationExpanded] = useState(false);
@@ -1327,7 +1338,9 @@ export const UrlPreviewCard = as<
   const [viewRevealed, setViewRevealed] = useState(false);
   const autoLoadGated = mediaAutoLoad === false && !viewRevealed;
   // Media slots gate for either reason; one click on any slot clears both.
-  const mediaGated = autoLoadGated || filterMediaGated;
+  // A spoilered card gates them too: the whole card is blurred and inert,
+  // but a blur is only a CSS filter, so nothing may load or play beneath it.
+  const mediaGated = autoLoadGated || filterMediaGated || spoilerGated;
   const revealFilter = visibility.reveal;
   const revealMedia = useCallback(() => {
     setViewRevealed(true);
@@ -1954,7 +1967,11 @@ export const UrlPreviewCard = as<
         </IconButton>
       </Box>
     ) : (
-      <UrlPreview {...props} ref={ref}>
+      <UrlPreview
+        {...props}
+        className={classNames(rehideLabel && urlPreviewCss.UrlPreviewWithRehide, props.className)}
+        ref={ref}
+      >
         {rehideLabel && (
           <button
             type="button"
@@ -1999,9 +2016,10 @@ export const UrlPreviewCard = as<
       )}
       {spoilerGated ? (
         // Spoilered link: whole-card click-to-reveal gate, matching
-        // ImageContent's behavior. The (unfetched) card is inert
-        // (pointer-events none) so the link and the corner controls can't be
-        // hit until revealed.
+        // ImageContent's behavior. The card is inert (pointer-events none) so
+        // the link and the corner controls can't be hit until revealed.
+        // Nothing is fetched before the first reveal; after a Re-hide the
+        // text stays loaded but the media slots are gated again.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
         <div className={urlPreviewCss.FilterGate} onClick={visibility.reveal}>
           <div className={urlPreviewCss.FilterGateContent} aria-hidden>
