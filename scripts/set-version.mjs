@@ -29,7 +29,9 @@ function edit(rel, transform) {
   const path = join(root, rel);
   const before = readFileSync(path, 'utf8');
   const after = transform(before);
-  if (after === before) {
+  if (after === before && before.includes(`"${version}"`)) {
+    console.log(`=  ${rel} (already ${version})`);
+  } else if (after === before) {
     console.error(`!  ${rel}: version string not found -- left unchanged`);
     process.exitCode = 1;
   } else {
@@ -51,8 +53,9 @@ edit('src-tauri/tauri.conf.json', bumpTopVersion);
 edit('src-tauri/Cargo.toml', (s) =>
   s.replace(/(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/, `$1${version}$2`)
 );
+// \r?\n: with core.autocrlf on Windows the working copy is CRLF.
 edit('src-tauri/Cargo.lock', (s) =>
-  s.replace(/(name = "dirac"\nversion = ")[^"]+(")/, `$1${version}$2`)
+  s.replace(/(name = "dirac"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
 );
 edit('package-lock.json', bumpDiracLock);
 
