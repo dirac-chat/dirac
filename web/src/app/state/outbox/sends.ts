@@ -1,5 +1,6 @@
-import { IContent, MsgType } from 'matrix-js-sdk';
+import { IContent, MsgType, RelationType } from 'matrix-js-sdk';
 import { getMentionContent } from '../../utils/room';
+import type { IReplyDraft } from '../room/roomInputDrafts';
 import type { MediaOutboxEntry } from './outbox';
 
 /**
@@ -66,4 +67,40 @@ export const buildOutboxSendContents = (
     }
     return content;
   });
+};
+
+/**
+ * Build an `m.sticker` send with the same reply / thread shape as a composer
+ * text send: the reply relation and the replied-to sender's mention when a
+ * reply draft is open, and the thread from a thread reply draft or the open
+ * thread. `m.mentions` is always set (empty when nobody is mentioned) so the
+ * sticker's label never falls back to the legacy body-matching push rules.
+ */
+export const buildStickerSend = (
+  sticker: { body: string; url: string; info: IContent },
+  replyDraft: IReplyDraft | undefined,
+  threadRootId: string | undefined,
+  ownUserId: string | null
+): { content: IContent; threadId: string | undefined } => {
+  const content: IContent = {
+    body: sticker.body,
+    url: sticker.url,
+    info: sticker.info,
+    'm.mentions': getMentionContent(
+      replyDraft && replyDraft.userId !== ownUserId ? [replyDraft.userId] : [],
+      false
+    ),
+  };
+  if (replyDraft) {
+    content['m.relates_to'] = {
+      'm.in_reply_to': {
+        event_id: replyDraft.eventId,
+      },
+    };
+  }
+  const threadId =
+    replyDraft?.relation?.rel_type === RelationType.Thread
+      ? replyDraft.relation.event_id
+      : threadRootId;
+  return { content, threadId };
 };

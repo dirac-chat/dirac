@@ -125,6 +125,7 @@ import {
   persistTextSend,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
+import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
@@ -959,27 +960,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       image?: PackImageReader
     ) => {
       if (!connected) return;
-      const content: IContent = {
-        body: image?.body || label || shortcode,
-        url: mxc,
-        info: image?.info ?? {},
-      };
-      // Same reply / thread shape as a text send in `submit`.
-      if (replyDraft) {
-        content['m.relates_to'] = {
-          'm.in_reply_to': {
-            event_id: replyDraft.eventId,
-          },
-        };
-        content['m.mentions'] = getMentionContent(
-          replyDraft.userId !== mx.getUserId() ? [replyDraft.userId] : [],
-          false
-        );
-      }
-      const threadId =
-        replyDraft?.relation?.rel_type === RelationType.Thread
-          ? replyDraft.relation.event_id
-          : threadRootId;
+      const { content, threadId } = buildStickerSend(
+        { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
+        replyDraft,
+        threadRootId,
+        mx.getUserId()
+      );
       const txnId = mx.makeTxnId();
       persistTextSend(mx, { txnId, roomId, threadId, content, eventType: EventType.Sticker });
       mx.sendEvent(
