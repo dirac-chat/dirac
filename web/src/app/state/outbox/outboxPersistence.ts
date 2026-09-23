@@ -161,7 +161,13 @@ export const purgeOutbox = (mx: MatrixClient): Promise<void> => {
 export const resendTextEntry = (mx: MatrixClient, entry: TextOutboxEntry): Promise<unknown> => {
   const { roomId, threadId, txnId, content } = entry;
   if (entry.eventType === EventType.Sticker) {
-    return mx.sendEvent(roomId, EventType.Sticker, content as StickerEventContent, txnId);
+    return mx.sendEvent(
+      roomId,
+      threadId ?? null,
+      EventType.Sticker,
+      content as StickerEventContent,
+      txnId
+    );
   }
   if (threadId) {
     return mx.sendMessage(roomId, threadId, content as RoomMessageEventContent, txnId);

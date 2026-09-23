@@ -11,7 +11,7 @@ import React, {
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import { EventType, IContent, MsgType, RelationType, Room } from 'matrix-js-sdk';
-import { RoomMessageEventContent } from 'matrix-js-sdk/lib/@types/events';
+import { RoomMessageEventContent, StickerEventContent } from 'matrix-js-sdk/lib/@types/events';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant, Node, Range } from 'slate';
 import {
@@ -959,14 +959,41 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       image?: PackImageReader
     ) => {
       if (!connected) return;
-      const content = {
+      const content: IContent = {
         body: image?.body || label || shortcode,
         url: mxc,
         info: image?.info ?? {},
       };
+      // Same reply / thread shape as a text send in `submit`.
+      if (replyDraft) {
+        content['m.relates_to'] = {
+          'm.in_reply_to': {
+            event_id: replyDraft.eventId,
+          },
+        };
+        content['m.mentions'] = getMentionContent(
+          replyDraft.userId !== mx.getUserId() ? [replyDraft.userId] : [],
+          false
+        );
+      }
+      const threadId =
+        replyDraft?.relation?.rel_type === RelationType.Thread
+          ? replyDraft.relation.event_id
+          : threadRootId;
       const txnId = mx.makeTxnId();
-      persistTextSend(mx, { txnId, roomId, content, eventType: EventType.Sticker });
-      mx.sendEvent(roomId, EventType.Sticker, content, txnId).catch(logSendError);
+      persistTextSend(mx, { txnId, roomId, threadId, content, eventType: EventType.Sticker });
+      mx.sendEvent(
+        roomId,
+        threadId ?? null,
+        EventType.Sticker,
+        content as StickerEventContent,
+        txnId
+      ).catch(logSendError);
+      if (threadId && threadId !== threadRootId) {
+        ensureThreadExists(threadId);
+        onThreadSent?.(threadId);
+      }
+      setReplyDraft(undefined);
     };
 
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---

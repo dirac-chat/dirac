@@ -833,7 +833,12 @@ type TimelineRowContext = {
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReplyClick: MouseEventHandler<HTMLButtonElement>;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
+  onReactionToggle: (
+    targetEventId: string,
+    key: string,
+    shortcode?: string,
+    source?: 'join'
+  ) => void;
   onEditId: (editEvtId?: string) => void;
   onToggleHiddenContent: (targetEventId: string) => void;
   onOpenReply: MouseEventHandler;
@@ -889,14 +894,12 @@ const getMessageRowStateVersion = (
   mEvent: MatrixEvent,
   mEventId: string,
   timelineSet: EventTimelineSet,
-  variant: TimelineMessageRowVariant,
   threadMode: boolean,
   threadPreviewTick: number
 ): string => {
   const senderId = mEvent.getSender() ?? '';
   const { replyEventId } = mEvent;
-  const replyTarget =
-    variant !== 'sticker' && replyEventId ? timelineSet.findEventById(replyEventId) : undefined;
+  const replyTarget = replyEventId ? timelineSet.findEventById(replyEventId) : undefined;
   const replyTargetSenderId = replyTarget?.getSender();
   const msgThread = threadMode ? undefined : room.getThread(mEventId);
   const latestReplySenderId = msgThread
@@ -1172,7 +1175,7 @@ function TimelineMessageRowInner({
   const cached = redacted ? getCachedMessage(mEventId) : undefined;
   const hasCachedContent = !!(cached?.body || cached?.msgtype);
   const { replyEventId, threadRootId } = mEvent;
-  const showReply = variant !== 'sticker' && !!replyEventId && !isThreadFallbackRelation(mEvent);
+  const showReply = !!replyEventId && !isThreadFallbackRelation(mEvent);
   const threadSummary = ctx.renderThreadSummary(mEventId);
 
   let canToggleHiddenContent: boolean;
@@ -2258,7 +2261,8 @@ export function RoomTimeline({
   const handleTimelineGalleryReveal = useCallback(
     (targetEventId: string) => {
       const index = timelineImageIndexByEventId.get(targetEventId);
-      const imageEvent = typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
+      const imageEvent =
+        typeof index === 'number' ? getTimelineImageEventByIndex(index) : undefined;
       if (!imageEvent) return;
       const { reason } = resolveTimelineImageVisibility(imageEvent, getHiddenMediaSnapshot());
       if (reason === 'hidden') {
@@ -4594,7 +4598,6 @@ export function RoomTimeline({
           mEvent,
           mEventId,
           timelineSet,
-          variant,
           threadMode,
           threadPreviewTick
         )}
