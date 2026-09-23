@@ -1,4 +1,13 @@
-import { createContext, RefObject, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { MatrixClient, Room } from 'matrix-js-sdk';
 import { useSetAtom } from 'jotai';
 import {
@@ -15,6 +24,7 @@ import { CallControlState } from '../plugins/call/CallControlState';
 import { getCallMembershipsForRoom, useCallMembersChange, useCallSession } from './useCall';
 import { CallPreferences } from '../state/callPreferences';
 import { areCallsDisabled } from '../utils/desktop';
+import { useAutoDiscoveryInfo } from './useAutoDiscoveryInfo';
 
 const CallEmbedContext = createContext<CallEmbed | undefined>(undefined);
 
@@ -42,7 +52,8 @@ export const createCallEmbed = (
   dm: boolean,
   themeKind: ElementCallThemeKind,
   container: HTMLElement,
-  pref?: CallPreferences
+  pref?: CallPreferences,
+  getWellKnown?: () => Record<string, unknown> | undefined
 ): CallEmbed => {
   // Hard stop, not just hidden UI: with calls disabled the Element Call widget
   // must never load, since its WebRTC traffic can reveal the real IP no matter
@@ -56,11 +67,12 @@ export const createCallEmbed = (
   const rtcSession = mx.matrixRTC.getRoomSession(room);
   const ongoing = getCallMembershipsForRoom(room, rtcSession).length > 0;
 
-  const intent = CallEmbed.getIntent(dm, ongoing);
-  const widget = CallEmbed.getWidget(mx, room, intent, themeKind);
   const controlState = pref && new CallControlState(pref.microphone, pref.video, pref.sound);
+  // Without preferences the embed starts with the camera off (CallEmbed's default state).
+  const intent = CallEmbed.getIntent(dm, ongoing, controlState?.video ?? false);
+  const widget = CallEmbed.getWidget(mx, room, intent, themeKind);
 
-  const embed = new CallEmbed(mx, room, widget, container, controlState);
+  const embed = new CallEmbed(mx, room, widget, container, controlState, getWellKnown);
 
   return embed;
 };
@@ -70,6 +82,11 @@ export const useCallStart = (dm = false) => {
   const theme = useTheme();
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callEmbedRef = useCallEmbedRef();
+  // `.well-known` rtc_foci is the fallback when the homeserver lacks `/rtc/transports`. The
+  // widget asks for transports after starting, so hand it the latest auto-discovery result.
+  const autoDiscoveryInfo = useAutoDiscoveryInfo();
+  const autoDiscoveryInfoRef = useRef(autoDiscoveryInfo);
+  autoDiscoveryInfoRef.current = autoDiscoveryInfo;
 
   const startCall = useCallback(
     (room: Room, pref?: CallPreferences) => {
@@ -77,7 +94,15 @@ export const useCallStart = (dm = false) => {
       if (!container) {
         throw new Error('Failed to start call, No embed container element found!');
       }
-      const callEmbed = createCallEmbed(mx, room, dm, theme.kind, container, pref);
+      const callEmbed = createCallEmbed(
+        mx,
+        room,
+        dm,
+        theme.kind,
+        container,
+        pref,
+        () => autoDiscoveryInfoRef.current
+      );
 
       setCallEmbed(callEmbed);
     },
@@ -97,6 +122,14 @@ export const useCallJoined = (embed?: CallEmbed): boolean => {
       setJoined(true);
     }, [])
   );
+  // The embed stays alive until EC asks to be closed, but the user has left the call.
+  useClientWidgetApiEvent(
+    embed?.call,
+    ElementWidgetActions.HangupCall,
+    useCallback(() => {
+      setJoined(false);
+    }, [])
+  );
 
   useEffect(() => {
     if (!embed) {
@@ -107,8 +140,18 @@ export const useCallJoined = (embed?: CallEmbed): boolean => {
   return joined;
 };
 
-export const useCallHangupEvent = (embed: CallEmbed, callback: () => void) => {
-  useClientWidgetApiEvent(embed.call, ElementWidgetActions.HangupCall, callback);
+/** Whether the user has left the call and EC is still leaving it before being torn down. */
+export const useCallLeaving = (embed?: CallEmbed): boolean =>
+  useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) => embed?.onLeavingChange(onChange) ?? (() => undefined),
+      [embed]
+    ),
+    () => embed?.leaving ?? false
+  );
+
+export const useCallTeardown = (embed: CallEmbed, callback: () => void) => {
+  useEffect(() => embed.onTeardown(callback), [embed, callback]);
 };
 
 export const useCallMemberSoundSync = (embed: CallEmbed) => {

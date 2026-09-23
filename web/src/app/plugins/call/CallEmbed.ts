@@ -4,6 +4,7 @@ import {
   MatrixClient,
   MatrixEvent,
   MatrixEventEvent,
+  type ReceivedToDeviceMessage,
   Room,
   RoomStateEvent,
 } from 'matrix-js-sdk';
@@ -23,21 +24,17 @@ import {
 } from 'matrix-widget-api';
 import { CallWidgetDriver } from './CallWidgetDriver';
 import { trimTrailingSlash } from '../../utils/common';
-import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import {
   ElementCallIntent,
-  ElementGetAvatarDetail,
-  ElementGetAvatarResponse,
   ElementCallThemeKind,
   ElementMediaStateDetail,
   ElementWidgetActions,
 } from './types';
 import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
+import { CallTeardown } from './CallTeardown';
 
 export class CallEmbed {
-  private static readonly MaxAvatarSize = 400;
-
   private mx: MatrixClient;
 
   public readonly call: ClientWidgetApi;
@@ -60,6 +57,19 @@ export class CallEmbed {
 
   private disposed = false;
 
+  private readonly teardownListeners = new Set<() => void>();
+
+  private readonly teardown = new CallTeardown(() => {
+    this.teardownListeners.forEach((listener) => listener());
+  });
+
+  private footerObserver: MutationObserver | undefined;
+
+  // Between a hangup and teardown EC is still leaving the MatrixRTC session.
+  private leavingState = false;
+
+  private readonly leavingListeners = new Set<() => void>();
+
   // Bound once so the exact same references are passed to mx.on/mx.off;
   // `.bind(this)` at each call site creates a fresh function and the listeners
   // would never be removed.
@@ -69,14 +79,23 @@ export class CallEmbed {
 
   private readonly boundOnStateUpdate = this.onStateUpdate.bind(this);
 
-  private readonly boundOnToDeviceEvent = this.onToDeviceEvent.bind(this);
+  private readonly boundOnToDeviceMessage = this.onToDeviceMessage.bind(this);
 
-  static getIntent(dm: boolean, ongoing: boolean): ElementCallIntent {
+  /**
+   * EC 0.26 turns the camera on by default once it has found one, unless the intent is a
+   * voice one, and has no URL parameter for the initial mute state. So a call that should
+   * start with the camera off uses the voice intents.
+   */
+  static getIntent(dm: boolean, ongoing: boolean, video: boolean): ElementCallIntent {
     if (ongoing) {
-      return dm ? ElementCallIntent.JoinExistingDM : ElementCallIntent.JoinExisting;
+      if (dm) {
+        return video ? ElementCallIntent.JoinExistingDM : ElementCallIntent.JoinExistingDMVoice;
+      }
+      return video ? ElementCallIntent.JoinExisting : ElementCallIntent.JoinExistingVoice;
     }
 
-    return dm ? ElementCallIntent.StartCallDM : ElementCallIntent.StartCall;
+    if (dm) return video ? ElementCallIntent.StartCallDM : ElementCallIntent.StartCallDMVoice;
+    return video ? ElementCallIntent.StartCall : ElementCallIntent.StartCallVoice;
   }
 
   static getWidget(
@@ -101,10 +120,11 @@ export class CallEmbed {
 
       skipLobby: 'true',
       confineToRoom: 'true',
-      appPrompt: 'false',
       perParticipantE2EE: room.hasEncryptionStateEvent().toString(),
       lang: 'en-EN',
       theme: themeKind,
+      // EC >= 0.22 draws a gradient by default; the host view already provides the background.
+      background: 'solid',
     });
 
     const widgetUrl = new URL(
@@ -149,14 +169,15 @@ export class CallEmbed {
     room: Room,
     widget: Widget,
     container: HTMLElement,
-    initialControlState?: CallControlState
+    initialControlState?: CallControlState,
+    getWellKnown?: () => Record<string, unknown> | undefined
   ) {
     const iframe = CallEmbed.getIframe(
       widget.getCompleteUrl({ currentUserId: mx.getSafeUserId() })
     );
     container.append(iframe);
 
-    const callWidgetDriver: WidgetDriver = new CallWidgetDriver(mx, room.roomId);
+    const callWidgetDriver: WidgetDriver = new CallWidgetDriver(mx, room.roomId, getWellKnown);
     const call: ClientWidgetApi = new ClientWidgetApi(widget, iframe, callWidgetDriver);
 
     this.mx = mx;
@@ -179,11 +200,6 @@ export class CallEmbed {
         this.control.onMediaState(evt);
       })
     );
-    this.disposables.push(
-      this.listenAction<ElementGetAvatarDetail>(ElementWidgetActions.GetAvatar, (evt) =>
-        this.onGetAvatar(evt)
-      )
-    );
 
     this.start();
   }
@@ -203,7 +219,38 @@ export class CallEmbed {
   }
 
   public hangup() {
+    // EC answers by leaving and asking to be closed; tear down anyway if it never does.
+    this.setLeaving(true);
+    this.teardown.onHangup();
     return this.call.transport.send(ElementWidgetActions.HangupCall, {});
+  }
+
+  public get leaving(): boolean {
+    return this.leavingState;
+  }
+
+  public onLeavingChange(callback: () => void): () => void {
+    this.leavingListeners.add(callback);
+    return () => {
+      this.leavingListeners.delete(callback);
+    };
+  }
+
+  private setLeaving(leaving: boolean): void {
+    if (this.leavingState === leaving) return;
+    this.leavingState = leaving;
+    this.leavingListeners.forEach((listener) => listener());
+  }
+
+  /**
+   * Called once Element Call is done and the embed should be disposed of: after it asks to
+   * be closed, or a while after a hangup if it never does.
+   */
+  public onTeardown(callback: () => void): () => void {
+    this.teardownListeners.add(callback);
+    return () => {
+      this.teardownListeners.delete(callback);
+    };
   }
 
   public onPreparing(callback: () => void) {
@@ -228,11 +275,13 @@ export class CallEmbed {
     this.disposables.push(
       this.listenAction(ElementWidgetActions.JoinCall, this.onCallJoined.bind(this))
     );
+    // EC posts the hangup before it has left the MatrixRTC session, so disposing here would
+    // drop its leave; it asks to be closed once that is done (not after an error though).
     this.disposables.push(
-      this.listenAction(ElementWidgetActions.TileLayout, () => undefined)
+      this.listenAction(ElementWidgetActions.HangupCall, this.onCallHangup.bind(this))
     );
     this.disposables.push(
-      this.listenAction(ElementWidgetActions.SpotlightLayout, () => undefined)
+      this.listenAction(ElementWidgetActions.Close, () => this.teardown.onClose())
     );
     this.disposables.push(
       this.listenAction<IStickyActionRequest>(
@@ -256,7 +305,7 @@ export class CallEmbed {
     this.mx.on(ClientEvent.Event, this.boundOnEvent);
     this.mx.on(MatrixEventEvent.Decrypted, this.boundOnEventDecrypted);
     this.mx.on(RoomStateEvent.Events, this.boundOnStateUpdate);
-    this.mx.on(ClientEvent.ToDeviceEvent, this.boundOnToDeviceEvent);
+    this.mx.on(ClientEvent.ReceivedToDeviceMessage, this.boundOnToDeviceMessage);
   }
 
   /**
@@ -267,6 +316,9 @@ export class CallEmbed {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.teardown.dispose();
+    this.footerObserver?.disconnect();
+    this.footerObserver = undefined;
     this.disposables.forEach((disposable) => {
       disposable();
     });
@@ -277,7 +329,7 @@ export class CallEmbed {
     this.mx.off(ClientEvent.Event, this.boundOnEvent);
     this.mx.off(MatrixEventEvent.Decrypted, this.boundOnEventDecrypted);
     this.mx.off(RoomStateEvent.Events, this.boundOnStateUpdate);
-    this.mx.off(ClientEvent.ToDeviceEvent, this.boundOnToDeviceEvent);
+    this.mx.off(ClientEvent.ReceivedToDeviceMessage, this.boundOnToDeviceMessage);
 
     // Clear internal state
     this.readUpToMap = {};
@@ -286,71 +338,41 @@ export class CallEmbed {
 
   private onCallJoined(): void {
     this.joined = true;
-    this.applyStyles();
-    this.control.startObserving();
+    this.teardown.onJoin();
+    this.setLeaving(false);
+    // EC 0.26 announces the join before it renders its footer.
+    this.whenFooterRendered(() => {
+      this.applyStyles();
+      this.control.startObserving();
+    });
   }
 
-  private async onGetAvatar(
-    event: CustomEvent<ElementGetAvatarDetail>
-  ): Promise<ElementGetAvatarResponse> {
-    const userId = event.detail.data?.userId;
-    if (typeof userId !== 'string' || userId.length === 0) {
-      return {};
+  private onCallHangup(): void {
+    this.joined = false;
+    this.setLeaving(true);
+    this.teardown.onHangup();
+  }
+
+  private whenFooterRendered(callback: () => void): void {
+    this.footerObserver?.disconnect();
+    this.footerObserver = undefined;
+
+    const doc = this.document;
+    if (!doc?.body) return;
+    const rendered = () => doc.querySelector('[data-testid="incall_leave"]') !== null;
+    if (rendered()) {
+      callback();
+      return;
     }
 
-    const member = this.room.getMember(userId);
-    const avatarMxc = member?.getMxcAvatarUrl();
-    if (!avatarMxc) {
-      return {};
-    }
-
-    const requestedSize = event.detail.data?.size;
-    const safeSize = Math.max(
-      16,
-      Math.min(
-        CallEmbed.MaxAvatarSize,
-        typeof requestedSize === 'number' && Number.isFinite(requestedSize)
-          ? Math.floor(requestedSize)
-          : 96
-      )
-    );
-    const pixelRatio = Math.max(1, Math.ceil(window.devicePixelRatio || 1));
-    const fetchSize = Math.min(CallEmbed.MaxAvatarSize, safeSize * pixelRatio);
-    const resizeMethod = safeSize <= 96 ? 'crop' : 'scale';
-    const httpUrl = mxcUrlToHttp(
-      this.mx,
-      avatarMxc,
-      true,
-      fetchSize,
-      fetchSize,
-      resizeMethod
-    );
-    if (!httpUrl) {
-      return {};
-    }
-
-    const blob = await downloadMedia(httpUrl, this.mx.getAccessToken());
-    if (!blob.type.startsWith('image/')) {
-      return {};
-    }
-
-    const src = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          resolve(reader.result);
-          return;
-        }
-
-        reject(new Error('Avatar response was not a data URL'));
-      };
-      reader.onerror = () => {
-        reject(reader.error ?? new Error('Failed to read avatar media'));
-      };
-      reader.readAsDataURL(blob);
+    const observer = new MutationObserver(() => {
+      if (!rendered()) return;
+      observer.disconnect();
+      this.footerObserver = undefined;
+      callback();
     });
-
-    return { src };
+    observer.observe(doc.body, { childList: true, subtree: true });
+    this.footerObserver = observer;
   }
 
   private applyStyles(): void {
@@ -385,11 +407,13 @@ export class CallEmbed {
     });
   }
 
-  private async onToDeviceEvent(ev: MatrixEvent): Promise<void> {
+  private async onToDeviceMessage({
+    message,
+    encryptionInfo,
+  }: ReceivedToDeviceMessage): Promise<void> {
     if (this.disposed) return;
-    await this.mx.decryptEventIfNeeded(ev);
-    if (ev.isDecryptionFailure()) return;
-    await this.call?.feedToDevice(ev.getEffectiveEvent() as IRoomEvent, ev.isEncrypted());
+    // Messages arrive already decrypted; encryptionInfo is set only for encrypted ones.
+    await this.call?.feedToDevice(message, encryptionInfo !== null);
   }
 
   /**

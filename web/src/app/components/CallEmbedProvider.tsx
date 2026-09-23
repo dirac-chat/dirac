@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import {
   CallEmbedContextProvider,
   CallEmbedRefContextProvider,
-  useCallHangupEvent,
+  useCallTeardown,
   useCallJoined,
   useCallThemeSync,
   useCallMemberSoundSync,
@@ -22,7 +22,7 @@ function CallUtils({ embed }: { embed: CallEmbed }) {
 
   useCallMemberSoundSync(embed);
   useCallThemeSync(embed);
-  useCallHangupEvent(
+  useCallTeardown(
     embed,
     useCallback(() => {
       setCallEmbed(undefined);

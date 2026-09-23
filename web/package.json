@@ -32,7 +32,8 @@
     "typecheck": "tsc --noEmit",
     "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
     "test:avatar-media:browser": "node tests/avatar-media.browser.mjs",
-    "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs"
+    "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs",
+    "test:call": "tsx --test src/app/plugins/call/*.test.ts"
   },
   "keywords": [],
   "author": "Dirac contributors",
@@ -88,7 +89,7 @@
     "linkifyjs": "4.3.2",
     "loglevel": "1.9.2",
     "matrix-js-sdk": "41.2.0",
-    "matrix-widget-api": "1.13.0",
+    "matrix-widget-api": "1.19.0",
     "millify": "6.1.0",
     "parse5": "7.3.0",
     "parse5-htmlparser2-tree-adapter": "7.1.0",
@@ -115,7 +116,7 @@
     "wasm-webp": "0.1.0"
   },
   "devDependencies": {
-    "@element-hq/element-call-embedded": "0.16.3",
+    "@element-hq/element-call-embedded": "0.26.0",
     "@esbuild-plugins/node-globals-polyfill": "0.2.3",
     "@rollup/plugin-inject": "5.0.3",
     "@rollup/plugin-wasm": "6.1.1",

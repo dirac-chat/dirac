@@ -4,7 +4,12 @@ import { SequenceCard } from '../../components/sequence-card';
 import * as css from './styles.css';
 import { ChatButton, ControlDivider, MicrophoneButton, SoundButton, VideoButton } from './Controls';
 import { useIsDirectRoom, useRoom } from '../../hooks/useRoom';
-import { useCallEmbed, useCallJoined, useCallStart } from '../../hooks/useCallEmbed';
+import {
+  useCallEmbed,
+  useCallJoined,
+  useCallLeaving,
+  useCallStart,
+} from '../../hooks/useCallEmbed';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 
 type PrescreenControlsProps = {
@@ -14,12 +19,16 @@ export function PrescreenControls({ canJoin }: PrescreenControlsProps) {
   const room = useRoom();
   const callEmbed = useCallEmbed();
   const callJoined = useCallJoined(callEmbed);
+  const callLeaving = useCallLeaving(callEmbed);
   const direct = useIsDirectRoom();
 
   const inOtherCall = callEmbed && callEmbed.roomId !== room.roomId;
 
   const startCall = useCallStart(direct);
-  const joining = callEmbed?.roomId === room.roomId && !callJoined;
+  const thisCall = callEmbed?.roomId === room.roomId;
+  const joining = thisCall && !callJoined && !callLeaving;
+  // Can't rejoin until the previous embed has finished leaving and is torn down.
+  const leaving = thisCall && callLeaving;
 
   const disabled = inOtherCall || !canJoin;
 
@@ -50,7 +59,7 @@ export function PrescreenControls({ canJoin }: PrescreenControlsProps) {
           variant={disabled ? 'Secondary' : 'Success'}
           fill={disabled ? 'Soft' : 'Solid'}
           onClick={() => startCall(room, { microphone, video, sound })}
-          disabled={disabled || joining}
+          disabled={disabled || joining || leaving}
           before={
             joining ? (
               <Spinner variant="Success" fill="Solid" size="200" />

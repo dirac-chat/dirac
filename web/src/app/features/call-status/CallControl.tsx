@@ -5,6 +5,7 @@ import { StatusDivider } from './components';
 import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { callEmbedAtom } from '../../state/callEmbed';
+import { useCallLeaving } from '../../hooks/useCallEmbed';
 
 type MicrophoneButtonProps = {
   enabled: boolean;
@@ -157,14 +158,19 @@ export function CallControl({
 }) {
   const { microphone, video, sound, screenshare } = useCallControlState(callEmbed.control);
   const setCallEmbed = useSetAtom(callEmbedAtom);
+  const callLeaving = useCallLeaving(callEmbed);
 
   const [hangupState, hangup] = useAsyncCallback(
     useCallback(() => callEmbed.hangup(), [callEmbed])
   );
   const exiting =
-    hangupState.status === AsyncStatus.Loading || hangupState.status === AsyncStatus.Success;
+    callLeaving ||
+    hangupState.status === AsyncStatus.Loading ||
+    hangupState.status === AsyncStatus.Success;
 
   const handleHangup = () => {
+    // Already leaving: disposing now would cut EC's leave short; it closes itself.
+    if (callLeaving) return;
     if (!callJoined) {
       setCallEmbed(undefined);
       return;
