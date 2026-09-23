@@ -3602,7 +3602,12 @@ export function RoomTimeline({
       if (!mediaAutoLoad) return null;
       if (!latestReply) return null;
       const latestContent = latestReply.getContent<IImageContent>();
-      if (latestContent?.msgtype !== MsgType.Image) return null;
+      if (
+        latestContent?.msgtype !== MsgType.Image &&
+        latestReply.getType() !== MessageEvent.Sticker
+      ) {
+        return null;
+      }
 
       const info =
         latestContent.info && typeof latestContent.info === 'object'

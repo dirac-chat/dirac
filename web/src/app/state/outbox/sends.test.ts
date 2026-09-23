@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IContent, MsgType } from 'matrix-js-sdk';
-import { buildOutboxSendContents } from './sends';
+import { IContent, MsgType, RelationType } from 'matrix-js-sdk';
+import { buildOutboxSendContents, buildStickerSend } from './sends';
 
 const image = (name: string): IContent => ({
   msgtype: MsgType.Image,
@@ -86,4 +86,41 @@ test('no text, no reply: bare files gain only an empty mentions block', () => {
     inputs.map((content) => ({ ...content, 'm.mentions': {} }))
   );
   assert.notEqual(out[0], inputs[0]);
+});
+
+const sticker = { body: 'wave', url: 'mxc://example.org/wave', info: { w: 256, h: 256 } };
+
+test('sticker without a reply: bare sticker, empty m.mentions, no thread', () => {
+  const { content, threadId } = buildStickerSend(sticker, undefined, undefined, ME);
+  assert.deepEqual(content, { ...sticker, 'm.mentions': {} });
+  assert.equal(threadId, undefined);
+});
+
+test('sticker reply: in_reply_to the draft and mentions its sender', () => {
+  const { content, threadId } = buildStickerSend(sticker, reply, undefined, ME);
+  assert.deepEqual(content['m.relates_to'], { 'm.in_reply_to': { event_id: reply.eventId } });
+  assert.deepEqual(content['m.mentions'], { user_ids: [reply.userId] });
+  assert.equal(threadId, undefined);
+});
+
+test('sticker reply to self: no self-mention', () => {
+  const { content } = buildStickerSend(sticker, selfReply, undefined, ME);
+  assert.deepEqual(content['m.relates_to'], { 'm.in_reply_to': { event_id: selfReply.eventId } });
+  assert.deepEqual(content['m.mentions'], {});
+});
+
+test('sticker in an open thread goes to that thread', () => {
+  const { content, threadId } = buildStickerSend(sticker, undefined, '$root', ME);
+  assert.equal(threadId, '$root');
+  assert.equal(content['m.relates_to'], undefined);
+});
+
+test('sticker with a thread reply draft goes to the draft thread as a reply', () => {
+  const threadReply = {
+    ...reply,
+    relation: { rel_type: RelationType.Thread, event_id: '$draftRoot' },
+  };
+  const { content, threadId } = buildStickerSend(sticker, threadReply, '$otherRoot', ME);
+  assert.equal(threadId, '$draftRoot');
+  assert.deepEqual(content['m.relates_to'], { 'm.in_reply_to': { event_id: reply.eventId } });
 });
