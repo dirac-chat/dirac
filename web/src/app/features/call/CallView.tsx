@@ -1,6 +1,13 @@
 import React, { RefObject, useRef } from 'react';
-import { Badge, Box, color, Header, Scroll, Text, toRem } from 'folds';
-import { useCallEmbed, useCallJoined, useCallEmbedPlacementSync } from '../../hooks/useCallEmbed';
+import { Badge, Box, Button, color, Header, Scroll, Text, toRem } from 'folds';
+import { useSetAtom } from 'jotai';
+import {
+  useCallEmbed,
+  useCallJoined,
+  useCallEmbedPlacementSync,
+  useCallErrorMessage,
+} from '../../hooks/useCallEmbed';
+import { callEmbedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
 import { usePowerLevelsContext } from '../../hooks/usePowerLevels';
@@ -145,17 +152,42 @@ function CallPrescreen() {
   );
 }
 
+// EC shows the details (and Close / Reconnect) itself; this is a way out that works even
+// when EC is stuck, or the call status bar is hidden (mobile).
+function CallErrorBar({ message }: { message: string }) {
+  const setCallEmbed = useSetAtom(callEmbedAtom);
+
+  return (
+    <Box className={css.CallControlContainer} justifyContent="Center" alignItems="Center" gap="300">
+      <Text style={{ color: color.Critical.Main }} size="L400" truncate>
+        {message}
+      </Text>
+      <Button
+        variant="Critical"
+        fill="Soft"
+        size="300"
+        radii="Pill"
+        onClick={() => setCallEmbed(undefined)}
+      >
+        <Text size="B300">Close</Text>
+      </Button>
+    </Box>
+  );
+}
+
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement>;
   joined: boolean;
+  errorMessage?: string;
 };
-function CallJoined({ joined, containerRef }: CallJoinedProps) {
+function CallJoined({ joined, containerRef, errorMessage }: CallJoinedProps) {
   const callEmbed = useCallEmbed();
 
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
-      {callEmbed && joined && <CallControls callEmbed={callEmbed} />}
+      {errorMessage && <CallErrorBar message={errorMessage} />}
+      {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
 }
@@ -167,8 +199,12 @@ export function CallView() {
 
   const callEmbed = useCallEmbed();
   const callJoined = useCallJoined(callEmbed);
+  const callErrorMessage = useCallErrorMessage(callEmbed);
 
-  const currentJoined = callEmbed?.roomId === room.roomId && callJoined;
+  const currentCall = callEmbed?.roomId === room.roomId;
+  const currentJoined = currentCall && callJoined;
+  // A failed call shows EC's error page where the call would be.
+  const currentError = currentCall ? callErrorMessage : undefined;
 
   return (
     <Box
@@ -176,8 +212,12 @@ export function CallView() {
       style={{ minWidth: toRem(280) }}
       grow="Yes"
     >
-      {!currentJoined && <CallPrescreen />}
-      <CallJoined joined={currentJoined} containerRef={callContainerRef} />
+      {!currentJoined && !currentError && <CallPrescreen />}
+      <CallJoined
+        joined={currentJoined}
+        errorMessage={currentError}
+        containerRef={callContainerRef}
+      />
     </Box>
   );
 }

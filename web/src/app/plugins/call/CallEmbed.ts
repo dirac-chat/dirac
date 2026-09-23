@@ -32,7 +32,7 @@ import {
 } from './types';
 import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
-import { CallTeardown } from './CallTeardown';
+import { CallErrorReason, CallTeardown } from './CallTeardown';
 
 export class CallEmbed {
   private mx: MatrixClient;
@@ -59,16 +59,22 @@ export class CallEmbed {
 
   private readonly teardownListeners = new Set<() => void>();
 
-  private readonly teardown = new CallTeardown(() => {
-    this.teardownListeners.forEach((listener) => listener());
-  });
+  private readonly teardown = new CallTeardown(
+    () => {
+      this.teardownListeners.forEach((listener) => listener());
+    },
+    () => this.onErrorChange()
+  );
 
   private footerObserver: MutationObserver | undefined;
 
   // Between a hangup and teardown EC is still leaving the MatrixRTC session.
   private leavingState = false;
 
-  private readonly leavingListeners = new Set<() => void>();
+  // Heading of EC's error page, if it shows one.
+  private errorTitleText: string | undefined;
+
+  private readonly stateListeners = new Set<() => void>();
 
   // Bound once so the exact same references are passed to mx.on/mx.off;
   // `.bind(this)` at each call site creates a fresh function and the listeners
@@ -218,28 +224,60 @@ export class CallEmbed {
     });
   }
 
-  public hangup() {
+  public async hangup() {
+    // A failed EC may be dead: don't wait for it.
+    if (this.error) {
+      this.teardown.onClose();
+      return;
+    }
     // EC answers by leaving and asking to be closed; tear down anyway if it never does.
     this.setLeaving(true);
-    this.teardown.onHangup();
-    return this.call.transport.send(ElementWidgetActions.HangupCall, {});
+    this.teardown.onHangupRequested();
+    await this.call.transport.send(ElementWidgetActions.HangupCall, {});
   }
 
   public get leaving(): boolean {
     return this.leavingState;
   }
 
-  public onLeavingChange(callback: () => void): () => void {
-    this.leavingListeners.add(callback);
+  /** Set when EC failed, or never joined; its own error page then needs to be shown. */
+  public get error(): CallErrorReason | undefined {
+    return this.teardown.error;
+  }
+
+  public get errorTitle(): string | undefined {
+    return this.error ? this.errorTitleText : undefined;
+  }
+
+  /** Called when `leaving` or `error` changes. */
+  public onStateChange(callback: () => void): () => void {
+    this.stateListeners.add(callback);
     return () => {
-      this.leavingListeners.delete(callback);
+      this.stateListeners.delete(callback);
     };
+  }
+
+  private emitStateChange(): void {
+    this.stateListeners.forEach((listener) => listener());
   }
 
   private setLeaving(leaving: boolean): void {
     if (this.leavingState === leaving) return;
     this.leavingState = leaving;
-    this.leavingListeners.forEach((listener) => listener());
+    this.emitStateChange();
+  }
+
+  private onErrorChange(): void {
+    if (this.error) {
+      this.leavingState = false;
+      // EC's error page (ErrorView) titles the error with its only `h1`.
+      try {
+        this.errorTitleText = this.document?.querySelector('h1')?.textContent?.trim() || undefined;
+      } catch {
+        this.errorTitleText = undefined;
+      }
+    }
+    this.emitStateChange();
   }
 
   /**
@@ -270,6 +308,7 @@ export class CallEmbed {
   }
 
   private start() {
+    this.teardown.start();
     // Room widgets get locked to the room they were added in
     this.call.setViewedRoomId(this.roomId);
     this.disposables.push(
@@ -286,7 +325,11 @@ export class CallEmbed {
     this.disposables.push(
       this.listenAction<IStickyActionRequest>(
         WidgetApiFromWidgetAction.UpdateAlwaysOnScreen,
-        async () => ({ success: true })
+        async (evt) => {
+          // EC gives this up when leaving (then asks to be closed) or on an error (then not).
+          if (evt.detail.data?.value === false) this.teardown.onAlwaysOnScreenOff();
+          return { success: true };
+        }
       )
     );
 

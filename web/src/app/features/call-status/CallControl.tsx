@@ -5,7 +5,7 @@ import { StatusDivider } from './components';
 import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { callEmbedAtom } from '../../state/callEmbed';
-import { useCallLeaving } from '../../hooks/useCallEmbed';
+import { useCallError, useCallLeaving } from '../../hooks/useCallEmbed';
 
 type MicrophoneButtonProps = {
   enabled: boolean;
@@ -159,16 +159,24 @@ export function CallControl({
   const { microphone, video, sound, screenshare } = useCallControlState(callEmbed.control);
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callLeaving = useCallLeaving(callEmbed);
+  const callError = useCallError(callEmbed);
+  const mediaDisabled = !callJoined || !!callError;
 
   const [hangupState, hangup] = useAsyncCallback(
     useCallback(() => callEmbed.hangup(), [callEmbed])
   );
   const exiting =
-    callLeaving ||
-    hangupState.status === AsyncStatus.Loading ||
-    hangupState.status === AsyncStatus.Success;
+    !callError &&
+    (callLeaving ||
+      hangupState.status === AsyncStatus.Loading ||
+      hangupState.status === AsyncStatus.Success);
 
   const handleHangup = () => {
+    // EC failed and may be dead: don't wait for it to leave or ask to be closed.
+    if (callError) {
+      setCallEmbed(undefined);
+      return;
+    }
     // Already leaving: disposing now would cut EC's leave short; it closes itself.
     if (callLeaving) return;
     if (!callJoined) {
@@ -184,24 +192,24 @@ export function CallControl({
         <MicrophoneButton
           enabled={microphone}
           onToggle={() => callEmbed.control.toggleMicrophone()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         <SoundButton
           enabled={sound}
           onToggle={() => callEmbed.control.toggleSound()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         {!compact && <StatusDivider />}
         <VideoButton
           enabled={video}
           onToggle={() => callEmbed.control.toggleVideo()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         {!compact && (
           <ScreenShareButton
             enabled={screenshare}
             onToggle={() => callEmbed.control.toggleScreenshare()}
-            disabled={!callJoined}
+            disabled={mediaDisabled}
           />
         )}
       </Box>
@@ -223,7 +231,7 @@ export function CallControl({
       >
         {!compact && (
           <Text as="span" size="L400">
-            End
+            {callError ? 'Close' : 'End'}
           </Text>
         )}
       </Chip>

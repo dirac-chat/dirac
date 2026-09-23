@@ -21,6 +21,7 @@ import { ThemeKind, useTheme } from './useTheme';
 import { callEmbedAtom } from '../state/callEmbed';
 import { useResizeObserver } from './useResizeObserver';
 import { CallControlState } from '../plugins/call/CallControlState';
+import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { getCallMembershipsForRoom, useCallMembersChange, useCallSession } from './useCall';
 import { CallPreferences } from '../state/callPreferences';
 import { areCallsDisabled } from '../utils/desktop';
@@ -140,15 +141,30 @@ export const useCallJoined = (embed?: CallEmbed): boolean => {
   return joined;
 };
 
-/** Whether the user has left the call and EC is still leaving it before being torn down. */
-export const useCallLeaving = (embed?: CallEmbed): boolean =>
+const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed) => T, empty: T) =>
   useSyncExternalStore(
     useCallback(
-      (onChange: () => void) => embed?.onLeavingChange(onChange) ?? (() => undefined),
+      (onChange: () => void) => embed?.onStateChange(onChange) ?? (() => undefined),
       [embed]
     ),
-    () => embed?.leaving ?? false
+    () => (embed ? read(embed) : empty)
   );
+
+/** Whether the user has left the call and EC is still leaving it before being torn down. */
+export const useCallLeaving = (embed?: CallEmbed): boolean =>
+  useCallEmbedState(embed, (e) => e.leaving, false);
+
+/** Why EC failed (it is then showing its own error page), if it did. */
+export const useCallError = (embed?: CallEmbed): CallErrorReason | undefined =>
+  useCallEmbedState(embed, (e) => e.error, undefined);
+
+/** What to tell the user when EC failed, or undefined when it didn't. */
+export const useCallErrorMessage = (embed?: CallEmbed): string | undefined => {
+  const error = useCallError(embed);
+  if (error === 'timeout') return "Call couldn't connect";
+  if (error === 'failed') return embed?.errorTitle ?? 'Call failed';
+  return undefined;
+};
 
 export const useCallTeardown = (embed: CallEmbed, callback: () => void) => {
   useEffect(() => embed.onTeardown(callback), [embed, callback]);

@@ -4,6 +4,7 @@ import {
   CallEmbedContextProvider,
   CallEmbedRefContextProvider,
   useCallTeardown,
+  useCallError,
   useCallJoined,
   useCallThemeSync,
   useCallMemberSoundSync,
@@ -40,6 +41,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callEmbedRef = useRef<HTMLDivElement>(null);
   const joined = useCallJoined(callEmbed);
+  const callError = useCallError(callEmbed);
 
   const selectedRoom = useSelectedRoom();
   const chat = useAtomValue(callChatAtom);
@@ -100,7 +102,9 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     };
   }, [callEmbed, setCallEmbed]);
 
-  const callVisible = callEmbed && selectedRoom === callEmbed.roomId && joined && !chatOnlyView;
+  // A failed EC shows its own error page (details, Reconnect, Close), which must be seen.
+  const callVisible =
+    callEmbed && selectedRoom === callEmbed.roomId && (joined || callError) && !chatOnlyView;
 
   return (
     <CallEmbedContextProvider value={callEmbed}>
