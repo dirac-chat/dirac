@@ -11,6 +11,7 @@ import {
 import { cryptoRecoveryStatusAtom, defaultCryptoRecoveryStatus } from '../../state/cryptoRecovery';
 import { backupInfoTrusted, getCryptoRecoveryStatus, restoreKeyBackup } from './cryptoRecovery';
 import { isBackupRestored } from './keyBackupRestoreRecord';
+import { isKeyBackupDisabled } from './keyBackupPreference';
 
 export function ClientCryptoRecovery() {
   const mx = useMatrixClient();
@@ -79,7 +80,8 @@ export function ClientCryptoRecovery() {
         let loadedBackupKey = false;
         try {
           await crypto.loadSessionBackupPrivateKeyFromSecretStorage();
-          await crypto.checkKeyBackupAndEnable();
+          // With backup turned off, keep the key for restoring but don't upload.
+          if (!isKeyBackupDisabled(mx)) await crypto.checkKeyBackupAndEnable();
           loadedBackupKey = true;
         } catch (_error) {
           loadedBackupKey = false;

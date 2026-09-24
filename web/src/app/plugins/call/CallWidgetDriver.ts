@@ -8,7 +8,7 @@ import {
   type IWidgetApiErrorResponseDataDetails,
   type ISearchUserDirectoryResult,
   type IGetMediaConfigResult,
-  type UpdateDelayedEventAction,
+  type IRtcTransportsResult,
   OpenIDRequestState,
   SimpleObservable,
   IOpenIDUpdate,
@@ -25,14 +25,83 @@ import {
   MatrixClient,
 } from 'matrix-js-sdk';
 import { getCallCapabilities } from './utils';
-import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
+import { mxcUrlToHttp } from '../../utils/matrix';
+import { IMAGE_MIME_TYPES, normalizeMimeType } from '../../utils/mimeTypes';
+import {
+  getHomeserverRtcTransports,
+  getWellKnownRtcTransports,
+  resolveRtcTransports,
+} from './rtcTransports';
+
+// Element Call only downloads avatars through the widget API, so serve bounded raster thumbnails.
+const AVATAR_THUMBNAIL_SIZE = 400;
+const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Re-types a downloaded avatar with its validated raster image type, rejecting anything
+ * else: EC turns the blob into a same-origin `blob:` URL, so e.g. an HTML or SVG body must
+ * never get through. Rejecting makes EC fall back to initials.
+ */
+export const toSafeAvatarBlob = (blob: Blob): Blob => {
+  const type = normalizeMimeType(blob.type);
+  if (!type || !IMAGE_MIME_TYPES.includes(type)) {
+    throw new Error(`Call widget avatar has unsupported type: ${blob.type || 'unknown'}`);
+  }
+  if (blob.size > AVATAR_MAX_BYTES) throw new Error('Call widget avatar is too large');
+  return new Blob([blob], { type });
+};
+
+/** Downloads an avatar thumbnail, giving up as soon as it exceeds the size cap. */
+const fetchAvatarThumbnail = async (url: string, accessToken: string | null): Promise<Blob> => {
+  const response = await fetch(url, {
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+  });
+  if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
+  if (Number(response.headers.get('Content-Length')) > AVATAR_MAX_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('Call widget avatar is too large');
+  }
+  const type = response.headers.get('Content-Type') ?? '';
+  if (!response.body) return new Blob([await response.arrayBuffer()], { type });
+
+  const reader = response.body.getReader();
+  const chunks: ArrayBuffer[] = [];
+  let bytes = 0;
+  try {
+    // eslint-disable-next-line no-constant-condition, no-await-in-loop
+    while (true) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await reader.read();
+      if (result.done) break;
+      bytes += result.value.byteLength;
+      if (bytes > AVATAR_MAX_BYTES) throw new Error('Call widget avatar is too large');
+      chunks.push(new Uint8Array(result.value).buffer);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return new Blob(chunks, { type });
+};
+
+// A MatrixRTC membership with content is a join (a leave has none). EC only sends one once it
+// has authenticated with the SFU, so this is how we learn that it connected.
+const isJoinMembership = (eventType: string, content: unknown): boolean =>
+  (eventType === EventType.GroupCallMemberPrefix || eventType === EventType.RTCMembership) &&
+  typeof content === 'object' &&
+  content !== null &&
+  Object.keys(content).length > 0;
 
 export class CallWidgetDriver extends WidgetDriver {
   private allowedCapabilities: Set<Capability>;
 
   private readonly mx: MatrixClient;
 
-  public constructor(mx: MatrixClient, private inRoomId: string) {
+  public constructor(
+    mx: MatrixClient,
+    private inRoomId: string,
+    private readonly getWellKnown?: () => Record<string, unknown> | undefined,
+    private readonly onMembershipSent?: () => void
+  ) {
     super();
     this.mx = mx;
 
@@ -77,14 +146,44 @@ export class CallWidgetDriver extends WidgetDriver {
       );
     }
 
+    if (isJoinMembership(eventType, content)) this.onMembershipSent?.();
+    return { roomId, eventId: r.event_id };
+  }
+
+  /**
+   * @experimental Part of MSC4354 (sticky events)
+   */
+  public async sendStickyEvent(
+    stickyDurationMs: number,
+    eventType: string,
+    content: unknown,
+    targetRoomId: string | null = null
+  ): Promise<ISendEventDetails> {
+    const client = this.mx;
+    const roomId = targetRoomId || this.inRoomId;
+
+    if (!client || !roomId) throw new Error('Not in a room or not attached to a client');
+
+    // Throws UnsupportedStickyEventsEndpointError (not a MatrixError) when the homeserver
+    // lacks MSC4354; the widget sees that as unsupported. EC only sends sticky events in its
+    // matrix_2_0 mode, where it then shows StickyEventsRequiredError instead of falling back;
+    // the default compatibility mode uses state events.
+    const r = await client._unstable_sendStickyEvent(
+      roomId,
+      stickyDurationMs,
+      null,
+      eventType as keyof TimelineEvents,
+      content as TimelineEvents[keyof TimelineEvents] & { msc4354_sticky_key: string }
+    );
+
+    if (isJoinMembership(eventType, content)) this.onMembershipSent?.();
     return { roomId, eventId: r.event_id };
   }
 
   public async sendDelayedEvent(
-    delay: number | null,
-    parentDelayId: string | null,
+    delay: number,
     eventType: string,
-    content: IContent,
+    content: unknown,
     stateKey: string | null = null,
     targetRoomId: string | null = null
   ): Promise<ISendDelayedEventDetails> {
@@ -93,19 +192,7 @@ export class CallWidgetDriver extends WidgetDriver {
 
     if (!client || !roomId) throw new Error('Not in a room or not attached to a client');
 
-    let delayOpts;
-    if (delay !== null) {
-      delayOpts = {
-        delay,
-        ...(parentDelayId !== null && { parent_delay_id: parentDelayId }),
-      };
-    } else if (parentDelayId !== null) {
-      delayOpts = {
-        parent_delay_id: parentDelayId,
-      };
-    } else {
-      throw new Error('Must provide at least one of delay or parentDelayId');
-    }
+    const delayOpts = { delay };
 
     let r: SendDelayedEventResponse | null;
     if (stateKey !== null) {
@@ -134,15 +221,31 @@ export class CallWidgetDriver extends WidgetDriver {
     };
   }
 
-  public async updateDelayedEvent(
-    delayId: string,
-    action: UpdateDelayedEventAction
-  ): Promise<void> {
+  /**
+   * @experimental Part of MSC4140, MSC4157 and MSC4354
+   */
+  public async sendDelayedStickyEvent(
+    delay: number,
+    stickyDurationMs: number,
+    eventType: string,
+    content: unknown,
+    targetRoomId: string | null = null
+  ): Promise<ISendDelayedEventDetails> {
     const client = this.mx;
+    const roomId = targetRoomId || this.inRoomId;
 
-    if (!client) throw new Error('Not in a room or not attached to a client');
+    if (!client || !roomId) throw new Error('Not in a room or not attached to a client');
 
-    await client._unstable_updateDelayedEvent(delayId, action);
+    const r = await client._unstable_sendStickyDelayedEvent(
+      roomId,
+      stickyDurationMs,
+      { delay },
+      null,
+      eventType as keyof TimelineEvents,
+      content as TimelineEvents[keyof TimelineEvents] & { msc4354_sticky_key: string }
+    );
+
+    return { roomId, delayId: r.delay_id };
   }
 
   public async cancelScheduledDelayedEvent(delayId: string): Promise<void> {
@@ -261,6 +364,13 @@ export class CallWidgetDriver extends WidgetDriver {
     });
   }
 
+  public async readStickyEvents(roomId: string): Promise<IRoomEvent[]> {
+    const room = this.mx.getRoom(roomId);
+    if (room === null) return [];
+    // Capability filtering is done by ClientWidgetApi before these reach the widget.
+    return Array.from(room._unstable_getStickyEvents(), (e) => e.getEffectiveEvent() as IRoomEvent);
+  }
+
   public async readRoomState(
     roomId: string,
     eventType: string,
@@ -334,6 +444,22 @@ export class CallWidgetDriver extends WidgetDriver {
     return client.getMediaConfig();
   }
 
+  public async getRtcTransports(): Promise<IRtcTransportsResult> {
+    // Read at request time: the app's auto-discovery may still have been loading at call start.
+    let wellKnownTransports = getWellKnownRtcTransports(this.getWellKnown?.());
+    if (wellKnownTransports.length === 0) {
+      wellKnownTransports = getWellKnownRtcTransports(
+        this.mx.getClientWellKnown() as Record<string, unknown> | undefined
+      );
+    }
+    const rtcTransports = await resolveRtcTransports(
+      () => getHomeserverRtcTransports(this.mx),
+      wellKnownTransports
+    );
+
+    return { rtc_transports: rtcTransports };
+  }
+
   public async uploadFile(file: XMLHttpRequestBodyInit): Promise<{ contentUri: string }> {
     const client = this.mx;
 
@@ -342,13 +468,21 @@ export class CallWidgetDriver extends WidgetDriver {
     return { contentUri: uploadResult.content_uri };
   }
 
+  // EC 0.26 uses MSC4039 downloads only for member avatars (HostBridge.downloadMedia).
   public async downloadFile(contentUri: string): Promise<{ file: XMLHttpRequestBodyInit }> {
-    const httpUrl = mxcUrlToHttp(this.mx, contentUri, true);
+    const httpUrl = mxcUrlToHttp(
+      this.mx,
+      contentUri,
+      true,
+      AVATAR_THUMBNAIL_SIZE,
+      AVATAR_THUMBNAIL_SIZE,
+      'scale'
+    );
     if (!httpUrl) {
       throw new Error('Call widget failed to download file! No http url!');
     }
-    const blob = await downloadMedia(httpUrl);
-    return { file: blob };
+    const blob = await fetchAvatarThumbnail(httpUrl, this.mx.getAccessToken());
+    return { file: toSafeAvatarBlob(blob) };
   }
 
   public getKnownRooms(): string[] {

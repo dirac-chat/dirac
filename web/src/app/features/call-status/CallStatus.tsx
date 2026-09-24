@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Spinner } from 'folds';
+import { Box, color, Spinner, Text } from 'folds';
 import classNames from 'classnames';
 import { LiveChip } from './LiveChip';
 import * as css from './styles.css';
@@ -11,7 +11,7 @@ import { ScreenSize, useScreenSize } from '../../hooks/useScreenSize';
 import { MemberGlance } from './MemberGlance';
 import { StatusDivider } from './components';
 import { CallEmbed } from '../../plugins/call/CallEmbed';
-import { useCallJoined } from '../../hooks/useCallEmbed';
+import { useCallAttempt, useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
 import { useCallSpeakers } from '../../hooks/useCallSpeakers';
 import { MemberSpeaking } from './MemberSpeaking';
 
@@ -25,11 +25,13 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
   const callMembers = useCallMembers(room, callSession);
   const screenSize = useScreenSize();
   const callJoined = useCallJoined(callEmbed);
+  const callErrorMessage = useCallErrorMessage(callEmbed);
+  const retrying = useCallAttempt(room.roomId)?.phase === 'retrying';
   const speakers = useCallSpeakers(callEmbed);
 
   const compact = screenSize === ScreenSize.Mobile;
 
-  const memberVisible = callJoined && callMembers.length > 0;
+  const memberVisible = callJoined && !callErrorMessage && callMembers.length > 0;
 
   return (
     <Box
@@ -40,12 +42,23 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
       direction={compact ? 'Column' : 'Row'}
     >
       <Box grow="Yes" alignItems="Center" gap="200">
-        {memberVisible ? (
+        {memberVisible && (
           <Box shrink="No">
             <LiveChip count={callMembers.length} room={room} members={callMembers} />
           </Box>
-        ) : (
+        )}
+        {!memberVisible && (!callErrorMessage || retrying) && (
           <Spinner variant="Secondary" size="200" />
+        )}
+        {callErrorMessage && (
+          <Text
+            as="span"
+            style={{ color: retrying ? color.Warning.Main : color.Critical.Main }}
+            size="L400"
+            truncate
+          >
+            {callErrorMessage}
+          </Text>
         )}
         <Box grow="Yes" alignItems="Center" gap="Inherit">
           {!compact && (

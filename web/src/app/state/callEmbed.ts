@@ -1,5 +1,6 @@
 import { atom } from 'jotai';
 import { CallEmbed } from '../plugins/call';
+import type { CallAttempt } from '../plugins/call/CallRetry';
 
 const baseCallEmbedAtom = atom<CallEmbed | undefined>(undefined);
 
@@ -18,3 +19,6 @@ export const callEmbedAtom = atom<CallEmbed | undefined, [CallEmbed | undefined]
 );
 
 export const callChatAtom = atom<boolean>(false);
+
+/** Retry state of the call the user last started; outlives the embeds started for it. */
+export const callAttemptAtom = atom<CallAttempt | undefined>(undefined);

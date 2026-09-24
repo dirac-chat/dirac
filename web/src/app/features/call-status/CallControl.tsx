@@ -5,6 +5,12 @@ import { StatusDivider } from './components';
 import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { callEmbedAtom } from '../../state/callEmbed';
+import {
+  useCallAttempt,
+  useCallError,
+  useCallLeaving,
+  useCallRetry,
+} from '../../hooks/useCallEmbed';
 
 type MicrophoneButtonProps = {
   enabled: boolean;
@@ -157,14 +163,32 @@ export function CallControl({
 }) {
   const { microphone, video, sound, screenshare } = useCallControlState(callEmbed.control);
   const setCallEmbed = useSetAtom(callEmbedAtom);
+  const callLeaving = useCallLeaving(callEmbed);
+  const callError = useCallError(callEmbed);
+  const callRetry = useCallRetry();
+  const callAttempt = useCallAttempt(callEmbed.roomId);
+  const retrying = callAttempt?.phase === 'retrying';
+  // EC failed and may be dead, or has not connected yet (so has nothing to leave): end it
+  // at once instead of waiting for EC to leave and ask to be closed.
+  const abort = !!callError || retrying;
+  const mediaDisabled = !callJoined || abort;
 
   const [hangupState, hangup] = useAsyncCallback(
     useCallback(() => callEmbed.hangup(), [callEmbed])
   );
   const exiting =
-    hangupState.status === AsyncStatus.Loading || hangupState.status === AsyncStatus.Success;
+    !abort &&
+    (callLeaving ||
+      hangupState.status === AsyncStatus.Loading ||
+      hangupState.status === AsyncStatus.Success);
 
   const handleHangup = () => {
+    if (abort) {
+      setCallEmbed(undefined);
+      return;
+    }
+    // Already leaving: disposing now would cut EC's leave short; it closes itself.
+    if (callLeaving) return;
     if (!callJoined) {
       setCallEmbed(undefined);
       return;
@@ -178,28 +202,44 @@ export function CallControl({
         <MicrophoneButton
           enabled={microphone}
           onToggle={() => callEmbed.control.toggleMicrophone()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         <SoundButton
           enabled={sound}
           onToggle={() => callEmbed.control.toggleSound()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         {!compact && <StatusDivider />}
         <VideoButton
           enabled={video}
           onToggle={() => callEmbed.control.toggleVideo()}
-          disabled={!callJoined}
+          disabled={mediaDisabled}
         />
         {!compact && (
           <ScreenShareButton
             enabled={screenshare}
             onToggle={() => callEmbed.control.toggleScreenshare()}
-            disabled={!callJoined}
+            disabled={mediaDisabled}
           />
         )}
       </Box>
       <StatusDivider />
+      {callAttempt?.phase === 'failed' && (
+        <Chip
+          variant="Secondary"
+          radii="Pill"
+          fill="Soft"
+          before={<Icon size="50" src={Icons.Reload} />}
+          outlined
+          onClick={() => callRetry.retry()}
+        >
+          {!compact && (
+            <Text as="span" size="L400">
+              Retry
+            </Text>
+          )}
+        </Chip>
+      )}
       <Chip
         variant="Critical"
         radii="Pill"
@@ -217,7 +257,7 @@ export function CallControl({
       >
         {!compact && (
           <Text as="span" size="L400">
-            End
+            {(retrying && 'Cancel') || (callError && 'Close') || 'End'}
           </Text>
         )}
       </Chip>

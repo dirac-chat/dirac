@@ -1,15 +1,23 @@
-import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import {
   CallEmbedContextProvider,
   CallEmbedRefContextProvider,
-  useCallHangupEvent,
+  CallRetryContextProvider,
+  CallStartParams,
+  createCallEmbed,
+  useCallTeardown,
+  useCallConnected,
+  useCallError,
   useCallJoined,
   useCallThemeSync,
   useCallMemberSoundSync,
 } from '../hooks/useCallEmbed';
-import { callChatAtom, callEmbedAtom } from '../state/callEmbed';
+import { callAttemptAtom, callChatAtom, callEmbedAtom } from '../state/callEmbed';
 import { CallEmbed } from '../plugins/call';
+import { CallRetry } from '../plugins/call/CallRetry';
+import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
@@ -22,7 +30,7 @@ function CallUtils({ embed }: { embed: CallEmbed }) {
 
   useCallMemberSoundSync(embed);
   useCallThemeSync(embed);
-  useCallHangupEvent(
+  useCallTeardown(
     embed,
     useCallback(() => {
       setCallEmbed(undefined);
@@ -40,6 +48,40 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callEmbedRef = useRef<HTMLDivElement>(null);
   const joined = useCallJoined(callEmbed);
+  const callError = useCallError(callEmbed);
+  const connected = useCallConnected(callEmbed);
+  const callAttempt = useAtomValue(callAttemptAtom);
+  const setCallAttempt = useSetAtom(callAttemptAtom);
+  const mx = useMatrixClient();
+  const theme = useTheme();
+
+  // Starts (or, on a retry, replaces) the embed for a call. Kept in a ref so the retry
+  // controller, created once, always uses the current client, theme and container.
+  const launchRef = useRef<(params: CallStartParams) => void>();
+  launchRef.current = ({ room, dm, pref, getWellKnown }) => {
+    const container = callEmbedRef.current;
+    if (!container) {
+      throw new Error('Failed to start call, No embed container element found!');
+    }
+    setCallEmbed(createCallEmbed(mx, room, dm, theme.kind, container, pref, getWellKnown));
+  };
+  const [callRetry] = useState(
+    () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
+  );
+
+  // A call that ends, however it ends, is no longer retried.
+  useEffect(() => {
+    if (!callEmbed) callRetry.cancel();
+  }, [callEmbed, callRetry]);
+  useEffect(() => () => callRetry.cancel(), [callRetry]);
+  useEffect(() => {
+    if (callEmbed && connected) callRetry.connected(callEmbed.roomId);
+  }, [callEmbed, connected, callRetry]);
+  useEffect(() => {
+    if (!callEmbed || !callError) return;
+    const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);
+    callRetry.failed(callEmbed.roomId, callEmbed.connected, title);
+  }, [callEmbed, callError, callRetry]);
 
   const selectedRoom = useSelectedRoom();
   const chat = useAtomValue(callChatAtom);
@@ -100,12 +142,22 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     };
   }, [callEmbed, setCallEmbed]);
 
-  const callVisible = callEmbed && selectedRoom === callEmbed.roomId && joined && !chatOnlyView;
+  // A failed EC shows its own error page (details, Reconnect, Close), which must be seen,
+  // except while it is being retried.
+  const retrying = callAttempt?.roomId === callEmbed?.roomId && callAttempt?.phase === 'retrying';
+  const callVisible =
+    callEmbed &&
+    selectedRoom === callEmbed.roomId &&
+    (joined || callError) &&
+    !retrying &&
+    !chatOnlyView;
 
   return (
     <CallEmbedContextProvider value={callEmbed}>
       {callEmbed && <CallUtils embed={callEmbed} />}
-      <CallEmbedRefContextProvider value={callEmbedRef}>{children}</CallEmbedRefContextProvider>
+      <CallRetryContextProvider value={callRetry}>
+        <CallEmbedRefContextProvider value={callEmbedRef}>{children}</CallEmbedRefContextProvider>
+      </CallRetryContextProvider>
       <div
         data-call-embed-container
         style={{

@@ -24,6 +24,7 @@ import { ActionUIA, ActionUIAFlowsLoader } from './ActionUIA';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useAlive } from '../hooks/useAlive';
 import { UseStateProvider } from './UseStateProvider';
+import { isKeyBackupDisabled, recordKeyBackupEnabled } from '../features/crypto/keyBackupPreference';
 
 type UIACallback<T> = (
   authDict: AuthDict | null
@@ -154,7 +155,11 @@ function SetupVerification({ onComplete }: SetupVerificationProps) {
           setupNewCrossSigning: true,
         });
 
-        await crypto.resetKeyBackup();
+        // Another client may have recorded that the user turned key backup off.
+        if (!isKeyBackupDisabled(mx)) {
+          await crypto.resetKeyBackup();
+          await recordKeyBackupEnabled(mx);
+        }
 
         onComplete(recoveryKeyData.encodedPrivateKey);
       },

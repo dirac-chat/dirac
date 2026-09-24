@@ -64,6 +64,12 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
     HistoryVisibility.Shared;
   const visibilityMenu = useVisibilityMenu();
   const visibilityStr = useVisibilityStr();
+  // Keys for encrypted messages sent under a shared visibility travel with invites.
+  const encrypted = !!useStateEvent(room, StateEvent.RoomEncryption);
+  const sharesEncryptedHistory =
+    encrypted &&
+    (historyVisibility === HistoryVisibility.Shared ||
+      historyVisibility === HistoryVisibility.WorldReadable);
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -156,6 +162,12 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
           </PopOut>
         }
       >
+        {sharesEncryptedHistory && (
+          <Text size="T200" priority="300">
+            Encrypted messages sent while this is set can be read by people invited later: the
+            inviter&apos;s client shares the message keys with them.
+          </Text>
+        )}
         {submitState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(submitState.error as MatrixError).message}

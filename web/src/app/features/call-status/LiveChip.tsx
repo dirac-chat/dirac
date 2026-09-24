@@ -73,7 +73,7 @@ export function LiveChip({ count, room, members }: LiveChipProps) {
               <Scroll size="0" hideTrack visibility="Hover">
                 <Box direction="Column" style={{ padding: config.space.S100 }}>
                   {members.map((callMember) => {
-                    const userId = callMember.sender;
+                    const { userId } = callMember;
                     if (!userId) return null;
                     const name =
                       getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
@@ -84,7 +84,7 @@ export function LiveChip({ count, room, members }: LiveChipProps) {
 
                     return (
                       <MenuItem
-                        key={callMember.membershipID}
+                        key={callMember.memberId}
                         size="400"
                         variant="Surface"
                         radii="300"

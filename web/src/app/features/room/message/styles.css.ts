@@ -129,6 +129,11 @@ export const MessageMenuItemText = style({
   flexGrow: 1,
 });
 
+export const MessageKeyForwarder = style({
+  marginTop: config.space.S100,
+  minWidth: 0,
+});
+
 export const MessageFailedToSend = style({
   color: color.Critical.Main,
   marginTop: config.space.S100,

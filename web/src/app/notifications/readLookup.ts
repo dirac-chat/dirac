@@ -6,12 +6,13 @@ import {
   inMainTimelineForReceipt,
   threadIdForReceipt,
 } from 'matrix-js-sdk';
-import { ReceiptType } from 'matrix-js-sdk/lib/@types/read_receipts';
 
 /** Batch the SDK's read decisions without duplicating its receipt implementation.
  * Within one timeline/receipt context, read coverage is a prefix by timeline
- * order or by timestamp. On a chain increasing in both, it is therefore a prefix.
- * Splitting into such chains also handles federated messages arriving out of ts order.
+ * order or by timestamp: receipts, and the user's own latest event in that
+ * context. On a chain increasing in both, it is therefore a prefix. Splitting
+ * into such chains also handles federated messages arriving out of ts order.
+ * The one exception, a thread root the user replied in, is checked on its own.
  */
 export const createTimelineUnreadLookup = (
   room: Room,
@@ -20,16 +21,6 @@ export const createTimelineUnreadLookup = (
   isUnread: (event: MatrixEvent) => boolean
 ): ((event: MatrixEvent) => boolean) => {
   const decisions = new WeakMap<MatrixEvent, boolean>();
-  const contexts: (Room | Thread)[] = [room, ...room.getThreads()];
-  const noReceipts =
-    !room.accountData.get(EventType.FullyRead) &&
-    contexts.every(
-      (context) =>
-        typeof context.getReadReceiptForUserId === 'function' &&
-        !context.getReadReceiptForUserId(userId, false, ReceiptType.Read) &&
-        !context.getReadReceiptForUserId(userId, false, ReceiptType.ReadPrivate)
-    ) &&
-    !room.getLastUnthreadedReceiptFor(userId);
   const collect = (context: Room | Thread, main: boolean) => {
     const timeline = main ? room.getLiveTimeline() : (context as Thread).liveTimeline;
     const events = timeline.getEvents();
@@ -49,17 +40,14 @@ export const createTimelineUnreadLookup = (
       )
         return;
       positions.set(id, index);
-      if (eligible(event) && !event.isRedacted() && event.getRelation()?.rel_type !== 'm.replace')
-        candidates.push({ event, index });
+      if (!eligible(event) || event.isRedacted() || event.getRelation()?.rel_type === 'm.replace')
+        return;
+      // The SDK reads a thread root once the user replied in its thread, whatever
+      // the main timeline receipts say, so a root can break the prefix.
+      if (event.isThreadRoot) decisions.set(event, isUnread(event));
+      else candidates.push({ event, index });
     });
     let readThrough = -1;
-    if (noReceipts && candidates.length) {
-      // Without receipts, the SDK's only remaining rule is whether this user
-      // sent the latest event in this receipt context. It is uniform per context.
-      const unread = isUnread(candidates[0].event);
-      candidates.forEach(({ event }) => decisions.set(event, unread));
-      return;
-    }
     // Do not infer a frontier from the SDK's legacy receipt accessors: its
     // authoritative receipt store may have superseded that receipt in another
     // context. Only our independent m.fully_read rule supplies a direct prefix.

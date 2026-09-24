@@ -7,14 +7,42 @@ export enum CallControlEvent {
   StateUpdate = 'state_update',
 }
 
+type MediaDevice = 'audio' | 'video';
+
+// How long after an EC mute shortcut key a device change still counts as the user's doing.
+// EC reports the change only once the device is actually on, which can take a moment.
+const USER_INPUT_WINDOW_MS = 10_000;
+
 export class CallControl extends EventEmitter implements CallControlState {
   private state: CallControlState;
+
+  // What the user wants, from the host controls or EC's own shortcuts. EC ignores mute
+  // requests until it has found devices, and whenever devices (re)appear it resets them to
+  // its default (mic and, for video intents, camera on), which must not override this.
+  private desiredMedia: Record<MediaDevice, boolean>;
+
+  // When the user last pressed an EC shortcut that changes each device (m / space, v).
+  private userInputAt: Record<MediaDevice, number> = { audio: 0, video: 0 };
 
   private call: ClientWidgetApi;
 
   private iframe: HTMLIFrameElement;
 
   private controlMutationObserver: MutationObserver;
+
+  // Document we listen to for layout switch `change` events.
+  private observedDocument: Document | undefined;
+
+  private readonly onDocumentChange = () => this.onControlMutation();
+
+  // Mirrors EC's shortcuts (useCallViewKeyboardShortcuts): m toggles the mic, v the camera,
+  // space is push-to-talk.
+  private readonly onDocumentKey = (evt: Event) => {
+    const { key, altKey, ctrlKey, metaKey, shiftKey } = evt as KeyboardEvent;
+    if (altKey || ctrlKey || metaKey || shiftKey) return;
+    if (key === 'm' || key === ' ') this.userInputAt.audio = Date.now();
+    if (key === 'v') this.userInputAt.video = Date.now();
+  };
 
   private get document(): Document | undefined {
     return this.iframe.contentDocument ?? this.iframe.contentWindow?.document;
@@ -29,17 +57,24 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   private get settingsButton(): HTMLElement | undefined {
-    const leaveBtn = this.document?.querySelector('[data-testid="incall_leave"]');
-
-    const settingsButton = leaveBtn?.previousElementSibling as HTMLElement | null;
+    // EC renders one settings button per screen width (the other is hidden by CSS);
+    // both open the same settings modal.
+    const settingsButton = (this.document?.querySelector('[data-testid="settings-bottom-left"]') ??
+      this.document?.querySelector('[data-testid="settings-bottom-center"]')) as HTMLElement | null;
 
     return settingsButton ?? undefined;
   }
 
   private get reactionsButton(): HTMLElement | undefined {
-    const reactionsButton = this.settingsButton?.previousElementSibling as HTMLElement | null;
+    // The reactions toggle has no test id. It sits just before the leave button (an
+    // optional loudspeaker button may come between them) and is the one that opens a popup.
+    let el = this.document?.querySelector('[data-testid="incall_leave"]')?.previousElementSibling;
+    while (el && !el.hasAttribute('data-testid')) {
+      if (el.hasAttribute('aria-haspopup')) return el as HTMLElement;
+      el = el.previousElementSibling;
+    }
 
-    return reactionsButton ?? undefined;
+    return undefined;
   }
 
   private get spotlightButton(): HTMLInputElement | undefined {
@@ -62,6 +97,7 @@ export class CallControl extends EventEmitter implements CallControlState {
     super();
 
     this.state = state;
+    this.desiredMedia = { audio: state.microphone, video: state.video };
     this.call = call;
     this.iframe = iframe;
 
@@ -94,15 +130,15 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   public async applyState() {
     await this.setMediaState({
-      audio_enabled: this.microphone,
-      video_enabled: this.video,
+      audio_enabled: this.desiredMedia.audio,
+      video_enabled: this.desiredMedia.video,
     });
     this.setSound(this.sound);
     this.emitStateUpdate();
   }
 
   public startObserving() {
-    this.controlMutationObserver.disconnect();
+    this.stopObserving();
 
     const screenshareBtn = this.screenshareButton;
     if (screenshareBtn) {
@@ -111,14 +147,22 @@ export class CallControl extends EventEmitter implements CallControlState {
         attributeFilter: ['data-kind'],
       });
     }
-    const spotlightBtn = this.spotlightButton;
-    if (spotlightBtn) {
-      this.controlMutationObserver.observe(spotlightBtn, {
-        attributes: true,
-      });
-    }
+    // React sets the layout radios' `checked` as a property, which is not an attribute
+    // mutation, so follow their `change` events instead.
+    this.observedDocument = this.document;
+    this.observedDocument?.addEventListener('change', this.onDocumentChange, true);
+    this.observedDocument?.addEventListener('keydown', this.onDocumentKey, true);
+    this.observedDocument?.addEventListener('keyup', this.onDocumentKey, true);
 
     this.onControlMutation();
+  }
+
+  private stopObserving() {
+    this.controlMutationObserver.disconnect();
+    this.observedDocument?.removeEventListener('change', this.onDocumentChange, true);
+    this.observedDocument?.removeEventListener('keydown', this.onDocumentKey, true);
+    this.observedDocument?.removeEventListener('keyup', this.onDocumentKey, true);
+    this.observedDocument = undefined;
   }
 
   public applySound() {
@@ -126,6 +170,10 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   private setMediaState(state: ElementMediaStatePayload) {
+    this.desiredMedia = {
+      audio: state.audio_enabled ?? this.desiredMedia.audio,
+      video: state.video_enabled ?? this.desiredMedia.video,
+    };
     return this.call.transport.send(ElementWidgetActions.DeviceMute, state);
   }
 
@@ -143,9 +191,19 @@ export class CallControl extends EventEmitter implements CallControlState {
     const { data } = evt.detail;
     if (!data) return;
 
+    const audio = this.reconcileMedia('audio', data.audio_enabled, this.microphone);
+    const video = this.reconcileMedia('video', data.video_enabled, this.video);
+    if (audio.revert || video.revert) {
+      // Only the device(s) EC reset: never resend a stale value for the other one.
+      this.setMediaState({
+        ...(audio.revert && { audio_enabled: false }),
+        ...(video.revert && { video_enabled: false }),
+      }).catch(() => undefined);
+    }
+
     const state = new CallControlState(
-      data.audio_enabled ?? this.microphone,
-      data.video_enabled ?? this.video,
+      audio.shown,
+      video.shown,
       this.sound,
       this.screenshare,
       this.spotlight
@@ -157,6 +215,30 @@ export class CallControl extends EventEmitter implements CallControlState {
     if (this.microphone && !this.sound) {
       this.toggleSound();
     }
+  }
+
+  /**
+   * Decides what a device change EC reported means:
+   * - asked for by the user (host controls, or an EC shortcut just now): adopt it;
+   * - switched off by EC itself (device gone, earpiece): show it, but keep what the user
+   *   wants for when the device comes back;
+   * - switched on by EC itself: that is EC resetting to its default as devices appear, so
+   *   switch it back off if the user wants it off.
+   */
+  private reconcileMedia(
+    device: MediaDevice,
+    reported: boolean | undefined,
+    shown: boolean
+  ): { shown: boolean; revert: boolean } {
+    if (reported === undefined || reported === shown) return { shown, revert: false };
+
+    const byUser = Date.now() - this.userInputAt[device] < USER_INPUT_WINDOW_MS;
+    this.userInputAt[device] = 0;
+    if (byUser || reported === this.desiredMedia[device]) {
+      this.desiredMedia[device] = reported;
+      return { shown: reported, revert: false };
+    }
+    return { shown: false, revert: reported };
   }
 
   public onControlMutation() {
@@ -173,20 +255,13 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.emitStateUpdate();
   }
 
+  // Each toggle only names its own device, so it never re-asserts a stale value for the other.
   public toggleMicrophone() {
-    const payload: ElementMediaStatePayload = {
-      audio_enabled: !this.microphone,
-      video_enabled: this.video,
-    };
-    return this.setMediaState(payload);
+    return this.setMediaState({ audio_enabled: !this.microphone });
   }
 
   public toggleVideo() {
-    const payload: ElementMediaStatePayload = {
-      audio_enabled: this.microphone,
-      video_enabled: !this.video,
-    };
-    return this.setMediaState(payload);
+    return this.setMediaState({ video_enabled: !this.video });
   }
 
   public toggleSound() {
@@ -214,11 +289,13 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   public toggleSpotlight() {
-    if (this.spotlight) {
+    // Read the live state: EC can switch layout by itself (e.g. on screenshare).
+    if (this.spotlightButton?.checked) {
       this.gridButton?.click();
-      return;
+    } else {
+      this.spotlightButton?.click();
     }
-    this.spotlightButton?.click();
+    this.onControlMutation();
   }
 
   public toggleReactions() {
@@ -230,7 +307,7 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   public dispose() {
-    this.controlMutationObserver.disconnect();
+    this.stopObserving();
   }
 
   private emitStateUpdate() {

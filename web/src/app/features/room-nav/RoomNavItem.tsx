@@ -88,8 +88,7 @@ import { useCallMembers, useOptionalCallSession } from '../../hooks/useCall';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
-import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
-import { livekitSupport } from '../../hooks/useLivekitSupport';
+import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { areCallsDisabled } from '../../utils/desktop';
 import { UserAvatar } from '../../components/user-avatar';
 import * as css from './styles.css';
@@ -399,14 +398,14 @@ export function RoomNavItem({
   const startCall = useCallStart(direct);
   const callEmbed = useCallEmbed();
   const callPref = useAtomValue(useCallPreferencesAtom());
-  const autoDiscoveryInfo = useAutoDiscoveryInfo();
+  const livekitSupported = useLivekitSupport();
   const callParticipants = useMemo<CallParticipant[]>(() => {
     if (!callRoom || callMembers.length === 0) return [];
 
     const seen = new Set<string>();
 
     return callMembers.reduce<CallParticipant[]>((acc, member) => {
-      const userId = member.sender;
+      const { userId } = member;
       if (!userId || seen.has(userId)) return acc;
 
       seen.add(userId);
@@ -430,7 +429,7 @@ export function RoomNavItem({
     if (areCallsDisabled()) {
       return;
     }
-    if (!livekitSupport(autoDiscoveryInfo) && callMembers.length === 0) {
+    if (!livekitSupported && callMembers.length === 0) {
       return;
     }
     if (callEmbed) {

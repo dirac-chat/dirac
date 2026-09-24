@@ -724,6 +724,30 @@ const discardEvent = (mx: MatrixClient, mEvent: MatrixEvent) => {
   }
 };
 
+type MessageKeyForwarderProps = {
+  room: Room;
+  userId: string;
+};
+// Keys received with an invite (encrypted history sharing) are only as trustworthy
+// as the user who shared them, so the spec requires naming that user.
+function MessageKeyForwarder({ room, userId }: MessageKeyForwarderProps) {
+  const name = getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
+
+  return (
+    <Box
+      className={css.MessageKeyForwarder}
+      alignItems="Center"
+      gap="100"
+      title={`${userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`}
+    >
+      <Icon size="50" src={Icons.ShieldUser} />
+      <Text as="span" size="T200" priority="300" truncate>
+        Keys shared by {name}
+      </Text>
+    </Box>
+  );
+}
+
 type MessageFailedToSendProps = {
   room: Room;
   mEvent: MatrixEvent;
@@ -1102,6 +1126,7 @@ export const Message = as<'div', MessageProps>(
       </AvatarBase>
     );
 
+    const keyForwarder = mEvent.getKeyForwardingUser();
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
@@ -1132,6 +1157,7 @@ export const Message = as<'div', MessageProps>(
           )}
         </div>
         {failedToSend && <MessageFailedToSend room={room} mEvent={mEvent} />}
+        {keyForwarder && <MessageKeyForwarder room={room} userId={keyForwarder} />}
         {reactions}
         {threadSummary}
       </Box>
