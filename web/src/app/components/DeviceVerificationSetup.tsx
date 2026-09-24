@@ -24,7 +24,10 @@ import { ActionUIA, ActionUIAFlowsLoader } from './ActionUIA';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useAlive } from '../hooks/useAlive';
 import { UseStateProvider } from './UseStateProvider';
-import { isKeyBackupDisabled, recordKeyBackupEnabled } from '../features/crypto/keyBackupPreference';
+import {
+  isKeyBackupDisabled,
+  recordKeyBackupEnabled,
+} from '../features/crypto/keyBackupPreference';
 
 type UIACallback<T> = (
   authDict: AuthDict | null
@@ -156,9 +159,13 @@ function SetupVerification({ onComplete }: SetupVerificationProps) {
         });
 
         // Another client may have recorded that the user turned key backup off.
+        // A backup that exists is enabled by the SDK itself, so only creation is ours to skip.
         if (!isKeyBackupDisabled(mx)) {
           await crypto.resetKeyBackup();
-          await recordKeyBackupEnabled(mx);
+          // Best effort: failing here must not hide the recovery key just created.
+          await recordKeyBackupEnabled(mx).catch((e) =>
+            console.warn('Failed to record the key backup preference', e)
+          );
         }
 
         onComplete(recoveryKeyData.encodedPrivateKey);
