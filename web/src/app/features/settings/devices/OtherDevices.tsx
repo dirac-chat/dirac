@@ -36,7 +36,7 @@ export function OtherDevices({ devices, refreshDeviceList, showVerification }: O
 
     void openExternalUrl(
       withSearchParam(authUrl, {
-        action: accountManagementActions.sessionsList,
+        action: accountManagementActions.devicesList,
       })
     );
   }, [authMetadata, accountManagementActions]);
@@ -48,7 +48,7 @@ export function OtherDevices({ devices, refreshDeviceList, showVerification }: O
 
       void openExternalUrl(
         withSearchParam(authUrl, {
-          action: accountManagementActions.sessionEnd,
+          action: accountManagementActions.deviceDelete,
           device_id: deviceId,
         })
       );
