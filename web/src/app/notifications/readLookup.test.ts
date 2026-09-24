@@ -104,6 +104,40 @@ test('a superseded legacy receipt cannot establish a main timeline read prefix',
   compare(room, [...events, reply]);
 });
 
+const own = (i: number, content = {}, ts = i) => {
+  const event = makeEvent(i, content, ts);
+  event.event.sender = me;
+  event.sender = null;
+  return event;
+};
+
+test('without receipts, only events after the user’s own latest event stay unread', async () => {
+  for (const disorder of [false, true]) {
+    const { room, events } = await fixture(40, disorder);
+    // Paginated-in history gets no synthetic receipt, so no receipt covers anything.
+    const older = [own(-1, {}, -1), ...Array.from({ length: 20 }, (_, i) => makeEvent(-2 - i))];
+    room.addEventsToTimeline(older, true, false, room.getLiveTimeline());
+    assert.equal(room.getReadReceiptForUserId(me), null);
+    const all = [...older, ...events];
+    assert.equal(isLocallyUnread(room, older[5], me), false);
+    assert.equal(isLocallyUnread(room, events[5], me), true);
+    compare(room, all);
+  }
+});
+
+test('a thread root the user replied in is read even behind an older main receipt', async () => {
+  const { room, events } = await fixture(20);
+  const thread = room.createThread('$8', events[8], [], false);
+  await thread.addEvents(
+    [own(100, { 'm.relates_to': { rel_type: 'm.thread', event_id: '$8' } }, 21)],
+    false
+  );
+  receipt(room, '$3');
+  assert.equal(isLocallyUnread(room, events[8], me), false);
+  assert.equal(isLocallyUnread(room, events[7], me), true);
+  compare(room, events);
+});
+
 test('large read timelines need bounded SDK checks and can become unread after a fully-read move', async () => {
   const { room, mx, events } = await fixture(10000);
   const original = room.hasUserReadEvent.bind(room);
