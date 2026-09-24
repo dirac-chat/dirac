@@ -1,11 +1,13 @@
 import React, { RefObject, useRef } from 'react';
-import { Badge, Box, Button, color, Header, Scroll, Text, toRem } from 'folds';
+import { Badge, Box, Button, color, Header, Scroll, Spinner, Text, toRem } from 'folds';
 import { useSetAtom } from 'jotai';
 import {
+  useCallAttempt,
   useCallEmbed,
   useCallJoined,
   useCallEmbedPlacementSync,
   useCallErrorMessage,
+  useCallRetry,
 } from '../../hooks/useCallEmbed';
 import { callEmbedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -154,14 +156,26 @@ function CallPrescreen() {
 
 // EC shows the details (and Close / Reconnect) itself; this is a way out that works even
 // when EC is stuck, or the call status bar is hidden (mobile).
-function CallErrorBar({ message }: { message: string }) {
+function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boolean }) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
+  const callRetry = useCallRetry();
 
   return (
     <Box className={css.CallControlContainer} justifyContent="Center" alignItems="Center" gap="300">
       <Text style={{ color: color.Critical.Main }} size="L400" truncate>
         {message}
       </Text>
+      {canRetry && (
+        <Button
+          variant="Secondary"
+          fill="Soft"
+          size="300"
+          radii="Pill"
+          onClick={() => callRetry.retry()}
+        >
+          <Text size="B300">Retry</Text>
+        </Button>
+      )}
       <Button
         variant="Critical"
         fill="Soft"
@@ -175,18 +189,50 @@ function CallErrorBar({ message }: { message: string }) {
   );
 }
 
+// Shown instead of EC while a call that failed to connect is retried.
+function CallRetrying({ message }: { message: string }) {
+  const setCallEmbed = useSetAtom(callEmbedAtom);
+
+  return (
+    <Scroll variant="Surface" hideTrack>
+      <Box
+        className={css.CallViewContent}
+        direction="Column"
+        alignItems="Center"
+        justifyContent="Center"
+        gap="300"
+      >
+        <Spinner variant="Secondary" size="400" />
+        <Text size="L400" align="Center">
+          {message}
+        </Text>
+        <Button
+          variant="Secondary"
+          fill="Soft"
+          size="300"
+          radii="Pill"
+          onClick={() => setCallEmbed(undefined)}
+        >
+          <Text size="B300">Cancel</Text>
+        </Button>
+      </Box>
+    </Scroll>
+  );
+}
+
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement>;
   joined: boolean;
   errorMessage?: string;
+  canRetry?: boolean;
 };
-function CallJoined({ joined, containerRef, errorMessage }: CallJoinedProps) {
+function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoinedProps) {
   const callEmbed = useCallEmbed();
 
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
-      {errorMessage && <CallErrorBar message={errorMessage} />}
+      {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
@@ -201,10 +247,14 @@ export function CallView() {
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
 
+  const callAttempt = useCallAttempt(room.roomId);
+
   const currentCall = callEmbed?.roomId === room.roomId;
-  const currentJoined = currentCall && callJoined;
+  // While retrying EC stays hidden (EC reports the join before it has connected).
+  const retrying = currentCall && callAttempt?.phase === 'retrying';
+  const currentJoined = currentCall && callJoined && !retrying;
   // A failed call shows EC's error page where the call would be.
-  const currentError = currentCall ? callErrorMessage : undefined;
+  const currentError = currentCall && !retrying ? callErrorMessage : undefined;
 
   return (
     <Box
@@ -212,10 +262,12 @@ export function CallView() {
       style={{ minWidth: toRem(280) }}
       grow="Yes"
     >
-      {!currentJoined && !currentError && <CallPrescreen />}
+      {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
+      {!retrying && !currentJoined && !currentError && <CallPrescreen />}
       <CallJoined
         joined={currentJoined}
         errorMessage={currentError}
+        canRetry={callAttempt?.phase === 'failed'}
         containerRef={callContainerRef}
       />
     </Box>

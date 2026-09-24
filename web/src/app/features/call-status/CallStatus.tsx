@@ -11,7 +11,7 @@ import { ScreenSize, useScreenSize } from '../../hooks/useScreenSize';
 import { MemberGlance } from './MemberGlance';
 import { StatusDivider } from './components';
 import { CallEmbed } from '../../plugins/call/CallEmbed';
-import { useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
+import { useCallAttempt, useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
 import { useCallSpeakers } from '../../hooks/useCallSpeakers';
 import { MemberSpeaking } from './MemberSpeaking';
 
@@ -26,6 +26,7 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
   const screenSize = useScreenSize();
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
+  const retrying = useCallAttempt(room.roomId)?.phase === 'retrying';
   const speakers = useCallSpeakers(callEmbed);
 
   const compact = screenSize === ScreenSize.Mobile;
@@ -46,12 +47,19 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
             <LiveChip count={callMembers.length} room={room} members={callMembers} />
           </Box>
         )}
+        {!memberVisible && (!callErrorMessage || retrying) && (
+          <Spinner variant="Secondary" size="200" />
+        )}
         {callErrorMessage && (
-          <Text as="span" style={{ color: color.Critical.Main }} size="L400" truncate>
+          <Text
+            as="span"
+            style={{ color: retrying ? color.Warning.Main : color.Critical.Main }}
+            size="L400"
+            truncate
+          >
             {callErrorMessage}
           </Text>
         )}
-        {!memberVisible && !callErrorMessage && <Spinner variant="Secondary" size="200" />}
         <Box grow="Yes" alignItems="Center" gap="Inherit">
           {!compact && (
             <>

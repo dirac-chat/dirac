@@ -161,3 +161,23 @@ test('downloadFile gives up on oversized avatars without reading them whole', as
     globalThis.fetch = originalFetch;
   }
 });
+
+test('sending a MatrixRTC membership with content is reported as connected', async () => {
+  let connected = 0;
+  const mx = Object.assign(fakeClient(), {
+    sendStateEvent: async () => ({ event_id: '$state' }),
+    sendEvent: async () => ({ event_id: '$event' }),
+  }) as unknown as MatrixClient;
+  const driver = new CallWidgetDriver(mx, '!r:test', undefined, () => {
+    connected += 1;
+  });
+  const member = 'org.matrix.msc3401.call.member';
+
+  // A leave (empty content) and unrelated events are not.
+  await driver.sendEvent(member, {}, '_@alice:test_ALICEDEVICE_m.call');
+  await driver.sendEvent('io.element.call.reaction', { key: '👍' });
+  assert.equal(connected, 0);
+
+  await driver.sendEvent(member, { application: 'm.call' }, '_@alice:test_ALICEDEVICE_m.call');
+  assert.equal(connected, 1);
+});

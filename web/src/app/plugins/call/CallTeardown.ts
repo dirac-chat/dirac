@@ -8,11 +8,12 @@ export const HANGUP_TEARDOWN_FALLBACK_MS = 10_000;
 // it never asks: it stays open showing the error until the user closes it.
 export const CLOSE_GRACE_MS = 4_000;
 
-// How long EC may take to join after the embed starts before it is assumed to be stuck or
-// showing an error.
-export const JOIN_TIMEOUT_MS = 30_000;
+// How long EC may take to connect (send its MatrixRTC membership) after the embed starts
+// before it is assumed to be stuck. EC reports `io.element.join` straight away, before it has
+// even authenticated with the SFU, so that is no sign of progress.
+export const CONNECT_TIMEOUT_MS = 30_000;
 
-/** `failed`: EC left or gave up without asking to be closed. `timeout`: EC never joined. */
+/** `failed`: EC left or gave up without asking to be closed. `timeout`: EC never connected. */
 export type CallErrorReason = 'failed' | 'timeout';
 
 type Timer = ReturnType<typeof setTimeout> | undefined;
@@ -34,6 +35,10 @@ export class CallTeardown {
 
   private errorReason: CallErrorReason | undefined;
 
+  private connected = false;
+
+  private leaving = false;
+
   private done = false;
 
   private readonly teardown: () => void;
@@ -49,14 +54,22 @@ export class CallTeardown {
     return this.errorReason;
   }
 
-  /** The embed has started: EC should join before long. */
+  /** The embed has started: EC should connect before long. */
   public start(): void {
-    if (this.done || this.joinTimer !== undefined) return;
-    this.joinTimer = setTimeout(() => this.setError('timeout'), JOIN_TIMEOUT_MS);
+    if (this.done || this.connected || this.joinTimer !== undefined) return;
+    this.joinTimer = setTimeout(() => this.setError('timeout'), CONNECT_TIMEOUT_MS);
+  }
+
+  /** EC sent its MatrixRTC membership: it got past authenticating with the SFU. */
+  public onConnected(): void {
+    this.connected = true;
+    if (this.joinTimer !== undefined) clearTimeout(this.joinTimer);
+    this.joinTimer = undefined;
   }
 
   /** We asked the widget to hang up: expect it to leave and close, or give up after a while. */
   public onHangupRequested(): void {
+    this.leaving = true;
     if (this.done || this.errorReason || this.fallbackTimer !== undefined) return;
     this.fallbackTimer = setTimeout(() => this.fire(), HANGUP_TEARDOWN_FALLBACK_MS);
   }
@@ -71,12 +84,26 @@ export class CallTeardown {
   /** The widget no longer needs to stay on screen: it is leaving, or showing an error. */
   public onAlwaysOnScreenOff(): void {
     if (this.done || this.errorReason) return;
+    // EC only gives this up when leaving or on an error (CallView onLeft / error boundary
+    // onError); before it connected, and without a hangup, there is nothing to leave.
+    if (!this.connected && !this.leaving) {
+      this.setError('failed');
+      return;
+    }
     this.expectClose();
   }
 
-  /** The widget (re)joined the call: nothing pending may dispose it or flag it as failed. */
+  /**
+   * The widget (re)joined the call (e.g. EC's Reconnect): no pending hangup may dispose it
+   * or flag it as failed. The connect timeout keeps running until it actually connects.
+   */
   public onJoin(): void {
-    this.clearTimers();
+    this.leaving = false;
+    [this.fallbackTimer, this.graceTimer].forEach((timer) => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+    this.fallbackTimer = undefined;
+    this.graceTimer = undefined;
     this.setError(undefined);
   }
 

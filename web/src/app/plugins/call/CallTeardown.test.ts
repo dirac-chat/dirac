@@ -4,7 +4,7 @@ import {
   CallTeardown,
   CLOSE_GRACE_MS,
   HANGUP_TEARDOWN_FALLBACK_MS,
-  JOIN_TIMEOUT_MS,
+  CONNECT_TIMEOUT_MS,
 } from './CallTeardown';
 
 const withTimers = (run: () => void) => {
@@ -42,7 +42,7 @@ test('a normal leave: hangup, then close within the grace period', () =>
     assert.equal(counts.torn, 1);
     assert.equal(teardown.error, undefined);
 
-    mock.timers.tick(JOIN_TIMEOUT_MS + HANGUP_TEARDOWN_FALLBACK_MS);
+    mock.timers.tick(CONNECT_TIMEOUT_MS + HANGUP_TEARDOWN_FALLBACK_MS);
     assert.equal(counts.torn, 1);
     assert.equal(counts.errorChanges, 0);
   }));
@@ -69,30 +69,74 @@ test('a hangup without a close is a failure, and nothing tears the embed down', 
     assert.equal(counts.torn, 1);
   }));
 
-test('giving up always-on-screen without a close is a failure (pre-join error)', () =>
+test('before connecting, giving up always-on-screen is an immediate failure', () =>
   withTimers(() => {
     const { teardown, counts } = setup();
     teardown.start();
+    // EC reports the join before authenticating with the SFU.
+    teardown.onJoin();
 
     teardown.onAlwaysOnScreenOff();
-    mock.timers.tick(CLOSE_GRACE_MS);
     assert.equal(teardown.error, 'failed');
+    assert.equal(counts.errorChanges, 1);
 
-    // No further (timeout) change once failed.
-    mock.timers.tick(JOIN_TIMEOUT_MS);
+    // No further (timeout) change once failed, and nothing tears it down.
+    mock.timers.tick(CONNECT_TIMEOUT_MS);
     assert.equal(teardown.error, 'failed');
     assert.equal(counts.errorChanges, 1);
     assert.equal(counts.torn, 0);
   }));
 
-test('never joining times out', () =>
+test('once connected, giving up always-on-screen waits for the close as before', () =>
+  withTimers(() => {
+    const { teardown, counts } = setup();
+    teardown.start();
+    teardown.onJoin();
+    teardown.onConnected();
+
+    teardown.onAlwaysOnScreenOff();
+    mock.timers.tick(CLOSE_GRACE_MS - 1);
+    assert.equal(teardown.error, undefined);
+    teardown.onClose();
+    assert.equal(counts.torn, 1);
+
+    const other = setup();
+    other.teardown.onConnected();
+    other.teardown.onAlwaysOnScreenOff();
+    mock.timers.tick(CLOSE_GRACE_MS);
+    assert.equal(other.teardown.error, 'failed');
+  }));
+
+test('before connecting, leaving after our hangup is not a failure', () =>
+  withTimers(() => {
+    const { teardown, counts } = setup();
+    teardown.start();
+    teardown.onHangupRequested();
+    teardown.onAlwaysOnScreenOff();
+    assert.equal(teardown.error, undefined);
+    teardown.onClose();
+    assert.equal(counts.torn, 1);
+  }));
+
+test('never connecting times out, even though EC reported the join', () =>
   withTimers(() => {
     const { teardown } = setup();
     teardown.start();
-    mock.timers.tick(JOIN_TIMEOUT_MS - 1);
+    teardown.onJoin();
+    mock.timers.tick(CONNECT_TIMEOUT_MS - 1);
     assert.equal(teardown.error, undefined);
     mock.timers.tick(1);
     assert.equal(teardown.error, 'timeout');
+  }));
+
+test('connecting cancels the connect timeout', () =>
+  withTimers(() => {
+    const { teardown } = setup();
+    teardown.start();
+    teardown.onJoin();
+    teardown.onConnected();
+    mock.timers.tick(CONNECT_TIMEOUT_MS * 2);
+    assert.equal(teardown.error, undefined);
   }));
 
 test('joining (e.g. EC Reconnect) clears the error', () =>
@@ -159,7 +203,7 @@ test('nothing fires once the embed is disposed', () =>
     teardown.onHangup();
     teardown.onHangupRequested();
     teardown.dispose();
-    mock.timers.tick(JOIN_TIMEOUT_MS + HANGUP_TEARDOWN_FALLBACK_MS);
+    mock.timers.tick(CONNECT_TIMEOUT_MS + HANGUP_TEARDOWN_FALLBACK_MS);
     teardown.onClose();
     assert.equal(counts.torn, 0);
     assert.equal(counts.errorChanges, 0);

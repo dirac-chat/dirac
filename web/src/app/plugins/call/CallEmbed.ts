@@ -71,6 +71,9 @@ export class CallEmbed {
   // Between a hangup and teardown EC is still leaving the MatrixRTC session.
   private leavingState = false;
 
+  // EC has sent its MatrixRTC membership, so it got past authenticating with the SFU.
+  private connectedState = false;
+
   // Heading of EC's error page, if it shows one.
   private errorTitleText: string | undefined;
 
@@ -183,7 +186,9 @@ export class CallEmbed {
     );
     container.append(iframe);
 
-    const callWidgetDriver: WidgetDriver = new CallWidgetDriver(mx, room.roomId, getWellKnown);
+    const callWidgetDriver: WidgetDriver = new CallWidgetDriver(mx, room.roomId, getWellKnown, () =>
+      this.onConnected()
+    );
     const call: ClientWidgetApi = new ClientWidgetApi(widget, iframe, callWidgetDriver);
 
     this.mx = mx;
@@ -240,7 +245,11 @@ export class CallEmbed {
     return this.leavingState;
   }
 
-  /** Set when EC failed, or never joined; its own error page then needs to be shown. */
+  public get connected(): boolean {
+    return this.connectedState;
+  }
+
+  /** Set when EC failed, or never connected; its own error page then needs to be shown. */
   public get error(): CallErrorReason | undefined {
     return this.teardown.error;
   }
@@ -249,7 +258,7 @@ export class CallEmbed {
     return this.error ? this.errorTitleText : undefined;
   }
 
-  /** Called when `leaving` or `error` changes. */
+  /** Called when `leaving`, `connected` or `error` changes. */
   public onStateChange(callback: () => void): () => void {
     this.stateListeners.add(callback);
     return () => {
@@ -264,6 +273,13 @@ export class CallEmbed {
   private setLeaving(leaving: boolean): void {
     if (this.leavingState === leaving) return;
     this.leavingState = leaving;
+    this.emitStateChange();
+  }
+
+  private onConnected(): void {
+    this.teardown.onConnected();
+    if (this.connectedState) return;
+    this.connectedState = true;
     this.emitStateChange();
   }
 

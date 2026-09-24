@@ -83,6 +83,14 @@ const fetchAvatarThumbnail = async (url: string, accessToken: string | null): Pr
   return new Blob(chunks, { type });
 };
 
+// A MatrixRTC membership with content is a join (a leave has none). EC only sends one once it
+// has authenticated with the SFU, so this is how we learn that it connected.
+const isJoinMembership = (eventType: string, content: unknown): boolean =>
+  (eventType === EventType.GroupCallMemberPrefix || eventType === EventType.RTCMembership) &&
+  typeof content === 'object' &&
+  content !== null &&
+  Object.keys(content).length > 0;
+
 export class CallWidgetDriver extends WidgetDriver {
   private allowedCapabilities: Set<Capability>;
 
@@ -91,7 +99,8 @@ export class CallWidgetDriver extends WidgetDriver {
   public constructor(
     mx: MatrixClient,
     private inRoomId: string,
-    private readonly getWellKnown?: () => Record<string, unknown> | undefined
+    private readonly getWellKnown?: () => Record<string, unknown> | undefined,
+    private readonly onMembershipSent?: () => void
   ) {
     super();
     this.mx = mx;
@@ -137,6 +146,7 @@ export class CallWidgetDriver extends WidgetDriver {
       );
     }
 
+    if (isJoinMembership(eventType, content)) this.onMembershipSent?.();
     return { roomId, eventId: r.event_id };
   }
 
@@ -166,6 +176,7 @@ export class CallWidgetDriver extends WidgetDriver {
       content as TimelineEvents[keyof TimelineEvents] & { msc4354_sticky_key: string }
     );
 
+    if (isJoinMembership(eventType, content)) this.onMembershipSent?.();
     return { roomId, eventId: r.event_id };
   }
 

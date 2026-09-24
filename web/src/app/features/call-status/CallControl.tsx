@@ -5,7 +5,12 @@ import { StatusDivider } from './components';
 import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { callEmbedAtom } from '../../state/callEmbed';
-import { useCallError, useCallLeaving } from '../../hooks/useCallEmbed';
+import {
+  useCallAttempt,
+  useCallError,
+  useCallLeaving,
+  useCallRetry,
+} from '../../hooks/useCallEmbed';
 
 type MicrophoneButtonProps = {
   enabled: boolean;
@@ -160,20 +165,25 @@ export function CallControl({
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callLeaving = useCallLeaving(callEmbed);
   const callError = useCallError(callEmbed);
-  const mediaDisabled = !callJoined || !!callError;
+  const callRetry = useCallRetry();
+  const callAttempt = useCallAttempt(callEmbed.roomId);
+  const retrying = callAttempt?.phase === 'retrying';
+  // EC failed and may be dead, or has not connected yet (so has nothing to leave): end it
+  // at once instead of waiting for EC to leave and ask to be closed.
+  const abort = !!callError || retrying;
+  const mediaDisabled = !callJoined || abort;
 
   const [hangupState, hangup] = useAsyncCallback(
     useCallback(() => callEmbed.hangup(), [callEmbed])
   );
   const exiting =
-    !callError &&
+    !abort &&
     (callLeaving ||
       hangupState.status === AsyncStatus.Loading ||
       hangupState.status === AsyncStatus.Success);
 
   const handleHangup = () => {
-    // EC failed and may be dead: don't wait for it to leave or ask to be closed.
-    if (callError) {
+    if (abort) {
       setCallEmbed(undefined);
       return;
     }
@@ -214,6 +224,22 @@ export function CallControl({
         )}
       </Box>
       <StatusDivider />
+      {callAttempt?.phase === 'failed' && (
+        <Chip
+          variant="Secondary"
+          radii="Pill"
+          fill="Soft"
+          before={<Icon size="50" src={Icons.Reload} />}
+          outlined
+          onClick={() => callRetry.retry()}
+        >
+          {!compact && (
+            <Text as="span" size="L400">
+              Retry
+            </Text>
+          )}
+        </Chip>
+      )}
       <Chip
         variant="Critical"
         radii="Pill"
@@ -231,7 +257,7 @@ export function CallControl({
       >
         {!compact && (
           <Text as="span" size="L400">
-            {callError ? 'Close' : 'End'}
+            {(retrying && 'Cancel') || (callError && 'Close') || 'End'}
           </Text>
         )}
       </Chip>

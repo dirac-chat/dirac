@@ -9,19 +9,19 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { MatrixClient, Room } from 'matrix-js-sdk';
-import { useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import {
   CallEmbed,
   ElementCallThemeKind,
   ElementWidgetActions,
   useClientWidgetApiEvent,
 } from '../plugins/call';
-import { useMatrixClient } from './useMatrixClient';
 import { ThemeKind, useTheme } from './useTheme';
-import { callEmbedAtom } from '../state/callEmbed';
+import { callAttemptAtom } from '../state/callEmbed';
 import { useResizeObserver } from './useResizeObserver';
 import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
+import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
 import { getCallMembershipsForRoom, useCallMembersChange, useCallSession } from './useCall';
 import { CallPreferences } from '../state/callPreferences';
 import { areCallsDisabled } from '../utils/desktop';
@@ -45,6 +45,29 @@ export const useCallEmbedRef = (): RefObject<HTMLDivElement> => {
     throw new Error('CallEmbedRef is not provided!');
   }
   return ref;
+};
+
+export type CallStartParams = {
+  room: Room;
+  dm: boolean;
+  pref?: CallPreferences;
+  getWellKnown?: () => Record<string, unknown> | undefined;
+};
+
+const CallRetryContext = createContext<CallRetry<CallStartParams> | undefined>(undefined);
+export const CallRetryContextProvider = CallRetryContext.Provider;
+export const useCallRetry = (): CallRetry<CallStartParams> => {
+  const callRetry = useContext(CallRetryContext);
+  if (!callRetry) {
+    throw new Error('CallRetry is not provided!');
+  }
+  return callRetry;
+};
+
+/** Retry state of the call in `roomId` (or of any call without one). */
+export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
+  const attempt = useAtomValue(callAttemptAtom);
+  return roomId === undefined || attempt?.roomId === roomId ? attempt : undefined;
 };
 
 export const createCallEmbed = (
@@ -79,10 +102,7 @@ export const createCallEmbed = (
 };
 
 export const useCallStart = (dm = false) => {
-  const mx = useMatrixClient();
-  const theme = useTheme();
-  const setCallEmbed = useSetAtom(callEmbedAtom);
-  const callEmbedRef = useCallEmbedRef();
+  const callRetry = useCallRetry();
   // `.well-known` rtc_foci is the fallback when the homeserver lacks `/rtc/transports`. The
   // widget asks for transports after starting, so hand it the latest auto-discovery result.
   const autoDiscoveryInfo = useAutoDiscoveryInfo();
@@ -91,23 +111,10 @@ export const useCallStart = (dm = false) => {
 
   const startCall = useCallback(
     (room: Room, pref?: CallPreferences) => {
-      const container = callEmbedRef.current;
-      if (!container) {
-        throw new Error('Failed to start call, No embed container element found!');
-      }
-      const callEmbed = createCallEmbed(
-        mx,
-        room,
-        dm,
-        theme.kind,
-        container,
-        pref,
-        () => autoDiscoveryInfoRef.current
-      );
-
-      setCallEmbed(callEmbed);
+      // The embed itself is created (and re-created on retries) by CallEmbedProvider.
+      callRetry.start({ room, dm, pref, getWellKnown: () => autoDiscoveryInfoRef.current });
     },
-    [mx, dm, theme, setCallEmbed, callEmbedRef]
+    [callRetry, dm]
   );
 
   return startCall;
@@ -154,13 +161,19 @@ const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed)
 export const useCallLeaving = (embed?: CallEmbed): boolean =>
   useCallEmbedState(embed, (e) => e.leaving, false);
 
+/** Whether EC connected (sent its MatrixRTC membership). */
+export const useCallConnected = (embed?: CallEmbed): boolean =>
+  useCallEmbedState(embed, (e) => e.connected, false);
+
 /** Why EC failed (it is then showing its own error page), if it did. */
 export const useCallError = (embed?: CallEmbed): CallErrorReason | undefined =>
   useCallEmbedState(embed, (e) => e.error, undefined);
 
-/** What to tell the user when EC failed, or undefined when it didn't. */
+/** What to tell the user when EC failed or is being retried, or undefined otherwise. */
 export const useCallErrorMessage = (embed?: CallEmbed): string | undefined => {
   const error = useCallError(embed);
+  const attemptMessage = getCallAttemptMessage(useCallAttempt(embed?.roomId ?? ''));
+  if (attemptMessage) return attemptMessage;
   if (error === 'timeout') return "Call couldn't connect";
   if (error === 'failed') return embed?.errorTitle ?? 'Call failed';
   return undefined;
