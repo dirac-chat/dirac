@@ -1,5 +1,5 @@
 import { ReactNode, useCallback, useMemo } from 'react';
-import { Capabilities, validateAuthMetadata, ValidatedAuthMetadata } from 'matrix-js-sdk';
+import { Capabilities, ValidatedAuthMetadata } from 'matrix-js-sdk';
 import { AsyncStatus, useAsyncCallbackValue } from '../hooks/useAsyncCallback';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { MediaConfig } from '../hooks/useMediaConfig';
@@ -26,21 +26,11 @@ export function ServerConfigsLoader({ children }: ServerConfigsLoaderProps) {
         mx.getAuthMetadata(),
       ]);
 
-      const capabilities = promiseFulfilledResult(result[0]);
-      const mediaConfig = promiseFulfilledResult(result[1]);
-      const authMetadata = promiseFulfilledResult(result[2]);
-      let validatedAuthMetadata: ValidatedAuthMetadata | undefined;
-
-      try {
-        validatedAuthMetadata = validateAuthMetadata(authMetadata);
-      } catch (e) {
-        console.error(e);
-      }
-
+      // getAuthMetadata() rejects unless the metadata passes the SDK's validation.
       return {
-        capabilities,
-        mediaConfig,
-        authMetadata: validatedAuthMetadata,
+        capabilities: promiseFulfilledResult(result[0]),
+        mediaConfig: promiseFulfilledResult(result[1]),
+        authMetadata: promiseFulfilledResult(result[2]),
       };
     }, [mx])
   );
