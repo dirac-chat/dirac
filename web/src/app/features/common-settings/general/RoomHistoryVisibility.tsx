@@ -164,8 +164,8 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
       >
         {sharesEncryptedHistory && (
           <Text size="T200" priority="300">
-            Encrypted messages sent while this is set can be read by people invited later: the
-            inviter&apos;s client shares the message keys with them.
+            Encrypted messages sent while this is set may be shared with people invited later:
+            the inviter&apos;s client can pass them the message keys.
           </Text>
         )}
         {submitState.status === AsyncStatus.Error && (

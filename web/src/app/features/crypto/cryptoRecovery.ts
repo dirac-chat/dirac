@@ -5,7 +5,6 @@ import { storePrivateKey } from '../../../client/secretStorageKeys';
 import { CryptoRecoveryStatus, ManualRecoveryResult } from './types';
 import { assertSecureWebCrypto } from '../../utils/webCrypto';
 import { restoreKeyBackupOnce } from './keyBackupRestoreRecord';
-import { isKeyBackupDisabled } from './keyBackupPreference';
 
 export const backupInfoTrusted = (
   backupInfo: KeyBackupInfo | null,
@@ -94,8 +93,7 @@ export const runManualCryptoRecovery = async ({
   await crypto.bootstrapCrossSigning({});
   await crypto.bootstrapSecretStorage({});
   await crypto.loadSessionBackupPrivateKeyFromSecretStorage();
-  // With backup turned off, keep the key for restoring but don't upload.
-  if (!isKeyBackupDisabled(mx)) await crypto.checkKeyBackupAndEnable();
+  await crypto.checkKeyBackupAndEnable();
 
   try {
     await restoreKeyBackup({ mx, crypto, onProgress });

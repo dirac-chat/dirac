@@ -732,13 +732,16 @@ type MessageKeyForwarderProps = {
 // as the user who shared them, so the spec requires naming that user.
 function MessageKeyForwarder({ room, userId }: MessageKeyForwarderProps) {
   const name = getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
+  const caveat = `${userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`;
 
   return (
     <Box
       className={css.MessageKeyForwarder}
       alignItems="Center"
       gap="100"
-      title={`${userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`}
+      role="note"
+      aria-label={`Keys shared by ${name}. ${caveat}`}
+      title={caveat}
     >
       <Icon size="50" src={Icons.ShieldUser} />
       <Text as="span" size="T200" priority="300" truncate>
