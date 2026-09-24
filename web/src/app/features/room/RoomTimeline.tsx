@@ -4283,7 +4283,10 @@ export function RoomTimeline({
       if (!sender) return null;
       const authorized =
         sender === startEvent.getSender() ||
-        room.currentState.maySendRedactionForEvent(startEvent, sender);
+        !!room
+          .getLiveTimeline()
+          .getState(EventTimeline.FORWARDS)
+          ?.maySendRedactionForEvent(startEvent, sender);
       if (!authorized) return null;
 
       // If the SDK accepted a different (earlier) end as canonical, hide duplicates.

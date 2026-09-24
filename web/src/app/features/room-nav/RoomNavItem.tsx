@@ -405,7 +405,7 @@ export function RoomNavItem({
     const seen = new Set<string>();
 
     return callMembers.reduce<CallParticipant[]>((acc, member) => {
-      const userId = member.sender;
+      const { userId } = member;
       if (!userId || seen.has(userId)) return acc;
 
       seen.add(userId);

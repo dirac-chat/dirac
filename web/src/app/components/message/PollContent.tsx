@@ -1,6 +1,6 @@
 /* eslint-disable no-restricted-syntax, no-continue */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MatrixEvent, MatrixClient, Poll, PollEvent, Room } from 'matrix-js-sdk';
+import { EventTimeline, MatrixEvent, MatrixClient, Poll, PollEvent, Room } from 'matrix-js-sdk';
 import {
   M_POLL_START,
   M_POLL_RESPONSE,
@@ -338,7 +338,10 @@ export function PollContent({ mEvent, mx, roomId, closedCard = false }: PollCont
     !!myUserId &&
     !!room &&
     (mEvent.getSender() === myUserId ||
-      room.currentState.maySendRedactionForEvent(mEvent, myUserId));
+      !!room
+        .getLiveTimeline()
+        .getState(EventTimeline.FORWARDS)
+        ?.maySendRedactionForEvent(mEvent, myUserId));
 
   const handleEndPoll = async () => {
     if (!canEnd || ending) return;
