@@ -33,7 +33,8 @@
     "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
     "test:avatar-media:browser": "node tests/avatar-media.browser.mjs",
     "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs",
-    "test:call": "tsx --test src/app/plugins/call/*.test.ts"
+    "test:call": "tsx --test src/app/plugins/call/*.test.ts",
+    "test:thread-local-echo": "tsx --test src/app/plugins/thread-local-echo.test.ts"
   },
   "keywords": [],
   "author": "Dirac contributors",
