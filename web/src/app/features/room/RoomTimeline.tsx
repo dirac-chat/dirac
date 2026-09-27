@@ -1444,7 +1444,8 @@ export function RoomTimeline({
   const [atBottom, setAtBottom] = useState<boolean>(true);
   const atBottomRef = useRef(atBottom);
   atBottomRef.current = atBottom;
-  const [followingLive, setFollowingLive] = useState<boolean>(true);
+  // A mount on a linked event shows history, not the live end.
+  const [followingLive, setFollowingLive] = useState<boolean>(() => !eventId);
   const followingLiveRef = useRef(followingLive);
   followingLiveRef.current = followingLive;
   const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
@@ -1776,6 +1777,25 @@ export function RoomTimeline({
     },
     [completeAutoFollow]
   );
+  // Leave the live end for a jump to an event. Any auto-follow still pending
+  // (the mount's scroll to bottom, a resize re-pin) is dropped as well: while
+  // it is pending the view counts as following live, so the next resize, content
+  // growth or live event would re-pin it to the bottom of the loaded window,
+  // away from the event. The ref is updated right away because resize
+  // observers read it before the next render. Scrolling back down to the live
+  // end resumes following through `completeAutoFollow`.
+  const stopFollowingLive = useCallback(() => {
+    followRequestIdRef.current += 1;
+    pendingAutoFollowRef.current = false;
+    clearAutoFollowTimeout();
+    clearAtBottomFalseTimeout();
+    if (autoFollowConfirmRafRef.current !== undefined) {
+      cancelAnimationFrame(autoFollowConfirmRafRef.current);
+      autoFollowConfirmRafRef.current = undefined;
+    }
+    followingLiveRef.current = false;
+    setFollowingLive(false);
+  }, [clearAtBottomFalseTimeout, clearAutoFollowTimeout]);
   const scheduleTimelineDecryptFollow = useCallback(() => {
     if (timelineDecryptFollowRafRef.current !== undefined) {
       cancelAnimationFrame(timelineDecryptFollowRafRef.current);
@@ -2394,6 +2414,7 @@ export function RoomTimeline({
         pendingLinkedEventRetriesRef.current = 0;
         setPendingLinkedEventId((current) => (current === evtId ? undefined : current));
 
+        stopFollowingLive();
         focusPinEventIdRef.current = evtId;
         setFocusItem({
           eventId: evtId,
@@ -2409,7 +2430,7 @@ export function RoomTimeline({
           },
         });
       },
-      [alive]
+      [alive, stopFollowingLive]
     ),
     useCallback(
       (evtId) => {
@@ -2698,6 +2719,7 @@ export function RoomTimeline({
           align: 'center',
           stopInView: true,
         });
+        if (scrolled) stopFollowingLive();
         if (onScroll) onScroll(scrolled);
         focusPinEventIdRef.current = evtId;
         setFocusItem({
@@ -2717,6 +2739,7 @@ export function RoomTimeline({
       scrollToItem,
       loadEventTimeline,
       cancelPendingEventNavigation,
+      stopFollowingLive,
       activeTimelineSet,
     ]
   );
@@ -3195,16 +3218,23 @@ export function RoomTimeline({
     activeTimelineSet,
   ]);
 
-  // Scroll to bottom on initial timeline load
+  // Scroll to bottom on initial timeline load. Not on a linked-event mount
+  // (`initialRenderLimit` is undefined then): that starts empty and the event
+  // load positions the view.
   useLayoutEffect(() => {
     const scrollEl = scrollRef.current;
-    if (scrollEl) {
+    if (scrollEl && initialRenderLimit !== undefined) {
       const requestId = startAutoFollow();
       scrollToBottom(scrollEl);
       syncTimelineScrollMetrics();
       scheduleAutoFollowConfirmation(requestId);
     }
-  }, [scheduleAutoFollowConfirmation, startAutoFollow, syncTimelineScrollMetrics]);
+  }, [
+    initialRenderLimit,
+    scheduleAutoFollowConfirmation,
+    startAutoFollow,
+    syncTimelineScrollMetrics,
+  ]);
 
   // Grow the first-commit window (INITIAL_RENDER_WINDOW) to PAGINATION_LIMIT
   // right after the first paint. Only done while the timeline still is that
