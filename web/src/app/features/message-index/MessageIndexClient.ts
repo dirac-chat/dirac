@@ -299,6 +299,14 @@ export class MessageIndexClient {
     throw new Error('Unexpected response type');
   }
 
+  async getIndexedRoomPosition(roomId: string): Promise<number | null> {
+    const response = await this.request({ type: 'getIndexedRoomPosition', roomId });
+    if (response.type === 'indexedRoomPosition') {
+      return response.position;
+    }
+    throw new Error('Unexpected response type');
+  }
+
   async hasEvent(roomId: string, eventId: string): Promise<boolean> {
     const response = await this.request({ type: 'hasEvent', roomId, eventId });
     if (response.type === 'ok' && 'value' in response) {

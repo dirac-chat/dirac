@@ -17,6 +17,7 @@ import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { getBackfillManager } from '../../message-index/BackfillManager';
@@ -25,6 +26,7 @@ import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { IndexedRoomStatus } from '../../message-index/types';
 import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../../message-index/useEncryptedSearchAvailability';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
+import { IndexRoomPick, IndexRoomPicker } from './IndexRoomPicker';
 
 type IndexedRoomsSectionProps = {
   rooms: IndexedRoomStatus[];
@@ -32,6 +34,7 @@ type IndexedRoomsSectionProps = {
   page: number;
   pageSize: number;
   loading: boolean;
+  canIndex: boolean;
   developerTools: boolean;
   databaseAction: 'delete' | 'reset' | 'rebuild-fts' | null;
   deletingRoomId: string | null;
@@ -39,6 +42,7 @@ type IndexedRoomsSectionProps = {
   roomToggleErrors: Record<string, string>;
   onNextPage: () => void;
   onPrevPage: () => void;
+  onIndexRoom: () => void;
   onDeleteDatabase: () => Promise<void>;
   onResetIndex: () => Promise<void>;
   onRebuildEventsFts: () => Promise<void>;
@@ -55,6 +59,40 @@ type IndexedRoomRowProps = {
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
 
+type RowLayout = Record<'grid' | 'info' | 'backfetch' | 'delete', React.CSSProperties>;
+
+// Real and placeholder rows share this layout so every row has the same height
+// and the pagination controls never move. Mobile stacks the controls in one
+// column so the room name keeps most of the width.
+const DESKTOP_ROW_LAYOUT: RowLayout = {
+  grid: {
+    width: '100%',
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) 10rem 6rem',
+    alignItems: 'center',
+    columnGap: config.space.S400,
+  },
+  info: {},
+  backfetch: {},
+  delete: {},
+};
+const MOBILE_ROW_LAYOUT: RowLayout = {
+  grid: {
+    width: '100%',
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) auto',
+    alignItems: 'center',
+    columnGap: config.space.S300,
+    rowGap: config.space.S100,
+  },
+  info: { gridRow: '1 / span 2' },
+  backfetch: { justifyContent: 'flex-end' },
+  delete: { justifyContent: 'flex-end' },
+};
+
+const useRowLayout = (): RowLayout =>
+  useScreenSizeContext() === ScreenSize.Mobile ? MOBILE_ROW_LAYOUT : DESKTOP_ROW_LAYOUT;
+
 function IndexedRoomRow({
   status,
   toggling,
@@ -65,6 +103,8 @@ function IndexedRoomRow({
 }: IndexedRoomRowProps) {
   const buttonText = deleting ? 'Deleting...' : 'Delete';
 
+  const layout = useRowLayout();
+
   return (
     <Box
       style={{
@@ -73,30 +113,26 @@ function IndexedRoomRow({
         borderRadius: config.radii.R300,
       }}
     >
-      <Box
-        style={{
-          width: '100%',
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 10rem 6rem',
-          alignItems: 'center',
-          columnGap: config.space.S400,
-        }}
-      >
-        <Box direction="Column" gap="100" style={{ minWidth: 0 }}>
-          <Text size="T300">{status.name}</Text>
-          <Text size="T200" priority="300">
-            {status.eventCount} indexed messages
+      <Box style={layout.grid}>
+        <Box direction="Column" gap="100" style={{ minWidth: 0, ...layout.info }}>
+          <Text size="T300" truncate title={status.name}>
+            {status.name}
           </Text>
-          <Text size="T200" priority="300">
-            {status.roomId}
-          </Text>
-          {toggleError && (
-            <Text size="T200" priority="300">
+          {/* An error replaces the count so the row keeps its height. */}
+          {toggleError ? (
+            <Text size="T200" truncate title={toggleError} style={{ color: color.Critical.Main }}>
               {toggleError}
             </Text>
+          ) : (
+            <Text size="T200" priority="300" truncate>
+              {status.eventCount} indexed messages
+            </Text>
           )}
+          <Text size="T200" priority="300" truncate title={status.roomId}>
+            {status.roomId}
+          </Text>
         </Box>
-        <Box alignItems="Center" justifyContent="Center">
+        <Box alignItems="Center" justifyContent="Center" style={layout.backfetch}>
           <TooltipProvider
             position="Top"
             offset={4}
@@ -122,7 +158,7 @@ function IndexedRoomRow({
             )}
           </TooltipProvider>
         </Box>
-        <Box alignItems="Center" justifyContent="Center">
+        <Box alignItems="Center" justifyContent="Center" style={layout.delete}>
           <TooltipProvider
             position="Top"
             offset={4}
@@ -156,6 +192,8 @@ function IndexedRoomRow({
 }
 
 function IndexedRoomPlaceholderRow() {
+  const layout = useRowLayout();
+
   return (
     <Box
       aria-hidden
@@ -166,31 +204,25 @@ function IndexedRoomPlaceholderRow() {
         visibility: 'hidden',
       }}
     >
-      <Box
-        style={{
-          width: '100%',
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 10rem 6rem',
-          alignItems: 'center',
-          columnGap: config.space.S400,
-        }}
-      >
-        <Box direction="Column" gap="100" style={{ minWidth: 0 }}>
-          <Text size="T300">Placeholder room</Text>
-          <Text size="T200" priority="300">
+      <Box style={layout.grid}>
+        <Box direction="Column" gap="100" style={{ minWidth: 0, ...layout.info }}>
+          <Text size="T300" truncate>
+            Placeholder room
+          </Text>
+          <Text size="T200" priority="300" truncate>
             000 indexed messages
           </Text>
-          <Text size="T200" priority="300">
+          <Text size="T200" priority="300" truncate>
             !placeholder:example.org
           </Text>
         </Box>
-        <Box alignItems="Center" justifyContent="Center">
+        <Box alignItems="Center" justifyContent="Center" style={layout.backfetch}>
           <Box alignItems="Center" justifyContent="Center" gap="200">
             <Text size="T300">Backfetch</Text>
             <Switch variant="Primary" value />
           </Box>
         </Box>
-        <Box alignItems="Center" justifyContent="Center">
+        <Box alignItems="Center" justifyContent="Center" style={layout.delete}>
           <Button size="300" variant="Critical" fill="Soft" outlined radii="300">
             <Text size="T200">Delete</Text>
           </Button>
@@ -206,6 +238,7 @@ function IndexedRoomsSection({
   page,
   pageSize,
   loading,
+  canIndex,
   developerTools,
   databaseAction,
   deletingRoomId,
@@ -213,6 +246,7 @@ function IndexedRoomsSection({
   roomToggleErrors,
   onNextPage,
   onPrevPage,
+  onIndexRoom,
   onDeleteDatabase,
   onResetIndex,
   onRebuildEventsFts,
@@ -241,6 +275,19 @@ function IndexedRoomsSection({
     { length: placeholderCount },
     (_value, offset) => `slot-${offset + 1}`
   );
+  const indexRoomButton = canIndex && (
+    <Button
+      size="300"
+      variant="Primary"
+      fill="Soft"
+      outlined
+      radii="300"
+      disabled={databaseAction !== null}
+      onClick={onIndexRoom}
+    >
+      <Text size="T200">Index a Room</Text>
+    </Button>
+  );
 
   let content;
   if (loading) {
@@ -256,13 +303,16 @@ function IndexedRoomsSection({
   } else if (roomItems.length === 0) {
     content = (
       <Box
+        direction="Column"
         justifyContent="Center"
         alignItems="Center"
+        gap="300"
         style={{ padding: `${config.space.S400} 0` }}
       >
-        <Text size="T300" priority="300">
-          No rooms have indexed encrypted messages yet.
+        <Text size="T300" priority="300" align="Center">
+          No rooms have been indexed on this device yet.
         </Text>
+        {indexRoomButton}
       </Box>
     );
   } else {
@@ -400,6 +450,7 @@ function IndexedRoomsSection({
         {content}
         {!loading && totalRooms > 0 && (
           <Box justifyContent="End" gap="200">
+            {indexRoomButton && <Box grow="Yes">{indexRoomButton}</Box>}
             <Button
               size="300"
               variant="Secondary"
@@ -453,6 +504,9 @@ export function Search({ requestClose }: SearchProps) {
   const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | 'rebuild-fts' | null>(
     null
   );
+  const [indexRoomPickerOpen, setIndexRoomPickerOpen] = useState(false);
+  const [indexRoomPick, setIndexRoomPick] = useState<IndexRoomPick>();
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const waitForLatestEventId = useCallback(
     (roomId: string, timeoutMs: number): Promise<string | undefined> => {
@@ -568,7 +622,8 @@ export function Search({ requestClose }: SearchProps) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [encryptedSearchIndex, refreshIndexedRooms]);
+    // refreshKey requests an immediate refresh of whatever page is current.
+  }, [encryptedSearchIndex, refreshIndexedRooms, refreshKey]);
 
   const handleDeleteRoom = useCallback(
     async (roomId: string) => {
@@ -589,36 +644,47 @@ export function Search({ requestClose }: SearchProps) {
     [indexedRooms.length, page, refreshIndexedRooms]
   );
 
-  const handleToggleBackfetch = useCallback(
+  const clearRoomToggleError = useCallback((roomId: string) => {
+    setRoomToggleErrors((current) => {
+      if (!(roomId in current)) return current;
+      const next = { ...current };
+      delete next[roomId];
+      return next;
+    });
+  }, []);
+
+  const setRoomBackfetch = useCallback(
     async (roomId: string, enabled: boolean) => {
       const client = getMessageIndexClient();
+      let latestEventId: string | undefined;
+      if (enabled) {
+        latestEventId = await waitForLatestEventId(roomId, 5_000);
+
+        if (!latestEventId) {
+          throw new Error(
+            'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
+          );
+        }
+      }
+
+      await client.setBackfetchEnabled(roomId, enabled, latestEventId);
+      if (enabled) {
+        const manager = getBackfillManager(mx);
+        manager.start();
+        manager.wake();
+        requestRoomIndexReconcile(roomId);
+      }
+    },
+    [mx, waitForLatestEventId]
+  );
+
+  const handleToggleBackfetch = useCallback(
+    async (roomId: string, enabled: boolean) => {
       setTogglingRoomId(roomId);
-      setRoomToggleErrors((current) => {
-        if (!(roomId in current)) return current;
-        const next = { ...current };
-        delete next[roomId];
-        return next;
-      });
+      clearRoomToggleError(roomId);
 
       try {
-        let latestEventId: string | undefined;
-        if (enabled) {
-          latestEventId = await waitForLatestEventId(roomId, 5_000);
-
-          if (!latestEventId) {
-            throw new Error(
-              'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
-            );
-          }
-        }
-
-        await client.setBackfetchEnabled(roomId, enabled, latestEventId);
-        if (enabled) {
-          const manager = getBackfillManager(mx);
-          manager.start();
-          manager.wake();
-          requestRoomIndexReconcile(roomId);
-        }
+        await setRoomBackfetch(roomId, enabled);
         refreshIndexedRooms();
       } catch (err) {
         setRoomToggleErrors((current) => ({
@@ -629,8 +695,45 @@ export function Search({ requestClose }: SearchProps) {
         setTogglingRoomId((current) => (current === roomId ? null : current));
       }
     },
-    [mx, refreshIndexedRooms, waitForLatestEventId]
+    [clearRoomToggleError, refreshIndexedRooms, setRoomBackfetch]
   );
+
+  const handlePickRoom = useCallback(
+    async (roomId: string) => {
+      const roomName = mx.getRoom(roomId)?.name ?? roomId;
+      setIndexRoomPick({ roomId, roomName });
+      try {
+        await setRoomBackfetch(roomId, true);
+      } catch (err) {
+        // Reopen the picker if it was dismissed meanwhile, so the failure is seen.
+        setIndexRoomPick({
+          roomId,
+          roomName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        setIndexRoomPickerOpen(true);
+        return;
+      }
+      clearRoomToggleError(roomId);
+      setIndexRoomPick(undefined);
+      setIndexRoomPickerOpen(false);
+
+      // Show the page the picked room landed on. Backfetch is already enabled,
+      // so a failed lookup only skips the jump.
+      const position = await getMessageIndexClient()
+        .getIndexedRoomPosition(roomId)
+        .catch(() => null);
+      if (position !== null) setPage(Math.floor(position / PAGE_SIZE));
+      setRefreshKey((key) => key + 1);
+    },
+    [PAGE_SIZE, clearRoomToggleError, mx, setRoomBackfetch]
+  );
+
+  const closeIndexRoomPicker = useCallback(() => {
+    setIndexRoomPickerOpen(false);
+    // A pick still in flight keeps running and reports back when it settles.
+    setIndexRoomPick((current) => (current?.error ? undefined : current));
+  }, []);
 
   const reinitializeDatabase = useCallback(async () => {
     const userId = mx.getUserId();
@@ -662,7 +765,9 @@ export function Search({ requestClose }: SearchProps) {
     setDatabaseAction('reset');
     setRoomToggleErrors({});
     try {
-      const { rooms } = await client.listIndexedRooms(Math.max(indexedRoomTotal, PAGE_SIZE), 0);
+      // Size the query from a fresh total; the polled one can be stale.
+      const { total } = await client.listIndexedRooms(1, 0);
+      const { rooms } = await client.listIndexedRooms(Math.max(total, 1), 0);
       const enabledRoomIds = rooms
         .filter((room) => room.backfetchEnabled)
         .map((room) => room.roomId);
@@ -693,14 +798,7 @@ export function Search({ requestClose }: SearchProps) {
     } finally {
       setDatabaseAction(null);
     }
-  }, [
-    PAGE_SIZE,
-    indexedRoomTotal,
-    mx,
-    reinitializeDatabase,
-    refreshIndexedRooms,
-    waitForLatestEventId,
-  ]);
+  }, [mx, reinitializeDatabase, refreshIndexedRooms, waitForLatestEventId]);
 
   const handleRebuildEventsFts = useCallback(async () => {
     const client = getMessageIndexClient();
@@ -772,6 +870,7 @@ export function Search({ requestClose }: SearchProps) {
                   page={page}
                   pageSize={PAGE_SIZE}
                   loading={roomsLoading && !roomsLoaded}
+                  canIndex={opfsSupported === true}
                   developerTools={developerTools}
                   databaseAction={databaseAction}
                   deletingRoomId={deletingRoomId}
@@ -779,6 +878,7 @@ export function Search({ requestClose }: SearchProps) {
                   roomToggleErrors={roomToggleErrors}
                   onNextPage={handleNextPage}
                   onPrevPage={handlePrevPage}
+                  onIndexRoom={() => setIndexRoomPickerOpen(true)}
                   onDeleteDatabase={handleDeleteDatabase}
                   onResetIndex={handleResetIndex}
                   onRebuildEventsFts={handleRebuildEventsFts}
@@ -790,6 +890,13 @@ export function Search({ requestClose }: SearchProps) {
           </PageContent>
         </Scroll>
       </Box>
+      {indexRoomPickerOpen && encryptedSearchIndex && (
+        <IndexRoomPicker
+          pick={indexRoomPick}
+          onPick={handlePickRoom}
+          requestClose={closeIndexRoomPicker}
+        />
+      )}
     </Page>
   );
 }

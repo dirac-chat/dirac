@@ -125,6 +125,9 @@ const useSearchTargetRooms = (
     return [];
   }, [rooms, spaces, directs, searchRoomType]);
 
+const useFilteredRoomIds = (roomIds: string[], filterRoom?: (roomId: string) => boolean) =>
+  useMemo(() => (filterRoom ? roomIds.filter(filterRoom) : roomIds), [roomIds, filterRoom]);
+
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   matchOptions: {
     contain: true,
@@ -144,6 +147,8 @@ type SearchContentProps = {
   /** Optional content rendered above the search input (e.g. a share preview). */
   header?: React.ReactNode;
   placeholder?: string;
+  /** Limits which joined rooms are offered. Keep the function identity stable. */
+  filterRoom?: (roomId: string) => boolean;
   /** Ref for the search input, e.g. so a container can set its initial focus. */
   inputRef?: React.RefObject<HTMLInputElement>;
 };
@@ -159,6 +164,7 @@ export function SearchContent({
   onSelectRoom,
   header,
   placeholder,
+  filterRoom,
   inputRef,
 }: SearchContentProps) {
   const mx = useMatrixClient();
@@ -175,9 +181,9 @@ export function SearchContent({
   const roomToParents = useAtomValue(roomToParentsAtom);
   const orphanSpaces = useOrphanSpaces(mx, allRoomsAtom, roomToParents);
   const mDirects = useAtomValue(mDirectAtom);
-  const rooms = useRooms(mx, allRoomsAtom, mDirects);
-  const spaces = useSpaces(mx, allRoomsAtom);
-  const directs = useDirects(mx, allRoomsAtom, mDirects);
+  const rooms = useFilteredRoomIds(useRooms(mx, allRoomsAtom, mDirects), filterRoom);
+  const spaces = useFilteredRoomIds(useSpaces(mx, allRoomsAtom), filterRoom);
+  const directs = useFilteredRoomIds(useDirects(mx, allRoomsAtom, mDirects), filterRoom);
 
   const topActiveRooms = useTopActiveRooms(searchRoomType, rooms, directs, spaces);
   const targetRooms = useSearchTargetRooms(searchRoomType, rooms, directs, spaces);
@@ -431,8 +437,18 @@ type SearchProps = {
   onSelectRoom?: (roomId: string, isSpace: boolean) => void;
   header?: React.ReactNode;
   placeholder?: string;
+  filterRoom?: (roomId: string) => boolean;
+  /** Replaces the desktop footer hint about search prefixes and the hotkey. */
+  footer?: React.ReactNode;
 };
-export function Search({ requestClose, onSelectRoom, header, placeholder }: SearchProps) {
+export function Search({
+  requestClose,
+  onSelectRoom,
+  header,
+  placeholder,
+  filterRoom,
+  footer,
+}: SearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
 
@@ -444,6 +460,7 @@ export function Search({ requestClose, onSelectRoom, header, placeholder }: Sear
           onSelectRoom={onSelectRoom}
           header={header}
           placeholder={placeholder}
+          filterRoom={filterRoom}
           inputRef={inputRef}
         />
       </FullScreenView>
@@ -472,13 +489,18 @@ export function Search({ requestClose, onSelectRoom, header, placeholder }: Sear
               onSelectRoom={onSelectRoom}
               header={header}
               placeholder={placeholder}
+              filterRoom={filterRoom}
               inputRef={inputRef}
             />
             <Line size="300" />
             <Box shrink="No" justifyContent="Center" style={{ padding: config.space.S200 }}>
               <Text size="T200" priority="300">
-                Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
-                <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>
+                {footer ?? (
+                  <>
+                    Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
+                    <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>
+                  </>
+                )}
               </Text>
             </Box>
           </Modal>
