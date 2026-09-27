@@ -341,6 +341,7 @@ export type WorkerRequest =
       limit: number;
     }
   | { id: number; type: 'listIndexedRooms'; limit: number; offset: number }
+  | { id: number; type: 'getIndexedRoomPosition'; roomId: string }
   | { id: number; type: 'getRoomStatus'; roomId: string }
   | { id: number; type: 'hasEvent'; roomId: string; eventId: string }
   | {
@@ -406,5 +407,6 @@ export type WorkerResponse =
   | { id: number; type: 'urlDomainResults'; domains: string[] }
   | { id: number; type: 'customEmojiResults'; aliases: CustomEmojiAlias[] }
   | { id: number; type: 'indexedRooms'; rooms: IndexedRoomStatus[]; total: number }
+  | { id: number; type: 'indexedRoomPosition'; position: number | null }
   | { id: number; type: 'roomStatus'; status: RoomIndexStatus | null }
   | { id: number; type: 'error'; message: string };

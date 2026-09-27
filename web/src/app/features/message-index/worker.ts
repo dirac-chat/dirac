@@ -1263,6 +1263,15 @@ function getRoomStatus(roomId: string): RoomIndexStatus | null {
   };
 }
 
+// Rooms that ever had backfetch enabled (they keep their main job until the
+// room index is deleted) are listed even before their first message is
+// indexed, so enabling a room shows it immediately and switching backfetch off
+// again doesn't remove the row. Ordering by room ID keeps rows on the same
+// page while their message counts grow or backfetch toggles.
+const INDEXED_ROOMS_WHERE = `event_count > 0 OR backfetch_enabled = 1 OR EXISTS (
+  SELECT 1 FROM backfill_jobs WHERE backfill_jobs.room_id = rooms.room_id AND kind = 'main'
+)`;
+
 function listIndexedRooms(
   limit: number,
   offset: number
@@ -1270,15 +1279,15 @@ function listIndexedRooms(
   const totalRows = query(
     `SELECT COUNT(*)
      FROM rooms
-     WHERE event_count > 0;`
+     WHERE ${INDEXED_ROOMS_WHERE};`
   );
   const total = (totalRows[0]?.[0] as number | undefined) ?? 0;
 
   const rows = query(
     `SELECT room_id
      FROM rooms
-     WHERE event_count > 0
-     ORDER BY event_count DESC, newest_indexed_ts DESC, room_id ASC
+     WHERE ${INDEXED_ROOMS_WHERE}
+     ORDER BY room_id ASC
      LIMIT ? OFFSET ?;`,
     [limit, offset]
   );
@@ -1289,6 +1298,26 @@ function listIndexedRooms(
       .filter((status): status is RoomIndexStatus => status !== null),
     total,
   };
+}
+
+/** Position of a room in the `listIndexedRooms` order, or null if it isn't listed. */
+function getIndexedRoomPosition(roomId: string): number | null {
+  const targetRows = query(
+    `SELECT 1
+     FROM rooms
+     WHERE room_id = ? AND (${INDEXED_ROOMS_WHERE})
+     LIMIT 1;`,
+    [roomId]
+  );
+  if (targetRows.length === 0) return null;
+
+  const rows = query(
+    `SELECT COUNT(*)
+     FROM rooms
+     WHERE (${INDEXED_ROOMS_WHERE}) AND room_id < ?;`,
+    [roomId]
+  );
+  return (rows[0]?.[0] as number | undefined) ?? 0;
 }
 
 function hasEvent(roomId: string, eventId: string): boolean {
@@ -1925,6 +1954,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         });
         break;
       }
+      case 'getIndexedRoomPosition':
+        send({
+          id: msg.id,
+          type: 'indexedRoomPosition',
+          position: getIndexedRoomPosition(msg.roomId),
+        });
+        break;
       case 'hasEvent':
         send({ id: msg.id, type: 'ok', value: hasEvent(msg.roomId, msg.eventId) });
         break;
