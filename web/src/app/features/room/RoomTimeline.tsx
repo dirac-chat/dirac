@@ -59,6 +59,7 @@ import {
 import { isKeyHotkey } from 'is-hotkey';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { prepareReactionUsage } from '../../plugins/emoji-usage-store';
+import { getThreadReplyCount } from '../../plugins/thread-local-echo';
 import {
   decryptFile,
   downloadEncryptedMedia,
@@ -3737,7 +3738,7 @@ export function RoomTimeline({
       const msgThread = room.getThread(eventIdToCheck);
       if (!msgThread) return undefined;
 
-      const replyCount = msgThread.length;
+      const replyCount = getThreadReplyCount(msgThread);
       if (replyCount < 1) return undefined;
       const latestReply = msgThread.lastReply() ?? msgThread.replyToEvent ?? undefined;
       const latestSender = latestReply?.getSender();

@@ -11,6 +11,7 @@ import { clearMediaCache } from '../app/utils/media-cache';
 import { clearPackMediaStore } from '../app/utils/pack-media-store';
 import { clearAvatarMediaStore } from '../app/utils/avatar-media-store';
 import { startEmojiUsageTracking, stopEmojiUsageTracking } from '../app/plugins/emoji-usage-store';
+import { startThreadLocalEcho, stopThreadLocalEcho } from '../app/plugins/thread-local-echo';
 import {
   broadcastAvatarCacheClear,
   invalidateAvatarSession,
@@ -49,6 +50,7 @@ export const initClient = async (session: Session): Promise<MatrixClient> => {
 
   mx.setMaxListeners(50);
   startEmojiUsageTracking(mx);
+  startThreadLocalEcho(mx);
 
   return mx;
 };
@@ -66,6 +68,7 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
   broadcastAvatarCacheClear();
   mx.stopClient();
   stopEmojiUsageTracking(mx);
+  stopThreadLocalEcho(mx);
   clearNavToActivePathStore(mx.getSafeUserId());
   deleteLastActivePath();
   await mx.store.deleteAllData();
@@ -78,6 +81,7 @@ export const logoutClient = async (mx: MatrixClient) => {
   syncSessionToSW();
   mx.stopClient();
   stopEmojiUsageTracking(mx);
+  stopThreadLocalEcho(mx);
 
   // Clean up message index
   destroyBackfillManager();
