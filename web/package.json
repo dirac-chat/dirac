@@ -1,6 +1,6 @@
 {
   "name": "dirac",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "A Matrix chat client",
   "main": "index.js",
   "type": "module",
@@ -25,6 +25,7 @@
     "test:pack-management:browser": "node tests/pack-management.browser.mjs",
     "test:pack-media:latency": "node tests/pack-media-latency.browser.mjs",
     "test:editor:browser": "node tests/editor.browser.mjs",
+    "test:message-edit:browser": "node tests/message-edit.browser.mjs",
     "lint": "npm run check:eslint && npm run check:prettier",
     "check:eslint": "eslint src --ext .js,.jsx,.ts,.tsx",
     "check:prettier": "prettier --check .",
