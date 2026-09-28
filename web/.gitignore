@@ -13,3 +13,6 @@ tmp
 # perf probe dumps
 perf/dumps/
 dist-*/
+
+# Claude Code local config (preview launch configs, personal settings)
+.claude/
