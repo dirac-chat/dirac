@@ -5,6 +5,7 @@ import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { getMessageEditKey } from '../src/app/features/room/message/sendMessageEdit';
+import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 
 const roomId = '!room:test';
 const initial = new MatrixEvent({
@@ -26,6 +27,8 @@ const room = {
 } as unknown as Room;
 const mx = {
   getUserId: () => '@me:test',
+  getHomeserverUrl: () => 'https://test',
+  store: { accountData: new Map() },
   makeTxnId: () => 'edit',
   sendMessage: (_roomId: string, content: unknown) => {
     sends.push(content);
@@ -36,9 +39,25 @@ const mx = {
   },
 } as unknown as MatrixClient;
 
+// `?composer` mounts an empty room composer after the inline editor, as the
+// timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
+const withComposer = new URLSearchParams(window.location.search).has('composer');
+
+function RoomComposer({ editing }: { editing: boolean }) {
+  const editor = useEditor();
+  return (
+    <CustomEditor
+      editableName="RoomInput"
+      editor={editor}
+      placeholder={editing ? 'Editing a message...' : 'Send a message...'}
+      focusOnInlineVoidTap={!editing}
+    />
+  );
+}
+
 function Harness() {
   const [event, setEvent] = useState(initial);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(!withComposer);
   useEffect(() => {
     Object.assign(window, {
       messageEditTests: {
@@ -57,6 +76,7 @@ function Harness() {
         },
         fail: () => rejectSend(new Error('Synthetic send failure')),
         succeed: () => resolveSend({ event_id: '$edit' }),
+        open: () => setOpen(true),
         snapshot: () => ({ sends, open }),
       },
     });
@@ -73,6 +93,7 @@ function Harness() {
             onCancel={() => setOpen(false)}
           />
         )}
+        {withComposer && <RoomComposer editing={open} />}
       </ScreenSizeProvider>
     </MatrixClientProvider>
   );

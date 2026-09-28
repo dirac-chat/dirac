@@ -10,6 +10,30 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+
+  // Opening an edit while the room composer is mounted and empty. Editors used
+  // to share one empty-paragraph object, so each claimed it from the other and
+  // Slate's findPath threw, crashing the client.
+  await page.goto(`${base}/tests/message-edit.html?composer`);
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  const inlineEditor = page.locator('[data-slate-editor]:not([data-editable-name])');
+  await composer.waitFor();
+  await page.evaluate(() => window.messageEditTests.open());
+  await inlineEditor.waitFor();
+  assert.equal(await inlineEditor.innerText(), 'Original message');
+  await composer.click();
+  await page.keyboard.type('Composer draft');
+  await inlineEditor.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' again');
+  await page.getByText('Cancel', { exact: true }).click();
+  await inlineEditor.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.messageEditTests.open());
+  await inlineEditor.waitFor();
+  assert.equal(await inlineEditor.innerText(), 'Original message');
+  assert.equal(await composer.innerText(), 'Composer draft');
+  assert.deepEqual(errors, []);
+
   await page.goto(`${base}/tests/message-edit.html`);
   const editor = page.locator('[data-slate-editor]');
   await editor.fill('Revised message');
@@ -71,7 +95,7 @@ try {
   await editor.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log(
-    'Message edit: pending ID swap, failed save, draft retention, retry, and success passed.'
+    'Message edit: beside the room composer, pending ID swap, failed save, draft retention, retry, and success passed.'
   );
 } finally {
   await browser.close();

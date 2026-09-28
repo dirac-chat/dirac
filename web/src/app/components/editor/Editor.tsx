@@ -35,7 +35,9 @@ import { CustomElement } from './slate';
 import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
 
-const initialValue: CustomElement[] = [
+// Each editor needs its own node objects: Slate maps a node to one parent
+// editor, so a shared empty paragraph makes findPath throw in the other one.
+const createInitialValue = (): CustomElement[] => [
   {
     type: BlockType.Paragraph,
     children: [{ text: '' }],
@@ -141,6 +143,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     },
     ref
   ) => {
+    const [initialValue] = useState(createInitialValue);
     const renderElement = useCallback(
       (props: RenderElementProps) => (
         <RenderElement {...props} focusOnInlineVoidTap={focusOnInlineVoidTap} />
