@@ -1,4 +1,4 @@
-import React, { ComponentProps, ReactNode } from 'react';
+import React, { ComponentProps, ReactNode, useRef } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { Dialog, Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 
@@ -57,6 +57,7 @@ export function DrawerOrModal({
   drawerMaxWidth,
 }: DrawerOrModalProps) {
   const screenSize = useScreenSizeContext();
+  const frameRef = useRef<HTMLDivElement>(null);
   const useDrawer = forceDrawer || screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   if (useDrawer) {
@@ -88,9 +89,17 @@ export function DrawerOrModal({
   let desktopView = children;
   if (!desktopContent) {
     desktopView = dialog ? (
-      <Dialog variant={modalVariant}>{children}</Dialog>
+      <Dialog ref={frameRef} tabIndex={-1} variant={modalVariant}>
+        {children}
+      </Dialog>
     ) : (
-      <Modal variant={modalVariant} size={modalSize} flexHeight={modalFlexHeight}>
+      <Modal
+        ref={frameRef}
+        tabIndex={-1}
+        variant={modalVariant}
+        size={modalSize}
+        flexHeight={modalFlexHeight}
+      >
         {children}
       </Modal>
     );
@@ -106,6 +115,9 @@ export function DrawerOrModal({
             onDeactivate: requestClose,
             clickOutsideDeactivates: true,
             escapeDeactivates: stopPropagation,
+            // focus-trap throws on activate when the content has no tabbable node
+            // (e.g. a read-only list), so let the frame itself hold focus.
+            fallbackFocus: desktopContent ? undefined : () => frameRef.current as HTMLDivElement,
             ...focusTrapOptions,
           }}
         >
