@@ -76,13 +76,18 @@ import { getFallbackMediaSession, getFallbackSession } from '../state/sessions';
 import { syncSessionToSW } from '../../sw-session';
 import { CallEmbedProvider } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
+import {
+  PanelErrorBoundary,
+  FeatureErrorBoundary,
+  RouteErrorScreen,
+} from '../components/error-boundary';
 
 export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize) => {
   const { hashRouter } = clientConfig;
   const mobile = screenSize === ScreenSize.Mobile;
 
   const routes = createRoutesFromElements(
-    <Route>
+    <Route errorElement={<RouteErrorScreen />}>
       <Route
         index
         loader={() => {
@@ -137,34 +142,67 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
                         <ClientLayout
                           nav={
                             <MobileFriendlyClientNav>
-                              <SidebarNav />
+                              <PanelErrorBoundary label="Sidebar" variant="icon">
+                                <SidebarNav />
+                              </PanelErrorBoundary>
                             </MobileFriendlyClientNav>
                           }
                         >
-                          <Outlet />
+                          <PanelErrorBoundary label="This page">
+                            <Outlet />
+                          </PanelErrorBoundary>
                         </ClientLayout>
-                        <CallStatusRenderer />
+                        <FeatureErrorBoundary label="Call status">
+                          <CallStatusRenderer />
+                        </FeatureErrorBoundary>
                       </CallEmbedProvider>
-                      <SearchModalRenderer />
-                      <ShareTargetManager />
+                      {/* Each client feature gets its own boundary, so one that
+                          crashes can't take the rest of the client down with it. */}
+                      <FeatureErrorBoundary label="Search">
+                        <SearchModalRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Sharing">
+                        <ShareTargetManager />
+                      </FeatureErrorBoundary>
                       {/* Client-level, not per-room: the media auto-load
                           question has to be asked before the first room is
                           opened, and it is not about any one room. */}
-                      <MediaAutoLoadPrompt />
+                      <FeatureErrorBoundary label="Media auto-load prompt">
+                        <MediaAutoLoadPrompt />
+                      </FeatureErrorBoundary>
                       {/* Same chain: yields while the question above is up, and
                           the encrypted link-preview prompt yields to it. */}
-                      <SyncJoinPrompt />
-                      <OutboxManager />
-                      {/* After the manager: its unmount clears the outbox, so
-                          the restore must re-run behind it, never in front. */}
-                      <OutboxPersistence />
-                      <UserRoomProfileRenderer />
-                      <CreateRoomModalRenderer />
-                      <CreateSpaceModalRenderer />
-                      <RoomSettingsRenderer />
-                      <SpaceSettingsRenderer />
-                      <ReceiveSelfDeviceVerification />
-                      <ClientCryptoRecovery />
+                      <FeatureErrorBoundary label="Sync prompt">
+                        <SyncJoinPrompt />
+                      </FeatureErrorBoundary>
+                      {/* One boundary for both, so a retry remounts them in order. */}
+                      <FeatureErrorBoundary label="Message sending">
+                        <OutboxManager />
+                        {/* After the manager: its unmount clears the outbox, so
+                            the restore must re-run behind it, never in front. */}
+                        <OutboxPersistence />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="User profile">
+                        <UserRoomProfileRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Create room">
+                        <CreateRoomModalRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Create space">
+                        <CreateSpaceModalRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Room settings">
+                        <RoomSettingsRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Space settings">
+                        <SpaceSettingsRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Device verification">
+                        <ReceiveSelfDeviceVerification />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Encryption recovery">
+                        <ClientCryptoRecovery />
+                      </FeatureErrorBoundary>
                     </ClientNonUIFeatures>
                   </ClientBindAtoms>
                 </ClientRoomsNotificationPreferences>

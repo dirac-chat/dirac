@@ -18,6 +18,7 @@ import { CallView } from '../call/CallView';
 import { callChatAtom } from '../../state/callEmbed';
 import { CallChatView } from './CallChatView';
 import { RoomViewHeader } from './RoomViewHeader';
+import { PanelErrorBoundary } from '../../components/error-boundary';
 
 export function Room() {
   const { eventId } = useParams();
@@ -53,9 +54,13 @@ export function Room() {
       <Box grow="Yes">
         {isCallRoom && (screenSize === ScreenSize.Desktop || !chat) && (
           <Box grow="Yes" direction="Column">
-            <RoomViewHeader callView showCallChatToggle />
+            <PanelErrorBoundary label="Room header" variant="inline">
+              <RoomViewHeader callView showCallChatToggle />
+            </PanelErrorBoundary>
             <Box grow="Yes">
-              <CallView />
+              <PanelErrorBoundary label="Call">
+                <CallView />
+              </PanelErrorBoundary>
             </Box>
           </Box>
         )}
@@ -65,13 +70,17 @@ export function Room() {
             {screenSize === ScreenSize.Desktop && (
               <Line variant="Background" direction="Vertical" size="300" />
             )}
-            <CallChatView />
+            <PanelErrorBoundary label="Call chat">
+              <CallChatView />
+            </PanelErrorBoundary>
           </>
         )}
         {!isCallRoom && screenSize === ScreenSize.Desktop && isDrawer && (
           <>
             <Line variant="Background" direction="Vertical" size="300" />
-            <MembersDrawer key={room.roomId} room={room} />
+            <PanelErrorBoundary label="Member list" resetKeys={[room.roomId]}>
+              <MembersDrawer key={room.roomId} room={room} />
+            </PanelErrorBoundary>
           </>
         )}
       </Box>

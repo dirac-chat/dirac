@@ -7,6 +7,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { stopPropagation } from '../../utils/keyboard';
 import { FullScreenView } from '../FullScreenView';
+import { DialogErrorBoundary } from '../error-boundary';
 
 type DrawerOrModalProps = {
   open: boolean;
@@ -36,11 +37,7 @@ type DrawerOrModalProps = {
   drawerMaxWidth?: number;
 };
 
-/**
- * Adapts desktop dialogs to mobile. Contextual dialogs default to a drawer;
- * reading, editing, and multi-step workflows can opt into a full-screen page.
- */
-export function DrawerOrModal({
+function DrawerOrModalContent({
   open,
   requestClose,
   scope,
@@ -125,5 +122,19 @@ export function DrawerOrModal({
         </FocusTrap>
       </OverlayCenter>
     </Overlay>
+  );
+}
+
+/**
+ * Adapts desktop dialogs to mobile. Contextual dialogs default to a drawer;
+ * reading, editing, and multi-step workflows can opt into a full-screen page.
+ * A crash inside the dialog is contained and shown as a closable error dialog.
+ */
+export function DrawerOrModal(props: DrawerOrModalProps) {
+  const { label, requestClose, open } = props;
+  return (
+    <DialogErrorBoundary label={label ?? 'This dialog'} onClose={requestClose} resetKeys={[open]}>
+      <DrawerOrModalContent {...props} />
+    </DialogErrorBoundary>
   );
 }
