@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import FocusTrap from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -250,6 +250,7 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
   const getRoom = useGetRoom(allJoinedRooms);
 
   const [cords, setCords] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setCords(evt.currentTarget.getBoundingClientRect());
@@ -358,9 +359,13 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
               escapeDeactivates: stopPropagation,
               isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
               isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
+              // Mutual rooms we have no local Room for are filtered out, so the list can be empty.
+              fallbackFocus: () => menuRef.current as HTMLDivElement,
             }}
           >
             <Menu
+              ref={menuRef}
+              tabIndex={-1}
               style={{
                 display: 'flex',
                 maxWidth: toRem(200),

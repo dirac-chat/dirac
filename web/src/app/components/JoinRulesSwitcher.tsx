@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
 import {
   config,
   Box,
@@ -80,6 +80,7 @@ export function JoinRulesSwitcher<T extends ExtendedJoinRules[]>({
   changing,
 }: JoinRulesSwitcherProps<T>) {
   const [cords, setCords] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setCords(evt.currentTarget.getBoundingClientRect());
@@ -108,9 +109,11 @@ export function JoinRulesSwitcher<T extends ExtendedJoinRules[]>({
             isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
             escapeDeactivates: stopPropagation,
+            // every item is disabled while `disabled` is set
+            fallbackFocus: () => menuRef.current as HTMLDivElement,
           }}
         >
-          <Menu>
+          <Menu ref={menuRef} tabIndex={-1}>
             <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
               {rules.map((rule) => (
                 <MenuItem

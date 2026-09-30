@@ -1,4 +1,4 @@
-import React, { ReactNode } from 'react';
+import React, { ReactNode, useRef } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 import { stopPropagation } from '../utils/keyboard';
@@ -8,6 +8,7 @@ type Modal500Props = {
   children: ReactNode;
 };
 export function Modal500({ requestClose, children }: Modal500Props) {
+  const modalRef = useRef<HTMLDivElement>(null);
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -17,9 +18,10 @@ export function Modal500({ requestClose, children }: Modal500Props) {
             clickOutsideDeactivates: true,
             onDeactivate: requestClose,
             escapeDeactivates: stopPropagation,
+            fallbackFocus: () => modalRef.current as HTMLDivElement,
           }}
         >
-          <Modal size="500" variant="Background">
+          <Modal ref={modalRef} tabIndex={-1} size="500" variant="Background">
             {children}
           </Modal>
         </FocusTrap>

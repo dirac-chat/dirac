@@ -1179,6 +1179,7 @@ export const Message = as<'div', MessageProps>(
     };
 
     const menuOpenedByTouchRef = useRef(false);
+    const menuRef = useRef<HTMLDivElement>(null);
     const longPressHandlers = useLongPress(
       useCallback(
         (point) => {
@@ -1370,9 +1371,11 @@ export const Message = as<'div', MessageProps>(
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                         isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                         escapeDeactivates: stopPropagation,
+                        // A local echo without a text body or media can leave no items
+                        fallbackFocus: () => menuRef.current as HTMLDivElement,
                       }}
                     >
-                      <Menu>
+                      <Menu ref={menuRef} tabIndex={-1}>
                         {failedToSend && (
                           <>
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>

@@ -1,4 +1,4 @@
-import React, { ReactNode } from 'react';
+import React, { ReactNode, useRef } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { Header, Menu, Scroll, config } from 'folds';
@@ -14,6 +14,7 @@ type AutocompleteMenuProps = {
 };
 export function AutocompleteMenu({ headerContent, requestClose, children }: AutocompleteMenuProps) {
   const alive = useAlive();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const handleDeactivate = () => {
     if (alive()) {
@@ -35,9 +36,12 @@ export function AutocompleteMenu({ headerContent, requestClose, children }: Auto
             isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
             isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
             escapeDeactivates: stopPropagation,
+            fallbackFocus: () => menuRef.current as HTMLDivElement,
           }}
         >
           <Menu
+            ref={menuRef}
+            tabIndex={-1}
             className={css.AutocompleteMenu}
             onMouseDown={(evt) => {
               // Keep the IME attached while a suggestion is pressed. Refocusing
