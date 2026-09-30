@@ -1,4 +1,11 @@
-import React, { FormEventHandler, ReactNode, useCallback, useEffect, useState } from 'react';
+import React, {
+  FormEventHandler,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   Text,
@@ -194,6 +201,7 @@ function DeviceRename({ device, onCancel, onRename, refreshDeviceList }: DeviceR
 
 export function DeviceLogoutBtn() {
   const [prompt, setPrompt] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const handleClose = () => setPrompt(false);
 
@@ -212,9 +220,11 @@ export function DeviceLogoutBtn() {
             onDeactivate: handleClose,
             clickOutsideDeactivates: true,
             escapeDeactivates: stopPropagation,
+            // Both buttons are disabled while logging out.
+            fallbackFocus: () => dialogRef.current as HTMLDivElement,
           }}
         >
-          <LogoutDialog handleClose={handleClose} />
+          <LogoutDialog ref={dialogRef} handleClose={handleClose} />
         </DrawerOrModal>
       )}
     </>

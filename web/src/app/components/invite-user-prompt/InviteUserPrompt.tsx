@@ -66,6 +66,7 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const suggestionsRef = useRef<HTMLDivElement>(null);
   const directUsers = useDirectUsers();
   const [validUserId, setValidUserId] = useState<string>();
 
@@ -204,9 +205,11 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
                   isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
                   isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
                   escapeDeactivates: stopPropagation,
+                  // Every suggestion is disabled while inviting.
+                  fallbackFocus: () => suggestionsRef.current as HTMLDivElement,
                 }}
               >
-                <Box style={{ position: 'relative' }}>
+                <Box ref={suggestionsRef} tabIndex={-1} style={{ position: 'relative' }}>
                   <Menu style={{ position: 'absolute', top: 0, zIndex: 1, width: '100%' }}>
                     <Scroll size="300" style={{ maxHeight: toRem(100) }}>
                       <div style={{ padding: config.space.S100 }}>

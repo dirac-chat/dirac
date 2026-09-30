@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useState } from 'react';
+import React, { MouseEventHandler, useRef, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -40,6 +40,7 @@ export function LiveChip({ count, room, members }: LiveChipProps) {
   const openUserProfile = useOpenUserRoomProfile();
 
   const [cords, setCords] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setCords(evt.currentTarget.getBoundingClientRect());
@@ -60,9 +61,13 @@ export function LiveChip({ count, room, members }: LiveChipProps) {
             isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
             isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
             escapeDeactivates: stopPropagation,
+            // The member list updates live and can empty out while the menu is open.
+            fallbackFocus: () => menuRef.current as HTMLDivElement,
           }}
         >
           <Menu
+            ref={menuRef}
+            tabIndex={-1}
             style={{
               maxHeight: '75vh',
               maxWidth: toRem(300),

@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import {
   Box,
@@ -206,6 +206,7 @@ export function HierarchyItemMenu({
 }: HierarchyItemMenuProps) {
   const mx = useMatrixClient();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const canInvite = (): boolean => {
     if (!powerLevels) return false;
@@ -253,9 +254,11 @@ export function HierarchyItemMenu({
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
                 isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
                 escapeDeactivates: stopPropagation,
+                // Suggest and Remove can both be disabled while their requests are pending.
+                fallbackFocus: () => menuRef.current as HTMLDivElement,
               }}
             >
-              <Menu style={{ maxWidth: toRem(150), width: '100vw' }}>
+              <Menu ref={menuRef} tabIndex={-1} style={{ maxWidth: toRem(150), width: '100vw' }}>
                 {joined && (
                   <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
                     {onTogglePin && (

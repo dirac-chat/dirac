@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
   Avatar,
   Box,
@@ -138,6 +138,7 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
 
   const screenSize = useScreenSizeContext();
   const desktopApp = isDesktopApp();
+  const logoutDialogRef = useRef<HTMLDivElement>(null);
   const menuItems = useSettingsMenuItems(desktopApp);
   const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
     useSettingsNavigation<SettingsPages>({
@@ -225,9 +226,11 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
                           onDeactivate: () => setLogout(false),
                           clickOutsideDeactivates: true,
                           escapeDeactivates: stopPropagation,
+                          // Both buttons are disabled while logging out.
+                          fallbackFocus: () => logoutDialogRef.current as HTMLDivElement,
                         }}
                       >
-                        <LogoutDialog handleClose={() => setLogout(false)} />
+                        <LogoutDialog ref={logoutDialogRef} handleClose={() => setLogout(false)} />
                       </DrawerOrModal>
                     )}
                   </>

@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useState } from 'react';
+import React, { MouseEventHandler, useRef, useState } from 'react';
 import { Box, Button, Chip, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
 import FocusTrap from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
@@ -19,6 +19,7 @@ export function RoomVersionSelector({
   disabled?: boolean;
 }) {
   const [menuCords, setMenuCords] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
@@ -56,9 +57,10 @@ export function RoomVersionSelector({
                   isKeyBackward: (evt: KeyboardEvent) =>
                     evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
                   escapeDeactivates: stopPropagation,
+                  fallbackFocus: () => menuRef.current as HTMLDivElement,
                 }}
               >
-                <Menu>
+                <Menu ref={menuRef} tabIndex={-1}>
                   <Box
                     direction="Column"
                     gap="200"
