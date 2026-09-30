@@ -230,6 +230,7 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
   const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
   const connected = useConnected();
+  const modalRef = useRef<HTMLDivElement>(null);
 
   useModalHistoryClose('poll-create', onClose);
 
@@ -506,9 +507,19 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
             clickOutsideDeactivates: true,
             onDeactivate: onClose,
             escapeDeactivates: stopPropagation,
+            // Every control but the header close disables while sending; keep
+            // focus-trap from throwing if the dialog ever has no tabbable node.
+            fallbackFocus: () => modalRef.current as HTMLDivElement,
           }}
         >
-          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: '90vh' }}>
+          <Modal
+            ref={modalRef}
+            tabIndex={-1}
+            variant="Surface"
+            size="400"
+            flexHeight
+            style={{ maxHeight: '90vh' }}
+          >
             {content}
           </Modal>
         </FocusTrap>
