@@ -1,7 +1,10 @@
 import React from 'react';
 import { Menu, toRem } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from './drawer/focusTrap';
 import { useCloseUserRoomProfile, useUserRoomProfileState } from '../state/hooks/userRoomProfile';
 import { UserRoomProfile } from './user-profile';
 import { UserRoomProfileState } from '../state/userRoomProfile';
@@ -10,6 +13,7 @@ import { stopPropagation } from '../utils/keyboard';
 import { SpaceProvider } from '../hooks/useSpace';
 import { RoomProvider } from '../hooks/useRoom';
 import { PopOut } from './popout';
+import { DialogErrorBoundary } from './error-boundary';
 
 function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) {
   const { roomId, spaceId, userId, cords, position } = state;
@@ -52,7 +56,12 @@ function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) 
 
 export function UserRoomProfileRenderer() {
   const state = useUserRoomProfileState();
+  const close = useCloseUserRoomProfile();
 
   if (!state) return null;
-  return <UserRoomProfileContextMenu state={state} />;
+  return (
+    <DialogErrorBoundary label="User profile" onClose={close}>
+      <UserRoomProfileContextMenu state={state} />
+    </DialogErrorBoundary>
+  );
 }

@@ -1,6 +1,7 @@
 /* eslint-disable react/destructuring-assignment */
 import React, {
   Dispatch,
+  isValidElement,
   MouseEventHandler,
   ReactNode,
   RefObject,
@@ -195,6 +196,11 @@ import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { PollContent } from '../../components/message/PollContent';
+import {
+  TimelineEventErrorBoundary,
+  TimelineEventErrorTile,
+  reportBoundaryError,
+} from '../../components/error-boundary';
 import { UserAvatar } from '../../components/user-avatar';
 import { getThreadPreview } from '../../utils/threadPreview';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
@@ -1294,6 +1300,9 @@ function TimelineMessageRowInner({
   );
 }
 const TimelineMessageRow = memo(TimelineMessageRowInner);
+
+// Events whose renderer threw, so each is logged once rather than on every render.
+const loggedEventRenderErrors = new WeakSet<MatrixEvent>();
 
 export function RoomTimeline({
   room,
@@ -4737,6 +4746,7 @@ export function RoomTimeline({
     }
   );
 
+  const eventErrorInset = messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64);
   let prevEvent: MatrixEvent | undefined;
   let isPrevRendered = false;
   let newDivider = false;
@@ -4783,30 +4793,61 @@ export function RoomTimeline({
     const compactedImageGroup = compactImageAttachmentMessages
       ? imageCompactionModel.headByEventId.get(mEventId)
       : undefined;
-    let eventJSX = null;
+    let eventJSX: ReactNode = null;
+    let renderFailed = false;
     if (!isHiddenRelation(mEvent) && timelineSet) {
-      if (compactedImageGroup) {
-        eventJSX = renderCompactedImageMessageGroup(
-          mEventId,
-          mEvent,
-          item,
-          collapsed,
-          compactedImageGroup
-        );
-      } else {
-        eventJSX = renderMatrixEvent(
-          mEvent.getType(),
-          typeof mEvent.getStateKey() === 'string',
-          mEventId,
-          mEvent,
-          item,
-          timelineSet,
-          collapsed
+      // Renderers are plain functions run during this render, so a boundary
+      // below can't catch what they throw; one bad event must not break the room.
+      try {
+        if (compactedImageGroup) {
+          eventJSX = renderCompactedImageMessageGroup(
+            mEventId,
+            mEvent,
+            item,
+            collapsed,
+            compactedImageGroup
+          );
+        } else {
+          eventJSX = renderMatrixEvent(
+            mEvent.getType(),
+            typeof mEvent.getStateKey() === 'string',
+            mEventId,
+            mEvent,
+            item,
+            timelineSet,
+            collapsed
+          );
+        }
+      } catch (error) {
+        if (!loggedEventRenderErrors.has(mEvent)) {
+          loggedEventRenderErrors.add(mEvent);
+          reportBoundaryError(`Timeline event ${mEvent.getType()}`, error);
+        }
+        renderFailed = true;
+        eventJSX = (
+          <TimelineEventErrorTile
+            eventType={mEvent.getType()}
+            error={error}
+            inset={eventErrorInset}
+          />
         );
       }
     }
+    if (eventJSX) {
+      // Components the renderers return are caught here instead.
+      eventJSX = (
+        <TimelineEventErrorBoundary
+          key={isValidElement(eventJSX) && eventJSX.key !== null ? eventJSX.key : mEventId}
+          eventType={mEvent.getType()}
+          inset={eventErrorInset}
+        >
+          {eventJSX}
+        </TimelineEventErrorBoundary>
+      );
+    }
     prevEvent = mEvent;
-    isPrevRendered = !!eventJSX;
+    // The error tile shows no sender, so the next message mustn't collapse into it.
+    isPrevRendered = !!eventJSX && !renderFailed;
 
     const newDividerJSX =
       newDivider && eventJSX && eventSender !== mx.getUserId() ? (

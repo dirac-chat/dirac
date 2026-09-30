@@ -61,6 +61,7 @@ import { KeySymbol } from '../../utils/key-symbol';
 import { isMacOS } from '../../utils/user-agent';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
+import { DialogErrorBoundary } from '../../components/error-boundary';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 enum SearchRoomType {
@@ -535,5 +536,11 @@ export function SearchModalRenderer() {
     )
   );
 
-  return opened && <Search requestClose={() => setOpen(false)} />;
+  return (
+    opened && (
+      <DialogErrorBoundary label="Search" onClose={() => setOpen(false)}>
+        <Search requestClose={() => setOpen(false)} />
+      </DialogErrorBoundary>
+    )
+  );
 }

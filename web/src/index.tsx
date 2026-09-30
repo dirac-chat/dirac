@@ -25,6 +25,7 @@ import App from './app/pages/App';
 import './app/i18n';
 import { syncSessionToSW } from './sw-session';
 import { getFallbackMediaSession } from './app/state/sessions';
+import { AppErrorBoundary } from './app/components/error-boundary';
 
 document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
@@ -70,7 +71,11 @@ const mountApp = () => {
   }
 
   const root = createRoot(rootContainer);
-  root.render(<App />);
+  root.render(
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
 };
 
 mountApp();

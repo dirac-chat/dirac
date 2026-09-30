@@ -8,6 +8,20 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import { useMobileNavPortal } from '../../pages/client/ClientLayout';
 import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
+import { PanelErrorBoundary } from '../error-boundary';
+
+type ClientDrawerLayoutProps = {
+  children: ReactNode;
+};
+export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNavVariants) {
+  return (
+    <Box className={css.PageNav({ size })} shrink="No">
+      <Box grow="Yes" direction="Column">
+        {children}
+      </Box>
+    </Box>
+  );
+}
 
 type PageRootProps = {
   nav: ReactNode;
@@ -19,6 +33,12 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
   const screenSize = useScreenSizeContext();
   const mobileNavPortalTarget = useMobileNavPortal();
   const isMobile = screenSize === ScreenSize.Mobile;
+  const navContent = (
+    <PanelErrorBoundary label="Navigation" fallbackContainer={PageNav}>
+      {nav}
+    </PanelErrorBoundary>
+  );
+  const pageContent = <PanelErrorBoundary label="This page">{children}</PanelErrorBoundary>;
 
   if (isMobile) {
     // On mobile: portal the nav (channel list) into the nav layer
@@ -33,13 +53,13 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
               <div
                 className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}
               >
-                {nav}
+                {navContent}
               </div>,
               mobileNavPortalTarget
             )
-          : nav}
+          : navContent}
         <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
-          {children}
+          {pageContent}
         </Box>
       </>
     );
@@ -47,22 +67,9 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
 
   return (
     <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
-      {nav}
+      {navContent}
       <Line variant="Background" size="300" direction="Vertical" />
-      {children}
-    </Box>
-  );
-}
-
-type ClientDrawerLayoutProps = {
-  children: ReactNode;
-};
-export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNavVariants) {
-  return (
-    <Box className={css.PageNav({ size })} shrink="No">
-      <Box grow="Yes" direction="Column">
-        {children}
-      </Box>
+      {pageContent}
     </Box>
   );
 }

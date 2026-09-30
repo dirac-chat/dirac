@@ -28,6 +28,7 @@ import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigat
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
+import { PanelErrorBoundary } from '../../components/error-boundary';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -236,24 +237,32 @@ export function RoomView({
 
   return (
     <Page ref={roomViewRef}>
-      <RoomViewHeader callView={callView} />
+      <PanelErrorBoundary label="Room header" variant="inline">
+        <RoomViewHeader callView={callView} />
+      </PanelErrorBoundary>
       {threadMode && selectedThread && (
-        <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
+        <PanelErrorBoundary label="Thread header" variant="inline">
+          <ThreadRootHeader thread={selectedThread} onBack={handleThreadBack} />
+        </PanelErrorBoundary>
       )}
       <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        <PerfProfiler id="RoomTimeline">
-          <RoomTimeline
-            key={`${roomId}:${selectedThread?.id ?? 'main'}`}
-            room={room}
-            eventId={eventId}
-            thread={selectedThread}
-            roomInputRef={roomInputRef}
-            editor={editor}
-            editId={editId}
-            setEditId={setEditId}
-          />
-        </PerfProfiler>
-        <RoomViewTyping room={room} />
+        <PanelErrorBoundary label="Timeline" resetKeys={[roomId, selectedThread?.id]}>
+          <PerfProfiler id="RoomTimeline">
+            <RoomTimeline
+              key={`${roomId}:${selectedThread?.id ?? 'main'}`}
+              room={room}
+              eventId={eventId}
+              thread={selectedThread}
+              roomInputRef={roomInputRef}
+              editor={editor}
+              editId={editId}
+              setEditId={setEditId}
+            />
+          </PerfProfiler>
+        </PanelErrorBoundary>
+        <PanelErrorBoundary label="Typing indicator" variant="inline">
+          <RoomViewTyping room={room} />
+        </PanelErrorBoundary>
       </Box>
       <Box shrink="No" direction="Column">
         <div style={{ padding: `0 ${config.space.S400}` }}>
@@ -266,18 +275,24 @@ export function RoomView({
           ) : (
             <>
               {canMessage && (
-                <RoomInput
-                  room={room}
-                  editor={editor}
-                  roomId={roomId}
-                  threadRootId={selectedThread?.id}
-                  onThreadSent={openThread}
-                  fileDropContainerRef={roomViewRef}
-                  editId={editId}
-                  setEditId={setEditId}
-                  onInlineEmojiOpenChange={setInlineEmojiOpen}
-                  ref={roomInputRef}
-                />
+                <PanelErrorBoundary
+                  label="Message composer"
+                  variant="inline"
+                  resetKeys={[roomId, selectedThread?.id]}
+                >
+                  <RoomInput
+                    room={room}
+                    editor={editor}
+                    roomId={roomId}
+                    threadRootId={selectedThread?.id}
+                    onThreadSent={openThread}
+                    fileDropContainerRef={roomViewRef}
+                    editId={editId}
+                    setEditId={setEditId}
+                    onInlineEmojiOpenChange={setInlineEmojiOpen}
+                    ref={roomInputRef}
+                  />
+                </PanelErrorBoundary>
               )}
               {!canMessage && (
                 <RoomInputPlaceholder
@@ -295,7 +310,9 @@ export function RoomView({
           {hideActivity ? (
             <RoomViewFollowingPlaceholder />
           ) : (
-            <RoomViewFollowing room={room} thread={selectedThread} />
+            <PanelErrorBoundary label="Read receipts" variant="inline">
+              <RoomViewFollowing room={room} thread={selectedThread} />
+            </PanelErrorBoundary>
           )}
         </div>
       </Box>
