@@ -279,6 +279,48 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
 
+  // A poll is made from the composer.
+  await composer.click();
+  await page.keyboard.type('/poll');
+  await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
+  await page.keyboard.press('Enter');
+  await page.getByPlaceholder('Ask a question…').fill('Where to?');
+  await page.getByPlaceholder('Option 1').fill('North');
+  await page.getByPlaceholder('Option 2').fill('South');
+  await page.getByRole('button', { name: 'Create poll', exact: true }).click();
+  const poll = timeline.getByTestId('poll').last();
+  await poll.getByText('Where to?').waitFor(PATIENCE);
+  // Someone else's vote is counted.
+  const POLL = 'org.matrix.msc3381.poll';
+  const pollStart = await eventually(async () =>
+    (await friend.latest(talk, 20)).find((event) => event.type === `${POLL}.start`)
+  );
+  const [north, south] = pollStart.content[`${POLL}.start`].answers.map((answer) => answer.id);
+  const reference = { rel_type: 'm.reference', event_id: pollStart.event_id };
+  await friend.sendEvent(talk, `${POLL}.response`, {
+    'm.relates_to': reference,
+    [`${POLL}.response`]: { answers: [south] },
+  });
+  await poll.getByText('1 vote', { exact: true }).waitFor(PATIENCE);
+  // The account's own vote is marked, counted, and sent.
+  await poll.getByRole('radio', { name: 'North' }).click();
+  await poll.getByRole('radio', { name: /North/, checked: true }).waitFor(PATIENCE);
+  await poll.getByText('2 votes', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () =>
+    (
+      await friend.latest(talk, 20)
+    ).some(
+      (event) =>
+        event.type === `${POLL}.response` &&
+        event.sender === me.userId &&
+        event.content[`${POLL}.response`]?.answers?.[0] === north
+    )
+  );
+  // Whoever made the poll closes it, after being asked.
+  await poll.getByText('End poll', { exact: true }).click();
+  await page.getByRole('button', { name: 'End poll', exact: true }).last().click();
+  await poll.getByText('Poll ended').waitFor(PATIENCE);
+
   // A link to a message from long ago opens the room on that message. How
   // much of what lies between it and today gets loaded is the homeserver's
   // doing: some hand out more than a page when asked for one.
@@ -487,6 +529,7 @@ try {
       files: true,
       encrypted: true,
       threads: true,
+      polls: true,
       jumps: true,
       pins: true,
       paging: true,

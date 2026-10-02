@@ -97,6 +97,7 @@ import { textToDraft } from '../share/stageShare';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
+import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { Command, useCommands } from '../../hooks/useCommands';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -183,6 +184,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const command = useCommand();
     const focus = sendFocus;
     const commands = useCommands(roomId);
+    const [pollDialog, setPollDialog] = useState(false);
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -692,9 +694,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
-        // Making a poll has not moved to the backend yet. The text stays in
-        // the composer rather than being sent as a message.
-        pushNotice('Polls cannot be made yet', 'error');
+        setPollDialog(true);
+        resetEditor(editor);
+        resetEditorHistory(editor);
+        sendTypingStatus(false);
         return;
       } else if (commandName) {
         const commandContent = commands[commandName as Command];
@@ -1163,6 +1166,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             requestClose={handleCloseAutocomplete}
           />
         )}
+        {pollDialog && (
+          <PollCreateDialog roomId={roomId} focus={focus} onClose={() => setPollDialog(false)} />
+        )}
         {autocompleteQuery?.prefix === AutocompletePrefix.Command && (
           <CommandAutocomplete
             roomId={roomId}
@@ -1193,6 +1199,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               disabled={editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
+              onCreatePoll={() => setPollDialog(true)}
             />
           }
           top={

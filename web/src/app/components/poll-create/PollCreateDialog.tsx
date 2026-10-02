@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MatrixClient, MatrixEvent, RelationType } from 'matrix-js-sdk';
 import {
   M_POLL_START,
   M_POLL_KIND_DISCLOSED,
   M_POLL_KIND_UNDISCLOSED,
-  PollStartSubtype,
 } from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import {
@@ -44,6 +42,8 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../FullScreenView';
 import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
+import { useCommand } from '../../../backend/hooks';
+import { Focus, JsonValue } from '../../../backend/protocol.gen';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -60,16 +60,6 @@ function reorder(list: PollOption[], from: number, to: number, edge: Edge | null
   const insertIndex = Math.max(0, Math.min(result.length, from < desired ? desired - 1 : desired));
   result.splice(insertIndex, 0, moved);
   return result;
-}
-
-function getTextFromContent(content: Record<string, unknown> | undefined): string {
-  if (!content) return '';
-  return (
-    (content[M_TEXT.name] as string) ||
-    (content[M_TEXT.altName] as string) ||
-    (content.body as string) ||
-    ''
-  );
 }
 
 type OptionRowProps = {
@@ -178,50 +168,33 @@ function OptionRow({
 
 type PollCreateDialogProps = {
   roomId: string;
-  mx: MatrixClient;
+  /** The timeline the poll goes to: the room's, or a thread. */
+  focus: Focus;
   onClose: () => void;
-  /** When set, the dialog edits this poll-start event instead of creating one. */
-  editEvent?: MatrixEvent;
 };
 
-export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateDialogProps) {
-  const editing = !!editEvent;
+// Changing a poll that was sent is not offered: a poll with votes cannot be
+// changed, and telling whether it has any is the timeline's business.
+export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogProps) {
+  const command = useCommand();
+  const editing = false;
   const idRef = useRef(0);
   const makeOption = (text = ''): PollOption => {
     idRef.current += 1;
     return { id: `o${idRef.current}`, text };
   };
 
-  const initial = useMemo(() => {
-    if (!editEvent) {
-      return {
-        question: '',
-        options: [makeOption(), makeOption()],
-        multiAnswer: false,
-        maxSelections: MIN_OPTIONS,
-        undisclosed: false,
-      };
-    }
-    const content = editEvent.getContent();
-    const pollData =
-      (content[M_POLL_START.name] as PollStartSubtype) ||
-      (content[M_POLL_START.altName] as PollStartSubtype);
-    const answers = pollData?.answers ?? [];
-    const max = pollData?.max_selections ?? 1;
-    return {
-      question: getTextFromContent(pollData?.question as Record<string, unknown> | undefined),
-      options:
-        answers.length >= MIN_OPTIONS
-          ? answers.map((a) =>
-              makeOption(getTextFromContent(a as unknown as Record<string, unknown>))
-            )
-          : [makeOption(), makeOption()],
-      multiAnswer: max > 1,
-      maxSelections: Math.max(MIN_OPTIONS, max),
-      undisclosed: !!(pollData?.kind && M_POLL_KIND_UNDISCLOSED.matches(pollData.kind)),
-    };
+  const initial = useMemo(
+    () => ({
+      question: '',
+      options: [makeOption(), makeOption()],
+      multiAnswer: false,
+      maxSelections: MIN_OPTIONS,
+      undisclosed: false,
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editEvent]);
+    []
+  );
 
   const [question, setQuestion] = useState(initial.question);
   const [options, setOptions] = useState<PollOption[]>(initial.options);
@@ -300,18 +273,12 @@ export function PollCreateDialog({ roomId, mx, onClose, editEvent }: PollCreateD
 
     setSending(true);
     try {
-      if (editEvent) {
-        await mx.sendEvent(roomId, M_POLL_START.name as any, {
-          ...pollStart,
-          'm.new_content': pollStart,
-          'm.relates_to': {
-            rel_type: RelationType.Replace,
-            event_id: editEvent.getId(),
-          },
-        });
-      } else {
-        await mx.sendEvent(roomId, M_POLL_START.name as any, pollStart);
-      }
+      await command('timeline.send', {
+        roomId,
+        focus,
+        eventType: M_POLL_START.name,
+        content: pollStart as JsonValue,
+      });
       onClose();
     } catch {
       setSending(false);

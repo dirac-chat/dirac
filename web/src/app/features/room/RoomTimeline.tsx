@@ -96,6 +96,7 @@ import { roomIdForAlias } from '../../state/rooms';
 import { isRoomAlias } from '../../utils/matrix';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { TimelineRow, buildRows, reachedStart } from './timelineRows';
+import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
@@ -267,8 +268,17 @@ const renderMessageBody = (item: EventItem, senderName: string, ctx: TimelineRow
     );
   }
   if (body.t === 'poll') {
-    // Voting has not moved to the backend yet; the question is shown.
-    return <Text>{getEventDisplayBody(body.eventType, asObject(body.content)) ?? 'Poll'}</Text>;
+    return (
+      <PollView
+        roomId={ctx.roomId}
+        focus={ctx.focus}
+        eventId={item.eventId}
+        poll={body.poll}
+        // Whoever made the poll closes it, and so may whoever could remove it.
+        canEnd={item.isOwn || ctx.canRedact}
+        nameOf={ctx.nameOf}
+      />
+    );
   }
   return (
     <Text>
