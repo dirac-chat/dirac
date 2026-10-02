@@ -411,14 +411,7 @@ impl Inner {
         let feed = notifications.clone();
         client
             .register_notification_handler(move |notification, room, _| {
-                let feed = feed.clone();
-                async move {
-                    if let Some(notification) = notifications::describe(&notification, &room).await
-                    {
-                        // Nobody listening is not an error.
-                        let _ = feed.send(notification);
-                    }
-                }
+                notifications::deliver(feed.clone(), notification, room)
             })
             .await;
 

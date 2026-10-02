@@ -1,10 +1,14 @@
 //! Events the account's push rules say to tell the user about.
 
 use dirac_protocol::notifications::Notification;
+use std::time::Duration;
+
 use matrix_sdk::{
     Room,
     deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
-    ruma::{OwnedUserId, push::Action},
+    executor::spawn,
+    ruma::{OwnedUserId, events::AnySyncTimelineEvent, push::Action, serde::Raw},
+    sleep::sleep,
     sync::Notification as SyncNotification,
 };
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
@@ -21,9 +25,69 @@ pub(crate) fn feed() -> Feed {
     broadcast::channel(32).0
 }
 
+/// How often, and how far apart, an event that arrived before its key is
+/// tried again.
+const KEY_WAIT_TRIES: usize = 10;
+const KEY_WAIT_STEP: Duration = Duration::from_secs(1);
+
+/// Passes one notification of the SDK on to the feed.
+///
+/// The SDK reports an event as it comes with the sync. The key of an
+/// encrypted one can arrive a moment later, and an event that cannot be read
+/// tells the UI nothing to go by: so such an event is tried again for a
+/// while, off the sync's own path, and passed on once it can be read.
+pub(crate) async fn deliver(feed: Feed, notification: SyncNotification, room: Room) {
+    let Some(mut described) = describe(&notification, &room).await else {
+        return;
+    };
+    let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = notification.event else {
+        return;
+    };
+    if described.event_type != ENCRYPTED {
+        // Nobody listening is not an error.
+        let _ = feed.send(described);
+        return;
+    }
+    spawn(async move {
+        for _ in 0..KEY_WAIT_TRIES {
+            sleep(KEY_WAIT_STEP).await;
+            if let Some((event_type, content)) = decrypted(&room, &raw).await {
+                described.event_type = event_type;
+                described.content = content;
+                break;
+            }
+        }
+        // Still sealed after all that: the UI is told as much.
+        let _ = feed.send(described);
+    });
+}
+
+const ENCRYPTED: &str = "m.room.encrypted";
+
+/// The type and content of an encrypted event, once this device has its key.
+async fn decrypted(
+    room: &Room,
+    raw: &Raw<AnySyncTimelineEvent>,
+) -> Option<(String, serde_json::Value)> {
+    #[derive(serde::Deserialize)]
+    struct Plain {
+        #[serde(rename = "type")]
+        event_type: String,
+        #[serde(default)]
+        content: serde_json::Value,
+    }
+
+    let event = room
+        .decrypt_event(raw.cast_ref_unchecked(), None)
+        .await
+        .ok()?;
+    let plain: Plain = serde_json::from_str(event.raw().json().get()).ok()?;
+    (plain.event_type != ENCRYPTED).then_some((plain.event_type, plain.content))
+}
+
 /// Turns what the SDK reports into what the UI is told. Invitations are left
 /// out: the room list carries them, with more than an event could say.
-pub(crate) async fn describe(notification: &SyncNotification, room: &Room) -> Option<Notification> {
+async fn describe(notification: &SyncNotification, room: &Room) -> Option<Notification> {
     #[derive(serde::Deserialize)]
     struct Event {
         event_id: String,
