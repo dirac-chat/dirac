@@ -35,6 +35,10 @@ Use a throwaway homeserver and accounts made for the purpose. The tests create r
 
 The same two variables drive the browser suite `web/tests/backend.browser.mjs`, which runs the web host in real browsers; `web/tests/README.md` describes it.
 
+## Files
+
+The bytes of a file never travel in the protocol. The UI hands a file to the host, which gives it a name; a command such as `media.upload` then names the file with a `FileRef`, and the backend takes it from the host. A file is used once. On the web the tab posts the bytes to the account's worker; other hosts take files in their own way.
+
 ## Changing the protocol
 
 1. Change the types in `protocol/src`, and the tables in `protocol/src/table.rs` if a command or stream is added.

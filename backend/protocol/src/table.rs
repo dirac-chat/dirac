@@ -6,7 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, rooms::*, session::Session, timeline::*, typescript::Collector,
+    accounts::*, auth::*, common::*, media::*, rooms::*, session::Session, timeline::*,
+    typescript::Collector,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -259,6 +260,9 @@ commands! {
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// Uploads a file the host took in and returns its address. The file is
+    /// stored as it is; encrypting it is up to whoever hands it over.
+    "media.upload" => MediaUpload(UploadParams) -> Uploaded, Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
     /// Stops showing what these users send, invites included.

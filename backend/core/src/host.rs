@@ -40,6 +40,12 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    /// Takes a file the UI handed to the host, by the name the host gave it.
+    /// The file is gone from the host afterwards.
+    async fn take_file(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// What a host needs to fetch an account's media from its homeserver.
@@ -54,7 +60,7 @@ pub struct MediaSession {
 pub mod native {
     //! A host that keeps everything under one directory.
 
-    use std::path::PathBuf;
+    use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
     use dirac_protocol::{Capability, HostKind};
     use matrix_sdk::async_trait;
@@ -64,6 +70,7 @@ pub mod native {
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
+        files: Mutex<HashMap<String, Vec<u8>>>,
     }
 
     impl DirHost {
@@ -71,7 +78,13 @@ pub mod native {
             Self {
                 root: root.into(),
                 device_name: device_name.into(),
+                files: Mutex::new(HashMap::new()),
             }
+        }
+
+        /// Hands the host a file for a command to name by `id`.
+        pub fn put_file(&self, id: impl Into<String>, data: Vec<u8>) {
+            self.files.lock().unwrap().insert(id.into(), data);
         }
 
         fn value_path(&self, key: &str) -> PathBuf {
@@ -139,6 +152,10 @@ pub mod native {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }
+        }
+
+        async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
+            self.files.lock().unwrap().remove(id)
         }
     }
 }

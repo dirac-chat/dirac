@@ -3,6 +3,7 @@
 //! hosts every account lives in the same process.
 
 mod auth;
+mod media;
 mod raw;
 mod reconcile;
 mod room;
@@ -15,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
-    BackendError, Command, ErrorCode, EventRaw, RawRequest, Request, RoomBan, RoomCreate,
-    RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    BackendError, Command, ErrorCode, EventRaw, MediaUpload, RawRequest, Request, RoomBan,
+    RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
     RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel, TimelineEdit,
     TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     UserIgnore, UserRoomsOf, UserUnignore,
@@ -283,6 +284,13 @@ impl Inner {
             }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
+            }
+            Request::MediaUpload(p) => {
+                let data =
+                    self.host.take_file(&p.file.id).await.ok_or_else(|| {
+                        BackendError::not_found("the host does not have this file")
+                    })?;
+                reply::<MediaUpload>(self.active().await?.upload(p, data).await?)
             }
             Request::UserRoomsOf(p) => {
                 reply::<UserRoomsOf>(self.active().await?.user_rooms(p).await?)

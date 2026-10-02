@@ -737,6 +737,7 @@ dependencies = [
  "futures-util",
  "matrix-sdk",
  "matrix-sdk-ui",
+ "mime",
  "serde",
  "serde_json",
  "tokio",

@@ -85,7 +85,11 @@ fn to_js<T: Serialize>(value: &T) -> JsValue {
     value.serialize(&serializer).unwrap_or(JsValue::NULL)
 }
 
-struct WebHost;
+#[derive(Default)]
+struct WebHost {
+    /// Files a tab handed over, until a command takes them.
+    files: RefCell<HashMap<String, Vec<u8>>>,
+}
 
 impl WebHost {
     fn store_prefix(slot: &str) -> String {
@@ -147,6 +151,10 @@ impl Host for WebHost {
             None => media_session_remove(slot).await,
         }
         .map_err(js_error)
+    }
+
+    async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
+        self.files.borrow_mut().remove(id)
     }
 }
 
@@ -215,6 +223,7 @@ enum Role {
 #[wasm_bindgen]
 pub struct Worker {
     role: Role,
+    host: Arc<WebHost>,
     connections: RefCell<HashMap<u32, Arc<Connection>>>,
 }
 
@@ -227,7 +236,8 @@ impl Worker {
     /// Starts the backend this worker is for, decided by its name.
     pub async fn start(name: String) -> Result<Worker, JsValue> {
         console_error_panic_hook::set_once();
-        let host: Arc<dyn Host> = Arc::new(WebHost);
+        let web_host = Arc::new(WebHost::default());
+        let host: Arc<dyn Host> = web_host.clone();
         let role = if name == HUB {
             Role::Hub(
                 Hub::start(host)
@@ -241,8 +251,15 @@ impl Worker {
         };
         Ok(Worker {
             role,
+            host: web_host,
             connections: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Takes in a file from a tab, for a command that follows to name.
+    #[wasm_bindgen(js_name = putFile)]
+    pub fn put_file(&self, id: String, data: Vec<u8>) {
+        self.host.files.borrow_mut().insert(id, data);
     }
 
     /// Attaches a tab. `send` delivers one message to it.

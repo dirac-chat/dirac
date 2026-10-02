@@ -201,6 +201,17 @@ local: boolean,
 failed: boolean, };
 
 /**
+ * A file the UI handed to the host. The bytes do not travel in the
+ * protocol: each host has its own way to take them in, and gives the UI
+ * this reference to name them in a command. A file is used once.
+ */
+export type FileRef = { 
+/**
+ * The name the host gave the file when it took it in.
+ */
+id: string, };
+
+/**
  * Which timeline of a room. Every timeline command names the timeline it
  * acts on the same way the stream was opened.
  */
@@ -587,6 +598,18 @@ markedUnread: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
+export type UploadParams = { file: FileRef, 
+/**
+ * The media type the homeserver stores the file under.
+ */
+mimeType: string, };
+
+export type Uploaded = { 
+/**
+ * The `mxc://` address of the file.
+ */
+url: string, };
+
 export type UserParams = { userId: string, };
 
 /**
@@ -649,6 +672,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'media.upload': { params: UploadParams; result: Uploaded };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -706,6 +730,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'media.upload': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },

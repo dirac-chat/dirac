@@ -43,9 +43,14 @@ pub fn data_dir(name: &str) -> PathBuf {
 }
 
 pub async fn start(dir: &PathBuf) -> Backend {
-    Backend::start(Arc::new(DirHost::new(dir, "Dirac test")))
-        .await
-        .expect("backend starts")
+    start_with_host(dir).await.0
+}
+
+/// Starts a backend and also returns its host, for handing it files.
+pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
+    let host = Arc::new(DirHost::new(dir, "Dirac test"));
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    (backend, host)
 }
 
 /// The state of one open stream.

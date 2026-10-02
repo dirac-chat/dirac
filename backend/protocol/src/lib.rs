@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod auth;
 pub mod common;
 pub mod envelope;
+pub mod media;
 pub mod rooms;
 pub mod session;
 pub mod table;

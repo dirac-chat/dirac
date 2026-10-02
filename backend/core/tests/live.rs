@@ -10,6 +10,7 @@ use dirac_core::protocol::{
     self as p, Empty, HelloParams, PROTOCOL_VERSION,
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams},
+    media::{FileRef, UploadParams},
     rooms::{
         CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
         RoomStateParams, SetStateParams,
@@ -20,7 +21,7 @@ use dirac_core::protocol::{
     },
 };
 use serde_json::{Value, json};
-use support::{TestAccount, Ui, data_dir, live, start};
+use support::{TestAccount, Ui, data_dir, live, start, start_with_host};
 
 /// Logs an account in on a fresh slot and returns its MXID.
 async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
@@ -543,7 +544,7 @@ async fn spaces_list_their_children() {
     };
     assert!(accounts.len() >= 3, "this test needs a third account");
     let dir = data_dir("spaces");
-    let backend = start(&dir).await;
+    let (backend, host) = start_with_host(&dir).await;
     let mut ui = Ui::connect(&backend);
     let carol = login(&mut ui, &homeserver, &accounts[2]).await;
 
@@ -670,6 +671,21 @@ async fn spaces_list_their_children() {
         (!r.keyed.contains_key(&space_id)).then_some(())
     })
     .await;
+
+    // A file handed to the host is uploaded once, and gone from the host.
+    host.put_file("picture", b"not really a picture".to_vec());
+    let upload = UploadParams {
+        file: FileRef {
+            id: "picture".to_owned(),
+        },
+        mime_type: "image/png".to_owned(),
+    };
+    let uploaded = ui
+        .request::<p::MediaUpload>(Some(&carol), upload.clone())
+        .await;
+    assert!(uploaded.url.starts_with("mxc://"), "{}", uploaded.url);
+    let again = ui.try_request::<p::MediaUpload>(Some(&carol), upload).await;
+    assert!(again.is_err(), "a file is used once");
 
     // A room that is not open can be marked as read.
     ui.request::<p::RoomMarkRead>(
