@@ -42,16 +42,6 @@ updates:
           - minor
           - patch
 
-  # The Tauri shell. The two local plugins in src-tauri/plugins have no lockfile
-  # of their own and are left out: their dependencies are updated by hand.
-  - package-ecosystem: cargo
-    directory: /src-tauri
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    labels: []
-    groups:
-      minor-and-patch:
-        update-types:
-          - minor
-          - patch
+  # The Rust code in src-tauri is not listed. Dependabot cannot resolve it: the
+  # two local plugins declare `links` and need their build scripts, which it
+  # does not fetch for path dependencies. Rust dependencies are updated by hand.
