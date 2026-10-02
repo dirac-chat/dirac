@@ -1,21 +1,6 @@
-import React, { MouseEventHandler, ReactNode, useMemo } from 'react';
-import {
-  GuestAccess,
-  HistoryVisibility,
-  IPowerLevelsContent,
-  JoinRule,
-  MatrixEvent,
-  Room,
-} from 'matrix-js-sdk';
+import React, { ReactNode } from 'react';
 import { IconSrc, Icons } from 'folds';
-import { RoomJoinRulesEventContent } from 'matrix-js-sdk/lib/types';
-import { getMxIdLocalPart } from '../utils/matrix';
-import { getMemberDisplayName } from '../utils/room';
-import { useMatrixClient } from './useMatrixClient';
-import { useStateEvent } from './useStateEvent';
-import { getPowerLevelTag, PowerLevelTags, usePowerLevelTags } from './usePowerLevelTags';
-import { EventPreviewList } from '../components/message/EventPreview';
-import { IRoomCreateContent, RoomType, StateEvent } from '../../types/matrix/room';
+import { IRoomCreateContent, RoomType, StateEvent } from '../../../types/matrix/room';
 
 export type ParsedStateEventResult = {
   icon: IconSrc;
@@ -26,11 +11,46 @@ export type ParsedStateEventResult = {
   hide?: boolean;
 };
 
-export type StateEventParser = (mEvent: MatrixEvent) => ParsedStateEventResult | null;
+/** A state event, reduced to what describing it takes. */
+export type StateEventLike = {
+  type: string;
+  stateKey: string;
+  sender: string;
+  content: Record<string, unknown>;
+  /** The state this event replaced; empty when there was none. */
+  prevContent: Record<string, unknown>;
+};
 
-export type StateEventParserOpts = {
-  /** Click handler for embedded event previews. Reads `data-event-id`. */
-  onEventClick?: MouseEventHandler;
+export type StateEventParser = (event: StateEventLike) => ParsedStateEventResult | null;
+
+/** What the parser needs to know about the room the events are from. */
+export type StateEventParserContext = {
+  /** What a user is called in the room. */
+  memberName(userId: string): string;
+  /** What a room the account knows is called; `undefined` for other rooms. */
+  roomName(roomId: string): string | undefined;
+  /** What the room calls a power level. */
+  powerName(power: number): string;
+  /** Shows the named events, for pins. */
+  renderEvents?(eventIds: string[]): ReactNode;
+};
+
+type IPowerLevelsContent = {
+  users_default?: number;
+  state_default?: number;
+  events_default?: number;
+  invite?: number;
+  redact?: number;
+  kick?: number;
+  ban?: number;
+  events?: Record<string, number>;
+  users?: Record<string, number>;
+  notifications?: Record<string, number>;
+};
+
+type JoinRulesContent = {
+  join_rule?: string;
+  allow?: Array<{ type?: string; room_id?: string }>;
 };
 
 type SessionMembershipContent = {
@@ -50,7 +70,8 @@ const CALL_MEMBER_TYPES = [StateEvent.GroupCallMemberPrefix, 'm.call.member', 'm
 /** Widget state events. Element's legacy type plus the MSC2764 name. */
 const WIDGET_TYPES = ['im.vector.modular.widgets', 'm.widget'];
 
-const hasOwnKey = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwnKey = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
 
 const getObjectContent = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -112,20 +133,20 @@ export const humanizeEventType = (eventType: string): string => {
 };
 
 const getJoinRuleLabel = (joinRule?: string): string | undefined => {
-  if (joinRule === JoinRule.Public) return 'public';
-  if (joinRule === JoinRule.Invite) return 'invite only';
-  if (joinRule === JoinRule.Knock) return 'knock';
-  if (joinRule === JoinRule.Restricted) return 'restricted';
+  if (joinRule === 'public') return 'public';
+  if (joinRule === 'invite') return 'invite only';
+  if (joinRule === 'knock') return 'knock';
+  if (joinRule === 'restricted') return 'restricted';
   if (joinRule === 'knock_restricted') return 'restricted with knock';
-  if (joinRule === JoinRule.Private) return 'private';
+  if (joinRule === 'private') return 'private';
   return joinRule;
 };
 
 const getHistoryVisibilityLabel = (visibility?: string): string | undefined => {
-  if (visibility === HistoryVisibility.WorldReadable) return 'anyone';
-  if (visibility === HistoryVisibility.Shared) return 'joined members';
-  if (visibility === HistoryVisibility.Joined) return 'joined members only';
-  if (visibility === HistoryVisibility.Invited) return 'invited members only';
+  if (visibility === 'world_readable') return 'anyone';
+  if (visibility === 'shared') return 'joined members';
+  if (visibility === 'joined') return 'joined members only';
+  if (visibility === 'invited') return 'invited members only';
   return visibility;
 };
 
@@ -141,14 +162,6 @@ const getCallScopeLabel = (scope?: string): string | undefined => {
   if (scope === 'm.user') return 'breakout call';
   return scope;
 };
-
-const getDisplayName = (room: Room, userId?: string): string => {
-  if (!userId) return 'Someone';
-  return getMemberDisplayName(room, userId) || getMxIdLocalPart(userId) || userId;
-};
-
-const getRoomName = (room: Room | undefined, roomId: string): string =>
-  room?.name || getMxIdLocalPart(room?.getCanonicalAlias() ?? '') || roomId;
 
 const getCallMembershipDetails = (content: SessionMembershipContent): string | undefined => {
   const details = [
@@ -168,7 +181,9 @@ const isCallMembershipRefresh = (
   const relevantKeys = ['application', 'call_id', 'device_id', 'scope', 'm.call.intent'];
 
   return relevantKeys.every((key) => {
-    const nextValue = hasOwnKey(content, key) ? content[key as keyof SessionMembershipContent] : undefined;
+    const nextValue = hasOwnKey(content, key)
+      ? content[key as keyof SessionMembershipContent]
+      : undefined;
     const prevValue = hasOwnKey(prevContent, key)
       ? prevContent[key as keyof SessionMembershipContent]
       : undefined;
@@ -296,23 +311,17 @@ const getSettingPowerChanges = (
 
 /* -------------------------------------------------------------------------- */
 
-export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): StateEventParser => {
-  const mx = useMatrixClient();
-  const onEventClick = opts?.onEventClick;
-
-  const powerLevelsEvent = useStateEvent(room, StateEvent.RoomPowerLevels);
-  const powerLevels = useMemo(
-    () => powerLevelsEvent?.getContent<IPowerLevelsContent>() ?? {},
-    [powerLevelsEvent]
-  );
-  const powerLevelTags: PowerLevelTags = usePowerLevelTags(room, powerLevels);
-  const powerName = (power: number): string => getPowerLevelTag(powerLevelTags, power).name;
+export const makeStateEventParser = (context: StateEventParserContext): StateEventParser => {
+  const { powerName } = context;
+  const getDisplayName = (userId?: string): string =>
+    userId ? context.memberName(userId) : 'Someone';
+  const getRoomName = (roomId: string): string => context.roomName(roomId) ?? roomId;
 
   const parseStateEvent: StateEventParser = (mEvent) => {
-    const senderName = getDisplayName(room, mEvent.getSender() ?? undefined);
+    const senderName = getDisplayName(mEvent.sender);
 
-    if (mEvent.getType() === StateEvent.RoomCreate) {
-      const content = mEvent.getContent<IRoomCreateContent>();
+    if (mEvent.type === StateEvent.RoomCreate) {
+      const content = mEvent.content as IRoomCreateContent;
       const isSpace = content.type === RoomType.Space;
       const isCall = content.type === RoomType.Call;
 
@@ -322,7 +331,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
 
       const details = [
         content.predecessor?.room_id ? 'Upgraded from an older room' : undefined,
-        typeof content.room_version === 'string' ? `Room version ${content.room_version}` : undefined,
+        typeof content.room_version === 'string'
+          ? `Room version ${content.room_version}`
+          : undefined,
         content['m.federate'] === false ? 'Federation disabled' : undefined,
       ].filter(Boolean);
 
@@ -338,9 +349,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomName) {
-      const content = mEvent.getContent<{ name?: string }>();
-      const prevContent = mEvent.getPrevContent() as { name?: string };
+    if (mEvent.type === StateEvent.RoomName) {
+      const content = mEvent.content as { name?: string };
+      const prevContent = mEvent.prevContent as { name?: string };
       const name = asString(content.name);
       const prevName = asString(prevContent.name);
       let action = ' removed the room name';
@@ -358,9 +369,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomTopic) {
-      const content = mEvent.getContent<{ topic?: string }>();
-      const prevContent = mEvent.getPrevContent() as { topic?: string };
+    if (mEvent.type === StateEvent.RoomTopic) {
+      const content = mEvent.content as { topic?: string };
+      const prevContent = mEvent.prevContent as { topic?: string };
       const topic = asString(content.topic);
       const prevTopic = asString(prevContent.topic);
       let action = ' removed the room topic';
@@ -378,9 +389,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomAvatar) {
-      const content = mEvent.getContent<{ url?: string }>();
-      const prevContent = mEvent.getPrevContent() as { url?: string };
+    if (mEvent.type === StateEvent.RoomAvatar) {
+      const content = mEvent.content as { url?: string };
+      const prevContent = mEvent.prevContent as { url?: string };
       const hasAvatar = typeof content.url === 'string';
       const hadAvatar = typeof prevContent.url === 'string';
       let action = ' removed the room avatar';
@@ -397,9 +408,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomPinnedEvents) {
-      const pinned = asStringArray(mEvent.getContent().pinned);
-      const prevPinned = asStringArray(getObjectContent(mEvent.getPrevContent()).pinned);
+    if (mEvent.type === StateEvent.RoomPinnedEvents) {
+      const pinned = asStringArray(mEvent.content.pinned);
+      const prevPinned = asStringArray(getObjectContent(mEvent.prevContent).pinned);
       const { added, removed } = diffLists(pinned, prevPinned);
 
       if (added.length === 0 && removed.length === 0) {
@@ -422,7 +433,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       else if (added.length > 0)
         action = added.length === 1 ? ' pinned a message' : ` pinned ${added.length} messages`;
       else if (pinned.length === 0 && removed.length > 1) action = ' unpinned all messages';
-      else action = removed.length === 1 ? ' unpinned a message' : ` unpinned ${removed.length} messages`;
+      else
+        action =
+          removed.length === 1 ? ' unpinned a message' : ` unpinned ${removed.length} messages`;
 
       return {
         icon: Icons.Pin,
@@ -432,19 +445,13 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
             {action}
           </>
         ),
-        details: (
-          <EventPreviewList
-            room={room}
-            eventIds={added.length > 0 ? added : removed}
-            onClick={onEventClick}
-          />
-        ),
+        details: context.renderEvents?.(added.length > 0 ? added : removed),
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomPowerLevels) {
-      const content = mEvent.getContent<IPowerLevelsContent>();
-      const prevContent = mEvent.getPrevContent() as IPowerLevelsContent;
+    if (mEvent.type === StateEvent.RoomPowerLevels) {
+      const content = mEvent.content as IPowerLevelsContent;
+      const prevContent = mEvent.prevContent as IPowerLevelsContent;
 
       if (getContentKeys(getObjectContent(prevContent)).length === 0) {
         return {
@@ -464,7 +471,7 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
 
       if (userChanges.length === 1 && settingChanges.length === 0) {
         const [change] = userChanges;
-        const memberName = getDisplayName(room, change.userId);
+        const memberName = getDisplayName(change.userId);
         const promoted = change.to > change.from;
 
         return {
@@ -483,7 +490,7 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       }
 
       const memberLines = userChanges.map(
-        (change) => `${getDisplayName(room, change.userId)} → ${powerName(change.to)}`
+        (change) => `${getDisplayName(change.userId)} → ${powerName(change.to)}`
       );
       const settingLines = settingChanges.map(
         (change) => `${change.label}: ${powerName(change.from)} → ${powerName(change.to)}`
@@ -509,20 +516,20 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomJoinRules) {
-      const content = mEvent.getContent<RoomJoinRulesEventContent>();
+    if (mEvent.type === StateEvent.RoomJoinRules) {
+      const content = mEvent.content as JoinRulesContent;
       const joinRule = getJoinRuleLabel(content.join_rule);
 
       const allowedSpaces = (Array.isArray(content.allow) ? content.allow : [])
         .map((allow) => (typeof allow?.room_id === 'string' ? allow.room_id : undefined))
         .filter((roomId): roomId is string => !!roomId)
-        .map((roomId) => getRoomName(mx.getRoom(roomId) ?? undefined, roomId));
+        .map((roomId) => getRoomName(roomId));
 
       let details = joinRule ? `Now ${joinRule}` : undefined;
       if (allowedSpaces.length > 0) details = `Open to members of ${joinList(allowedSpaces)}`;
 
       return {
-        icon: content.join_rule === JoinRule.Public ? Icons.Globe : Icons.HashLock,
+        icon: content.join_rule === 'public' ? Icons.Globe : Icons.HashLock,
         body: (
           <>
             <b>{senderName}</b>
@@ -533,9 +540,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomCanonicalAlias) {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (mEvent.type === StateEvent.RoomCanonicalAlias) {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const alias = asString(content.alias);
       const prevAlias = asString(prevContent.alias);
       const { added, removed } = diffLists(
@@ -576,8 +583,8 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomHistoryVisibility) {
-      const content = mEvent.getContent<{ history_visibility?: string }>();
+    if (mEvent.type === StateEvent.RoomHistoryVisibility) {
+      const content = mEvent.content as { history_visibility?: string };
       const visibility = getHistoryVisibilityLabel(content.history_visibility);
 
       return {
@@ -592,15 +599,15 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomGuestAccess) {
-      const content = mEvent.getContent<{ guest_access?: string }>();
+    if (mEvent.type === StateEvent.RoomGuestAccess) {
+      const content = mEvent.content as { guest_access?: string };
 
       return {
         icon: Icons.User,
         body: (
           <>
             <b>{senderName}</b>
-            {content.guest_access === GuestAccess.CanJoin
+            {content.guest_access === 'can_join'
               ? ' allowed guest access'
               : ' disabled guest access'}
           </>
@@ -608,10 +615,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomEncryption) {
-      const content = mEvent.getContent<{ algorithm?: string }>();
-      const algorithm =
-        content.algorithm === 'm.megolm.v1.aes-sha2' ? 'Megolm' : content.algorithm;
+    if (mEvent.type === StateEvent.RoomEncryption) {
+      const content = mEvent.content as { algorithm?: string };
+      const algorithm = content.algorithm === 'm.megolm.v1.aes-sha2' ? 'Megolm' : content.algorithm;
 
       return {
         icon: Icons.ShieldLock,
@@ -625,9 +631,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomServerAcl) {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (mEvent.type === StateEvent.RoomServerAcl) {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const allow = asStringArray(content.allow);
       const deny = asStringArray(content.deny);
       const allowDiff = diffLists(allow, asStringArray(prevContent.allow));
@@ -637,7 +643,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
         denyDiff.added.length > 0 ? `Blocked ${joinList(denyDiff.added)}` : undefined,
         denyDiff.removed.length > 0 ? `Unblocked ${joinList(denyDiff.removed)}` : undefined,
         allowDiff.added.length > 0 ? `Allowed ${joinList(allowDiff.added)}` : undefined,
-        allowDiff.removed.length > 0 ? `No longer allowed ${joinList(allowDiff.removed)}` : undefined,
+        allowDiff.removed.length > 0
+          ? `No longer allowed ${joinList(allowDiff.removed)}`
+          : undefined,
       ].filter(Boolean);
 
       if (details.length === 0) {
@@ -661,13 +669,11 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomTombstone) {
-      const content = getObjectContent(mEvent.getContent());
+    if (mEvent.type === StateEvent.RoomTombstone) {
+      const content = getObjectContent(mEvent.content);
       const replacementRoomId = asString(content.replacement_room);
       const reason = asString(content.body);
-      const replacementName = replacementRoomId
-        ? getRoomName(mx.getRoom(replacementRoomId) ?? undefined, replacementRoomId)
-        : undefined;
+      const replacementName = replacementRoomId ? getRoomName(replacementRoomId) : undefined;
 
       return {
         icon: Icons.ArrowGoRight,
@@ -683,9 +689,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.RoomThirdPartyInvite) {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (mEvent.type === StateEvent.RoomThirdPartyInvite) {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const invitee =
         asString(content.display_name) ?? asString(prevContent.display_name) ?? 'someone';
       const revoked = getContentKeys(content).length === 0;
@@ -703,13 +709,12 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.SpaceChild) {
-      const content = getObjectContent(mEvent.getContent());
-      const stateKey = mEvent.getStateKey();
+    if (mEvent.type === StateEvent.SpaceChild) {
+      const content = getObjectContent(mEvent.content);
+      const { stateKey } = mEvent;
       if (!stateKey) return null;
 
-      const childRoom = mx.getRoom(stateKey);
-      const childName = getRoomName(childRoom ?? undefined, stateKey);
+      const childName = getRoomName(stateKey);
       const added = getContentKeys(content).length > 0;
 
       return {
@@ -726,13 +731,12 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.SpaceParent) {
-      const content = getObjectContent(mEvent.getContent());
-      const stateKey = mEvent.getStateKey();
+    if (mEvent.type === StateEvent.SpaceParent) {
+      const content = getObjectContent(mEvent.content);
+      const { stateKey } = mEvent;
       if (!stateKey) return null;
 
-      const parentRoom = mx.getRoom(stateKey);
-      const parentName = getRoomName(parentRoom ?? undefined, stateKey);
+      const parentName = getRoomName(stateKey);
       const linked = getContentKeys(content).length > 0;
 
       return {
@@ -748,9 +752,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.PoniesRoomEmotes) {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (mEvent.type === StateEvent.PoniesRoomEmotes) {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const images = getContentKeys(getObjectContent(content.images));
       const prevImages = getContentKeys(getObjectContent(prevContent.images));
       const { added, removed } = diffLists(images, prevImages);
@@ -776,8 +780,8 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === StateEvent.PowerLevelTags) {
-      const tags = getContentKeys(getObjectContent(mEvent.getContent()));
+    if (mEvent.type === StateEvent.PowerLevelTags) {
+      const tags = getContentKeys(getObjectContent(mEvent.content));
 
       return {
         icon: Icons.Power,
@@ -791,14 +795,16 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (WIDGET_TYPES.includes(mEvent.getType())) {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (WIDGET_TYPES.includes(mEvent.type)) {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const hasContent = getContentKeys(content).length > 0;
       const hadContent = getContentKeys(prevContent).length > 0;
       const source = hasContent ? content : prevContent;
       const widgetName =
-        asString(source.name) ?? asString(source.type) ?? asString(getObjectContent(source.data).title);
+        asString(source.name) ??
+        asString(source.type) ??
+        asString(getObjectContent(source.data).title);
 
       let action = ' removed a widget';
       if (hasContent) action = hadContent ? ' updated a widget' : ' added a widget';
@@ -815,9 +821,10 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === 'm.room.retention') {
-      const content = getObjectContent(mEvent.getContent());
-      const maxLifetime = typeof content.max_lifetime === 'number' ? content.max_lifetime : undefined;
+    if (mEvent.type === 'm.room.retention') {
+      const content = getObjectContent(mEvent.content);
+      const maxLifetime =
+        typeof content.max_lifetime === 'number' ? content.max_lifetime : undefined;
       const days = maxLifetime ? Math.round(maxLifetime / (24 * 60 * 60 * 1000)) : undefined;
 
       return {
@@ -832,11 +839,11 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === 'm.room.aliases') {
-      const server = mEvent.getStateKey();
+    if (mEvent.type === 'm.room.aliases') {
+      const server = mEvent.stateKey;
       const { added, removed } = diffLists(
-        asStringArray(getObjectContent(mEvent.getContent()).aliases),
-        asStringArray(getObjectContent(mEvent.getPrevContent()).aliases)
+        asStringArray(getObjectContent(mEvent.content).aliases),
+        asStringArray(getObjectContent(mEvent.prevContent).aliases)
       );
 
       const details = [
@@ -857,9 +864,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (mEvent.getType() === 'org.matrix.msc3401.call') {
-      const content = getObjectContent(mEvent.getContent());
-      const prevContent = getObjectContent(mEvent.getPrevContent());
+    if (mEvent.type === 'org.matrix.msc3401.call') {
+      const content = getObjectContent(mEvent.content);
+      const prevContent = getObjectContent(mEvent.prevContent);
       const hasContent = getContentKeys(content).length > 0;
       const hadPrevContent = getContentKeys(prevContent).length > 0;
       let action = ' ended the room call';
@@ -877,9 +884,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
       };
     }
 
-    if (CALL_MEMBER_TYPES.includes(mEvent.getType())) {
-      const content = mEvent.getContent<SessionMembershipContent>();
-      const prevContent = mEvent.getPrevContent() as SessionMembershipContent;
+    if (CALL_MEMBER_TYPES.includes(mEvent.type)) {
+      const content = mEvent.content as SessionMembershipContent;
+      const prevContent = mEvent.prevContent as SessionMembershipContent;
       const hasContent = getContentKeys(getObjectContent(content)).length > 0;
       const hadPrevContent = getContentKeys(getObjectContent(prevContent)).length > 0;
       const details = getCallMembershipDetails(hasContent ? content : prevContent);
@@ -938,7 +945,9 @@ export const useStateEventParser = (room: Room, opts?: StateEventParserOpts): St
         ),
         details:
           changedKeys.length > 0
-            ? `${changedKeys.length} call setting ${changedKeys.length === 1 ? 'changed' : 'changes'}`
+            ? `${changedKeys.length} call setting ${
+                changedKeys.length === 1 ? 'changed' : 'changes'
+              }`
             : details,
       };
     }

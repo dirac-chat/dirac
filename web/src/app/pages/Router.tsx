@@ -35,7 +35,7 @@ import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
 import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
 import { AppBackend, loggedInAccounts } from '../state/backend';
-import { RoomPending } from './client/RoomPending';
+import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
 import { PanelErrorBoundary, RouteErrorScreen } from '../components/error-boundary';
@@ -156,7 +156,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_ROOM_PATH} element={<RoomPending />} />
+          <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route
           path={DIRECT_PATH}
@@ -173,7 +173,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_ROOM_PATH} element={<RoomPending />} />
+          <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route
           path={SPACE_PATH}
@@ -192,7 +192,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_ROOM_PATH} element={<RoomPending />} />
+          <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         {/* Explore, create, inbox, the lobby, search and the room view itself
             return here as they move to the backend. */}

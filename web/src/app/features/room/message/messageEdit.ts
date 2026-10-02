@@ -1,30 +1,20 @@
 import { Descendant, Editor } from 'slate';
 import {
-  IContent,
-  IMentions,
-  MatrixClient,
-  MatrixEvent,
-  MsgType,
-  RelationType,
-  Room,
-} from 'matrix-js-sdk';
-import {
+  collectMentions,
   customHtmlEqualsPlainText,
-  getMentions,
   toMatrixCustomHTML,
   toPlainText,
   trimCustomHtml,
 } from '../../../components/editor/output';
 import { htmlToEditorInput, plainToEditorInput } from '../../../components/editor/input';
-import { getEditedEvent, getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
-import { getCachedMessage } from '../../../plugins/message-cache';
+import { getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
+import { EventItem } from '../../../../backend/protocol.gen';
+import { messageContent } from './messageEmojis';
 
-const MEDIA_MSGTYPES: ReadonlySet<string> = new Set([
-  MsgType.Image,
-  MsgType.Video,
-  MsgType.Audio,
-  MsgType.File,
-]);
+type Content = Record<string, unknown>;
+type Mentions = { user_ids?: string[]; room?: boolean };
+
+const MEDIA_MSGTYPES: ReadonlySet<string> = new Set(['m.image', 'm.video', 'm.audio', 'm.file']);
 
 const isMediaMsgType = (msgtype: unknown): boolean =>
   typeof msgtype === 'string' && MEDIA_MSGTYPES.has(msgtype);
@@ -35,8 +25,8 @@ const isMediaMsgType = (msgtype: unknown): boolean =>
  * present and differs from `body`; a bare attachment has no caption, so editing
  * starts from an empty editor (letting the user add one).
  */
-const getEditableText = (content: IContent): [string | undefined, string | undefined] => {
-  const { body, formatted_body: customHtml, filename }: Record<string, unknown> = content;
+const getEditableText = (content: Content): [string | undefined, string | undefined] => {
+  const { body, formatted_body: customHtml, filename } = content;
   if (isMediaMsgType(content.msgtype)) {
     const hasCaption = typeof filename === 'string' && filename !== body;
     if (!hasCaption) return [undefined, undefined];
@@ -48,60 +38,34 @@ const getEditableText = (content: IContent): [string | undefined, string | undef
 };
 
 /**
- * The most recent content for an editable message, following any prior edit
- * (`m.new_content`).
- */
-const getLatestContent = (room: Room, mEvent: MatrixEvent): IContent => {
-  const evtId = mEvent.getId()!;
-  const evtTimeline = room.getTimelineForEvent(evtId);
-  const editedEvent = evtTimeline && getEditedEvent(evtId, mEvent, evtTimeline.getTimelineSet());
-  return editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent();
-};
-
-/**
- * Resolve the most recent editable text / formatted text / mentions for an
- * editable message, following any prior edit (`m.new_content`).
- */
-const getPrevBodyAndFormattedBody = (
-  room: Room,
-  mEvent: MatrixEvent
-): [string | undefined, string | undefined, IMentions | undefined] => {
-  const content = getLatestContent(room, mEvent);
-  const [body, customHtml] = getEditableText(content);
-  const mMentions: IMentions | undefined = content['m.mentions'];
-
-  return [body, customHtml, mMentions];
-};
-
-/**
  * Editor fragment to seed when starting to edit a message — its current body,
  * rendered through the same markdown/html path the composer uses.
  */
-export const getMessageEditInitialValue = (
-  room: Room,
-  mEvent: MatrixEvent,
-  isMarkdown: boolean
-): Descendant[] => {
-  const [body, customHtml] = getPrevBodyAndFormattedBody(room, mEvent);
+export const getMessageEditInitialValue = (item: EventItem, isMarkdown: boolean): Descendant[] => {
+  const [body, customHtml] = getEditableText(messageContent(item) ?? {});
 
   return typeof customHtml === 'string'
     ? htmlToEditorInput(customHtml, isMarkdown)
     : plainToEditorInput(typeof body === 'string' ? body : '', isMarkdown);
 };
 
+/** What an edit sends: the new content, and who the edit itself notifies. */
+export type MessageEdit = {
+  content: Content;
+  mentions: Mentions;
+};
+
 /**
- * Build the `m.replace` content for an edited message from the current editor
- * state. Returns `undefined` when the message is empty or unchanged, in which
- * case no edit should be sent.
+ * Builds the new content of an edited message from the current editor state.
+ * Returns `undefined` when the message is empty or unchanged, in which case
+ * no edit should be sent.
  */
-export const getMessageEditContent = (
-  mx: MatrixClient,
-  room: Room,
-  roomId: string,
-  mEvent: MatrixEvent,
+export const getMessageEdit = (
+  ownUserId: string,
+  item: EventItem,
   editor: Editor,
   isMarkdown: boolean
-): IContent | undefined => {
+): MessageEdit | undefined => {
   const plainText = toPlainText(editor.children, isMarkdown).trim();
   const customHtml = trimCustomHtml(
     toMatrixCustomHTML(editor.children, {
@@ -111,10 +75,11 @@ export const getMessageEditContent = (
     })
   );
 
-  const latestContent = getLatestContent(room, mEvent);
+  const latestContent = messageContent(item) ?? {};
   const isMedia = isMediaMsgType(latestContent.msgtype);
 
-  const [prevBody, prevCustomHtml, prevMentions] = getPrevBodyAndFormattedBody(room, mEvent);
+  const [prevBody, prevCustomHtml] = getEditableText(latestContent);
+  const prevMentions = latestContent['m.mentions'] as Mentions | undefined;
 
   // A text message can't be emptied; a media caption can (revert to bare media).
   if (plainText === '' && !isMedia) return undefined;
@@ -134,14 +99,12 @@ export const getMessageEditContent = (
     return undefined;
   }
 
-  const mentionData = getMentions(mx, roomId, editor);
+  const mentionData = collectMentions(ownUserId, editor);
   // The reply relation survives an edit, but its implicit recipient has no
   // mention node in the editor. Preserve an existing reply mention without
   // turning a previously silent reply into a ping.
-  const replyEventId = mEvent.getWireContent()['m.relates_to']?.['m.in_reply_to']?.event_id;
-  const replySender = replyEventId
-    ? room.findEventById(replyEventId)?.getSender() ?? getCachedMessage(replyEventId)?.sender
-    : undefined;
+  const replyTarget = item.inReplyTo?.event;
+  const replySender = replyTarget?.t === 'ready' ? replyTarget.event.sender : undefined;
   if (replySender && prevMentions?.user_ids?.includes(replySender)) {
     mentionData.users.add(replySender);
   }
@@ -153,13 +116,13 @@ export const getMessageEditContent = (
     mentionData.room && prevMentions?.room !== true
   );
 
-  let newContent: IContent;
+  let newContent: Content;
   if (isMedia) {
     // Preserve the attachment (url/file/info/filename/spoiler…) and replace only
     // the caption — the edit must not drop the media or it would corrupt the event.
-    const base: IContent = { ...latestContent };
+    const base: Content = { ...latestContent };
     delete base['m.relates_to'];
-    delete (base as Record<string, unknown>)['m.new_content'];
+    delete base['m.new_content'];
     delete base.format;
     delete base.formatted_body;
     delete base['m.mentions'];
@@ -167,9 +130,7 @@ export const getMessageEditContent = (
     if (plainText === '') {
       // Cleared caption: body falls back to the filename so it renders bare again.
       newContent.body =
-        typeof latestContent.filename === 'string'
-          ? latestContent.filename
-          : (latestContent.body as string);
+        typeof latestContent.filename === 'string' ? latestContent.filename : latestContent.body;
     } else {
       newContent.body = plainText;
       if (!customHtmlEqualsPlainText(customHtml, plainText)) {
@@ -190,14 +151,5 @@ export const getMessageEditContent = (
     }
   }
 
-  return {
-    ...newContent,
-    'm.mentions': editMentions,
-    body: `* ${newContent.body}`,
-    'm.new_content': newContent,
-    'm.relates_to': {
-      event_id: mEvent.getId(),
-      rel_type: RelationType.Replace,
-    },
-  };
+  return { content: newContent, mentions: editMentions };
 };

@@ -13,34 +13,22 @@ import {
   as,
   config,
 } from 'folds';
-import { Room, Thread } from 'matrix-js-sdk';
-import { useRoomEventReaders } from '../../hooks/useRoomEventReaders';
-import { getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
 import * as css from './EventReaders.css';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { UserAvatar } from '../user-avatar';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
-import { useSpaceOptionally } from '../../hooks/useSpace';
-import { getMouseEventCords } from '../../utils/dom';
+import { EventItem } from '../../../backend/protocol.gen';
+import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 
 export type EventReadersProps = {
-  room: Room;
-  thread?: Thread | null;
-  eventId: string;
+  roomId: string;
+  /** The event whose readers are shown, as it was when the list opened. */
+  item: EventItem;
   requestClose: () => void;
 };
 export const EventReaders = as<'div', EventReadersProps>(
-  ({ className, room, thread, eventId, requestClose, ...props }, ref) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
-    const latestEventReaders = useRoomEventReaders(room, eventId, thread);
-    const openProfile = useOpenUserRoomProfile();
-    const space = useSpaceOptionally();
-
-    const getName = (userId: string) =>
-      getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
+  ({ className, roomId, item, requestClose, ...props }, ref) => {
+    const mediaUrl = useMediaUrl();
+    const memberOf = useMemberLookup(roomId);
 
     return (
       <Box
@@ -60,40 +48,20 @@ export const EventReaders = as<'div', EventReadersProps>(
         <Box grow="Yes">
           <Scroll visibility="Hover" hideTrack size="300">
             <Box className={css.Content} direction="Column">
-              {latestEventReaders.map((readerId) => {
-                const name = getName(readerId);
-                const avatarMxcUrl = room.getMember(readerId)?.getMxcAvatarUrl();
-                const avatarUrl = avatarMxcUrl
-                  ? mx.mxcUrlToHttp(
-                      avatarMxcUrl,
-                      100,
-                      100,
-                      'crop',
-                      undefined,
-                      false,
-                      useAuthentication
-                    )
-                  : undefined;
+              {item.receipts.map(({ userId: readerId }) => {
+                const member = memberOf(readerId);
+                const name = memberName(member, readerId);
 
                 return (
                   <MenuItem
                     key={readerId}
                     style={{ padding: `0 ${config.space.S200}` }}
                     radii="400"
-                    onClick={(event) => {
-                      openProfile(
-                        room.roomId,
-                        space?.roomId,
-                        readerId,
-                        getMouseEventCords(event.nativeEvent),
-                        'Bottom'
-                      );
-                    }}
                     before={
                       <Avatar size="200">
                         <UserAvatar
                           userId={readerId}
-                          src={avatarUrl ?? undefined}
+                          src={mediaUrl(member?.avatarUrl, 100)}
                           alt={name}
                           renderFallback={() => <Icon size="50" src={Icons.User} filled />}
                         />

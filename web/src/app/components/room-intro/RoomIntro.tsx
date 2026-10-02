@@ -1,52 +1,40 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback } from 'react';
 import { Avatar, Box, Button, Spinner, Text, as } from 'folds';
-import { Room } from 'matrix-js-sdk';
-import { useAtomValue } from 'jotai';
-import { IRoomCreateContent, Membership, StateEvent } from '../../../types/matrix/room';
-import { getMemberDisplayName, getStateEvent } from '../../utils/room';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { timeDayMonthYear, timeHourMinute } from '../../utils/time';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { RoomAvatar } from '../room-avatar';
 import { nameInitials } from '../../utils/common';
-import { useRoomAvatar, useRoomName, useRoomTopic } from '../../hooks/useRoomMeta';
-import { mDirectAtom } from '../../state/mDirectList';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
-import { InviteUserPrompt } from '../invite-user-prompt';
+import { RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
+import { useCommand } from '../../../backend/hooks';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { useMediaUrl } from '../../hooks/useMediaClient';
+import { roomAvatarMxc } from '../../state/rooms';
+import { memberName, useMember } from '../../hooks/useMembers';
 
 export type RoomIntroProps = {
-  room: Room;
+  room: RoomSummary;
+  details: RoomDetails;
+  direct: boolean;
 };
 
-export const RoomIntro = as<'div', RoomIntroProps>(({ room, ...props }, ref) => {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...props }, ref) => {
+  const command = useCommand();
+  const mediaUrl = useMediaUrl();
   const { navigateRoom } = useRoomNavigate();
-  const mDirects = useAtomValue(mDirectAtom);
-  const [invitePrompt, setInvitePrompt] = useState(false);
 
-  const createEvent = getStateEvent(room, StateEvent.RoomCreate);
-  const avatarMxc = useRoomAvatar(room, mDirects.has(room.roomId));
-  const name = useRoomName(room);
-  const topic = useRoomTopic(room);
-  const avatarHttpUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
-
-  const createContent = createEvent?.getContent<IRoomCreateContent>();
-  const ts = createEvent?.getTs();
-  const creatorId = createEvent?.getSender();
-  const creatorName =
-    creatorId && (getMemberDisplayName(room, creatorId) ?? getMxIdLocalPart(creatorId));
-  const prevRoomId = createContent?.predecessor?.room_id;
+  const avatarMxc = roomAvatarMxc(room, direct);
+  const { name, topic } = room;
+  const creatorId: string | undefined = details.creators[0];
+  const creator = useMember(room.roomId, creatorId ?? '');
+  const prevRoomId = details.predecessor;
+  const prevRoom = useRoomSummary(prevRoomId ?? '');
 
   const [prevRoomState, joinPrevRoom] = useAsyncCallback(
-    useCallback(async (roomId: string) => mx.joinRoom(roomId), [mx])
+    useCallback(
+      async (roomId: string) => command('room.join', { idOrAlias: roomId, via: [] }),
+      [command]
+    )
   );
-
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
 
   return (
     <Box direction="Column" grow="Yes" gap="500" {...props} ref={ref}>
@@ -54,7 +42,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, ...props }, ref) => 
         <Avatar size="500">
           <RoomAvatar
             roomId={room.roomId}
-            src={avatarHttpUrl ?? undefined}
+            src={mediaUrl(avatarMxc)}
             alt={name}
             renderFallback={() => <Text size="H2">{nameInitials(name)}</Text>}
           />
@@ -68,26 +56,18 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, ...props }, ref) => 
           <Text size="T400" priority="400">
             {typeof topic === 'string' ? topic : 'This is the beginning of conversation.'}
           </Text>
-          {creatorName && ts && (
+          {creatorId && (
             <Text size="T200" priority="300">
               {'Created by '}
-              <b>@{creatorName}</b>
-              {` on ${timeDayMonthYear(ts)} ${timeHourMinute(ts, hour24Clock)}`}
+              <b>@{memberName(creator, creatorId)}</b>
             </Text>
           )}
         </Box>
         <Box gap="200" wrap="Wrap">
-          <Button onClick={() => setInvitePrompt(true)} variant="Secondary" size="300" radii="300">
-            <Text size="B300">Invite Member</Text>
-          </Button>
-
-          {invitePrompt && (
-            <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
-          )}
           {typeof prevRoomId === 'string' &&
-            (mx.getRoom(prevRoomId)?.getMyMembership() === Membership.Join ? (
+            (prevRoom?.membership === 'joined' ? (
               <Button
-                onClick={() => navigateRoom(prevRoomId, createContent?.predecessor?.event_id)}
+                onClick={() => navigateRoom(prevRoomId)}
                 variant="Success"
                 size="300"
                 fill="Soft"
@@ -97,7 +77,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, ...props }, ref) => 
               </Button>
             ) : (
               <Button
-                onClick={() => joinPrevRoom(prevRoomId)}
+                onClick={() => joinPrevRoom(prevRoomId).catch(() => undefined)}
                 variant="Secondary"
                 size="300"
                 fill="Soft"

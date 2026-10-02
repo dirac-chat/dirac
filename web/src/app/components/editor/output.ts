@@ -201,7 +201,10 @@ export type MentionsData = {
   room: boolean;
   users: Set<string>;
 };
-export const getMentions = (mx: MatrixClient, roomId: string, editor: Editor): MentionsData => {
+/**
+ * The users and the room a draft mentions, the author left out.
+ */
+export const collectMentions = (ownUserId: string | null, editor: Editor): MentionsData => {
   const mentionData: MentionsData = {
     room: false,
     users: new Set(),
@@ -216,7 +219,7 @@ export const getMentions = (mx: MatrixClient, roomId: string, editor: Editor): M
         mentionData.room = true;
       }
       
-      if (isUserId(node.id) && node.id !== mx.getUserId()) {
+      if (isUserId(node.id) && node.id !== ownUserId) {
         mentionData.users.add(node.id);
       }
 
@@ -230,3 +233,6 @@ export const getMentions = (mx: MatrixClient, roomId: string, editor: Editor): M
 
   return mentionData;
 };
+
+export const getMentions = (mx: MatrixClient, roomId: string, editor: Editor): MentionsData =>
+  collectMentions(mx.getUserId(), editor);

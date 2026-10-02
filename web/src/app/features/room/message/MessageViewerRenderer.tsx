@@ -43,8 +43,8 @@ export function MessageViewerRenderer() {
         drawerMaxWidth={480}
       >
         <ReactionViewer
-          room={viewer.room}
-          relations={viewer.relations}
+          roomId={viewer.roomId}
+          item={viewer.item}
           initialKey={viewer.initialKey}
           requestClose={close}
         />
@@ -76,7 +76,7 @@ export function MessageViewerRenderer() {
   if (viewer.kind === 'report') {
     return (
       <DrawerOrModal open requestClose={close} scope="message-report" dialog label="Report Message">
-        <MessageReportViewer room={viewer.room} mEvent={viewer.mEvent} requestClose={close} />
+        <MessageReportViewer roomId={viewer.roomId} eventId={viewer.eventId} requestClose={close} />
       </DrawerOrModal>
     );
   }
@@ -102,19 +102,19 @@ export function MessageViewerRenderer() {
   if (viewer.kind === 'delete') {
     return (
       <DrawerOrModal open requestClose={close} scope="message-delete" modalFlexHeight>
-        <MessageDeleteViewer room={viewer.room} mEvent={viewer.mEvent} requestClose={close} />
+        <MessageDeleteViewer
+          roomId={viewer.roomId}
+          focus={viewer.focus}
+          itemId={viewer.itemId}
+          requestClose={close}
+        />
       </DrawerOrModal>
     );
   }
 
   return (
     <DrawerOrModal open requestClose={close} scope="message-read-receipts">
-      <EventReaders
-        room={viewer.room}
-        thread={viewer.thread}
-        eventId={viewer.eventId}
-        requestClose={close}
-      />
+      <EventReaders roomId={viewer.roomId} item={viewer.item} requestClose={close} />
     </DrawerOrModal>
   );
 }

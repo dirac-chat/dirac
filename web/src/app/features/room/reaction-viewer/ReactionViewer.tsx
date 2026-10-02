@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useState } from 'react';
 import classNames from 'classnames';
 import {
   Avatar,
@@ -14,59 +14,34 @@ import {
   as,
   config,
 } from 'folds';
-import { MatrixEvent, Room, RoomMember } from 'matrix-js-sdk';
-import { Relations } from 'matrix-js-sdk/lib/models/relations';
-import { getMemberDisplayName } from '../../../utils/room';
-import { eventWithShortcode, getMxIdLocalPart } from '../../../utils/matrix';
 import * as css from './ReactionViewer.css';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRelations } from '../../../hooks/useRelations';
 import { Reaction } from '../../../components/message';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../../plugins/emoji';
 import { UserAvatar } from '../../../components/user-avatar';
-import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
-import { useSpaceOptionally } from '../../../hooks/useSpace';
-import { getMouseEventCords } from '../../../utils/dom';
 import { EmojiPreview } from '../../../components/EmojiPreview';
+import { EventItem } from '../../../../backend/protocol.gen';
+import { memberName, useMemberLookup } from '../../../hooks/useMembers';
+import { useMediaUrl } from '../../../hooks/useMediaClient';
 
 export type ReactionViewerProps = {
-  room: Room;
+  roomId: string;
   initialKey?: string;
-  relations: Relations;
+  /** The event whose reactions are shown, as it was when the viewer opened. */
+  item: EventItem;
   requestClose: () => void;
 };
 export const ReactionViewer = as<'div', ReactionViewerProps>(
-  ({ className, room, initialKey, relations, requestClose, ...props }, ref) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
-    const reactions = useRelations(
-      relations,
-      useCallback((rel) => [...(rel.getSortedAnnotationsByKey() ?? [])], [])
+  ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
+    const mediaUrl = useMediaUrl();
+    const memberOf = useMemberLookup(roomId);
+    const { reactions } = item;
+
+    const [selectedKey, setSelectedKey] = useState<string>(
+      () => initialKey ?? reactions[0]?.key ?? ''
     );
-    const space = useSpaceOptionally();
-    const openProfile = useOpenUserRoomProfile();
 
-    const [selectedKey, setSelectedKey] = useState<string>(() => {
-      if (initialKey) return initialKey;
-      const defaultReaction = reactions.find((reaction) => typeof reaction[0] === 'string');
-      return defaultReaction ? defaultReaction[0] : '';
-    });
-
-    const getName = (member: RoomMember) =>
-      getMemberDisplayName(room, member.userId) ?? getMxIdLocalPart(member.userId) ?? member.userId;
-
-    const getReactionsForKey = (key: string): MatrixEvent[] => {
-      const reactSet = reactions.find(([k]) => k === key)?.[1];
-      if (!reactSet) return [];
-      return Array.from(reactSet);
-    };
-
-    const selectedReactions = getReactionsForKey(selectedKey);
-    const selectedShortcode =
-      selectedReactions.find(eventWithShortcode)?.getContent().shortcode ??
-      getShortcodeFor(getHexcodeForEmoji(selectedKey)) ??
-      selectedKey;
+    const selectedSenders = reactions.find((group) => group.key === selectedKey)?.senders ?? [];
+    const selectedShortcode = getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
 
     return (
       <Box
@@ -87,20 +62,16 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
               gap="200"
               alignItems="Center"
             >
-              {reactions.map(([key, evts]) => {
-                if (typeof key !== 'string') return null;
-                return (
-                  <Reaction
-                    roomId={room.roomId}
-                    key={key}
-                    reaction={key}
-                    shortcode={Array.from(evts).find(eventWithShortcode)?.getContent().shortcode}
-                    count={evts.size}
-                    aria-selected={key === selectedKey}
-                    onClick={() => setSelectedKey(key)}
-                  />
-                );
-              })}
+              {reactions.map(({ key, senders }) => (
+                <Reaction
+                  roomId={roomId}
+                  key={key}
+                  reaction={key}
+                  count={senders.length}
+                  aria-selected={key === selectedKey}
+                  onClick={() => setSelectedKey(key)}
+                />
+              ))}
             </Box>
           </Scroll>
         </Box>
@@ -117,45 +88,21 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
           <Box grow="Yes">
             <Scroll visibility="Hover" hideTrack size="300">
               <Box className={css.Content} direction="Column">
-                <EmojiPreview emoji={selectedKey} roomId={room.roomId} />
-                {selectedReactions.map((mEvent) => {
-                  const senderId = mEvent.getSender();
-                  if (!senderId) return null;
-                  const member = room.getMember(senderId);
-                  const name = (member ? getName(member) : getMxIdLocalPart(senderId)) ?? senderId;
-
-                  const avatarMxcUrl = member?.getMxcAvatarUrl();
-                  const avatarUrl = avatarMxcUrl
-                    ? mx.mxcUrlToHttp(
-                        avatarMxcUrl,
-                        100,
-                        100,
-                        'crop',
-                        undefined,
-                        false,
-                        useAuthentication
-                      )
-                    : undefined;
+                <EmojiPreview emoji={selectedKey} roomId={roomId} />
+                {selectedSenders.map(({ userId: senderId }) => {
+                  const member = memberOf(senderId);
+                  const name = memberName(member, senderId);
 
                   return (
                     <MenuItem
                       key={senderId}
                       style={{ padding: `0 ${config.space.S200}` }}
                       radii="400"
-                      onClick={(event) => {
-                        openProfile(
-                          room.roomId,
-                          space?.roomId,
-                          senderId,
-                          getMouseEventCords(event.nativeEvent),
-                          'Bottom'
-                        );
-                      }}
                       before={
                         <Avatar size="200">
                           <UserAvatar
                             userId={senderId}
-                            src={avatarUrl ?? undefined}
+                            src={mediaUrl(member?.avatarUrl, 100)}
                             alt={name}
                             renderFallback={() => <Icon size="50" src={Icons.User} filled />}
                           />

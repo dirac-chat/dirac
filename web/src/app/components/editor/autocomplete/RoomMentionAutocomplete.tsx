@@ -1,12 +1,13 @@
-import React, { KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect } from 'react';
+import React, { KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo } from 'react';
 import { Editor } from 'slate';
 import { Avatar, Icon, Icons, MenuItem, Text } from 'folds';
-import { JoinRule, MatrixClient } from 'matrix-js-sdk';
 import { useAtomValue } from 'jotai';
 
 import { createMentionElement, moveCursor, replaceWithElement } from '../utils';
-import { getDirectRoomAvatarUrl } from '../../../utils/room';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useRooms } from '../../../hooks/useRooms';
+import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { useAccount } from '../../../../backend/hooks';
+import { byActivity, roomAvatarMxc } from '../../../state/rooms';
 import { AutocompleteQuery } from './autocompleteQuery';
 import { AutocompleteMenu } from './AutocompleteMenu';
 import { getMxIdServer, isRoomAlias } from '../../../utils/matrix';
@@ -15,16 +16,14 @@ import { onTabPress } from '../../../utils/keyboard';
 import { useKeyDown } from '../../../hooks/useKeyDown';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { factoryRoomIdByActivity } from '../../../utils/sort';
 import { RoomAvatar, RoomIcon } from '../../room-avatar';
-import { getViaServers } from '../../../plugins/via-servers';
 
 type MentionAutoCompleteHandler = (roomAliasOrId: string, name: string) => void;
 
-const roomAliasFromQueryText = (mx: MatrixClient, text: string) =>
+const roomAliasFromQueryText = (ownUserId: string, text: string) =>
   isRoomAlias(`#${text}`)
     ? `#${text}`
-    : `#${text}${text.endsWith(':') ? '' : ':'}${getMxIdServer(mx.getUserId() ?? '')}`;
+    : `#${text}${text.endsWith(':') ? '' : ':'}${getMxIdServer(ownUserId)}`;
 
 function UnknownRoomMentionItem({
   query,
@@ -33,8 +32,8 @@ function UnknownRoomMentionItem({
   query: AutocompleteQuery<string>;
   handleAutocomplete: MentionAutoCompleteHandler;
 }) {
-  const mx = useMatrixClient();
-  const roomAlias: string = roomAliasFromQueryText(mx, query.text);
+  const ownUserId = useAccount();
+  const roomAlias: string = roomAliasFromQueryText(ownUserId, query.text);
 
   const handleSelect = () => handleAutocomplete(roomAlias, roomAlias);
 
@@ -76,22 +75,24 @@ export function RoomMentionAutocomplete({
   query,
   requestClose,
 }: RoomMentionAutocompleteProps) {
-  const mx = useMatrixClient();
+  const ownUserId = useAccount();
+  const rooms = useRooms();
+  const mediaUrl = useMediaUrl();
   const mDirects = useAtomValue(mDirectAtom);
 
-  const allRooms = useAtomValue(allRoomsAtom).sort(factoryRoomIdByActivity(mx));
+  const joinedRooms = useAtomValue(allRoomsAtom);
+  const allRooms = useMemo(() => [...joinedRooms].sort(byActivity(rooms)), [joinedRooms, rooms]);
 
   const [result, search, resetSearch] = useAsyncSearch(
     allRooms,
     useCallback(
       (rId) => {
-        const r = mx.getRoom(rId);
+        const r = rooms.get(rId);
         if (!r) return 'Unknown Room';
-        const alias = r.getCanonicalAlias();
-        if (alias) return [r.name, alias];
+        if (r.canonicalAlias) return [r.name, r.canonicalAlias];
         return r.name;
       },
-      [mx]
+      [rooms]
     ),
     SEARCH_OPTIONS
   );
@@ -104,14 +105,10 @@ export function RoomMentionAutocomplete({
   }, [query.text, search, resetSearch]);
 
   const handleAutocomplete: MentionAutoCompleteHandler = (roomAliasOrId, name) => {
-    const mentionRoom = mx.getRoom(roomAliasOrId);
-    const viaServers = mentionRoom ? getViaServers(mentionRoom) : undefined;
     const mentionEl = createMentionElement(
       roomAliasOrId,
       name.startsWith('#') ? name : `#${name}`,
-      roomId === roomAliasOrId || mx.getRoom(roomId)?.getCanonicalAlias() === roomAliasOrId,
-      undefined,
-      viaServers
+      roomId === roomAliasOrId || rooms.get(roomId)?.canonicalAlias === roomAliasOrId
     );
     replaceWithElement(editor, query.range, mentionEl);
     moveCursor(editor, true);
@@ -121,14 +118,14 @@ export function RoomMentionAutocomplete({
   useKeyDown(window, (evt: KeyboardEvent) => {
     onTabPress(evt, () => {
       if (autoCompleteRoomIds.length === 0) {
-        const alias = roomAliasFromQueryText(mx, query.text);
+        const alias = roomAliasFromQueryText(ownUserId, query.text);
         handleAutocomplete(alias, alias);
         return;
       }
       const rId = autoCompleteRoomIds[0];
-      const r = mx.getRoom(rId);
+      const r = rooms.get(rId);
       const name = r?.name ?? rId;
-      handleAutocomplete(r?.getCanonicalAlias() ?? rId, name);
+      handleAutocomplete(r?.canonicalAlias ?? rId, name);
     });
   });
 
@@ -138,11 +135,11 @@ export function RoomMentionAutocomplete({
         <UnknownRoomMentionItem query={query} handleAutocomplete={handleAutocomplete} />
       ) : (
         autoCompleteRoomIds.map((rId) => {
-          const room = mx.getRoom(rId);
+          const room = rooms.get(rId);
           if (!room) return null;
           const dm = mDirects.has(room.roomId);
 
-          const handleSelect = () => handleAutocomplete(room.getCanonicalAlias() ?? rId, room.name);
+          const handleSelect = () => handleAutocomplete(room.canonicalAlias ?? rId, room.name);
 
           return (
             <MenuItem
@@ -155,7 +152,7 @@ export function RoomMentionAutocomplete({
               onClick={handleSelect}
               after={
                 <Text size="T200" priority="300" truncate>
-                  {room.getCanonicalAlias() ?? ''}
+                  {room.canonicalAlias ?? ''}
                 </Text>
               }
               before={
@@ -163,23 +160,19 @@ export function RoomMentionAutocomplete({
                   {dm ? (
                     <RoomAvatar
                       roomId={room.roomId}
-                      src={getDirectRoomAvatarUrl(mx, room)}
+                      src={mediaUrl(roomAvatarMxc(room, true), 32)}
                       alt={room.name}
                       renderFallback={() => (
                         <RoomIcon
                           size="50"
-                          joinRule={room.getJoinRule() ?? JoinRule.Restricted}
-                          roomType={room.getType()}
+                          joinRule={room.joinRule ?? 'restricted'}
+                          roomType={room.roomType}
                           filled
                         />
                       )}
                     />
                   ) : (
-                    <RoomIcon
-                      size="100"
-                      joinRule={room.getJoinRule()}
-                      roomType={room.getType()}
-                    />
+                    <RoomIcon size="100" joinRule={room.joinRule} roomType={room.roomType} />
                   )}
                 </Avatar>
               }

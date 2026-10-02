@@ -1,5 +1,5 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax, no-continue, no-void, no-nested-ternary */
-import { MatrixClient } from 'matrix-js-sdk';
+import { MediaClient } from './mediaClient';
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { packMediaSources, packIsAnimated } from './packMediaSource';
 import { inspectAnimatedImageBytes, isPathologicalResolution } from './animatedImage';
@@ -62,7 +62,7 @@ export type PackDisplayOptions = {
 };
 
 export const loadPackMediaDisplay = async (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxcUrl: string,
   options: PackDisplayOptions
 ): Promise<Blob | undefined> => {

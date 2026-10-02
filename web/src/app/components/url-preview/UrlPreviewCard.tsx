@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { IPreviewUrlResponse, MatrixClient } from 'matrix-js-sdk';
+import type { IPreviewUrlResponse } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import {
   Box,
@@ -23,7 +23,9 @@ import {
   config,
 } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMediaClient } from '../../hooks/useMediaClient';
+import { MediaClient } from '../../utils/media/mediaClient';
+import { useCommand } from '../../../backend/hooks';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
 import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
@@ -249,6 +251,46 @@ function buildTranslationLabel(translation: TwitterTranslation): string {
   return label;
 }
 
+type PreviewCommand = (
+  method: 'raw.request',
+  params: { method: string; path: string; query?: Array<[string, string]> }
+) => Promise<unknown>;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PREVIEW_CACHE_LIMIT = 200;
+const previewCache = new Map<string, Promise<IPreviewUrlResponse>>();
+
+/**
+ * Asks the homeserver for its preview of a link. The answer is kept for the
+ * session, per link and day, so a message shown again does not ask again.
+ */
+const loadUrlPreview = (
+  command: PreviewCommand,
+  url: string,
+  ts: number
+): Promise<IPreviewUrlResponse> => {
+  const day = Math.floor(ts / DAY_MS) * DAY_MS;
+  const key = `${day}_${url}`;
+  const cached = previewCache.get(key);
+  if (cached) return cached;
+  const preview = command('raw.request', {
+    method: 'GET',
+    path: '/_matrix/client/v1/media/preview_url',
+    query: [
+      ['url', url],
+      ['ts', String(day)],
+    ],
+  }) as Promise<IPreviewUrlResponse>;
+  previewCache.set(key, preview);
+  // A failed lookup may work later.
+  preview.catch(() => previewCache.delete(key));
+  if (previewCache.size > PREVIEW_CACHE_LIMIT) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+  return preview;
+};
+
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
@@ -259,8 +301,8 @@ function useAuthenticatedImgSrc(
   useAuthentication: boolean,
   accessToken: string | null
 ): string | null {
-  const mx = useMatrixClient();
-  const { baseUrl } = mx;
+  const mx = useMediaClient();
+  const baseUrl = mx.getHomeserverUrl();
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -707,7 +749,7 @@ function TwitterEmbed({
 }: {
   url: string;
   prev: IPreviewUrlResponse;
-  mx: MatrixClient;
+  mx: MediaClient;
   useAuthentication: boolean;
   onImageClick: (src: string, downloadUrls?: string[]) => void;
   profile: TwitterProfile | null;
@@ -1272,7 +1314,8 @@ export const UrlPreviewCard = as<
     spoilerReason?: string;
   }
 >(({ url, ts, senderId, mediaAutoLoad, markedAsSpoiler, spoilerReason, ...props }, ref) => {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
+  const command = useCommand();
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
   const profileHandle = getTwitterProfileHandle(url);
@@ -1353,7 +1396,7 @@ export const UrlPreviewCard = as<
   // Direct image links collapse to a compact restore chip rather than a URL bar.
   const isImageLink = useMemo(() => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url), [url]);
   const [previewStatus, loadPreview] = useAsyncCallback(
-    useCallback(() => mx.getUrlPreview(getPreviewUrl(url), ts), [url, ts, mx])
+    useCallback(() => loadUrlPreview(command, getPreviewUrl(url), ts), [url, ts, command])
   );
   // Direct image links whole-gate: there is no text to show, so skip even the
   // metadata fetch until the chip is clicked. All other links fetch metadata

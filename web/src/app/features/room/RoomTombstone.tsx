@@ -2,32 +2,30 @@ import React, { useCallback } from 'react';
 import { Box, Button, Spinner, Text, color } from 'folds';
 
 import * as css from './RoomTombstone.css';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { Membership } from '../../../types/matrix/room';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { getViaServers } from '../../plugins/via-servers';
+import { useCommand } from '../../../backend/hooks';
+import { useRoomSummary } from '../../hooks/useRooms';
 
-type RoomTombstoneProps = { roomId: string; body?: string; replacementRoomId: string };
+type RoomTombstoneProps = { roomId: string; body?: string; replacementRoomId?: string };
 export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstoneProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const { navigateRoom } = useRoomNavigate();
+  const replacementRoom = useRoomSummary(replacementRoomId ?? '');
 
   const [joinState, handleJoin] = useAsyncCallback(
-    useCallback(() => {
-      const currentRoom = mx.getRoom(roomId);
-      const via = currentRoom ? getViaServers(currentRoom) : [];
-      return mx.joinRoom(replacementRoomId, {
-        viaServers: via,
-      });
-    }, [mx, roomId, replacementRoomId])
+    useCallback(async () => {
+      if (!replacementRoomId) throw new Error('The room names no replacement.');
+      // The servers of the old room are the ones that know the new one.
+      const via = await command('room.via', { roomId }).catch(() => [] as string[]);
+      return command('room.join', { idOrAlias: replacementRoomId, via });
+    }, [command, roomId, replacementRoomId])
   );
-  const replacementRoom = mx.getRoom(replacementRoomId);
 
   const handleOpen = () => {
     if (replacementRoom) navigateRoom(replacementRoom.roomId);
-    if (joinState.status === AsyncStatus.Success) navigateRoom(joinState.data.roomId);
+    else if (joinState.status === AsyncStatus.Success) navigateRoom(joinState.data.roomId);
   };
 
   return (
@@ -36,34 +34,35 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
         <Text size="T400">{body || 'This room has been replaced and is no longer active.'}</Text>
         {joinState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
-            {(joinState.error as any)?.message ?? 'Failed to join replacement room!'}
+            {(joinState.error as Error | undefined)?.message ?? 'Failed to join replacement room!'}
           </Text>
         )}
       </Box>
-      <Box shrink="No">
-        {replacementRoom?.getMyMembership() === Membership.Join ||
-        joinState.status === AsyncStatus.Success ? (
-          <Button onClick={handleOpen} size="300" variant="Success" fill="Solid" radii="300">
-            <Text size="B300">Open New Room</Text>
-          </Button>
-        ) : (
-          <Button
-            onClick={handleJoin}
-            size="300"
-            variant="Primary"
-            fill="Solid"
-            radii="300"
-            before={
-              joinState.status === AsyncStatus.Loading && (
-                <Spinner size="100" variant="Primary" fill="Solid" />
-              )
-            }
-            disabled={joinState.status === AsyncStatus.Loading}
-          >
-            <Text size="B300">Join New Room</Text>
-          </Button>
-        )}
-      </Box>
+      {replacementRoomId && (
+        <Box shrink="No">
+          {replacementRoom?.membership === 'joined' || joinState.status === AsyncStatus.Success ? (
+            <Button onClick={handleOpen} size="300" variant="Success" fill="Solid" radii="300">
+              <Text size="B300">Open New Room</Text>
+            </Button>
+          ) : (
+            <Button
+              onClick={() => handleJoin().catch(() => undefined)}
+              size="300"
+              variant="Primary"
+              fill="Solid"
+              radii="300"
+              before={
+                joinState.status === AsyncStatus.Loading && (
+                  <Spinner size="100" variant="Primary" fill="Solid" />
+                )
+              }
+              disabled={joinState.status === AsyncStatus.Loading}
+            >
+              <Text size="B300">Join New Room</Text>
+            </Button>
+          )}
+        </Box>
+      )}
     </RoomInputPlaceholder>
   );
 }

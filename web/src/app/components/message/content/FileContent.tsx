@@ -13,7 +13,7 @@ import {
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMediaClient } from '../../../hooks/useMediaClient';
 import { bytesToSize } from '../../../utils/common';
 import {
   READABLE_EXT_TO_MIME_TYPE,
@@ -76,7 +76,7 @@ type ReadTextFileProps = {
   renderViewer: (props: RenderTextViewerProps) => ReactNode;
 };
 export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: ReadTextFileProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
   const [textViewer, setTextViewer] = useState(false);
   useModalHistoryClose('text-file-viewer', () => setTextViewer(false), textViewer);
@@ -151,7 +151,7 @@ export type ReadPdfFileProps = {
   renderViewer: (props: RenderPdfViewerProps) => ReactNode;
 };
 export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: ReadPdfFileProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
   const [pdfViewer, setPdfViewer] = useState(false);
   useModalHistoryClose('pdf-file-viewer', () => setPdfViewer(false), pdfViewer);
@@ -214,7 +214,7 @@ export type DownloadFileProps = {
   encInfo?: EncryptedAttachmentInfo;
 };
 export function DownloadFile({ body, mimeType, url, info, encInfo }: DownloadFileProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
   const startDownload = useMediaDownload();
 

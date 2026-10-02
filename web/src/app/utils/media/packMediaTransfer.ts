@@ -1,5 +1,5 @@
 /* eslint-disable no-use-before-define, no-nested-ternary, no-await-in-loop, max-classes-per-file */
-import { MatrixClient } from 'matrix-js-sdk';
+import { MediaClient } from './mediaClient';
 import { cacheMedia, getCachedMedia } from '../media-cache';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
 import { validatePackMedia, packBlobDimensions } from './validatePackMedia';
@@ -40,9 +40,9 @@ export const readPackMediaBody = async (response: Response, maxBytes: number): P
     reader.releaseLock();
   }
 };
-const clients = new WeakMap<MatrixClient, number>();
+const clients = new WeakMap<MediaClient, number>();
 let nextClient = 0;
-export const packClientScope = (mx: MatrixClient) => {
+export const packClientScope = (mx: MediaClient) => {
   if (!clients.has(mx)) {
     nextClient += 1;
     clients.set(mx, nextClient);

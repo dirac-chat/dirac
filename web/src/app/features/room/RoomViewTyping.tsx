@@ -1,44 +1,47 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Avatar, Box, Icon, IconButton, Icons, Text, as } from 'folds';
-import { Room } from 'matrix-js-sdk';
 import classNames from 'classnames';
-import { useSetAtom } from 'jotai';
-import { roomIdToTypingMembersAtom } from '../../state/typingMembers';
 import { TypingIndicator } from '../../components/typing-indicator';
-import { getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
 import * as css from './RoomViewTyping.css';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
 import { UserAvatar } from '../../components/user-avatar';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { useMediaUrl } from '../../hooks/useMediaClient';
+
+const NOBODY: string[] = [];
 
 export type RoomViewTypingProps = {
-  room: Room;
+  roomId: string;
 };
 export const RoomViewTyping = as<'div', RoomViewTypingProps>(
-  ({ className, room, ...props }, ref) => {
-    const setTypingMembers = useSetAtom(roomIdToTypingMembersAtom);
-    const mx = useMatrixClient();
-    const typingMembers = useRoomTypingMember(room.roomId);
+  ({ className, roomId, ...props }, ref) => {
+    const account = useAccount();
+    const mediaUrl = useMediaUrl();
+    const memberOf = useMemberLookup(roomId);
+    const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
+    // Some homeservers never time a typing notice out, so the user can
+    // dismiss the ones shown now. A notice that arrives later shows again.
+    const [dropped, setDropped] = useState<string[]>(NOBODY);
 
-    const useAuthentication = useMediaAuthentication();
-
-    const typingUsers = typingMembers
-      .filter((receipt) => receipt.userId !== mx.getUserId())
-      .map((receipt) => {
-        const member = room.getMember(receipt.userId);
-        const avatarMxc = member?.getMxcAvatarUrl();
-        const avatarUrl = avatarMxc
-          ? mx.mxcUrlToHttp(avatarMxc, 48, 48, 'crop', undefined, false, useAuthentication) ?? undefined
-          : undefined;
+    const typingUsers = typing
+      .filter((userId) => userId !== account && !dropped.includes(userId))
+      .map((userId) => {
+        const member = memberOf(userId);
         return {
-          userId: receipt.userId,
-          name: getMemberDisplayName(room, receipt.userId) ?? getMxIdLocalPart(receipt.userId),
-          avatarUrl,
+          userId,
+          name: memberName(member, userId),
+          avatarUrl: mediaUrl(member?.avatarUrl, 48),
         };
       })
       .reverse();
+
+    // A user who stopped typing is no longer dropped.
+    useEffect(() => {
+      setDropped((current) => {
+        const next = current.filter((userId) => typing.includes(userId));
+        return next.length === current.length ? current : next;
+      });
+    }, [typing]);
 
     if (typingUsers.length === 0) {
       return null;
@@ -47,15 +50,7 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
     const typingNames = typingUsers.map((u) => u.name);
 
     const handleDropAll = () => {
-      // some homeserver does not timeout typing status
-      // we have given option so user can drop their typing status
-      typingMembers.forEach((receipt) =>
-        setTypingMembers({
-          type: 'DELETE',
-          roomId: room.roomId,
-          userId: receipt.userId,
-        })
-      );
+      setDropped(typing);
     };
 
     return (
@@ -75,9 +70,7 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
                   userId={u.userId}
                   src={u.avatarUrl}
                   alt={u.name}
-                  renderFallback={() => (
-                    <Icon size="50" src={Icons.User} filled />
-                  )}
+                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
                 />
               </Avatar>
             ))}

@@ -1,89 +1,107 @@
 import React, { useCallback } from 'react';
-import { Box, Line } from 'folds';
+import { Box, Icon, Icons, Spinner, Text, config } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useParams } from 'react-router-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { RoomView } from './RoomView';
-import { MembersDrawer } from './MembersDrawer';
-import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
-import { PowerLevelsContextProvider, usePowerLevels } from '../../hooks/usePowerLevels';
-import { useRoom } from '../../hooks/useRoom';
 import { useKeyDown } from '../../hooks/useKeyDown';
-import { markAsRead } from '../../utils/notifications';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useLoadRoomMembers } from '../../hooks/useRoomMembers';
-import { CallView } from '../call/CallView';
-import { callChatAtom } from '../../state/callEmbed';
-import { CallChatView } from './CallChatView';
-import { RoomViewHeader } from './RoomViewHeader';
 import { PanelErrorBoundary } from '../../components/error-boundary';
+import { Page, PageHeader } from '../../components/page';
+import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { mDirectAtom } from '../../state/mDirectList';
+import { RoomSummary } from '../../../backend/protocol.gen';
+import { BackRouteHandler } from '../../components/BackRouteHandler';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 
-export function Room() {
-  const { eventId } = useParams();
-  const room = useRoom();
-  const mx = useMatrixClient();
-
-  const [isDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+/** Shown in place of a room that cannot be shown: its name and why. */
+function RoomNotice({ title, children }: { title: string; children: React.ReactNode }) {
   const screenSize = useScreenSizeContext();
-  const powerLevels = usePowerLevels(room);
-  const chat = useAtomValue(callChatAtom);
-  // Lazy-loaded members must be fetched for the open room regardless of whether
-  // the members drawer is mounted (desktop only) so senders outside the loaded
-  // timeline window render with names and avatars.
-  useLoadRoomMembers(room);
+  return (
+    <Page>
+      <PageHeader balance>
+        <Box grow="Yes" alignItems="Center" gap="200">
+          {screenSize === ScreenSize.Mobile && (
+            <BackRouteHandler>
+              {(onBack) => (
+                <Box as="button" type="button" onClick={onBack} aria-label="Back">
+                  <Icon src={Icons.ArrowLeft} />
+                </Box>
+              )}
+            </BackRouteHandler>
+          )}
+          <Text size="H4" truncate data-testid="room-title">
+            {title}
+          </Text>
+        </Box>
+      </PageHeader>
+      <Box
+        grow="Yes"
+        direction="Column"
+        alignItems="Center"
+        justifyContent="Center"
+        gap="200"
+        style={{ padding: config.space.S400 }}
+      >
+        {children}
+      </Box>
+    </Page>
+  );
+}
+
+function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
+  const { roomId } = room;
+  const details = useRoomDetails(roomId);
+  const direct = useAtomValue(mDirectAtom).has(roomId);
+  const markAsRead = useMarkAsRead();
 
   useKeyDown(
     window,
     useCallback(
       (evt) => {
-        if (isKeyHotkey('escape', evt)) {
-          markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
-        }
+        if (isKeyHotkey('escape', evt)) markAsRead(roomId);
       },
-      [mx, room.roomId, hideActivity]
+      [markAsRead, roomId]
     )
   );
 
-  const isCallRoom = room.isCallRoom();
+  if (!details) {
+    return (
+      <RoomNotice title={room.name}>
+        <Spinner variant="Secondary" size="400" />
+      </RoomNotice>
+    );
+  }
 
   return (
-    <PowerLevelsContextProvider value={powerLevels}>
-      <Box grow="Yes">
-        {isCallRoom && (screenSize === ScreenSize.Desktop || !chat) && (
-          <Box grow="Yes" direction="Column">
-            <PanelErrorBoundary label="Room header" variant="inline">
-              <RoomViewHeader callView showCallChatToggle />
-            </PanelErrorBoundary>
-            <Box grow="Yes">
-              <PanelErrorBoundary label="Call">
-                <CallView />
-              </PanelErrorBoundary>
-            </Box>
-          </Box>
-        )}
-        {!isCallRoom && <RoomView room={room} eventId={eventId} />}
-        {isCallRoom && chat && (
-          <>
-            {screenSize === ScreenSize.Desktop && (
-              <Line variant="Background" direction="Vertical" size="300" />
-            )}
-            <PanelErrorBoundary label="Call chat">
-              <CallChatView />
-            </PanelErrorBoundary>
-          </>
-        )}
-        {!isCallRoom && screenSize === ScreenSize.Desktop && isDrawer && (
-          <>
-            <Line variant="Background" direction="Vertical" size="300" />
-            <PanelErrorBoundary label="Member list" resetKeys={[room.roomId]}>
-              <MembersDrawer key={room.roomId} room={room} />
-            </PanelErrorBoundary>
-          </>
-        )}
-      </Box>
-    </PowerLevelsContextProvider>
+    <Box grow="Yes">
+      <RoomView room={room} details={details} direct={direct} eventId={eventId} />
+    </Box>
+  );
+}
+
+/** The room the address of the page names. */
+export function Room() {
+  const { eventId } = useParams();
+  const roomId = useSelectedRoom();
+  const room = useRoomSummary(roomId ?? '');
+
+  if (!roomId) return null;
+  if (!room || room.membership !== 'joined') {
+    // Joining a room from its address has not moved to the backend yet.
+    return (
+      <RoomNotice title={room?.name ?? roomId}>
+        <Icon size="600" src={Icons.Message} />
+        <Text align="Center">You are not in this room.</Text>
+      </RoomNotice>
+    );
+  }
+
+  return (
+    <PanelErrorBoundary label="Room" resetKeys={[roomId]}>
+      <JoinedRoom key={roomId} room={room} eventId={eventId} />
+    </PanelErrorBoundary>
   );
 }

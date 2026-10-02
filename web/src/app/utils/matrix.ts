@@ -14,6 +14,7 @@ import {
   UploadResponse,
 } from 'matrix-js-sdk';
 import to from 'await-to-js';
+import { MediaClient } from './media/mediaClient';
 import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
@@ -278,7 +279,7 @@ export const removeRoomIdFromMDirect = async (mx: MatrixClient, roomId: string):
 };
 
 export const mxcUrlToHttp = (
-  mx: MatrixClient,
+  mx: Pick<MediaClient, 'mxcUrlToHttp'>,
   mxcUrl: string,
   useAuthentication?: boolean,
   width?: number,

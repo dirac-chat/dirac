@@ -1,5 +1,5 @@
 /* eslint-disable no-param-reassign, no-use-before-define */
-import type { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
 import { loadPackMediaDisplay, packBlobAnimated, PackDisplayOptions } from './loadPackMediaDisplay';
 import { packClientScope, PackMediaLoadError } from './packMediaTransfer';
 import { packIsAnimated } from './packMediaSource';
@@ -21,7 +21,7 @@ export type PackResourceSnapshot = {
 };
 const EMPTY: PackResourceSnapshot = { error: false };
 type Demand = {
-  mx: MatrixClient;
+  mx: MediaClient;
   mxc: string;
   options: PackDisplayOptions;
   near: boolean;
@@ -58,7 +58,7 @@ const queue = new Set<Resource>();
 const online = () => typeof navigator === 'undefined' || navigator.onLine;
 const foreground = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
 export const packResourceKey = (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxc: string | undefined,
   size: number,
   auth: boolean

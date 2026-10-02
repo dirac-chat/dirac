@@ -3,8 +3,8 @@
 // see the README.
 
 import assert from 'node:assert/strict';
-import { crc32, deflateSync } from 'node:zlib';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { device, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -22,96 +22,6 @@ const browser = engines[browserName]
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
-
-/**
- * A second device of a test account, talking to the homeserver directly. It
- * does what other people and other devices would do, so the app can be
- * watched reacting to it.
- */
-const device = async ({ user, password }) => {
-  const call = async (method, path, body, token) => {
-    const response = await fetch(`${homeserver}/_matrix/client/v3${path}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const json = await response.json();
-    if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json)}`);
-    return json;
-  };
-  const session = await call('POST', '/login', {
-    type: 'm.login.password',
-    identifier: { type: 'm.id.user', user },
-    password,
-  });
-  const token = session.access_token;
-  const userId = session.user_id;
-  const room = (roomId) => encodeURIComponent(roomId);
-  let txn = 0;
-  return {
-    userId,
-    server: userId.split(':').slice(1).join(':'),
-    createRoom: async (request) => (await call('POST', '/createRoom', request, token)).room_id,
-    join: (roomId) => call('POST', `/join/${room(roomId)}`, {}, token),
-    setState: (roomId, type, stateKey, content) =>
-      call(
-        'PUT',
-        `/rooms/${room(roomId)}/state/${type}/${encodeURIComponent(stateKey)}`,
-        content,
-        token
-      ),
-    send: (roomId, body) => {
-      txn += 1;
-      return call(
-        'PUT',
-        `/rooms/${room(roomId)}/send/m.room.message/test-${Date.now()}-${txn}`,
-        { msgtype: 'm.text', body },
-        token
-      );
-    },
-    setAccountData: (type, content) =>
-      call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
-    /** Uploads an image and returns its `mxc://` address. */
-    upload: async (bytes) => {
-      const response = await fetch(`${homeserver}/_matrix/media/v3/upload?filename=avatar.png`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` },
-        body: bytes,
-      });
-      const json = await response.json();
-      if (!response.ok) throw new Error(`upload: ${JSON.stringify(json)}`);
-      return json.content_uri;
-    },
-  };
-};
-
-/** A plain square PNG, as an avatar to upload. */
-const png = (size, [red, green, blue]) => {
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const frame = Buffer.alloc(8 + body.length);
-    frame.writeUInt32BE(data.length, 0);
-    body.copy(frame, 4);
-    frame.writeUInt32BE(crc32(body), 4 + body.length);
-    return frame;
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0);
-  header.writeUInt32BE(size, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3)]);
-  for (let x = 0; x < size; x += 1) line.set([red, green, blue], 1 + x * 3);
-  const pixels = Buffer.concat(Array.from({ length: size }, () => line));
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', header),
-    chunk('IDAT', deflateSync(pixels)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-};
 
 const fillLogin = async (page, user, password) => {
   await page.locator('input[name="usernameInput"]').fill(user);
@@ -138,8 +48,8 @@ const run = async (context, page) => {
 
   // Rooms the account already has are all there after the first sync, each
   // under its own name.
-  const me = await device(accounts[0]);
-  const friend = await device(accounts[1]);
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
   const existing = [];
   for (const name of ['General', 'Release planning', 'Design review', 'Android builds', 'Random']) {
     existing.push([await me.createRoom({ name, preset: 'public_chat' }), name]);

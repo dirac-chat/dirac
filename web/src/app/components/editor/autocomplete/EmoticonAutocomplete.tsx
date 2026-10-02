@@ -1,21 +1,16 @@
 import React, { KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo } from 'react';
 import { Editor } from 'slate';
 import { Box, MenuItem, Text, toRem } from 'folds';
-import { Room } from 'matrix-js-sdk';
 import { PackMedia } from '../../PackMedia';
 
 import { AutocompleteQuery } from './autocompleteQuery';
 import { AutocompleteMenu } from './AutocompleteMenu';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../../hooks/useAsyncSearch';
 import { onTabPress } from '../../../utils/keyboard';
 import { createEmoticonElement, moveCursor, replaceWithElement } from '../utils';
-import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
-import { useRelevantImagePacks } from '../../../hooks/useImagePacks';
+import { useRelevantPacks } from '../../../hooks/usePacks';
 import { IEmoji, emojis } from '../../../plugins/emoji';
 import { useKeyDown } from '../../../hooks/useKeyDown';
-import { mxcUrlToHttp } from '../../../utils/matrix';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../../plugins/utils';
 
@@ -23,8 +18,12 @@ type EmoticonCompleteHandler = (key: string, shortcode: string) => void;
 
 type EmoticonSearchItem = PackImageReader | IEmoji;
 
+// The recently used emoji have not moved to the backend yet.
+const NO_RECENT: EmoticonSearchItem[] = [];
+
 type EmoticonAutocompleteProps = {
-  imagePackRooms: Room[];
+  /** The room whose packs, and whose spaces' packs, are offered. */
+  roomId?: string;
   editor: Editor;
   query: AutocompleteQuery<string>;
   requestClose: () => void;
@@ -37,16 +36,13 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 };
 
 export function EmoticonAutocomplete({
-  imagePackRooms,
+  roomId,
   editor,
   query,
   requestClose,
 }: EmoticonAutocompleteProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-
-  const imagePacks = useRelevantImagePacks(ImageUsage.Emoticon, imagePackRooms);
-  const recentEmoji = useRecentEmoji(mx, 20, 'message', true);
+  const imagePacks = useRelevantPacks(ImageUsage.Emoticon, roomId);
+  const recentEmoji = NO_RECENT;
 
   const searchList = useMemo(() => {
     const list: Array<EmoticonSearchItem> = [];
@@ -89,7 +85,6 @@ export function EmoticonAutocomplete({
       {autoCompleteEmoticon.map((emoticon) => {
         const isCustomEmoji = 'url' in emoticon;
         const key = isCustomEmoji ? emoticon.url : emoticon.unicode;
-        const customEmojiUrl = mxcUrlToHttp(mx, key, useAuthentication);
 
         return (
           <MenuItem
@@ -101,7 +96,7 @@ export function EmoticonAutocomplete({
             }
             onClick={() => handleAutocomplete(key, emoticon.shortcode)}
             before={
-              isCustomEmoji && customEmojiUrl ? (
+              isCustomEmoji ? (
                 <PackMedia
                   interactive={false}
                   mxc={key}

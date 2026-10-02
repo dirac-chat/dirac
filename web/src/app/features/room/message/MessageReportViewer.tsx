@@ -12,41 +12,41 @@ import {
   color,
   config,
 } from 'folds';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useCommand } from '../../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
 type MessageReportViewerProps = {
-  room: Room;
-  mEvent: MatrixEvent;
+  roomId: string;
+  eventId: string;
   requestClose: () => void;
 };
 
-export function MessageReportViewer({ room, mEvent, requestClose }: MessageReportViewerProps) {
-  const mx = useMatrixClient();
+export function MessageReportViewer({ roomId, eventId, requestClose }: MessageReportViewerProps) {
+  const command = useCommand();
 
   const [reportState, reportMessage] = useAsyncCallback(
     useCallback(
-      (eventId: string, score: number, reason: string) =>
-        mx.reportEvent(room.roomId, eventId, score, reason),
-      [mx, room]
+      (score: number, reason: string) =>
+        command('raw.request', {
+          method: 'POST',
+          path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/report/${encodeURIComponent(
+            eventId
+          )}`,
+          body: { score, reason },
+        }),
+      [command, roomId, eventId]
     )
   );
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    const eventId = mEvent.getId();
-    if (
-      !eventId ||
-      reportState.status === AsyncStatus.Loading ||
-      reportState.status === AsyncStatus.Success
-    )
+    if (reportState.status === AsyncStatus.Loading || reportState.status === AsyncStatus.Success)
       return;
     const target = evt.target as HTMLFormElement | undefined;
     const reasonInput = target?.reasonInput as HTMLInputElement | undefined;
     const reason = reasonInput && reasonInput.value.trim();
     if (reasonInput) reasonInput.value = '';
-    reportMessage(eventId, reason ? -100 : -50, reason || 'No reason provided');
+    reportMessage(reason ? -100 : -50, reason || 'No reason provided').catch(() => undefined);
   };
 
   return (

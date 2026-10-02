@@ -13,14 +13,14 @@ import {
   color,
   config,
 } from 'folds';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
-
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { Focus } from '../../../../backend/protocol.gen';
+import { useCommand } from '../../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
 export type MessageDeleteViewerProps = {
-  room: Room;
-  mEvent: MatrixEvent;
+  roomId: string;
+  focus: Focus;
+  itemId: string;
   requestClose: () => void;
 };
 
@@ -31,32 +31,27 @@ export type MessageDeleteViewerProps = {
  * it.
  */
 export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
-  ({ room, mEvent, requestClose, ...props }, ref) => {
-    const mx = useMatrixClient();
+  ({ roomId, focus, itemId, requestClose, ...props }, ref) => {
+    const command = useCommand();
 
     const [deleteState, deleteMessage] = useAsyncCallback(
       useCallback(
-        (eventId: string, reason?: string) =>
-          mx.redactEvent(room.roomId, eventId, undefined, reason ? { reason } : undefined),
-        [mx, room]
+        (reason?: string) =>
+          command('timeline.redact', { roomId, focus, itemId, reason: reason || undefined }),
+        [command, roomId, focus, itemId]
       )
     );
 
     const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
       evt.preventDefault();
-      const eventId = mEvent.getId();
-      if (
-        !eventId ||
-        deleteState.status === AsyncStatus.Loading ||
-        deleteState.status === AsyncStatus.Success
-      )
+      if (deleteState.status === AsyncStatus.Loading || deleteState.status === AsyncStatus.Success)
         return;
       const target = evt.target as HTMLFormElement | undefined;
       const reasonInput = target?.reasonInput as HTMLInputElement | undefined;
       const reason = reasonInput && reasonInput.value.trim();
       // Close on success; on failure stay open — the error is surfaced inline via
       // deleteState. The no-op rejection handler avoids an unhandled rejection.
-      deleteMessage(eventId, reason).then(
+      deleteMessage(reason).then(
         () => requestClose(),
         () => undefined
       );

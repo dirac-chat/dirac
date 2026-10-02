@@ -1,0 +1,125 @@
+// What the suites that run against a real homeserver share: a second device
+// of a test account, and a picture to upload.
+
+import { crc32, deflateSync } from 'node:zlib';
+
+/**
+ * A second device of a test account, talking to the homeserver directly. It
+ * does what other people and other devices would do, so the app can be
+ * watched reacting to it.
+ */
+export const device = async (homeserver, { user, password }) => {
+  const call = async (method, path, body, token) => {
+    const response = await fetch(`${homeserver}/_matrix/client/v3${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json = await response.json();
+    if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json)}`);
+    return json;
+  };
+  const session = await call('POST', '/login', {
+    type: 'm.login.password',
+    identifier: { type: 'm.id.user', user },
+    password,
+  });
+  const token = session.access_token;
+  const userId = session.user_id;
+  const room = (roomId) => encodeURIComponent(roomId);
+  let txn = 0;
+  const sendEvent = (roomId, type, content) => {
+    txn += 1;
+    return call(
+      'PUT',
+      `/rooms/${room(roomId)}/send/${type}/test-${Date.now()}-${txn}`,
+      content,
+      token
+    );
+  };
+  return {
+    userId,
+    server: userId.split(':').slice(1).join(':'),
+    createRoom: async (request) => (await call('POST', '/createRoom', request, token)).room_id,
+    join: (roomId) => call('POST', `/join/${room(roomId)}`, {}, token),
+    setState: (roomId, type, stateKey, content) =>
+      call(
+        'PUT',
+        `/rooms/${room(roomId)}/state/${type}/${encodeURIComponent(stateKey)}`,
+        content,
+        token
+      ),
+    /** Sends a text message and returns its event ID. */
+    send: async (roomId, body) =>
+      (await sendEvent(roomId, 'm.room.message', { msgtype: 'm.text', body })).event_id,
+    /** Sends any message-like event and returns its event ID. */
+    sendEvent: async (roomId, type, content) => (await sendEvent(roomId, type, content)).event_id,
+    setTyping: (roomId, typing) =>
+      call(
+        'PUT',
+        `/rooms/${room(roomId)}/typing/${encodeURIComponent(userId)}`,
+        typing ? { typing, timeout: 20000 } : { typing },
+        token
+      ),
+    /** The latest events of a room, newest first. */
+    latest: async (roomId, limit = 10) =>
+      (await call('GET', `/rooms/${room(roomId)}/messages?dir=b&limit=${limit}`, undefined, token))
+        .chunk,
+    setAccountData: (type, content) =>
+      call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
+    /** Uploads an image and returns its `mxc://` address. */
+    upload: async (bytes) => {
+      const response = await fetch(`${homeserver}/_matrix/media/v3/upload?filename=picture.png`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` },
+        body: bytes,
+      });
+      const json = await response.json();
+      if (!response.ok) throw new Error(`upload: ${JSON.stringify(json)}`);
+      return json.content_uri;
+    },
+  };
+};
+
+/** A plain square PNG. */
+export const png = (size, [red, green, blue]) => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const frame = Buffer.alloc(8 + body.length);
+    frame.writeUInt32BE(data.length, 0);
+    body.copy(frame, 4);
+    frame.writeUInt32BE(crc32(body), 4 + body.length);
+    return frame;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3)]);
+  for (let x = 0; x < size; x += 1) line.set([red, green, blue], 1 + x * 3);
+  const pixels = Buffer.concat(Array.from({ length: size }, () => line));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+};
+
+/** Repeats a check until it holds, for what the homeserver learns of late. */
+export const eventually = async (check, { timeout = 30_000, every = 250 } = {}) => {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await check();
+    if (result) return result;
+    if (Date.now() > deadline) throw new Error('the condition never held');
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, every);
+    });
+  }
+};

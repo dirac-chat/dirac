@@ -76,26 +76,55 @@ export const makeMentionCustomProps = (
     children: content,
   } as ComponentPropsWithoutRef<'a'>);
 
-export const renderMatrixMention = (
+/**
+ * What rendering a message needs to know about the account and its rooms:
+ * who the user is, what rooms and members are called, and where media loads
+ * from.
+ */
+export type MessageRenderContext = {
+  userId: string | null;
+  /** A room the account is in, by ID or alias. */
+  room(roomIdOrAlias: string): { roomId: string; name: string } | undefined;
+  /** The display name of a member of the room the message is shown in. */
+  memberName(userId: string): string | undefined;
+  /** The address an `mxc://` URI loads from. */
+  mediaUrl(mxcUrl: string): string | null;
+};
+
+const contextFromClient = (
   mx: MatrixClient,
+  currentRoomId: string | undefined
+): MessageRenderContext => ({
+  userId: mx.getUserId(),
+  room: (roomIdOrAlias) => {
+    const room = mx.getRoom(
+      isRoomAlias(roomIdOrAlias) ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : roomIdOrAlias
+    );
+    return room ? { roomId: room.roomId, name: room.name } : undefined;
+  },
+  memberName: (userId) => {
+    const currentRoom = mx.getRoom(currentRoomId);
+    return (currentRoom && getMemberDisplayName(currentRoom, userId)) ?? undefined;
+  },
+  mediaUrl: (mxcUrl) => mxcUrlToHttp(mx, mxcUrl, true),
+});
+
+export const renderMention = (
+  context: MessageRenderContext,
   currentRoomId: string | undefined,
   href: string,
   customProps: ComponentPropsWithoutRef<'a'>
 ) => {
   const userId = parseMatrixToUser(href);
   if (userId) {
-    const currentRoom = mx.getRoom(currentRoomId);
-
     return (
       <a
         href={href}
         {...customProps}
-        className={css.Mention({ highlight: mx.getUserId() === userId })}
+        className={css.Mention({ highlight: context.userId === userId })}
         data-mention-id={userId}
       >
-        {`@${
-          (currentRoom && getMemberDisplayName(currentRoom, userId)) ?? getMxIdLocalPart(userId)
-        }`}
+        {`@${context.memberName(userId) ?? getMxIdLocalPart(userId)}`}
       </a>
     );
   }
@@ -103,9 +132,7 @@ export const renderMatrixMention = (
   const matrixToRoom = parseMatrixToRoom(href);
   if (matrixToRoom) {
     const { roomIdOrAlias, viaServers } = matrixToRoom;
-    const mentionRoom = mx.getRoom(
-      isRoomAlias(roomIdOrAlias) ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : roomIdOrAlias
-    );
+    const mentionRoom = context.room(roomIdOrAlias);
 
     const fallbackContent = mentionRoom ? `#${mentionRoom.name}` : roomIdOrAlias;
 
@@ -127,9 +154,7 @@ export const renderMatrixMention = (
   const matrixToRoomEvent = parseMatrixToRoomEvent(href);
   if (matrixToRoomEvent) {
     const { roomIdOrAlias, eventId, threadRootId, viaServers } = matrixToRoomEvent;
-    const mentionRoom = mx.getRoom(
-      isRoomAlias(roomIdOrAlias) ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : roomIdOrAlias
-    );
+    const mentionRoom = context.room(roomIdOrAlias);
 
     return (
       <a
@@ -154,6 +179,13 @@ export const renderMatrixMention = (
 
   return undefined;
 };
+
+export const renderMatrixMention = (
+  mx: MatrixClient,
+  currentRoomId: string | undefined,
+  href: string,
+  customProps: ComponentPropsWithoutRef<'a'>
+) => renderMention(contextFromClient(mx, currentRoomId), currentRoomId, href, customProps);
 
 export const factoryRenderLinkifyWithMention = (
   mentionRender: (href: string) => JSX.Element | undefined
@@ -356,16 +388,18 @@ export function CodeBlock({
   );
 }
 
-export const getReactCustomHtmlParser = (
-  mx: MatrixClient,
+type HtmlParserParams = {
+  linkifyOpts: LinkifyOpts;
+  highlightRegex?: RegExp;
+  handleSpoilerClick?: ReactEventHandler<HTMLElement>;
+  handleMentionClick?: ReactEventHandler<HTMLElement>;
+  useAuthentication?: boolean;
+};
+
+export const getHtmlParser = (
+  context: MessageRenderContext,
   roomId: string | undefined,
-  params: {
-    linkifyOpts: LinkifyOpts;
-    highlightRegex?: RegExp;
-    handleSpoilerClick?: ReactEventHandler<HTMLElement>;
-    handleMentionClick?: ReactEventHandler<HTMLElement>;
-    useAuthentication?: boolean;
-  }
+  params: HtmlParserParams
 ): HTMLReactParserOptions => {
   const renderPlainText = (text: string) => text;
   const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => {
@@ -504,8 +538,8 @@ export const getReactCustomHtmlParser = (
             ? undefined
             : children.map((c) => (c instanceof DOMText ? c.data : '')).join();
 
-          const mention = renderMatrixMention(
-            mx,
+          const mention = renderMention(
+            context,
             roomId,
             tryDecodeURIComponent(props.href),
             makeMentionCustomProps(params.handleMentionClick, content)
@@ -532,7 +566,7 @@ export const getReactCustomHtmlParser = (
         }
 
         if (name === 'img') {
-          const htmlSrc = mxcUrlToHttp(mx, props.src, params.useAuthentication);
+          const htmlSrc = context.mediaUrl(props.src);
           if (htmlSrc && props.src.startsWith('mxc://') === false) {
             return (
               <a href={htmlSrc} target="_blank" rel="noreferrer noopener">
@@ -562,3 +596,9 @@ export const getReactCustomHtmlParser = (
   };
   return opts;
 };
+
+export const getReactCustomHtmlParser = (
+  mx: MatrixClient,
+  roomId: string | undefined,
+  params: HtmlParserParams
+): HTMLReactParserOptions => getHtmlParser(contextFromClient(mx, roomId), roomId, params);

@@ -1,0 +1,33 @@
+import { useCallback } from 'react';
+import { useAccount, useStreamItem, useStreamItems, useStreamLookup } from '../../backend/hooks';
+import { Member, UserRef } from '../../backend/protocol.gen';
+import { getMxIdLocalPart } from '../utils/matrix';
+
+/** What a user is called where no display name is known. */
+export const userIdName = (userId: string): string => getMxIdLocalPart(userId) ?? userId;
+
+/** The name to show for a member, or for a user the room does not know. */
+export const memberName = (member: Member | UserRef | undefined, userId: string): string =>
+  member?.displayName || userIdName(userId);
+
+/** One member of a room, re-rendering when they change. */
+export const useMember = (roomId: string, userId: string): Member | undefined =>
+  useStreamItem('members', { roomId }, useAccount(), userId);
+
+/** Every member of a room. Re-renders on every membership or profile change. */
+export const useMembers = (roomId: string): ReadonlyArray<Member> =>
+  useStreamItems('members', { roomId }, useAccount());
+
+/**
+ * Looks members of a room up by user ID. The function keeps its identity and
+ * does not re-render the component when a member changes, so use it for
+ * names read while rendering something else.
+ */
+export const useMemberLookup = (roomId: string): ((userId: string) => Member | undefined) =>
+  useStreamLookup('members', { roomId }, useAccount());
+
+/** Names of the members of a room, falling back to the user ID's local part. */
+export const useMemberNames = (roomId: string): ((userId: string) => string) => {
+  const lookup = useMemberLookup(roomId);
+  return useCallback((userId: string) => memberName(lookup(userId), userId), [lookup]);
+};

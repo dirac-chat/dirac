@@ -18,7 +18,6 @@ import {
   Tooltip,
 } from 'folds';
 import { HexColorPicker } from 'react-colorful';
-import { useAtomValue } from 'jotai';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { IPowerLevels } from '../../../hooks/usePowerLevels';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -35,8 +34,6 @@ import { HexColorPickerPopOut } from '../../../components/HexColorPickerPopOut';
 import { PowerColorBadge, PowerIcon } from '../../../components/power';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
-import { useImagePackRooms } from '../../../hooks/useImagePackRooms';
-import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useFilePicker } from '../../../hooks/useFilePicker';
@@ -60,11 +57,8 @@ type EditPowerProps = {
 function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
   const mx = useMatrixClient();
   const room = useRoom();
-  const roomToParents = useAtomValue(roomToParentsAtom);
   const useAuthentication = useMediaAuthentication();
   const supportCreators = creatorsSupported(room.getVersion());
-
-  const imagePackRooms = useImagePackRooms(room.roomId, roomToParents);
 
   const [iconFile, setIconFile] = useState<File>();
   const pickFile = useFilePicker(setIconFile, false);
@@ -206,7 +200,7 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
                       anchor={cords}
                       content={
                         <EmojiBoard
-                          imagePackRooms={imagePackRooms}
+                          roomId={room.roomId}
                           returnFocusOnDeactivate={false}
                           allowTextCustomEmoji={false}
                           onEmojiSelect={(key) => {

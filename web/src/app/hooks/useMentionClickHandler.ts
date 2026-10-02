@@ -1,19 +1,20 @@
 import { ReactEventHandler, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useRoomNavigate } from './useRoomNavigate';
-import { useMatrixClient } from './useMatrixClient';
 import { isRoomId, isUserId } from '../utils/matrix';
 import { getHomeRoomPath, withSearchParam } from '../pages/pathUtils';
 import { _RoomSearchParams } from '../pages/paths';
 import { useOpenUserRoomProfile } from '../state/hooks/userRoomProfile';
-import { useSpaceOptionally } from './useSpace';
+import { useSpaceIdOptionally } from './useSpaceRooms';
+import { useRooms } from './useRooms';
+import { isSpaceRoom } from '../state/rooms';
 
 export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLElement> => {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const navigate = useNavigate();
   const openProfile = useOpenUserRoomProfile();
-  const space = useSpaceOptionally();
+  const spaceId = useSpaceIdOptionally();
 
   const handleClick: ReactEventHandler<HTMLElement> = useCallback(
     (evt) => {
@@ -24,16 +25,17 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
       if (isUserId(mentionId)) {
         evt.stopPropagation();
         evt.preventDefault();
-        openProfile(roomId, space?.roomId, mentionId, target.getBoundingClientRect());
+        openProfile(roomId, spaceId ?? undefined, mentionId, target.getBoundingClientRect());
         return;
       }
 
       const eventId = target.getAttribute('data-mention-event-id') || undefined;
       const threadRootId = target.getAttribute('data-mention-thread-root-id') || undefined;
-      if (isRoomId(mentionId) && mx.getRoom(mentionId)) {
+      const mentioned = isRoomId(mentionId) ? rooms.get(mentionId) : undefined;
+      if (mentioned) {
         evt.stopPropagation();
         evt.preventDefault();
-        if (mx.getRoom(mentionId)?.isSpaceRoom()) navigateSpace(mentionId);
+        if (isSpaceRoom(mentioned)) navigateSpace(mentionId);
         else navigateRoom(mentionId, eventId, undefined, threadRootId);
         return;
       }
@@ -48,10 +50,12 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
       evt.stopPropagation();
       evt.preventDefault();
       navigate(
-        Object.keys(searchParams).length > 0 ? withSearchParam<_RoomSearchParams>(path, searchParams) : path
+        Object.keys(searchParams).length > 0
+          ? withSearchParam<_RoomSearchParams>(path, searchParams)
+          : path
       );
     },
-    [mx, navigate, navigateRoom, navigateSpace, roomId, space, openProfile]
+    [rooms, navigate, navigateRoom, navigateSpace, roomId, spaceId, openProfile]
   );
 
   return handleClick;

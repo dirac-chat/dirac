@@ -22,7 +22,6 @@ import {
 } from 'folds';
 import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
 import { isKeyHotkey } from 'is-hotkey';
 import {
   AUTOCOMPLETE_PREFIXES,
@@ -44,38 +43,32 @@ import { settingsAtom } from '../../../state/settings';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { getMessageEditContent, getMessageEditInitialValue } from './messageEdit';
+import { getMessageEdit, getMessageEditInitialValue } from './messageEdit';
+import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
+import { useAccount, useCommand } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
-import { useConnected } from '../../../state/hooks/connectionState';
-import { getMessageEditKey, sendMessageEdit } from './sendMessageEdit';
 
 type MessageEditorProps = {
   roomId: string;
-  room: Room;
-  mEvent: MatrixEvent;
-  imagePackRooms?: Room[];
+  focus: Focus;
+  item: EventItem;
   onCancel: () => void;
 };
 export const MessageEditor = as<'div', MessageEditorProps>(
-  ({ room, roomId, mEvent, imagePackRooms, onCancel, ...props }, ref) => {
-    const mx = useMatrixClient();
+  ({ roomId, focus, item, onCancel, ...props }, ref) => {
+    const ownUserId = useAccount();
+    const command = useCommand();
     const editor = useEditor();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [globalToolbar] = useSetting(settingsAtom, 'editorToolbar');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
-    const connected = useConnected();
-    const saveController = useRef<AbortController>();
+    const saving = useRef(false);
     const initializedKey = useRef<string>();
-    const handleCancel = useCallback(() => {
-      saveController.current?.abort();
-      onCancel();
-    }, [onCancel]);
-    useEffect(() => () => saveController.current?.abort(), []);
+    const handleCancel = onCancel;
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
@@ -83,32 +76,35 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [saveState, save] = useAsyncCallback(
       useCallback(async () => {
         const submittedValue = editor.children;
-        const content = getMessageEditContent(mx, room, roomId, mEvent, editor, isMarkdown);
-        if (!content) return true;
-        const controller = new AbortController();
-        saveController.current = controller;
+        const edit = getMessageEdit(ownUserId, item, editor, isMarkdown);
+        if (!edit) return true;
+        saving.current = true;
         try {
-          await sendMessageEdit(mx, room, mEvent, content, controller.signal);
+          await command('timeline.edit', {
+            roomId,
+            focus,
+            itemId: item.id,
+            content: edit.content as JsonValue,
+            mentions: edit.mentions as JsonValue,
+          });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
-          return !controller.signal.aborted && editor.children === submittedValue;
+          return editor.children === submittedValue;
         } finally {
-          if (saveController.current === controller) saveController.current = undefined;
+          saving.current = false;
         }
-      }, [mx, editor, room, roomId, mEvent, isMarkdown])
+      }, [command, ownUserId, editor, roomId, focus, item, isMarkdown])
     );
 
     const handleSave = useCallback(() => {
-      // Offline: a no-op. The editor stays open with the text untouched.
-      if (!connected) return;
-      if (!saveController.current && saveState.status !== AsyncStatus.Loading) {
+      if (!saving.current && saveState.status !== AsyncStatus.Loading) {
         // `useAsyncCallback` rethrows so the caller can await it; nothing here
         // does, and the failure is already reflected in `saveState`.
         save().catch((error) => {
           console.error('[MessageEditor] Failed to save edit:', error);
         });
       }
-    }, [saveState, save, connected]);
+    }, [saveState, save]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
@@ -154,10 +150,10 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     };
 
     useEffect(() => {
-      const key = getMessageEditKey(mEvent);
-      if (initializedKey.current === key) return;
-      initializedKey.current = key;
-      const initialValue = getMessageEditInitialValue(room, mEvent, isMarkdown);
+      // The item changes when its echo is confirmed; the draft is seeded once.
+      if (initializedKey.current === item.id) return;
+      initializedKey.current = item.id;
+      const initialValue = getMessageEditInitialValue(item, isMarkdown);
 
       Transforms.select(editor, {
         anchor: Editor.start(editor, []),
@@ -166,7 +162,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
 
       editor.insertFragment(initialValue);
       if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor, room, mEvent, isMarkdown]);
+    }, [editor, item, isMarkdown]);
 
     useEffect(() => {
       if (saveState.status === AsyncStatus.Success && saveState.data) {
@@ -186,7 +182,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         )}
         {autocompleteQuery?.prefix === AutocompletePrefix.UserMention && (
           <UserMentionAutocomplete
-            room={room}
+            roomId={roomId}
             editor={editor}
             query={autocompleteQuery}
             requestClose={handleCloseAutocomplete}
@@ -194,7 +190,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         )}
         {autocompleteQuery?.prefix === AutocompletePrefix.Emoticon && (
           <EmoticonAutocomplete
-            imagePackRooms={imagePackRooms || []}
+            roomId={roomId}
             editor={editor}
             query={autocompleteQuery}
             requestClose={handleCloseAutocomplete}
@@ -219,7 +215,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                     onClick={handleSave}
                     variant="Primary"
                     radii="Pill"
-                    disabled={saveState.status === AsyncStatus.Loading || !connected}
+                    disabled={saveState.status === AsyncStatus.Loading}
                     outlined
                     before={
                       saveState.status === AsyncStatus.Loading ? (
@@ -258,7 +254,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                         align="End"
                         content={
                           <EmojiBoard
-                            imagePackRooms={imagePackRooms ?? []}
+                            roomId={roomId}
                             returnFocusOnDeactivate={false}
                             onEmojiSelect={handleEmoticonSelect}
                             onCustomEmojiSelect={handleEmoticonSelect}

@@ -12,7 +12,6 @@ import React, {
 import { Box, config, Icons, Scroll } from 'folds';
 import FocusTrap from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
-import { Room } from 'matrix-js-sdk';
 import { atom, PrimitiveAtom, useAtom, useSetAtom } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -23,24 +22,15 @@ import { IEmoji, emojiGroups, emojis } from '../../plugins/emoji';
 import { useEmojiGroupLabels } from './useEmojiGroupLabels';
 import { useEmojiGroupIcons } from './useEmojiGroupIcons';
 import { preventScrollWithArrowKey, stopPropagation } from '../../utils/keyboard';
-import { useRelevantImagePacks } from '../../hooks/useImagePacks';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRecentEmoji } from '../../hooks/useRecentEmoji';
-import { isUserId } from '../../utils/matrix';
+import { useRelevantPacks } from '../../hooks/usePacks';
+import { useRooms } from '../../hooks/useRooms';
+import { Rooms } from '../../state/rooms';
 import { editableActiveElement, targetFromEvent } from '../../utils/dom';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
 import { EmojiContext } from '../../plugins/emoji-usage';
-import {
-  getGlobalImagePacks,
-  getRoomImagePacks,
-  getUserImagePack,
-  ImagePack,
-  ImageUsage,
-  PackImageReader,
-} from '../../plugins/custom-emoji';
-import { sweepPackMedia } from '../../utils/pack-media-store';
+import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
   SearchInput,
@@ -67,6 +57,13 @@ import { VirtualTile } from '../virtualizer';
 import { useInDrawer } from '../drawer/Drawer';
 
 const RECENT_GROUP_ID = 'recent_group';
+
+/** What a pack is called where it has no name of its own. */
+const packLabel = (rooms: Rooms, pack: ImagePack): string | undefined =>
+  pack.meta.name || (pack.address ? rooms.get(pack.address.roomId)?.name : 'Personal Pack');
+
+// The recently used emoji have not moved to the backend yet.
+const NO_RECENT: Array<IEmoji | PackImageReader> = [];
 const SEARCH_GROUP_ID = 'search_group';
 
 type EmojiGroupItem = {
@@ -82,12 +79,11 @@ type StickerGroupItem = {
 
 const useGroups = (
   tab: EmojiBoardTab,
-  imagePacks: ImagePack[],
-  suggestionContext: EmojiContext
+  imagePacks: ImagePack[]
 ): [EmojiGroupItem[], StickerGroupItem[]] => {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
 
-  const recentEmojis = useRecentEmoji(mx, 20, suggestionContext, true);
+  const recentEmojis = NO_RECENT;
   const labels = useEmojiGroupLabels();
 
   const emojiGroupItems = useMemo(() => {
@@ -101,12 +97,9 @@ const useGroups = (
     });
 
     imagePacks.forEach((pack) => {
-      let label = pack.meta.name;
-      if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
-
       g.push({
         id: pack.id,
-        name: label ?? 'Unknown',
+        name: packLabel(rooms, pack) ?? 'Unknown',
         items: pack
           .getImages(ImageUsage.Emoticon)
           .sort((a, b) => a.shortcode.localeCompare(b.shortcode)),
@@ -122,19 +115,16 @@ const useGroups = (
     });
 
     return g;
-  }, [mx, recentEmojis, labels, imagePacks, tab]);
+  }, [rooms, recentEmojis, labels, imagePacks, tab]);
 
   const stickerGroupItems = useMemo(() => {
     const g: StickerGroupItem[] = [];
     if (tab !== EmojiBoardTab.Sticker) return g;
 
     imagePacks.forEach((pack) => {
-      let label = pack.meta.name;
-      if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
-
       g.push({
         id: pack.id,
-        name: label ?? 'Unknown',
+        name: packLabel(rooms, pack) ?? 'Unknown',
         items: pack
           .getImages(ImageUsage.Sticker)
           .sort((a, b) => a.shortcode.localeCompare(b.shortcode)),
@@ -142,7 +132,7 @@ const useGroups = (
     });
 
     return g;
-  }, [mx, imagePacks, tab]);
+  }, [rooms, imagePacks, tab]);
 
   return [emojiGroupItems, stickerGroupItems];
 };
@@ -181,7 +171,7 @@ type EmojiSidebarProps = {
   onScrollToGroup: (groupId: string) => void;
 };
 function EmojiSidebar({ activeGroupAtom, packs, onScrollToGroup }: EmojiSidebarProps) {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
 
   const [activeGroupId, setActiveGroupId] = useAtom(activeGroupAtom);
   const usage = ImageUsage.Emoticon;
@@ -207,21 +197,16 @@ function EmojiSidebar({ activeGroupAtom, packs, onScrollToGroup }: EmojiSidebarP
       {packs.length > 0 && (
         <SidebarStack>
           <SidebarDivider />
-          {packs.map((pack) => {
-            let label = pack.meta.name;
-            if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
-
-            return (
-              <PackAvatarIcon
-                key={pack.id}
-                active={activeGroupId === pack.id}
-                id={pack.id}
-                label={label ?? 'Unknown Pack'}
-                avatarMxcUrl={pack.getAvatarUrl(usage)}
-                onClick={handleScrollToGroup}
-              />
-            );
-          })}
+          {packs.map((pack) => (
+            <PackAvatarIcon
+              key={pack.id}
+              active={activeGroupId === pack.id}
+              id={pack.id}
+              label={packLabel(rooms, pack) ?? 'Unknown Pack'}
+              avatarMxcUrl={pack.getAvatarUrl(usage)}
+              onClick={handleScrollToGroup}
+            />
+          ))}
         </SidebarStack>
       )}
       <SidebarStack
@@ -253,7 +238,7 @@ type StickerSidebarProps = {
   onScrollToGroup: (groupId: string) => void;
 };
 function StickerSidebar({ activeGroupAtom, packs, onScrollToGroup }: StickerSidebarProps) {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
 
   const [activeGroupId, setActiveGroupId] = useAtom(activeGroupAtom);
   const usage = ImageUsage.Sticker;
@@ -266,21 +251,16 @@ function StickerSidebar({ activeGroupAtom, packs, onScrollToGroup }: StickerSide
   return (
     <Sidebar>
       <SidebarStack>
-        {packs.map((pack) => {
-          let label = pack.meta.name;
-          if (!label) label = isUserId(pack.id) ? 'Personal Pack' : mx.getRoom(pack.id)?.name;
-
-          return (
-            <PackAvatarIcon
-              key={pack.id}
-              active={activeGroupId === pack.id}
-              id={pack.id}
-              label={label ?? 'Unknown Pack'}
-              avatarMxcUrl={pack.getAvatarUrl(usage)}
-              onClick={handleScrollToGroup}
-            />
-          );
-        })}
+        {packs.map((pack) => (
+          <PackAvatarIcon
+            key={pack.id}
+            active={activeGroupId === pack.id}
+            id={pack.id}
+            label={packLabel(rooms, pack) ?? 'Unknown Pack'}
+            avatarMxcUrl={pack.getAvatarUrl(usage)}
+            onClick={handleScrollToGroup}
+          />
+        ))}
       </SidebarStack>
     </Sidebar>
   );
@@ -354,16 +334,11 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 
 const VIRTUAL_OVER_SCAN = 2;
 
-// How long the on-disk pack media sweep (see the useEffect below) is allowed
-// to wait for an idle period before running anyway.
-const SWEEP_IDLE_TIMEOUT_MS = 5000;
-// Used when requestIdleCallback is unavailable.
-const SWEEP_FALLBACK_DELAY_MS = 2000;
-
 type EmojiBoardProps = {
   tab?: EmojiBoardTab;
   onTabChange?: (tab: EmojiBoardTab) => void;
-  imagePackRooms: Room[];
+  /** The room whose packs, and whose spaces' packs, are offered. */
+  roomId?: string;
   requestClose: () => void;
   returnFocusOnDeactivate?: boolean;
   onEmojiSelect?: (unicode: string, shortcode: string) => void;
@@ -375,6 +350,8 @@ type EmojiBoardProps = {
     image?: PackImageReader
   ) => void;
   allowTextCustomEmoji?: boolean;
+  /** Which recently used emoji lead the board, once they are back. */
+  // eslint-disable-next-line react/no-unused-prop-types
   suggestionContext?: EmojiContext;
   /**
    * Render to fill an inline host panel (mobile keyboard-swap) rather than the
@@ -388,17 +365,15 @@ type EmojiBoardProps = {
 export function EmojiBoard({
   tab = EmojiBoardTab.Emoji,
   onTabChange,
-  imagePackRooms,
+  roomId,
   requestClose,
   returnFocusOnDeactivate,
   onEmojiSelect,
   onCustomEmojiSelect,
   onStickerSelect,
   allowTextCustomEmoji,
-  suggestionContext = 'message',
   inline = false,
 }: EmojiBoardProps) {
-  const mx = useMatrixClient();
   const inDrawer = useInDrawer();
 
   const emojiTab = tab === EmojiBoardTab.Emoji;
@@ -410,71 +385,10 @@ export function EmojiBoard({
   );
   const activeGroupIdAtom = useMemo(() => atom<string | undefined>(undefined), []);
   const setActiveGroupId = useSetAtom(activeGroupIdAtom);
-  const imagePacks = useRelevantImagePacks(usage, imagePackRooms);
-  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks, suggestionContext);
+  const imagePacks = useRelevantPacks(usage, roomId);
+  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
   const renderItem = useItemRenderer(tab);
-
-  // Garbage-collect the on-disk pack media store (see ../../utils/pack-media-
-  // store) against every mxc URI referenced *anywhere* the client could
-  // render a pack from — the user pack, every global pack, and every pack of
-  // every joined room, not just this board's current room/tab — so opening
-  // the board in one room can never delete disk entries that only room B's
-  // (or another tab's) packs reference. Scheduled once per mount, idly, so it
-  // never competes with rendering; the referenced set itself is computed
-  // freshly at run time (not from a snapshot captured when the effect was
-  // scheduled) via the plain, non-hook pack readers below and mx.getRooms()
-  // — an in-memory read of already-synced room state, no network involved.
-  //
-  // The ref guard is reset on cleanup rather than left permanently set: a
-  // dependency change would otherwise never be able to reschedule, and
-  // (more importantly) React 18 StrictMode's dev-only mount -> cleanup ->
-  // remount would set the ref, cancel the not-yet-run callback, and then
-  // never schedule it again for the remount that actually sticks around.
-  const packSweepScheduledRef = useRef(false);
-  useEffect(() => {
-    if (packSweepScheduledRef.current) return undefined;
-    packSweepScheduledRef.current = true;
-
-    let cancelled = false;
-    let idleHandle: number | undefined;
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-
-    const runSweep = () => {
-      if (cancelled) return;
-
-      const referencedMxcs = new Set<string>();
-      const addPack = (pack: ImagePack) => {
-        if (pack.meta.avatar) referencedMxcs.add(pack.meta.avatar);
-        pack.images.collection.forEach((image) => {
-          referencedMxcs.add(image.url);
-          if (image.info?.thumbnail_url) referencedMxcs.add(image.info.thumbnail_url);
-        });
-      };
-
-      const userPack = getUserImagePack(mx);
-      if (userPack) addPack(userPack);
-      getGlobalImagePacks(mx).forEach(addPack);
-      mx.getRooms().forEach((room) => getRoomImagePacks(room).forEach(addPack));
-
-      sweepPackMedia(referencedMxcs).catch(() => undefined);
-    };
-
-    if (typeof requestIdleCallback === 'function') {
-      idleHandle = requestIdleCallback(runSweep, { timeout: SWEEP_IDLE_TIMEOUT_MS });
-    } else {
-      timeoutHandle = setTimeout(runSweep, SWEEP_FALLBACK_DELAY_MS);
-    }
-
-    return () => {
-      cancelled = true;
-      packSweepScheduledRef.current = false;
-      if (idleHandle !== undefined && typeof cancelIdleCallback === 'function') {
-        cancelIdleCallback(idleHandle);
-      }
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-    };
-  }, [mx]);
 
   const searchList = useMemo(() => {
     let list: Array<PackImageReader | IEmoji> = [];

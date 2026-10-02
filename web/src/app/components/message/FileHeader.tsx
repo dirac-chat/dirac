@@ -2,7 +2,7 @@ import { Badge, Box, Icon, IconButton, Icons, Text, as, toRem } from 'folds';
 import React, { ReactNode } from 'react';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { mimeTypeToExt } from '../../utils/mimeTypes';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { mxcUrlToHttp } from '../../utils/matrix';
 import { mediaStableId } from '../../utils/downloadName';
@@ -17,7 +17,7 @@ type FileDownloadButtonProps = {
   encInfo?: EncryptedAttachmentInfo;
 };
 export function FileDownloadButton({ filename, url, mimeType, encInfo }: FileDownloadButtonProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
   const startDownload = useMediaDownload();
 

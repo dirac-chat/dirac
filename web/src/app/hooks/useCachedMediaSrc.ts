@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useMatrixClient } from './useMatrixClient';
+import { useMediaClient } from './useMediaClient';
 import { useMediaAuthentication } from './useMediaAuthentication';
 import { PackImage } from '../plugins/custom-emoji/types';
 import { getRegisteredPackMedia, subscribePackMedia } from '../utils/media/packMediaRegistry';
@@ -50,7 +50,7 @@ export const useCachedMediaSrc = (
   mxcUrl: string | undefined,
   opts?: UseCachedMediaSrcOptions
 ): UseCachedMediaSrcResult => {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const authentication = useMediaAuthentication();
   const room = useOptionalRoom();
   const autoLoad = useRoomMediaAutoLoad(opts?.roomId ?? room?.roomId ?? '');

@@ -84,6 +84,39 @@ export const MessageNotDecryptedContent = as<
   </Box>
 ));
 
+/** Why an event could not be decrypted, in the backend's words. */
+const getUtdMessage = (cause: string): string => {
+  switch (cause) {
+    case 'sentBeforeWeJoined':
+      return 'This message was sent before you joined the room.';
+    case 'verificationViolation':
+      return 'The sender identity changed after previously being verified.';
+    case 'unsignedDevice':
+      return 'The sender device is not trusted.';
+    case 'unknownDevice':
+      return 'The sender device is unknown.';
+    case 'historicalMessageAndBackupIsDisabled':
+      return 'This message predates this login and no server backup is available.';
+    case 'historicalMessageAndDeviceIsUnverified':
+      return 'This message predates this login. Verify this device to load it from the backup.';
+    case 'withheldForUnverifiedOrInsecureDevice':
+      return 'Sender withheld the room key because this device is unverified.';
+    case 'withheldBySender':
+      return 'Sender withheld the room key.';
+    default:
+      return 'This device does not yet have the room key for this message.';
+  }
+};
+
+export const UtdContent = as<'div', { children?: never; cause: string }>(
+  ({ cause, ...props }, ref) => (
+    <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
+      <Icon size="50" src={Icons.Lock} />
+      <i>{getUtdMessage(cause)}</i>
+    </Box>
+  )
+);
+
 export const MessageBrokenContent = as<'div', { children?: never }>(({ ...props }, ref) => (
   <Box as="span" alignItems="Center" gap="100" style={criticalStyle} {...props} ref={ref}>
     <Icon size="50" src={Icons.Warning} />

@@ -1,12 +1,9 @@
 import React, { useCallback } from 'react';
 import { Box, Text, as } from 'folds';
 import classNames from 'classnames';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
 import { PackMedia } from '../PackMedia';
 import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
-import { getMemberDisplayName } from '../../utils/room';
-import { eventWithShortcode, getMxIdLocalPart } from '../../utils/matrix';
 import { useLongPress } from '../../hooks/useLongPress';
 
 export const Reaction = as<
@@ -71,23 +68,13 @@ export const Reaction = as<
 });
 
 type ReactionTooltipMsgProps = {
-  room: Room;
   reaction: string;
-  events: MatrixEvent[];
+  /** What the users who reacted are called. */
+  names: string[];
 };
 
-export function ReactionTooltipMsg({ room, reaction, events }: ReactionTooltipMsgProps) {
-  const shortCodeEvt = events.find(eventWithShortcode);
-  const shortcode =
-    shortCodeEvt?.getContent().shortcode ??
-    getShortcodeFor(getHexcodeForEmoji(reaction)) ??
-    reaction;
-  const names = events.map(
-    (ev: MatrixEvent) =>
-      getMemberDisplayName(room, ev.getSender() ?? 'Unknown') ??
-      getMxIdLocalPart(ev.getSender() ?? 'Unknown') ??
-      'Unknown'
-  );
+export function ReactionTooltipMsg({ reaction, names }: ReactionTooltipMsgProps) {
+  const shortcode = getShortcodeFor(getHexcodeForEmoji(reaction)) ?? reaction;
 
   return (
     <>

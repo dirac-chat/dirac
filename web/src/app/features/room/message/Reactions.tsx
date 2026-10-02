@@ -1,37 +1,30 @@
-import React, { MouseEventHandler, useCallback, useRef, useState } from 'react';
+import React, { MouseEventHandler, useRef, useState } from 'react';
 import { Box, TooltipProvider, as } from 'folds';
 import { useSetAtom } from 'jotai';
 import classNames from 'classnames';
-import { Room } from 'matrix-js-sdk';
-import { type Relations } from 'matrix-js-sdk/lib/models/relations';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { eventWithShortcode, factoryEventSentBy } from '../../../utils/matrix';
 import { Reaction, ReactionTooltipMsg } from '../../../components/message';
 import { EmojiTooltip } from '../../../components/EmojiTooltip';
-import { useRelations } from '../../../hooks/useRelations';
 import * as css from './styles.css';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { messageViewerAtom } from './messageViewer';
+import { EventItem } from '../../../../backend/protocol.gen';
+import { useAccount } from '../../../../backend/hooks';
+import { useMemberNames } from '../../../hooks/useMembers';
 
 export type ReactionsProps = {
-  room: Room;
-  mEventId: string;
+  roomId: string;
+  item: EventItem;
   canSendReaction?: boolean;
-  relations: Relations;
-  onReactionToggle: (targetEventId: string, key: string, shortcode?: string, source?: 'join') => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
 };
 export const Reactions = as<'div', ReactionsProps>(
-  ({ className, room, relations, mEventId, canSendReaction, onReactionToggle, ...props }, ref) => {
-    const mx = useMatrixClient();
+  ({ className, roomId, item, canSendReaction, onReactionToggle, ...props }, ref) => {
+    const myUserId = useAccount();
+    const nameOf = useMemberNames(roomId);
     const setViewer = useSetAtom(messageViewerAtom);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const [touch, setTouch] = useState(false);
     const touched = useRef(false);
-    const myUserId = mx.getUserId();
-    const reactions = useRelations(
-      relations,
-      useCallback((rel) => [...(rel.getSortedAnnotationsByKey() ?? [])], [])
-    );
 
     const handleViewReaction: MouseEventHandler<HTMLButtonElement> = (evt) => {
       evt.stopPropagation();
@@ -39,8 +32,8 @@ export const Reactions = as<'div', ReactionsProps>(
       const key = evt.currentTarget.getAttribute('data-reaction-key');
       setViewer({
         kind: 'reactions',
-        room,
-        relations,
+        roomId,
+        item,
         initialKey: key ?? undefined,
         touch: touched.current,
       });
@@ -64,27 +57,25 @@ export const Reactions = as<'div', ReactionsProps>(
         }}
         ref={ref}
       >
-        {reactions.map(([key, events]) => {
-          const rEvents = Array.from(events);
-          if (rEvents.length === 0 || typeof key !== 'string') return null;
-          const myREvent = myUserId ? rEvents.find(factoryEventSentBy(myUserId)) : undefined;
-          const isPressed = !!myREvent?.getRelation();
+        {item.reactions.map(({ key, senders }) => {
+          if (senders.length === 0) return null;
+          const isPressed = senders.some((sender) => sender.userId === myUserId);
+          const toggle = canSendReaction ? () => onReactionToggle(item.id, key) : undefined;
+          const inspect = () =>
+            setViewer({ kind: 'reactions', roomId, item, initialKey: key, touch: true });
 
           if (!showTooltips) {
             return (
               <Reaction
-                roomId={room.roomId}
+                roomId={roomId}
                 key={key}
                 data-reaction-key={key}
                 aria-pressed={isPressed}
                 reaction={key}
-                shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
-                count={events.size}
-                onClick={canSendReaction ? () => onReactionToggle(mEventId, key, undefined, 'join') : undefined}
+                count={senders.length}
+                onClick={toggle}
                 onContextMenu={handleViewReaction}
-                onInspect={() =>
-                  setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })
-                }
+                onInspect={inspect}
                 aria-disabled={!canSendReaction}
               />
             );
@@ -96,27 +87,27 @@ export const Reactions = as<'div', ReactionsProps>(
               position="Top"
               tooltip={
                 !touch ? (
-                  <EmojiTooltip emoji={key} roomId={room.roomId}>
-                    <ReactionTooltipMsg room={room} reaction={key} events={rEvents} />
+                  <EmojiTooltip emoji={key} roomId={roomId}>
+                    <ReactionTooltipMsg
+                      reaction={key}
+                      names={senders.map((sender) => nameOf(sender.userId))}
+                    />
                   </EmojiTooltip>
                 ) : null
               }
             >
               {(targetRef) => (
                 <Reaction
-                  roomId={room.roomId}
+                  roomId={roomId}
                   ref={targetRef}
                   data-reaction-key={key}
                   aria-pressed={isPressed}
                   key={key}
                   reaction={key}
-                  shortcode={rEvents.find(eventWithShortcode)?.getContent().shortcode}
-                  count={events.size}
-                  onClick={canSendReaction ? () => onReactionToggle(mEventId, key, undefined, 'join') : undefined}
+                  count={senders.length}
+                  onClick={toggle}
                   onContextMenu={handleViewReaction}
-                  onInspect={() =>
-                    setViewer({ kind: 'reactions', room, relations, initialKey: key, touch: true })
-                  }
+                  onInspect={inspect}
                   aria-disabled={!canSendReaction}
                 />
               )}

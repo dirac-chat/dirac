@@ -117,6 +117,19 @@ export const useStreamItem = <S extends KeyedStream>(
   return useSyncExternalStore(subscribe, get);
 };
 
+/**
+ * Looks items of a keyed stream up without re-rendering when they change.
+ * For names and the like that are read while rendering something else.
+ */
+export const useStreamLookup = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): ((key: string) => ItemOf<S> | undefined) => {
+  const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
+  return store.get;
+};
+
 /** Every item of a keyed stream. Re-renders on every change to any of them. */
 export const useStreamItems = <S extends KeyedStream>(
   stream: S,
@@ -125,6 +138,55 @@ export const useStreamItems = <S extends KeyedStream>(
 ): ReadonlyArray<ItemOf<S>> => {
   const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
   return useSyncExternalStore(store.subscribe, store.all);
+};
+
+/**
+ * Every item of one keyed stream opened once per set of parameters: one list
+ * per set, in the order the sets were given. For reading the same thing from
+ * several rooms at once.
+ */
+export const useStreamItemsOfMany = <S extends KeyedStream>(
+  stream: S,
+  paramsList: ReadonlyArray<Streams[S]['params']>,
+  account: string | undefined
+): ReadonlyArray<ReadonlyArray<ItemOf<S>>> => {
+  const replica = useReplica();
+  const paramsKey = stableKey(paramsList);
+  const stores = useMemo(
+    () =>
+      paramsList.map(
+        (params) => replica.store(stream, params, account) as unknown as KeyedStore<ItemOf<S>>
+      ),
+    // The parameters are compared by content: callers build them inline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replica, stream, paramsKey, account]
+  );
+  useEffect(() => {
+    stores.forEach((store) => replica.retain(store));
+    return () => stores.forEach((store) => replica.release(store));
+  }, [replica, stores]);
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = stores.map((store) => store.subscribe(listener));
+      return () => stops.forEach((stop) => stop());
+    },
+    [stores]
+  );
+  // Each store hands out the same list until it changes, so the combined
+  // list is rebuilt only when one of them did.
+  const get = useMemo(() => {
+    let last: ReadonlyArray<ReadonlyArray<ItemOf<S>>> = [];
+    return () => {
+      const lists = stores.map((store) => store.all());
+      if (lists.length === last.length && lists.every((list, index) => list === last[index])) {
+        return last;
+      }
+      last = lists;
+      return last;
+    };
+  }, [stores]);
+  return useSyncExternalStore(subscribe, get);
 };
 
 /** How many items a keyed stream has. Re-renders only when the count changes. */

@@ -1,6 +1,5 @@
 import React from 'react';
-import { MsgType } from 'matrix-js-sdk';
-import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
+import type { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { config } from 'folds';
@@ -59,7 +58,23 @@ type RenderMessageContentProps = {
 
 const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
 
-function MessageContent({
+const MsgType = {
+  Text: 'm.text',
+  Emote: 'm.emote',
+  Notice: 'm.notice',
+  Image: 'm.image',
+  Video: 'm.video',
+  Audio: 'm.audio',
+  File: 'm.file',
+  Location: 'm.location',
+} as const;
+
+/**
+ * Renders the content of a message by its `msgtype`. Keyword highlighting
+ * inside the text comes from a `NotificationTextProvider` above, when there
+ * is one.
+ */
+export function MessageContent({
   displayName,
   senderId,
   msgType,

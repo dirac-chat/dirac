@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { useMatrixClient } from './useMatrixClient';
+import { useMediaClient } from './useMediaClient';
 import {
   DownloadTask,
   downloadTasksAtom,
@@ -73,7 +73,7 @@ export type StartDownloadParams = {
 };
 
 export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
   const setTasks = useSetAtom(downloadTasksAtom);
   const [suffixMode] = useSetting(settingsAtom, 'downloadFilenameSuffix');
   const [saveMode] = useSetting(settingsAtom, 'downloadSaveMode');
@@ -102,7 +102,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
   // opens it in a tab, which is not a download.
   const runWebDownload = useCallback(
     async (params: StartDownloadParams) => {
-      const token = tokenForSameOrigin(params.src, mx.baseUrl, mx.getAccessToken());
+      const token = tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken());
       const downloaded = await downloadMedia(params.src, token);
       const blob = params.encInfo
         ? await decryptFile(
@@ -149,7 +149,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
         try {
           const downloaded = await fetchNativeMedia(
             params.src,
-            tokenForSameOrigin(params.src, mx.baseUrl, mx.getAccessToken()),
+            tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken()),
             controller.signal,
             ({ received, total }) => updateTask(id, { received, total })
           );

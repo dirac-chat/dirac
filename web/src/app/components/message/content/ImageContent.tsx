@@ -24,7 +24,7 @@ import {
   MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
 import {
@@ -136,7 +136,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     },
     ref
   ) => {
-    const mx = useMatrixClient();
+    const mx = useMediaClient();
     const useAuthentication = useMediaAuthentication();
     const [hovered, setHovered] = useState(false);
     const cachedPack = packMedia && !encInfo;

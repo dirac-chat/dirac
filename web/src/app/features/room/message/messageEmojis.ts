@@ -1,18 +1,27 @@
 import { Element, htmlToDOM, DOMNode } from 'html-react-parser';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
-import { getEditedEvent, trimReplyFromFormattedBody } from '../../../utils/room';
+import { EventItem } from '../../../../backend/protocol.gen';
+import { trimReplyFromFormattedBody } from '../../../utils/room';
 import { sanitizeCustomHtml } from '../../../utils/sanitize';
 
 export type MessageEmoji = { mxc: string; shortcode: string };
 
-export function getMessageEmojis(room: Room, mEvent: MatrixEvent): MessageEmoji[] {
-  if (mEvent.isRedacted()) return [];
-  const eventId = mEvent.getId();
-  const timeline = eventId ? room.getTimelineForEvent(eventId) : undefined;
-  const edit =
-    eventId && timeline ? getEditedEvent(eventId, mEvent, timeline.getTimelineSet()) : undefined;
-  const content = edit?.getContent()['m.new_content'] ?? mEvent.getContent();
-  if (content.format !== 'org.matrix.custom.html' || typeof content.formatted_body !== 'string') {
+/** The content a message shows, when it is one. */
+export const messageContent = (item: EventItem): Record<string, unknown> | undefined => {
+  const { body } = item;
+  if (body.t !== 'message' && body.t !== 'sticker') return undefined;
+  const { content } = body;
+  return content && typeof content === 'object' && !Array.isArray(content)
+    ? (content as Record<string, unknown>)
+    : undefined;
+};
+
+export function getMessageEmojis(item: EventItem): MessageEmoji[] {
+  const content = messageContent(item);
+  if (
+    !content ||
+    content.format !== 'org.matrix.custom.html' ||
+    typeof content.formatted_body !== 'string'
+  ) {
     return [];
   }
 

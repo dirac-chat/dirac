@@ -1,20 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Avatar, Box, Icon, Icons, Text, as, config } from 'folds';
-import { Room, Thread } from 'matrix-js-sdk';
 import classNames from 'classnames';
 
-import { getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
 import * as css from './RoomViewFollowing.css';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRoomLatestRenderedEvent } from '../../hooks/useRoomLatestRenderedEvent';
-import { useRoomEventReaders } from '../../hooks/useRoomEventReaders';
 import { EventReaders } from '../../components/event-readers';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { EventItem, Focus } from '../../../backend/protocol.gen';
+import { useAccount, useStreamList } from '../../../backend/hooks';
+import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 
 const FOLLOWING_AVATAR_LIMIT = 16;
 
@@ -32,33 +29,42 @@ export function RoomViewFollowingPlaceholder() {
 }
 
 export type RoomViewFollowingProps = {
-  room: Room;
-  thread?: Thread | null;
+  roomId: string;
+  focus: Focus;
 };
 export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
-  ({ className, room, thread, ...props }, ref) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
+  ({ className, roomId, focus, ...props }, ref) => {
+    const account = useAccount();
+    const mediaUrl = useMediaUrl();
+    const memberOf = useMemberLookup(roomId);
     const [followingConversationAvatarStack] = useSetting(
       settingsAtom,
       'followingConversationAvatarStack'
     );
+    const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
     const [open, setOpen] = useState(false);
-    const latestEvent = useRoomLatestRenderedEvent(room, thread);
-    const eventId = latestEvent?.getId();
-    const latestEventReaders = useRoomEventReaders(room, latestEvent?.getId(), thread);
-    const readers: FollowingReader[] = latestEventReaders
-      .filter((readerId) => readerId !== mx.getUserId())
-      .map((readerId) => {
-        const avatarMxcUrl = room.getMember(readerId)?.getMxcAvatarUrl();
-        const avatarUrl = avatarMxcUrl
-          ? mx.mxcUrlToHttp(avatarMxcUrl, 32, 32, 'crop', undefined, false, useAuthentication) ??
-            undefined
-          : undefined;
+    // The same stream the timeline shows, so nothing is loaded twice.
+    const items = useStreamList(
+      'timeline',
+      { roomId, focus, showHidden: showHiddenEvents },
+      account
+    );
+    const latestEvent = useMemo(() => {
+      for (let index = items.length - 1; index >= 0; index -= 1) {
+        const entry = items[index];
+        if (entry.kind === 'event' && entry.eventId) return entry as EventItem;
+      }
+      return undefined;
+    }, [items]);
+    const eventId = latestEvent?.eventId;
+    const readers: FollowingReader[] = (latestEvent?.receipts ?? [])
+      .filter((receipt) => receipt.userId !== account)
+      .map(({ userId: readerId }) => {
+        const member = memberOf(readerId);
         return {
           readerId,
-          name: getMemberDisplayName(room, readerId) ?? getMxIdLocalPart(readerId) ?? readerId,
-          avatarUrl,
+          name: memberName(member, readerId),
+          avatarUrl: mediaUrl(member?.avatarUrl, 32),
         };
       });
     const names = readers.map((reader) => reader.name);
@@ -99,17 +105,11 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
       .filter((reader): reader is FollowingReader => !!reader)
       .slice(0, FOLLOWING_AVATAR_LIMIT);
 
-
     return (
       <>
-        {eventId && open && (
+        {latestEvent && open && (
           <DrawerOrModal open requestClose={() => setOpen(false)} scope="following-read-receipts">
-            <EventReaders
-              room={room}
-              thread={thread}
-              eventId={eventId}
-              requestClose={() => setOpen(false)}
-            />
+            <EventReaders roomId={roomId} item={latestEvent} requestClose={() => setOpen(false)} />
           </DrawerOrModal>
         )}
         <Box
@@ -126,16 +126,12 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
           justifyContent={followingConversationAvatarStack ? 'Center' : 'End'}
           gap={followingConversationAvatarStack ? '0' : '200'}
           title={names.length > 0 ? 'Show read receipts' : undefined}
-          aria-label={
-            names.length > 0
-              ? 'Show users following the conversation'
-              : undefined
-          }
+          aria-label={names.length > 0 ? 'Show users following the conversation' : undefined}
           {...props}
           ref={ref}
         >
-          {names.length > 0 && (
-            followingConversationAvatarStack ? (
+          {names.length > 0 &&
+            (followingConversationAvatarStack ? (
               <Box className={css.ReadersAvatarStack} alignItems="Center">
                 {avatarReaders.map((reader, index) => (
                   <Avatar
@@ -217,8 +213,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
                   )}
                 </Text>
               </>
-            )
-          )}
+            ))}
         </Box>
       </>
     );
