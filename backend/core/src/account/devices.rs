@@ -42,9 +42,9 @@ impl Active {
         Ok(listed
             .into_iter()
             .map(|device| {
+                let keys = keys.as_ref().and_then(|keys| keys.get(&device.device_id));
                 let verified = keys
                     .as_ref()
-                    .and_then(|keys| keys.get(&device.device_id))
                     .is_some_and(|keys| keys.is_cross_signed_by_owner());
                 Device {
                     current: current == Some(&*device.device_id),
@@ -52,6 +52,7 @@ impl Active {
                     display_name: device.display_name,
                     last_seen_ts: device.last_seen_ts.map(|ts| u64::from(ts.0)),
                     last_seen_ip: device.last_seen_ip,
+                    has_keys: keys.is_some(),
                     verified,
                 }
             })

@@ -21,6 +21,10 @@ pub struct Device {
     pub last_seen_ip: Option<String>,
     /// The device this backend runs on.
     pub current: bool,
+    /// Whether this device knows the other's encryption keys. A device
+    /// without keys takes no part in encryption: it cannot be verified, and
+    /// nothing it asks for is answered.
+    pub has_keys: bool,
     /// Signed by the account's own identity: the account vouches for it.
     pub verified: bool,
 }

@@ -29,7 +29,7 @@ Run them in this directory: it has its own toolchain file, newer than the one th
 | Variable | Value |
 | --- | --- |
 | `DIRAC_TEST_HOMESERVER` | The homeserver's base URL. It must offer simplified sliding sync. |
-| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least four accounts. |
+| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least nine accounts. |
 
 Use a throwaway homeserver and accounts made for the purpose. The tests create rooms and devices and never clean them up.
 

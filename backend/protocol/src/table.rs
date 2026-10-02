@@ -7,7 +7,7 @@ use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::Notification,
-    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector,
+    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -272,6 +272,17 @@ commands! {
     /// is answered with the password; without one, or with a wrong one, the
     /// command fails with `M_FORBIDDEN`, and the UI asks for it.
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
+    /// Asks the account's other devices to verify this one. The
+    /// `verification` stream reports how it goes; asking again gives up on
+    /// what was asked before.
+    "verification.request" => VerificationRequest(Empty) -> (), Account;
+    /// Agrees to a verification another device asked for.
+    "verification.accept" => VerificationAccept(VerificationParams) -> (), Account;
+    /// Says that both devices show the same. The verification is done once
+    /// both have said so.
+    "verification.confirm" => VerificationConfirm(VerificationParams) -> (), Account;
+    /// Ends a verification, at any point before it is done.
+    "verification.cancel" => VerificationCancel(CancelVerificationParams) -> (), Account;
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.
     "media.upload" => MediaUpload(UploadParams) -> Uploaded, Account;
@@ -307,6 +318,9 @@ streams! {
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
+    /// The verification with another device of the account that is under
+    /// way, or the last one; `null` when there has been none.
+    "verification" => VerificationStream(Empty) -> Shape::Value, Option<Verification>, Account;
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;

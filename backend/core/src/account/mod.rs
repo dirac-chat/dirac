@@ -15,6 +15,7 @@ mod rooms;
 mod session;
 mod spaces;
 mod timeline;
+mod verification;
 
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +26,8 @@ use dirac_protocol::{
     RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
     RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel,
     TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
+    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -71,6 +73,7 @@ pub(crate) struct Active {
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
+    pub verifications: Arc<verification::Verifications>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -299,6 +302,18 @@ impl Inner {
             Request::CryptoEnableRecovery(p) => {
                 reply::<CryptoEnableRecovery>(self.active().await?.enable_recovery(p).await?)
             }
+            Request::VerificationRequest(_) => {
+                reply::<VerificationRequest>(self.active().await?.request_verification().await?)
+            }
+            Request::VerificationAccept(p) => {
+                reply::<VerificationAccept>(self.active().await?.accept_verification(p).await?)
+            }
+            Request::VerificationConfirm(p) => {
+                reply::<VerificationConfirm>(self.active().await?.confirm_verification(p).await?)
+            }
+            Request::VerificationCancel(p) => {
+                reply::<VerificationCancel>(self.active().await?.cancel_verification(p).await?)
+            }
             Request::DevicesRename(p) => {
                 reply::<DevicesRename>(self.active().await?.rename_device(p).await?)
             }
@@ -356,6 +371,7 @@ impl Inner {
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
+                Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

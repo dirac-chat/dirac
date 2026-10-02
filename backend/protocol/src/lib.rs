@@ -20,6 +20,7 @@ pub mod session;
 pub mod table;
 pub mod timeline;
 pub mod typescript;
+pub mod verification;
 
 pub use common::*;
 pub use envelope::*;

@@ -38,7 +38,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
-use super::{Active, Inner, Phase, notifications, timeline::Timelines};
+use super::{Active, Inner, Phase, notifications, timeline::Timelines, verification};
 use crate::{
     error::{Context, Result},
     host::MediaSession,
@@ -417,6 +417,10 @@ impl Inner {
             })
             .await;
 
+        let devices_changed = tokio::sync::broadcast::channel(8).0;
+        let verifications = verification::Verifications::new(devices_changed.clone());
+        verifications.listen(&client);
+
         let active = Arc::new(Active {
             client: client.clone(),
             sync: Arc::new(sync),
@@ -424,7 +428,8 @@ impl Inner {
             user_id: user_id.clone(),
             timelines: Timelines::default(),
             notifications,
-            devices_changed: tokio::sync::broadcast::channel(8).0,
+            devices_changed,
+            verifications,
             tasks: Default::default(),
         });
 

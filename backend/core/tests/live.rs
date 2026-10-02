@@ -22,6 +22,7 @@ use dirac_core::protocol::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
         SendParams, TimelineParams,
     },
+    verification::{CancelVerificationParams, VerificationParams},
 };
 use serde_json::{Value, json};
 use support::{TestAccount, Ui, data_dir, live, start, start_with_host};
@@ -829,6 +830,85 @@ fn r_str<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
+/// Makes an encrypted room, writes "dear diary" in it and waits until the
+/// key of the message is in the backup. Returns the room's ID.
+async fn diary(ui: &mut Ui, account: &str) -> String {
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(account),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Diary",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+    ui.wait(rooms, "the encrypted room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(account), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": "dear diary" }),
+            event_type: None,
+            reply_to: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "dear diary" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    // The key of the message reaches the backup with a sync or two.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    room_id
+}
+
+/// Pages back until the diary's message can be read.
+async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    if messages(&ui.replica(timeline).list).is_empty() {
+        ui.request::<p::TimelinePaginate>(
+            Some(account),
+            PaginateParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(timeline, "the old message to be readable", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "dear diary")
+            .then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_recovers_the_encrypted_history() {
     let Some((homeserver, accounts)) = live() else {
@@ -864,56 +944,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
     first
         .wait(session, "recovery to be on", |r| ready(r, "enabled", true))
         .await;
-    let room_id = first
-        .request::<p::RoomCreate>(
-            Some(&erin),
-            CreateRoomParams {
-                request: json!({
-                    "name": "Diary",
-                    "initial_state": [{
-                        "type": "m.room.encryption",
-                        "state_key": "",
-                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
-                    }],
-                }),
-            },
-        )
-        .await
-        .room_id;
-    let rooms = first.subscribe::<p::Rooms>(Some(&erin), Empty {}).await;
-    first
-        .wait(rooms, "the encrypted room", |r| {
-            r.keyed
-                .get(&room_id)
-                .filter(|room| room["encrypted"] == true)
-                .map(|_| ())
-        })
-        .await;
-    let timeline = first
-        .subscribe::<p::Timeline>(Some(&erin), live_timeline(&room_id))
-        .await;
-    first
-        .request::<p::TimelineSend>(
-            Some(&erin),
-            SendParams {
-                room_id: room_id.clone(),
-                focus: Focus::Live,
-                content: json!({ "msgtype": "m.text", "body": "dear diary" }),
-                event_type: None,
-                reply_to: None,
-            },
-        )
-        .await;
-    first
-        .wait(timeline, "the message to be sent", |r| {
-            messages(&r.list)
-                .iter()
-                .find(|(item, body)| *body == "dear diary" && item["eventId"].is_string())
-                .map(|_| ())
-        })
-        .await;
-    // The key of the message reaches the backup with a sync or two.
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let room_id = diary(&mut first, &erin).await;
 
     // A second device knows that the account has recovery, and lacks the
     // secrets: it is not verified and cannot read the message.
@@ -952,30 +983,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
         })
         .await;
 
-    let timeline = second
-        .subscribe::<p::Timeline>(Some(&erin), live_timeline(&room_id))
-        .await;
-    if messages(&second.replica(timeline).list).is_empty() {
-        second
-            .request::<p::TimelinePaginate>(
-                Some(&erin),
-                PaginateParams {
-                    room_id: room_id.clone(),
-                    focus: Focus::Live,
-                    dir: Direction::Back,
-                    count: 20,
-                },
-            )
-            .await;
-    }
-    second
-        .wait(timeline, "the old message to be readable", |r| {
-            messages(&r.list)
-                .iter()
-                .any(|(_, body)| *body == "dear diary")
-                .then_some(())
-        })
-        .await;
+    read_diary(&mut second, &erin, &room_id).await;
 
     // With the member list open, the room says when the list is complete.
     let vault = RoomParams {
@@ -1066,6 +1074,178 @@ async fn a_new_device_recovers_the_encrypted_history() {
             r.keyed
                 .values()
                 .any(|s| s["attention"] == "loggedOut" && s["sync"] == "idle")
+                .then_some(())
+        })
+        .await;
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// A new device is verified by one the account has already: one asks, the
+/// other accepts, both are shown the same emoji and both say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_is_verified_by_another() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 9, "this test needs a ninth account");
+    let account = &accounts[8];
+    let ready = |r: &support::Replica, recovery: &str, verified: bool| {
+        (r.value["recovery"] == recovery && r.value["verified"] == verified).then_some(())
+    };
+
+    // The first device has the account's identity and its recovery, and
+    // wrote something only the account's devices can read.
+    let first_dir = data_dir("verify-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let ivan = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(session, "the first device to be verified", |r| {
+            (r.value["verified"] == true && r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+    first
+        .request::<p::CryptoEnableRecovery>(Some(&ivan), EnableRecoveryParams::default())
+        .await;
+    first
+        .wait(session, "recovery to be on", |r| ready(r, "enabled", true))
+        .await;
+    let room_id = diary(&mut first, &ivan).await;
+
+    let second_dir = data_dir("verify-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &homeserver, account).await, ivan);
+    let session = second
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    second
+        .wait(session, "the second device to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+
+    // Neither device has a verification to speak of.
+    let first_flow = first
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    let second_flow = second
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    assert!(first.replica(first_flow).value.is_null());
+    assert!(second.replica(second_flow).value.is_null());
+
+    // The first device hears of the new one's keys. A request from a device
+    // it does not know yet would go unanswered.
+    let devices = first.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
+    first
+        .wait(devices, "the first to list both devices", |r| {
+            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() == 2).then_some(())
+        })
+        .await;
+
+    // The new device asks, and the first is told.
+    second
+        .request::<p::VerificationRequest>(Some(&ivan), Empty {})
+        .await;
+    let flow_id = first
+        .wait(first_flow, "the request to arrive", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == true)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    second
+        .wait(second_flow, "the request to be out", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["incoming"] == false).then_some(())
+        })
+        .await;
+
+    // The first accepts, and both show the same seven emoji.
+    first
+        .request::<p::VerificationAccept>(Some(&ivan), flow())
+        .await;
+    let emojis =
+        |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
+    let on_first = first.wait(first_flow, "emoji on the first", emojis).await;
+    let on_second = second
+        .wait(second_flow, "emoji on the second", emojis)
+        .await;
+    assert_eq!(on_first.as_array().map(Vec::len), Some(7), "{on_first}");
+    assert_eq!(on_first, on_second);
+    assert!(second.replica(second_flow).value["otherDeviceId"].is_string());
+
+    // One says that they match and waits for the other.
+    second
+        .request::<p::VerificationConfirm>(Some(&ivan), flow())
+        .await;
+    second
+        .wait(second_flow, "the second to wait for the first", |r| {
+            (r.value["phase"] == "confirmed").then_some(())
+        })
+        .await;
+    first
+        .request::<p::VerificationConfirm>(Some(&ivan), flow())
+        .await;
+    let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
+    first.wait(first_flow, "the first to be done", done).await;
+    second
+        .wait(second_flow, "the second to be done", done)
+        .await;
+
+    // The new device is verified, was given the account's secrets by the
+    // first, and reads the history.
+    second
+        .wait(session, "the second device to be verified", |r| {
+            ready(r, "enabled", true)
+        })
+        .await;
+    read_diary(&mut second, &ivan, &room_id).await;
+
+    // A request that is turned down says so on both devices.
+    first
+        .request::<p::VerificationRequest>(Some(&ivan), Empty {})
+        .await;
+    let again = second
+        .wait(second_flow, "the second request to arrive", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == true)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    assert_ne!(again, flow_id);
+    second
+        .request::<p::VerificationCancel>(
+            Some(&ivan),
+            CancelVerificationParams {
+                flow_id: again.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+    second
+        .wait(second_flow, "the second to have cancelled", |r| {
+            (r.value["phase"] == "cancelled" && r.value["cancelledHere"] == true).then_some(())
+        })
+        .await;
+    first
+        .wait(first_flow, "the first to be told", |r| {
+            (r.value["flowId"] == again.as_str()
+                && r.value["phase"] == "cancelled"
+                && r.value["cancelledHere"] == false)
                 .then_some(())
         })
         .await;

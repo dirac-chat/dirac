@@ -88,6 +88,12 @@ export type BeginLogin = {
  */
 account: string, };
 
+export type CancelVerificationParams = { flowId: string, 
+/**
+ * The two devices show different things: somebody may be listening in.
+ */
+mismatch: boolean, };
+
 /**
  * What this host can do. The UI branches on these, never on the platform.
  */
@@ -126,6 +132,12 @@ lastSeenIp?: string,
  * The device this backend runs on.
  */
 current: boolean, 
+/**
+ * Whether this device knows the other's encryption keys. A device
+ * without keys takes no part in encryption: it cannot be verified, and
+ * nothing it asks for is answered.
+ */
+hasKeys: boolean, 
 /**
  * Signed by the account's own identity: the account vouches for it.
  */
@@ -726,6 +738,57 @@ bannedIn: Array<string>, };
 
 export type UsersParams = { userIds: Array<string>, };
 
+/**
+ * A verification between this device and another device of the account.
+ * The `verification` stream carries the one under way, or the last one.
+ */
+export type Verification = { 
+/**
+ * Names the verification in commands.
+ */
+flowId: string, 
+/**
+ * Whether the other device asked, and not this one.
+ */
+incoming: boolean, 
+/**
+ * The device on the other side, once it is known.
+ */
+otherDeviceId?: string, otherDeviceName?: string, phase: VerificationPhase, 
+/**
+ * What to compare, from the `compare` phase on: seven emoji when both
+ * devices can show them.
+ */
+emojis?: Array<VerificationEmoji>, 
+/**
+ * The same as three numbers, for a device that cannot show emoji.
+ */
+decimals?: Array<number>, 
+/**
+ * Why it was cancelled, in English.
+ */
+cancelReason?: string, 
+/**
+ * Whether it was this device that cancelled.
+ */
+cancelledHere: boolean, };
+
+/**
+ * One of the seven emoji both devices show.
+ */
+export type VerificationEmoji = { symbol: string, 
+/**
+ * What the emoji shows, in English: "Dog".
+ */
+description: string, };
+
+export type VerificationParams = { flowId: string, };
+
+/**
+ * How far a verification has come.
+ */
+export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" | "done" | "cancelled";
+
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
 /** Every command: its parameters and its result. */
@@ -769,6 +832,10 @@ export interface Commands {
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
+  'verification.request': { params: Empty; result: null };
+  'verification.accept': { params: VerificationParams; result: null };
+  'verification.confirm': { params: VerificationParams; result: null };
+  'verification.cancel': { params: CancelVerificationParams; result: null };
   'media.upload': { params: UploadParams; result: Uploaded };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
@@ -790,6 +857,7 @@ export interface Streams {
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
+  'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -835,6 +903,10 @@ export const COMMANDS = {
   'crypto.enableRecovery': { scope: 'account' },
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
+  'verification.request': { scope: 'account' },
+  'verification.accept': { scope: 'account' },
+  'verification.confirm': { scope: 'account' },
+  'verification.cancel': { scope: 'account' },
   'media.upload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
@@ -856,6 +928,7 @@ export const STREAMS = {
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
+  'verification': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;
