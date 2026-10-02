@@ -68,6 +68,10 @@ export const device = async (homeserver, { user, password }) => {
     latest: async (roomId, limit = 10) =>
       (await call('GET', `/rooms/${room(roomId)}/messages?dir=b&limit=${limit}`, undefined, token))
         .chunk,
+    invite: (roomId, invitee) =>
+      call('POST', `/rooms/${room(roomId)}/invite`, { user_id: invitee }, token),
+    getAccountData: (type) =>
+      call('GET', `/user/${encodeURIComponent(userId)}/account_data/${type}`, undefined, token),
     setAccountData: (type, content) =>
       call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
     /** Uploads an image and returns its `mxc://` address. */

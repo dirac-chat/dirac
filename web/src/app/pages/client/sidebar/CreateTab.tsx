@@ -130,6 +130,7 @@ export function CreateTab() {
               ref={triggerRef}
               outlined
               onClick={handleMenu}
+              data-testid="create-tab"
             >
               <Icon src={Icons.Plus} />
             </SidebarAvatar>

@@ -1,6 +1,7 @@
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
 import {
   Box,
+  Button,
   Icon,
   IconButton,
   Icons,
@@ -11,6 +12,7 @@ import {
   config,
   toRem,
 } from 'folds';
+import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import FocusTrap from 'focus-trap-react';
@@ -24,7 +26,8 @@ import {
   NavEmptyCenter,
   NavEmptyLayout,
 } from '../../../components/nav';
-import { getHomeRoomPath } from '../../pathUtils';
+import { getHomeCreatePath, getHomeRoomPath } from '../../pathUtils';
+import { useHomeCreateSelected } from '../../../hooks/router/useHomeSelected';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useHomeRooms } from './useHomeRooms';
 import { useRooms } from '../../../hooks/useRooms';
@@ -32,9 +35,12 @@ import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
+  ActionNavItem,
+  JoinAddressNavItem,
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
+  useJoinAddressPrompt,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
@@ -140,6 +146,9 @@ function HomeHeader() {
 }
 
 function HomeEmpty() {
+  const navigate = useNavigate();
+  const [openJoinPrompt, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
+
   return (
     <NavEmptyCenter>
       <NavEmptyLayout
@@ -154,7 +163,22 @@ function HomeEmpty() {
             You do not have any rooms yet.
           </Text>
         }
+        options={
+          <>
+            <Button onClick={() => navigate(getHomeCreatePath())} variant="Secondary" size="300">
+              <Text size="B300" truncate>
+                Create Room
+              </Text>
+            </Button>
+            <Button onClick={openJoinPrompt} variant="Secondary" fill="Soft" size="300">
+              <Text size="B300" truncate>
+                Join with Address
+              </Text>
+            </Button>
+          </>
+        }
       />
+      {joinPrompt}
     </NavEmptyCenter>
   );
 }
@@ -164,6 +188,8 @@ const PINNED_CATEGORY_ID = makeNavCategoryId('home', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('home', 'muted');
 export function Home() {
   const roomLookup = useRooms();
+  const navigate = useNavigate();
+  const createRoomSelected = useHomeCreateSelected();
   useNavToActivePathMapper('home');
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
@@ -263,6 +289,15 @@ export function Home() {
       ) : (
         <PageNavContent scrollRef={scrollRef}>
           <Box direction="Column" gap="300">
+            <NavCategory>
+              <ActionNavItem
+                label="Create Room"
+                icon={Icons.Plus}
+                selected={createRoomSelected}
+                onClick={() => navigate(getHomeCreatePath())}
+              />
+              <JoinAddressNavItem getPath={getHomeRoomPath} />
+            </NavCategory>
             <PinnedRoomsCategory
               allPinnedRoomIds={pinnedRoomIds}
               roomIds={sortedPinnedRooms}

@@ -1,27 +1,25 @@
 import { useMemo } from 'react';
 import { AccountDataEvent, MDirectContent } from '../../types/matrix/accountData';
-import { useAccountData } from './useAccountData';
-import { useAllJoinedRoomsSet, useGetRoom } from './useGetRoom';
+import { useAccountDataContent, useRooms } from './useRooms';
+import { useAllJoinedRoomsSet } from './useGetRoom';
 
+/** The users the account has a joined direct chat with. */
 export const useDirectUsers = (): string[] => {
-  const directEvent = useAccountData(AccountDataEvent.Direct);
-  const content = directEvent?.getContent<MDirectContent>();
-
+  const content = useAccountDataContent<MDirectContent>(AccountDataEvent.Direct);
+  const rooms = useRooms();
   const allJoinedRooms = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allJoinedRooms);
 
   const users = useMemo(() => {
-    if (typeof content !== 'object') return [];
+    if (!content || typeof content !== 'object') return [];
 
-    const u = Object.keys(content).filter((userId) => {
-      const rooms = content[userId];
-      if (!Array.isArray(rooms)) return false;
-      const hasDM = rooms.some((roomId) => typeof roomId === 'string' && !!getRoom(roomId));
-      return hasDM;
+    return Object.keys(content).filter((userId) => {
+      const directRooms = content[userId];
+      if (!Array.isArray(directRooms)) return false;
+      return directRooms.some(
+        (roomId) => typeof roomId === 'string' && allJoinedRooms.has(roomId) && !!rooms.get(roomId)
+      );
     });
-
-    return u;
-  }, [content, getRoom]);
+  }, [content, rooms, allJoinedRooms]);
 
   return users;
 };

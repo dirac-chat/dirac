@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -15,8 +15,6 @@ import {
   config,
 } from 'folds';
 import { useAtomValue } from 'jotai';
-import { RoomTopicEventContent } from 'matrix-js-sdk/lib/types';
-import { MatrixClient, MatrixError, Room } from 'matrix-js-sdk';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import {
   Page,
@@ -27,27 +25,10 @@ import {
   PageHeroEmpty,
   PageHeroSection,
 } from '../../../components/page';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { allInvitesAtom } from '../../../state/room-list/inviteList';
 import { SequenceCard } from '../../../components/sequence-card';
-import {
-  bannedInRooms,
-  getCommonRooms,
-  getDirectRoomAvatarUrl,
-  getMemberDisplayName,
-  getRoomAvatarUrl,
-  getStateEvent,
-  isDirectInvite,
-  isSpace,
-} from '../../../utils/room';
 import { nameInitials } from '../../../utils/common';
 import { RoomAvatar } from '../../../components/room-avatar';
-import {
-  addRoomIdToMDirect,
-  getMxIdLocalPart,
-  guessDmRoomUserId,
-  rateLimitedActions,
-} from '../../../utils/matrix';
 import { Time } from '../../../components/message';
 import { useElementSizeObserver } from '../../../hooks/useElementSizeObserver';
 import { onEnterOrSpace, stopPropagation } from '../../../utils/keyboard';
@@ -56,19 +37,21 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { StateEvent } from '../../../../types/matrix/room';
 import { testBadWords } from '../../../plugins/bad-words';
-import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
-import { useReportRoomSupported } from '../../../hooks/useReportRoomSupported';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { RoomSummary, UserRooms } from '../../../../backend/protocol.gen';
+import { BackendError } from '../../../../backend/client';
+import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
+import { useAccountDataContent } from '../../../hooks/useRooms';
+import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { memberName } from '../../../hooks/useMembers';
+import { roomAvatarMxc } from '../../../state/rooms';
+import { rateLimited } from '../../../utils/rateLimited';
 
 const COMPACT_CARD_WIDTH = 548;
 
 type InviteData = {
-  room: Room;
   roomId: string;
   roomName: string;
   roomAvatar?: string;
@@ -78,56 +61,36 @@ type InviteData = {
   senderId: string;
   senderName: string;
   inviteTs?: number;
-  reason?: string;
 
   isSpace: boolean;
   isDirect: boolean;
   isEncrypted: boolean;
 };
 
-const makeInviteData = (mx: MatrixClient, room: Room, useAuthentication: boolean): InviteData => {
-  const userId = mx.getSafeUserId();
-  const direct = isDirectInvite(room, userId);
-
-  const roomAvatar = direct
-    ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-    : getRoomAvatarUrl(mx, room, 96, useAuthentication);
-  const roomName = room.name || room.getCanonicalAlias() || room.roomId;
-  const roomTopic =
-    getStateEvent(room, StateEvent.RoomTopic)?.getContent<RoomTopicEventContent>()?.topic ??
-    undefined;
-
-  const member = room.getMember(userId);
-  const memberEvent = member?.events.member;
-
-  const content = memberEvent?.getContent();
-  const senderId = memberEvent?.getSender();
-
-  const senderName = senderId
-    ? getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId
-    : undefined;
-  const inviteTs = memberEvent?.getTs();
-  const reason =
-    content && 'reason' in content && typeof content.reason === 'string'
-      ? content.reason
-      : undefined;
+const makeInviteData = (
+  room: RoomSummary,
+  mediaUrl: (mxc: string | undefined, size?: number) => string | undefined
+): InviteData => {
+  const senderId = room.inviter?.userId;
+  // An invite to a direct chat shows who it is from.
+  const avatarMxc = room.isDirect
+    ? room.inviter?.avatarUrl ?? roomAvatarMxc(room, true)
+    : room.avatarUrl;
 
   return {
-    room,
     roomId: room.roomId,
-    roomAvatar,
-    roomName,
-    roomTopic,
-    roomAlias: room.getCanonicalAlias() ?? undefined,
+    roomAvatar: mediaUrl(avatarMxc, 96),
+    roomName: room.name || room.canonicalAlias || room.roomId,
+    roomTopic: room.topic,
+    roomAlias: room.canonicalAlias,
 
     senderId: senderId ?? 'Unknown',
-    senderName: senderName ?? 'Unknown',
-    inviteTs,
-    reason,
+    senderName: senderId ? memberName(room.inviter, senderId) : 'Unknown',
+    inviteTs: room.latest?.ts,
 
-    isSpace: isSpace(room),
-    isDirect: direct,
-    isEncrypted: !!getStateEvent(room, StateEvent.RoomEncryption),
+    isSpace: room.isSpace,
+    isDirect: room.isDirect,
+    isEncrypted: room.encrypted,
   };
 };
 
@@ -135,8 +98,7 @@ const hasBadWords = (invite: InviteData): boolean =>
   testBadWords(invite.roomName) ||
   testBadWords(invite.roomTopic ?? '') ||
   testBadWords(invite.senderName) ||
-  testBadWords(invite.senderId) ||
-  testBadWords(invite.reason || '');
+  testBadWords(invite.senderId);
 
 type NavigateHandler = (roomId: string, space: boolean) => void;
 
@@ -156,28 +118,21 @@ function InviteCard({
   onNavigate,
   hideAvatar,
 }: InviteCardProps) {
-  const mx = useMatrixClient();
-  const userId = mx.getSafeUserId();
+  const command = useCommand();
 
   const [viewTopic, setViewTopic] = useState(false);
   const closeTopic = () => setViewTopic(false);
   const openTopic = () => setViewTopic(true);
 
-  const [joinState, join] = useAsyncCallback<void, MatrixError, []>(
+  const [joinState, join] = useAsyncCallback<void, BackendError, []>(
     useCallback(async () => {
-      const dmUserId = isDirectInvite(invite.room, userId)
-        ? guessDmRoomUserId(invite.room, userId)
-        : undefined;
-
-      await mx.joinRoom(invite.roomId);
-      if (dmUserId) {
-        await addRoomIdToMDirect(mx, invite.roomId, dmUserId);
-      }
+      // Accepting an invite to a direct chat also records it as one.
+      await command('room.join', { idOrAlias: invite.roomId, via: [] });
       onNavigate(invite.roomId, invite.isSpace);
-    }, [mx, invite, userId, onNavigate])
+    }, [command, invite, onNavigate])
   );
-  const [leaveState, leave] = useAsyncCallback<Record<string, never>, MatrixError, []>(
-    useCallback(() => mx.leave(invite.roomId), [mx, invite])
+  const [leaveState, leave] = useAsyncCallback<null, BackendError, []>(
+    useCallback(() => command('room.leave', { roomId: invite.roomId }), [command, invite])
   );
 
   const joining =
@@ -279,7 +234,7 @@ function InviteCard({
           </Box>
           <Box gap="200" shrink="No" alignItems="Center">
             <Button
-              onClick={leave}
+              onClick={() => leave().catch(() => undefined)}
               size="300"
               variant="Secondary"
               radii="300"
@@ -290,7 +245,7 @@ function InviteCard({
               <Text size="B300">Decline</Text>
             </Button>
             <Button
-              onClick={join}
+              onClick={() => join().catch(() => undefined)}
               size="300"
               variant="Success"
               fill="Soft"
@@ -323,11 +278,6 @@ function InviteCard({
             </Box>
           )}
         </Box>
-        {invite.reason && (
-          <Text size="T200" priority="300">
-            Reason: {invite.reason}
-          </Text>
-        )}
       </Box>
     </SequenceCard>
   );
@@ -470,14 +420,14 @@ function UnknownInvites({
   hour24Clock,
   dateFormatString,
 }: UnknownInvitesProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
 
   const [declineAllStatus, declineAll] = useAsyncCallback(
     useCallback(async () => {
       const roomIds = invites.map((invite) => invite.roomId);
 
-      await rateLimitedActions(roomIds, (roomId) => mx.leave(roomId));
-    }, [mx, invites])
+      await rateLimited(roomIds, (roomId) => command('room.leave', { roomId }));
+    }, [command, invites])
   );
 
   const declining = declineAllStatus.status === AsyncStatus.Loading;
@@ -543,35 +493,43 @@ function SpamInvites({
   hour24Clock,
   dateFormatString,
 }: SpamInvitesProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const [showInvites, setShowInvites] = useState(false);
-
-  const reportRoomSupported = useReportRoomSupported();
 
   const [declineAllStatus, declineAll] = useAsyncCallback(
     useCallback(async () => {
       const roomIds = invites.map((invite) => invite.roomId);
 
-      await rateLimitedActions(roomIds, (roomId) => mx.leave(roomId));
-    }, [mx, invites])
+      await rateLimited(roomIds, (roomId) => command('room.leave', { roomId }));
+    }, [command, invites])
   );
 
   const [reportAllStatus, reportAll] = useAsyncCallback(
     useCallback(async () => {
       const roomIds = invites.map((invite) => invite.roomId);
 
-      await rateLimitedActions(roomIds, (roomId) => mx.reportRoom(roomId, 'Spam Invite'));
-    }, [mx, invites])
+      await rateLimited(roomIds, (roomId) =>
+        command('raw.request', {
+          method: 'POST',
+          path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/report`,
+          body: { reason: 'Spam Invite' },
+        })
+      );
+    }, [command, invites])
   );
 
-  const ignoredUsers = useIgnoredUsers();
-  const unignoredUsers = Array.from(new Set(invites.map((invite) => invite.senderId))).filter(
-    (user) => !ignoredUsers.includes(user)
+  const ignored = useAccountDataContent<{ ignored_users?: Record<string, unknown> }>(
+    'm.ignored_user_list'
   );
+  const ignoredUsers = Object.keys(ignored?.ignored_users ?? {});
+  const unignoredUsers = Array.from(new Set(invites.map((invite) => invite.senderId))).filter(
+    (user) => user !== 'Unknown' && !ignoredUsers.includes(user)
+  );
+  const unignoredKey = unignoredUsers.join(' ');
   const [blockAllStatus, blockAll] = useAsyncCallback(
     useCallback(
-      () => mx.setIgnoredUsers([...ignoredUsers, ...unignoredUsers]),
-      [mx, ignoredUsers, unignoredUsers]
+      () => command('user.ignore', { userIds: unignoredKey ? unignoredKey.split(' ') : [] }),
+      [command, unignoredKey]
     )
   );
 
@@ -611,7 +569,7 @@ function SpamInvites({
                       Decline All
                     </Text>
                   </Button>
-                  {reportRoomSupported && reportAllStatus.status !== AsyncStatus.Success && (
+                  {reportAllStatus.status !== AsyncStatus.Success && (
                     <Button
                       size="300"
                       variant="Secondary"
@@ -688,31 +646,76 @@ function SpamInvites({
   );
 }
 
+/**
+ * Where the account has met the people who sent the invites, as far as this
+ * device knows. `undefined` for a sender that is still being looked up.
+ */
+const useSenderRooms = (senderIds: string[]): Map<string, UserRooms> => {
+  const command = useCommand();
+  const [known, setKnown] = useState<Map<string, UserRooms>>(() => new Map());
+  const asked = useRef(new Set<string>());
+
+  const key = senderIds.join(' ');
+  useEffect(() => {
+    let alive = true;
+    (key ? key.split(' ') : []).forEach((userId) => {
+      if (asked.current.has(userId)) return;
+      asked.current.add(userId);
+      command('user.rooms', { userId })
+        .catch((): UserRooms => ({ shared: [], bannedIn: [] }))
+        .then((rooms) => {
+          if (alive) setKnown((current) => new Map(current).set(userId, rooms));
+        });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [command, key]);
+
+  return known;
+};
+
 export function Invites() {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const mediaUrl = useMediaUrl();
+  const account = useAccount();
   const { navigateRoom, navigateSpace } = useRoomNavigate();
-  const allRooms = useAtomValue(allRoomsAtom);
   const allInviteIds = useAtomValue(allInvitesAtom);
+  const rooms = useStreamItems('rooms', {}, account);
 
   const [filter, setFilter] = useState(InviteFilter.Known);
 
-  const invitesData = allInviteIds
-    .map((inviteId) => mx.getRoom(inviteId))
-    .filter((inviteRoom) => !!inviteRoom)
-    .map((inviteRoom) => makeInviteData(mx, inviteRoom, useAuthentication));
+  const invitesData = useMemo(() => {
+    const invited = new Set(allInviteIds);
+    return rooms
+      .filter((room) => invited.has(room.roomId))
+      .map((room) => makeInviteData(room, mediaUrl));
+  }, [rooms, allInviteIds, mediaUrl]);
+
+  const senderIds = useMemo(
+    () =>
+      Array.from(new Set(invitesData.map((invite) => invite.senderId))).filter(
+        (senderId) => senderId !== 'Unknown'
+      ),
+    [invitesData]
+  );
+  const senderRooms = useSenderRooms(senderIds);
+  // Sorting the invites needs every sender looked up, or an invite would
+  // jump from one list to another while the user looks at it.
+  const sorting = senderIds.some((senderId) => !senderRooms.has(senderId));
 
   const [knownInvites, unknownInvites, spamInvites] = useMemo(() => {
     const known: InviteData[] = [];
     const unknown: InviteData[] = [];
     const spam: InviteData[] = [];
+    if (sorting) return [known, unknown, spam];
     invitesData.forEach((invite) => {
-      if (hasBadWords(invite) || bannedInRooms(mx, allRooms, invite.senderId)) {
+      const met = senderRooms.get(invite.senderId);
+      if (hasBadWords(invite) || (met && met.bannedIn.length > 0)) {
         spam.push(invite);
         return;
       }
 
-      if (getCommonRooms(mx, allRooms, invite.senderId).length === 0) {
+      if (!met || met.shared.length === 0) {
         unknown.push(invite);
         return;
       }
@@ -721,7 +724,7 @@ export function Invites() {
     });
 
     return [known, unknown, spam];
-  }, [mx, allRooms, invitesData]);
+  }, [invitesData, senderRooms, sorting]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(document.body.clientWidth <= COMPACT_CARD_WIDTH);
@@ -779,7 +782,12 @@ export function Invites() {
                     spamInvites={spamInvites}
                   />
                 </Box>
-                {filter === InviteFilter.Known && (
+                {sorting && (
+                  <Box justifyContent="Center">
+                    <Spinner variant="Secondary" size="400" />
+                  </Box>
+                )}
+                {!sorting && filter === InviteFilter.Known && (
                   <KnownInvites
                     invites={knownInvites}
                     compact={compact}
@@ -789,7 +797,7 @@ export function Invites() {
                   />
                 )}
 
-                {filter === InviteFilter.Unknown && (
+                {!sorting && filter === InviteFilter.Unknown && (
                   <UnknownInvites
                     invites={unknownInvites}
                     compact={compact}
@@ -799,7 +807,7 @@ export function Invites() {
                   />
                 )}
 
-                {filter === InviteFilter.Spam && (
+                {!sorting && filter === InviteFilter.Spam && (
                   <SpamInvites
                     invites={spamInvites}
                     compact={compact}

@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useAccount, useReplica, useStreamItem, useStreamValue } from '../../backend/hooks';
 import { RoomSummary } from '../../backend/protocol.gen';
-import { Rooms } from '../state/rooms';
+import { Rooms, roomIdForAlias } from '../state/rooms';
 
 /**
  * The account's rooms, for looking one up by ID. The object keeps its
@@ -13,6 +13,18 @@ export const useRooms = (): Rooms => {
   const account = useAccount();
   // The client root keeps this stream open, so the store is always filled.
   return useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+};
+
+/**
+ * The room an alias names among the account's rooms. Re-renders when the
+ * answer changes, such as when the room has just been joined.
+ */
+export const useRoomIdForAlias = (alias: string | undefined): string | undefined => {
+  const replica = useReplica();
+  const account = useAccount();
+  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const get = useCallback(() => (alias ? roomIdForAlias(store, alias) : undefined), [store, alias]);
+  return useSyncExternalStore(store.subscribe, get);
 };
 
 /** One room, re-rendering when it changes. */

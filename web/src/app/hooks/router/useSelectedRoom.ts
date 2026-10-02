@@ -1,16 +1,12 @@
 import { useParams } from 'react-router-dom';
 import { isRoomAlias } from '../../utils/matrix';
-import { roomIdForAlias } from '../../state/rooms';
-import { useRooms } from '../useRooms';
+import { useRoomIdForAlias } from '../useRooms';
 
+/** The room the address of the page names, by ID. */
 export const useSelectedRoom = (): string | undefined => {
-  const rooms = useRooms();
-
   const { roomIdOrAlias } = useParams();
-  const roomId =
-    roomIdOrAlias && isRoomAlias(roomIdOrAlias)
-      ? roomIdForAlias(rooms, roomIdOrAlias)
-      : roomIdOrAlias;
+  const alias = roomIdOrAlias && isRoomAlias(roomIdOrAlias) ? roomIdOrAlias : undefined;
+  const aliasRoomId = useRoomIdForAlias(alias);
 
-  return roomId;
+  return alias ? aliasRoomId : roomIdOrAlias;
 };

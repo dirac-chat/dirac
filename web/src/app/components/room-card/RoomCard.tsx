@@ -1,5 +1,4 @@
 import React, { ReactNode, useCallback, useRef, useState } from 'react';
-import { MatrixError, Room } from 'matrix-js-sdk';
 import {
   Avatar,
   Badge,
@@ -18,18 +17,19 @@ import classNames from 'classnames';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import * as css from './style.css';
 import { RoomAvatar } from '../room-avatar';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
+import { getMxIdLocalPart } from '../../utils/matrix';
 import { nameInitials } from '../../utils/common';
 import { millify } from '../../plugins/millify';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { onEnterOrSpace, stopPropagation } from '../../utils/keyboard';
-import { RoomType, StateEvent } from '../../../types/matrix/room';
+import { RoomType } from '../../../types/matrix/room';
 import { useJoinedRoomId } from '../../hooks/useJoinedRoomId';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
-import { getRoomAvatarUrl, getStateEvent } from '../../utils/room';
-import { useStateEventCallback } from '../../hooks/useStateEventCallback';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
+import { RoomIdResult } from '../../../backend/protocol.gen';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 
 type GridColumnCount = '1' | '2' | '3';
 const getGridColumnCount = (gridWidth: number): GridColumnCount => {
@@ -158,44 +158,26 @@ export const RoomCard = as<'div', RoomCardProps>(
     },
     ref
   ) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
+    const command = useCommand();
+    const mediaUrl = useMediaUrl();
     const joinedRoomId = useJoinedRoomId(allRooms, roomIdOrAlias);
-    const joinedRoom = mx.getRoom(joinedRoomId);
-    const [topicEvent, setTopicEvent] = useState(() =>
-      joinedRoom ? getStateEvent(joinedRoom, StateEvent.RoomTopic) : undefined
-    );
+    const joinedRoom = useRoomSummary(joinedRoomId ?? '');
 
     const fallbackName = getMxIdLocalPart(roomIdOrAlias) ?? roomIdOrAlias;
     const fallbackTopic = roomIdOrAlias;
 
-    const avatar = joinedRoom
-      ? getRoomAvatarUrl(mx, joinedRoom, 96, useAuthentication)
-      : avatarUrl && mxcUrlToHttp(mx, avatarUrl, useAuthentication, 96, 96, 'crop');
+    const avatar = mediaUrl(joinedRoom ? joinedRoom.avatarUrl : avatarUrl, 96);
 
     const roomName = joinedRoom?.name || name || fallbackName;
-    const roomTopic =
-      (topicEvent?.getContent().topic as string) || undefined || topic || fallbackTopic;
-    const joinedMemberCount = joinedRoom?.getJoinedMemberCount() ?? memberCount;
+    const roomTopic = joinedRoom?.topic || topic || fallbackTopic;
+    const joinedMemberCount = joinedRoom?.joinedCount ?? memberCount;
 
-    useStateEventCallback(
-      mx,
+    const via = viaServers?.join(' ') ?? '';
+    const [joinState, join] = useAsyncCallback<RoomIdResult, BackendError, []>(
       useCallback(
-        (event) => {
-          if (
-            joinedRoom &&
-            event.getRoomId() === joinedRoom.roomId &&
-            event.getType() === StateEvent.RoomTopic
-          ) {
-            setTopicEvent(getStateEvent(joinedRoom, StateEvent.RoomTopic));
-          }
-        },
-        [joinedRoom]
+        () => command('room.join', { idOrAlias: roomIdOrAlias, via: via ? via.split(' ') : [] }),
+        [command, roomIdOrAlias, via]
       )
-    );
-
-    const [joinState, join] = useAsyncCallback<Room, MatrixError, []>(
-      useCallback(() => mx.joinRoom(roomIdOrAlias, { viaServers }), [mx, roomIdOrAlias, viaServers])
     );
     const joining =
       joinState.status === AsyncStatus.Loading || joinState.status === AsyncStatus.Success;
@@ -219,7 +201,7 @@ export const RoomCard = as<'div', RoomCardProps>(
               )}
             />
           </Avatar>
-          {(roomType === RoomType.Space || joinedRoom?.isSpaceRoom()) && (
+          {(roomType === RoomType.Space || joinedRoom?.isSpace) && (
             <Badge variant="Secondary" fill="Soft" outlined>
               <Text size="L400">Space</Text>
             </Badge>
@@ -266,7 +248,7 @@ export const RoomCard = as<'div', RoomCardProps>(
         )}
         {typeof joinedRoomId !== 'string' && joinState.status !== AsyncStatus.Error && (
           <Button
-            onClick={join}
+            onClick={() => join().catch(() => undefined)}
             variant="Secondary"
             size="300"
             disabled={joining}
@@ -280,7 +262,7 @@ export const RoomCard = as<'div', RoomCardProps>(
         {typeof joinedRoomId !== 'string' && joinState.status === AsyncStatus.Error && (
           <Box gap="200">
             <Button
-              onClick={join}
+              onClick={() => join().catch(() => undefined)}
               className={css.ActionButton}
               variant="Critical"
               fill="Solid"

@@ -1,5 +1,4 @@
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
-import { MatrixError, Room, JoinRule } from 'matrix-js-sdk';
 import {
   Box,
   Button,
@@ -22,7 +21,8 @@ import {
   knockSupported,
   restrictedSupported,
 } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
 import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCapabilities } from '../../hooks/useCapabilities';
@@ -46,9 +46,9 @@ import { getRoomIconSrc } from '../../utils/room';
 const getCreateRoomAccessToIcon = (access: CreateRoomAccess, type?: CreateRoomType) => {
   const isVoiceRoom = type === CreateRoomType.VoiceRoom;
 
-  let joinRule: JoinRule = JoinRule.Public;
-  if (access === CreateRoomAccess.Restricted) joinRule = JoinRule.Restricted;
-  if (access === CreateRoomAccess.Private) joinRule = JoinRule.Knock;
+  let joinRule = 'public';
+  if (access === CreateRoomAccess.Restricted) joinRule = 'restricted';
+  if (access === CreateRoomAccess.Private) joinRule = 'knock';
 
   return getRoomIconSrc(Icons, isVoiceRoom ? RoomType.Call : undefined, joinRule);
 };
@@ -61,16 +61,18 @@ const getCreateRoomTypeToIcon = (type: CreateRoomType) => {
 type CreateRoomFormProps = {
   defaultAccess?: CreateRoomAccess;
   defaultType?: CreateRoomType;
-  space?: Room;
+  /** The space the room is created in. */
+  spaceId?: string;
   onCreate?: (roomId: string) => void;
 };
 export function CreateRoomForm({
   defaultAccess,
   defaultType,
-  space,
+  spaceId: space,
   onCreate,
 }: CreateRoomFormProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
+  const ownUserId = useAccount();
   const alive = useAlive();
 
   const capabilities = useCapabilities();
@@ -81,7 +83,7 @@ export function CreateRoomForm({
     selectRoomVersion(roomVersions?.default ?? '1');
   }, [roomVersions?.default]);
 
-  const allowRestricted = space && restrictedSupported(selectedRoomVersion);
+  const allowRestricted = !!space && restrictedSupported(selectedRoomVersion);
 
   const [type, setType] = useState(defaultType ?? CreateRoomType.TextRoom);
   const [access, setAccess] = useState(
@@ -106,8 +108,8 @@ export function CreateRoomForm({
     selectRoomVersion(version);
   };
 
-  const [createState, create] = useAsyncCallback<string, Error | MatrixError, [CreateRoomData]>(
-    useCallback((data) => createRoom(mx, data), [mx])
+  const [createState, create] = useAsyncCallback<string, Error | BackendError, [CreateRoomData]>(
+    useCallback((data) => createRoom(command, ownUserId, data), [command, ownUserId])
   );
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
@@ -151,11 +153,13 @@ export function CreateRoomForm({
       knock: roomKnock,
       allowFederation: federation,
       additionalCreators: allowAdditionalCreators ? additionalCreators : undefined,
-    }).then((roomId) => {
-      if (alive()) {
-        onCreate?.(roomId);
-      }
-    });
+    })
+      .then((roomId) => {
+        if (alive()) {
+          onCreate?.(roomId);
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -315,9 +319,9 @@ export function CreateRoomForm({
           <Icon src={Icons.Warning} filled size="100" />
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
-              {error instanceof MatrixError && error.name === ErrorCode.M_LIMIT_EXCEEDED
+              {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
                 ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    (error.data.retry_after_ms as number | undefined) ?? 0
+                    error.matrix?.retryAfterMs ?? 0
                   )} minutes!`
                 : error.message}
             </b>

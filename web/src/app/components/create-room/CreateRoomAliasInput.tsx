@@ -6,17 +6,18 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { MatrixError } from 'matrix-js-sdk';
 import { Box, color, Icon, Icons, Input, Spinner, Text, toRem } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import { getMxIdServer } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
 import { replaceSpaceWithDash } from '../../utils/common';
 import { AsyncState, AsyncStatus, useAsync } from '../../hooks/useAsyncCallback';
 import { useDebounce } from '../../hooks/useDebounce';
 
 export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
-  const mx = useMatrixClient();
+  const command = useCommand();
+  const server = getMxIdServer(useAccount());
   const aliasInputRef = useRef<HTMLInputElement>(null);
   const [aliasAvail, setAliasAvail] = useState<AsyncState<boolean, Error>>({
     status: AsyncStatus.Idle,
@@ -31,18 +32,21 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
   const checkAliasAvail = useAsync(
     useCallback(
       async (aliasLocalPart: string) => {
-        const roomAlias = `#${aliasLocalPart}:${getMxIdServer(mx.getSafeUserId())}`;
+        const roomAlias = `#${aliasLocalPart}:${server}`;
         try {
-          const result = await mx.getRoomIdForAlias(roomAlias);
-          return typeof result.room_id !== 'string';
+          const result = (await command('raw.request', {
+            method: 'GET',
+            path: `/_matrix/client/v3/directory/room/${encodeURIComponent(roomAlias)}`,
+          })) as { room_id?: string } | null;
+          return typeof result?.room_id !== 'string';
         } catch (e) {
-          if (e instanceof MatrixError && e.httpStatus === 404) {
+          if (e instanceof BackendError && e.matrix?.status === 404) {
             return true;
           }
           throw e;
         }
       },
-      [mx]
+      [command, server]
     ),
     setAliasAvail
   );
@@ -94,7 +98,7 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
         }
         after={
           <Text style={{ maxWidth: toRem(150) }} truncate>
-            :{getMxIdServer(mx.getSafeUserId())}
+            :{server}
           </Text>
         }
         onKeyDown={handleAliasKeyDown}

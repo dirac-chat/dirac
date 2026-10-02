@@ -1,20 +1,15 @@
 import { useMatch, useParams } from 'react-router-dom';
 import { isRoomAlias } from '../../utils/matrix';
-import { roomIdForAlias } from '../../state/rooms';
-import { useRooms } from '../useRooms';
+import { useRoomIdForAlias } from '../useRooms';
 import { getSpaceLobbyPath, getSpaceSearchPath } from '../../pages/pathUtils';
 
+/** The space the address of the page names, by ID. */
 export const useSelectedSpace = (): string | undefined => {
-  const rooms = useRooms();
-
   const { spaceIdOrAlias } = useParams();
+  const alias = spaceIdOrAlias && isRoomAlias(spaceIdOrAlias) ? spaceIdOrAlias : undefined;
+  const aliasSpaceId = useRoomIdForAlias(alias);
 
-  const spaceId =
-    spaceIdOrAlias && isRoomAlias(spaceIdOrAlias)
-      ? roomIdForAlias(rooms, spaceIdOrAlias)
-      : spaceIdOrAlias;
-
-  return spaceId;
+  return alias ? aliasSpaceId : spaceIdOrAlias;
 };
 
 export const useSpaceLobbySelected = (spaceIdOrAlias: string): boolean => {

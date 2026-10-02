@@ -7,10 +7,11 @@ import {
   SidebarStackSeparator,
   SidebarStack,
 } from '../../components/sidebar';
-import { DirectTab, HomeTab, SpaceTabs, SettingsTab } from './sidebar';
+import { DirectTab, HomeTab, SpaceTabs, SettingsTab, InboxTab } from './sidebar';
+import { CreateTab } from './sidebar/CreateTab';
 
-// The explore, create, search, verification and inbox tabs come back as the
-// pages behind them move to the backend.
+// The explore, search and verification tabs come back as the pages behind
+// them move to the backend.
 export function SidebarNav() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -24,12 +25,17 @@ export function SidebarNav() {
               <DirectTab />
             </SidebarStack>
             <SpaceTabs scrollRef={scrollRef} />
+            <SidebarStackSeparator />
+            <SidebarStack>
+              <CreateTab />
+            </SidebarStack>
           </Scroll>
         }
         sticky={
           <>
             <SidebarStackSeparator />
             <SidebarStack>
+              <InboxTab />
               <SettingsTab />
             </SidebarStack>
           </>

@@ -6,7 +6,8 @@ import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import { Page, PageHeader } from '../../components/page';
 import { RoomSummaryLoader } from '../../components/RoomSummaryLoader';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useRooms } from '../../hooks/useRooms';
+import { isSpaceRoom } from '../../state/rooms';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
@@ -17,14 +18,14 @@ export function JoinBeforeNavigate({
   eventId,
   viaServers,
 }: JoinBeforeNavigateProps) {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const allRooms = useAtomValue(allRoomsAtom);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
   const handleView = (roomId: string) => {
-    if (mx.getRoom(roomId)?.isSpaceRoom()) {
+    if (isSpaceRoom(rooms.get(roomId))) {
       navigateSpace(roomId);
       return;
     }
@@ -52,7 +53,7 @@ export function JoinBeforeNavigate({
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover" size="0">
           <Box style={{ height: '100%' }} grow="Yes" alignItems="Center" justifyContent="Center">
-            <RoomSummaryLoader roomIdOrAlias={roomIdOrAlias}>
+            <RoomSummaryLoader roomIdOrAlias={roomIdOrAlias} viaServers={viaServers}>
               {(summary) => (
                 <RoomCard
                   style={{ maxWidth: toRem(364), width: '100%' }}

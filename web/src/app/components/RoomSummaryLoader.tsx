@@ -1,25 +1,48 @@
 import { ReactNode, useCallback, useState } from 'react';
-import { MatrixClient, Room } from 'matrix-js-sdk';
+import { Room } from 'matrix-js-sdk';
 import { useQuery } from '@tanstack/react-query';
 import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { LocalRoomSummary, useLocalRoomSummary } from '../hooks/useLocalRoomSummary';
 import { AsyncState, AsyncStatus } from '../hooks/useAsyncCallback';
+import { useAccount, useCommand } from '../../backend/hooks';
 
-export type IRoomSummary = Awaited<ReturnType<MatrixClient['getRoomSummary']>>;
+/** What a homeserver tells about a room to someone who is not in it. */
+export type IRoomSummary = {
+  room_id: string;
+  name?: string;
+  topic?: string;
+  avatar_url?: string;
+  canonical_alias?: string;
+  num_joined_members?: number;
+  room_type?: string;
+  join_rule?: string;
+  membership?: string;
+};
 
 type RoomSummaryLoaderProps = {
   roomIdOrAlias: string;
+  viaServers?: string[];
   children: (roomSummary?: IRoomSummary) => ReactNode;
 };
 
-export function RoomSummaryLoader({ roomIdOrAlias, children }: RoomSummaryLoaderProps) {
-  const mx = useMatrixClient();
+export function RoomSummaryLoader({ roomIdOrAlias, viaServers, children }: RoomSummaryLoaderProps) {
+  const command = useCommand();
+  const account = useAccount();
+  const via = viaServers?.join(' ') ?? '';
 
-  const fetchSummary = useCallback(() => mx.getRoomSummary(roomIdOrAlias), [mx, roomIdOrAlias]);
+  const fetchSummary = useCallback(
+    () =>
+      command('raw.request', {
+        method: 'GET',
+        path: `/_matrix/client/v1/room_summary/${encodeURIComponent(roomIdOrAlias)}`,
+        query: via ? via.split(' ').map((server): [string, string] => ['via', server]) : undefined,
+      }) as Promise<IRoomSummary>,
+    [command, roomIdOrAlias, via]
+  );
 
   const { data } = useQuery({
-    queryKey: [roomIdOrAlias, `summary`],
+    queryKey: [account, roomIdOrAlias, via, `summary`],
     queryFn: fetchSummary,
   });
 

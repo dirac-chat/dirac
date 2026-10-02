@@ -11,18 +11,34 @@ import {
 import { ClientConfig } from '../hooks/useClientConfig';
 import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
+  CREATE_PATH,
   DIRECT_PATH,
   HOME_PATH,
+  INBOX_PATH,
   LOGIN_PATH,
   REGISTER_PATH,
   RESET_PASSWORD_PATH,
   SPACE_PATH,
+  _CREATE_PATH,
+  _INVITES_PATH,
   _ROOM_PATH,
 } from './paths';
-import { getAppPathFromHref, getHomePath, getLoginPath, getOriginBaseUrl } from './pathUtils';
+import {
+  getAppPathFromHref,
+  getHomePath,
+  getInboxInvitesPath,
+  getLoginPath,
+  getOriginBaseUrl,
+} from './pathUtils';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
-import { Direct } from './client/direct';
+import { HomeCreateRoom } from './client/home/CreateRoom';
+import { Direct, DirectCreate } from './client/direct';
+import { Create } from './client/create';
+import { Inbox, Invites } from './client/inbox';
+import { ClientCapabilities } from './client/ClientCapabilities';
+import { CreateRoomModalRenderer } from '../features/create-room';
+import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { getLastActivePath } from './lastActivePath';
@@ -38,7 +54,11 @@ import { AppBackend, loggedInAccounts } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
-import { PanelErrorBoundary, RouteErrorScreen } from '../components/error-boundary';
+import {
+  FeatureErrorBoundary,
+  PanelErrorBoundary,
+  RouteErrorScreen,
+} from '../components/error-boundary';
 
 export const createRouter = (
   clientConfig: ClientConfig,
@@ -121,19 +141,29 @@ export const createRouter = (
               <ClientInitStorageAtom>
                 <ClientBindAtoms>
                   <ClientRoomsNotificationPreferences>
-                    <ClientLayout
-                      nav={
-                        <MobileFriendlyClientNav>
-                          <PanelErrorBoundary label="Sidebar" variant="icon">
-                            <SidebarNav />
-                          </PanelErrorBoundary>
-                        </MobileFriendlyClientNav>
-                      }
-                    >
-                      <PanelErrorBoundary label="This page">
-                        <Outlet />
-                      </PanelErrorBoundary>
-                    </ClientLayout>
+                    <ClientCapabilities>
+                      <ClientLayout
+                        nav={
+                          <MobileFriendlyClientNav>
+                            <PanelErrorBoundary label="Sidebar" variant="icon">
+                              <SidebarNav />
+                            </PanelErrorBoundary>
+                          </MobileFriendlyClientNav>
+                        }
+                      >
+                        <PanelErrorBoundary label="This page">
+                          <Outlet />
+                        </PanelErrorBoundary>
+                      </ClientLayout>
+                      {/* Each client feature gets its own boundary, so one that
+                          crashes can't take the rest of the client down with it. */}
+                      <FeatureErrorBoundary label="Create room">
+                        <CreateRoomModalRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Create space">
+                        <CreateSpaceModalRenderer />
+                      </FeatureErrorBoundary>
+                    </ClientCapabilities>
                   </ClientRoomsNotificationPreferences>
                 </ClientBindAtoms>
               </ClientInitStorageAtom>
@@ -156,6 +186,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
+          <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route
@@ -173,6 +204,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
+          <Route path={_CREATE_PATH} element={<DirectCreate />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route
@@ -194,8 +226,28 @@ export const createRouter = (
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
-        {/* Explore, create, inbox, the lobby, search and the room view itself
-            return here as they move to the backend. */}
+        <Route path={CREATE_PATH} element={<Create />} />
+        <Route
+          path={INBOX_PATH}
+          element={
+            <PageRoot
+              nav={
+                <MobileFriendlyPageNav path={INBOX_PATH}>
+                  <Inbox />
+                </MobileFriendlyPageNav>
+              }
+            >
+              <Outlet />
+            </PageRoot>
+          }
+        >
+          {mobile ? null : (
+            <Route index loader={() => redirect(getInboxInvitesPath())} element={<WelcomePage />} />
+          )}
+          <Route path={_INVITES_PATH} element={<Invites />} />
+        </Route>
+        {/* Explore, the notifications inbox, the lobby and search return here
+            as they move to the backend. */}
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>

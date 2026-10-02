@@ -27,20 +27,20 @@ import React, {
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';
 import { useDirectUsers } from '../../hooks/useDirectUsers';
 import { SettingTile } from '../setting-tile';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount } from '../../../backend/hooks';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { PopOut } from '../popout';
 
 export const useAdditionalCreators = (defaultCreators?: string[]) => {
-  const mx = useMatrixClient();
+  const ownUserId = useAccount();
   const [additionalCreators, setAdditionalCreators] = useState<string[]>(
-    () => defaultCreators?.filter((id) => id !== mx.getSafeUserId()) ?? []
+    () => defaultCreators?.filter((id) => id !== ownUserId) ?? []
   );
 
   const addAdditionalCreator = (userId: string) => {
-    if (userId === mx.getSafeUserId()) return;
+    if (userId === ownUserId) return;
 
     setAdditionalCreators((creators) => {
       const creatorsSet = new Set(creators);
@@ -84,7 +84,7 @@ export function AdditionalCreatorInput({
   onRemove,
   disabled,
 }: AdditionalCreatorInputProps) {
-  const mx = useMatrixClient();
+  const ownUserId = useAccount();
   const [menuCords, setMenuCords] = useState<RectCords>();
   const directUsers = useDirectUsers();
 
@@ -157,7 +157,7 @@ export function AdditionalCreatorInput({
       <Box shrink="No" direction="Column" gap="100">
         <Box gap="200" wrap="Wrap">
           <Chip type="button" variant="Primary" radii="Pill" outlined>
-            <Text size="B300">{mx.getSafeUserId()}</Text>
+            <Text size="B300">{ownUserId}</Text>
           </Chip>
           {additionalCreators.map((creator) => (
             <Chip

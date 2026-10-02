@@ -2,6 +2,7 @@ import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 
 import { useAtom, useAtomValue } from 'jotai';
 import {
   Box,
+  Button,
   Icon,
   IconButton,
   Icons,
@@ -12,6 +13,7 @@ import {
   config,
   toRem,
 } from 'folds';
+import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import FocusTrap from 'focus-trap-react';
 import {
@@ -27,10 +29,12 @@ import {
   NavEmptyCenter,
   NavEmptyLayout,
 } from '../../../components/nav';
-import { getDirectRoomPath } from '../../pathUtils';
+import { getDirectCreatePath, getDirectRoomPath } from '../../pathUtils';
+import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
+  ActionNavItem,
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
@@ -140,6 +144,8 @@ function DirectHeader() {
 }
 
 function DirectEmpty() {
+  const navigate = useNavigate();
+
   return (
     <NavEmptyCenter>
       <NavEmptyLayout
@@ -154,6 +160,13 @@ function DirectEmpty() {
             You do not have any direct messages yet.
           </Text>
         }
+        options={
+          <Button variant="Secondary" size="300" onClick={() => navigate(getDirectCreatePath())}>
+            <Text size="B300" truncate>
+              Direct Message
+            </Text>
+          </Button>
+        }
       />
     </NavEmptyCenter>
   );
@@ -164,6 +177,8 @@ const PINNED_CATEGORY_ID = makeNavCategoryId('direct', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('direct', 'muted');
 export function Direct() {
   const roomLookup = useRooms();
+  const navigate = useNavigate();
+  const createDirectSelected = useDirectCreateSelected();
   useNavToActivePathMapper('direct');
   const scrollRef = useRef<HTMLDivElement>(null);
   const directs = useDirectRooms();
@@ -262,6 +277,14 @@ export function Direct() {
       ) : (
         <PageNavContent scrollRef={scrollRef}>
           <Box direction="Column" gap="300">
+            <NavCategory>
+              <ActionNavItem
+                label="Create Chat"
+                icon={Icons.Plus}
+                selected={createDirectSelected}
+                onClick={() => navigate(getDirectCreatePath())}
+              />
+            </NavCategory>
             <PinnedRoomsCategory
               allPinnedRoomIds={pinnedRoomIds}
               roomIds={sortedPinnedDirects}

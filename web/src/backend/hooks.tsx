@@ -69,6 +69,9 @@ export const useCommand = () => {
   );
 };
 
+/** Runs a command as one account; what `useCommand` returns. */
+export type RunCommand = ReturnType<typeof useCommand>;
+
 /** Keeps a stream open while the component is mounted, and returns its store. */
 const useStore = <S extends StreamName>(
   stream: S,

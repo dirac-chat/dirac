@@ -1,10 +1,9 @@
 import React, { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Icon, IconButton, Icons, Scroll } from 'folds';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useRooms } from '../../../hooks/useRooms';
 import { getDirectCreateSearchParams } from '../../pathSearchParam';
 import { getDirectRoomPath } from '../../pathUtils';
-import { getDMRoomFor } from '../../../utils/matrix';
 import { useDirectRooms } from './useDirectRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import {
@@ -19,7 +18,7 @@ import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { CreateChat } from '../../../features/create-chat';
 
 export function DirectCreate() {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
@@ -31,12 +30,13 @@ export function DirectCreate() {
 
   useEffect(() => {
     if (userId) {
-      const roomId = getDMRoomFor(mx, userId)?.roomId;
-      if (roomId && directs.includes(roomId)) {
+      // A direct chat with the user that already exists is opened instead.
+      const roomId = directs.find((id) => rooms.get(id)?.directTargets.includes(userId));
+      if (roomId) {
         navigate(getDirectRoomPath(roomId), { replace: true });
       }
     }
-  }, [mx, navigate, directs, userId]);
+  }, [rooms, navigate, directs, userId]);
 
   return (
     <Page>

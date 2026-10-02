@@ -1,16 +1,10 @@
-import {
-  ICreateRoomOpts,
-  ICreateRoomStateEvent,
-  JoinRule,
-  MatrixClient,
-  RestrictedAllowType,
-  Room,
-} from 'matrix-js-sdk';
-import { RoomJoinRulesEventContent } from 'matrix-js-sdk/lib/types';
 import { RoomType, StateEvent } from '../../../types/matrix/room';
-import { getViaServers } from '../../plugins/via-servers';
 import { getMxIdServer } from '../../utils/matrix';
 import { CreateRoomAccess } from './types';
+import { JsonValue } from '../../../backend/protocol.gen';
+import type { RunCommand } from '../../../backend/hooks';
+
+type StateEventInit = { type: string; state_key: string; content: Record<string, unknown> };
 
 export const createRoomCreationContent = (
   type: RoomType | undefined,
@@ -33,26 +27,26 @@ export const createRoomCreationContent = (
 
 export const createRoomJoinRulesState = (
   access: CreateRoomAccess,
-  parent: Room | undefined,
+  parentId: string | undefined,
   knock: boolean
-) => {
-  let content: RoomJoinRulesEventContent = {
-    join_rule: knock ? JoinRule.Knock : JoinRule.Invite,
+): StateEventInit => {
+  let content: Record<string, unknown> = {
+    join_rule: knock ? 'knock' : 'invite',
   };
 
   if (access === CreateRoomAccess.Public) {
     content = {
-      join_rule: JoinRule.Public,
+      join_rule: 'public',
     };
   }
 
-  if (access === CreateRoomAccess.Restricted && parent) {
+  if (access === CreateRoomAccess.Restricted && parentId) {
     content = {
-      join_rule: knock ? ('knock_restricted' as JoinRule) : JoinRule.Restricted,
+      join_rule: knock ? 'knock_restricted' : 'restricted',
       allow: [
         {
-          type: RestrictedAllowType.RoomMembership,
-          room_id: parent.roomId,
+          type: 'm.room_membership',
+          room_id: parentId,
         },
       ],
     };
@@ -65,12 +59,12 @@ export const createRoomJoinRulesState = (
   };
 };
 
-export const createRoomParentState = (parent: Room) => ({
+export const createRoomParentState = (parentId: string, via: string[]): StateEventInit => ({
   type: StateEvent.SpaceParent,
-  state_key: parent.roomId,
+  state_key: parentId,
   content: {
     canonical: true,
-    via: getViaServers(parent),
+    via,
   },
 });
 
@@ -101,7 +95,8 @@ export const createVoiceRoomPowerLevelsOverride = () => ({
 export type CreateRoomData = {
   version: string;
   type?: RoomType;
-  parent?: Room;
+  /** The space the room is created in. */
+  parent?: string;
   access: CreateRoomAccess;
   name: string;
   topic?: string;
@@ -111,15 +106,20 @@ export type CreateRoomData = {
   allowFederation: boolean;
   additionalCreators?: string[];
 };
-export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promise<string> => {
-  const initialState: ICreateRoomStateEvent[] = [];
+export const createRoom = async (
+  command: RunCommand,
+  ownUserId: string,
+  data: CreateRoomData
+): Promise<string> => {
+  const initialState: StateEventInit[] = [];
 
   if (data.encryption) {
     initialState.push(createRoomEncryptionState());
   }
 
   if (data.parent) {
-    initialState.push(createRoomParentState(data.parent));
+    const via = await command('room.via', { roomId: data.parent }).catch(() => [] as string[]);
+    initialState.push(createRoomParentState(data.parent, via));
   }
 
   if (data.type === RoomType.Call) {
@@ -128,7 +128,7 @@ export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promis
 
   initialState.push(createRoomJoinRulesState(data.access, data.parent, data.knock));
 
-  const options: ICreateRoomOpts = {
+  const options: Record<string, unknown> = {
     room_version: data.version,
     name: data.name,
     topic: data.topic,
@@ -147,20 +147,22 @@ export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promis
     options.power_level_content_override = createSpacePowerLevelsOverride();
   }
 
-  const result = await mx.createRoom(options);
+  // Dropping what is undefined keeps the request to what was chosen.
+  const request = JSON.parse(JSON.stringify(options)) as JsonValue;
+  const { roomId } = await command('room.create', { request });
 
   if (data.parent) {
-    await mx.sendStateEvent(
-      data.parent.roomId,
-      StateEvent.SpaceChild as any,
-      {
+    await command('room.setState', {
+      roomId: data.parent,
+      type: StateEvent.SpaceChild,
+      stateKey: roomId,
+      content: {
         auto_join: false,
         suggested: false,
-        via: [getMxIdServer(mx.getUserId() ?? '') ?? ''],
-      } as any,
-      result.room_id
-    );
+        via: [getMxIdServer(ownUserId) ?? ''],
+      },
+    });
   }
 
-  return result.room_id;
+  return roomId;
 };

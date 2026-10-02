@@ -1,5 +1,4 @@
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
-import { MatrixError, Room } from 'matrix-js-sdk';
 import {
   Box,
   Button,
@@ -22,7 +21,8 @@ import {
   knockSupported,
   restrictedSupported,
 } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
 import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCapabilities } from '../../hooks/useCapabilities';
@@ -48,11 +48,13 @@ const getCreateSpaceAccessToIcon = (access: CreateRoomAccess) => {
 
 type CreateSpaceFormProps = {
   defaultAccess?: CreateRoomAccess;
-  space?: Room;
+  /** The space the new space is created in. */
+  spaceId?: string;
   onCreate?: (roomId: string) => void;
 };
-export function CreateSpaceForm({ defaultAccess, space, onCreate }: CreateSpaceFormProps) {
-  const mx = useMatrixClient();
+export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: CreateSpaceFormProps) {
+  const command = useCommand();
+  const ownUserId = useAccount();
   const alive = useAlive();
 
   const capabilities = useCapabilities();
@@ -63,7 +65,7 @@ export function CreateSpaceForm({ defaultAccess, space, onCreate }: CreateSpaceF
     selectRoomVersion(roomVersions?.default ?? '1');
   }, [roomVersions?.default]);
 
-  const allowRestricted = space && restrictedSupported(selectedRoomVersion);
+  const allowRestricted = !!space && restrictedSupported(selectedRoomVersion);
 
   const [access, setAccess] = useState(
     defaultAccess ?? (allowRestricted ? CreateRoomAccess.Restricted : CreateRoomAccess.Private)
@@ -87,8 +89,8 @@ export function CreateSpaceForm({ defaultAccess, space, onCreate }: CreateSpaceF
     selectRoomVersion(version);
   };
 
-  const [createState, create] = useAsyncCallback<string, Error | MatrixError, [CreateRoomData]>(
-    useCallback((data) => createRoom(mx, data), [mx])
+  const [createState, create] = useAsyncCallback<string, Error | BackendError, [CreateRoomData]>(
+    useCallback((data) => createRoom(command, ownUserId, data), [command, ownUserId])
   );
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
@@ -128,11 +130,13 @@ export function CreateSpaceForm({ defaultAccess, space, onCreate }: CreateSpaceF
       knock: roomKnock,
       allowFederation: federation,
       additionalCreators: allowAdditionalCreators ? additionalCreators : undefined,
-    }).then((roomId) => {
-      if (alive()) {
-        onCreate?.(roomId);
-      }
-    });
+    })
+      .then((roomId) => {
+        if (alive()) {
+          onCreate?.(roomId);
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -253,9 +257,9 @@ export function CreateSpaceForm({ defaultAccess, space, onCreate }: CreateSpaceF
           <Icon src={Icons.Warning} filled size="100" />
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
-              {error instanceof MatrixError && error.name === ErrorCode.M_LIMIT_EXCEEDED
+              {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
                 ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    (error.data.retry_after_ms as number | undefined) ?? 0
+                    error.matrix?.retryAfterMs ?? 0
                   )} minutes!`
                 : error.message}
             </b>

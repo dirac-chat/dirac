@@ -15,6 +15,8 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { BackRouteHandler } from '../../components/BackRouteHandler';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { JoinBeforeNavigate } from '../join-before-navigate';
+import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsViaServers';
 
 /** Shown in place of a room that cannot be shown: its name and why. */
 function RoomNotice({ title, children }: { title: string; children: React.ReactNode }) {
@@ -84,18 +86,20 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
 
 /** The room the address of the page names. */
 export function Room() {
-  const { eventId } = useParams();
+  const { roomIdOrAlias, eventId } = useParams();
+  const viaServers = useSearchParamsViaServers();
   const roomId = useSelectedRoom();
   const room = useRoomSummary(roomId ?? '');
 
-  if (!roomId) return null;
   if (!room || room.membership !== 'joined') {
-    // Joining a room from its address has not moved to the backend yet.
+    // A room the account is not in: its public summary, and a way in.
+    if (!roomIdOrAlias) return null;
     return (
-      <RoomNotice title={room?.name ?? roomId}>
-        <Icon size="600" src={Icons.Message} />
-        <Text align="Center">You are not in this room.</Text>
-      </RoomNotice>
+      <JoinBeforeNavigate
+        roomIdOrAlias={roomId ?? roomIdOrAlias}
+        eventId={eventId}
+        viaServers={viaServers}
+      />
     );
   }
 
