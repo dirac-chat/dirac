@@ -70,6 +70,8 @@ export const device = async (homeserver, { user, password }) => {
         .chunk,
     invite: (roomId, invitee) =>
       call('POST', `/rooms/${room(roomId)}/invite`, { user_id: invitee }, token),
+    /** Reads anything else of the client-server API. */
+    get: (path) => call('GET', path, undefined, token),
     getAccountData: (type) =>
       call('GET', `/user/${encodeURIComponent(userId)}/account_data/${type}`, undefined, token),
     setAccountData: (type, content) =>

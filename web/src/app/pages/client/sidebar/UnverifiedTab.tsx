@@ -1,99 +1,81 @@
-import React, { useState } from 'react';
-import { Badge, color, Icon, Icons, Text } from 'folds';
-import {
-  SidebarAvatar,
-  SidebarItem,
-  SidebarItemBadge,
-  SidebarItemTooltip,
-} from '../../../components/sidebar';
-import { useDeviceIds, useDeviceList, useSplitCurrentDevice } from '../../../hooks/useDeviceList';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import React, { useEffect, useState } from 'react';
+import { color, Icon, Icons } from 'folds';
+import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
+import { useAccount, useStreamValue } from '../../../../backend/hooks';
 import {
-  useDeviceVerificationStatus,
-  useUnverifiedDeviceCount,
-  VerificationStatus,
-} from '../../../hooks/useDeviceVerificationStatus';
-import { useCrossSigningActive } from '../../../hooks/useCrossSigning';
-import { SettingsModal } from '../../../components/SettingsModal';
-import { Settings, SettingsPages } from '../../../features/settings';
+  SetUpRecovery,
+  UnverifiedNotice,
+  VerifyWithRecovery,
+} from '../../../features/recovery/RecoveryDialogs';
+import { RecoveryNeed, recoveryNeed } from '../../../features/recovery/recoveryNeed';
 
-function UnverifiedIndicator() {
-  const mx = useMatrixClient();
+// A fresh login takes a moment to give a new account its identity; the device
+// is unverified until then, and nobody should be told about that.
+const SETTLE_MS = 10_000;
 
-  const crypto = mx.getCrypto();
-  const [devices] = useDeviceList();
+const TOOLTIP: Record<RecoveryNeed, string> = {
+  verify: 'Unverified Device',
+  unverified: 'Unverified Device',
+  setup: 'Set Up Recovery',
+};
 
-  const [currentDevice, otherDevices] = useSplitCurrentDevice(devices);
+/**
+ * Appears in the sidebar while this device cannot read the account's
+ * encrypted history, or while the account has no recovery to fall back on.
+ */
+export function UnverifiedTab() {
+  const account = useAccount();
+  const session = useStreamValue('session', {}, account);
+  const current = recoveryNeed(session);
 
-  const verificationStatus = useDeviceVerificationStatus(
-    crypto,
-    mx.getSafeUserId(),
-    currentDevice?.device_id,
-    { mode: 'current-session' }
-  );
-  const unverified = verificationStatus === VerificationStatus.Unverified;
+  const [need, setNeed] = useState<RecoveryNeed>();
+  useEffect(() => {
+    if (current !== 'unverified') {
+      setNeed(current);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setNeed(current), SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [current]);
 
-  const otherDevicesId = useDeviceIds(otherDevices);
-  const unverifiedDeviceCount = useUnverifiedDeviceCount(
-    crypto,
-    mx.getSafeUserId(),
-    otherDevicesId
-  );
+  // The dialog outlives the need: setting recovery up ends the need while
+  // the dialog is still showing the key.
+  const [dialog, setDialog] = useState<RecoveryNeed>();
+  const close = () => setDialog(undefined);
 
-  const [settings, setSettings] = useState(false);
-  const closeSettings = () => setSettings(false);
-
-  const hasUnverified =
-    unverified || (unverifiedDeviceCount !== undefined && unverifiedDeviceCount > 0);
+  const critical = need !== 'setup';
   return (
     <>
-      {hasUnverified && (
+      {need && (
         <SidebarItem
-          active={settings}
-          className={css.UnverifiedTab}
+          active={!!dialog}
+          className={critical ? css.UnverifiedTab : undefined}
           as="button"
           type="button"
-          onClick={() => setSettings(true)}
+          data-testid="recovery-tab"
+          data-need={need}
+          onClick={() => setDialog(need)}
         >
-          <SidebarItemTooltip tooltip={unverified ? 'Unverified Device' : 'Unverified Devices'}>
+          <SidebarItemTooltip tooltip={TOOLTIP[need]}>
             {(triggerRef) => (
               <SidebarAvatar
-                className={unverified ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
+                className={critical ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
                 ref={triggerRef}
                 outlined
               >
                 <Icon
-                  style={{ color: unverified ? color.Critical.Main : color.Warning.Main }}
+                  style={{ color: critical ? color.Critical.Main : color.Warning.Main }}
                   src={Icons.ShieldUser}
                 />
               </SidebarAvatar>
             )}
           </SidebarItemTooltip>
-          {!unverified && unverifiedDeviceCount && unverifiedDeviceCount > 0 && (
-            <SidebarItemBadge hasCount>
-              <Badge variant="Warning" size="400" fill="Solid" radii="Pill" outlined={false}>
-                <Text as="span" size="L400">
-                  {unverifiedDeviceCount}
-                </Text>
-              </Badge>
-            </SidebarItemBadge>
-          )}
         </SidebarItem>
       )}
-      {settings && (
-        <SettingsModal requestClose={closeSettings}>
-          <Settings initialPage={SettingsPages.DevicesPage} requestClose={closeSettings} />
-        </SettingsModal>
-      )}
+      {dialog === 'verify' && <VerifyWithRecovery onClose={close} />}
+      {dialog === 'setup' && <SetUpRecovery onClose={close} />}
+      {dialog === 'unverified' && <UnverifiedNotice onClose={close} />}
     </>
   );
-}
-
-export function UnverifiedTab() {
-  const crossSigningActive = useCrossSigningActive();
-
-  if (!crossSigningActive) return null;
-
-  return <UnverifiedIndicator />;
 }

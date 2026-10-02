@@ -1,0 +1,158 @@
+// Drives recovery of the encrypted history in the real app against a real
+// homeserver: one device sets recovery up and writes in an encrypted room, a
+// second device of the same account reads the message once it has been given
+// the recovery key. It needs what the `app` suite needs; see the README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 1) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+const SECRET = 'the combination is 12-34';
+
+const errors = [];
+const consoleLines = [];
+const pages = [];
+
+/** A browser of its own: to the homeserver, another device of the account. */
+const newDevice = async () => {
+  const context = await browser.newContext();
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  pages.push(page);
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  return page;
+};
+
+const openVault = async (page, vault) => {
+  await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+};
+
+const run = async () => {
+  const outside = await device(homeserver, accounts[0]);
+  const vault = await outside.createRoom({
+    name: 'Vault',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+
+  // The first login of an account gives it its identity. The account has no
+  // recovery yet, and the sidebar offers to set it up.
+  const first = await newDevice();
+  const firstTab = first.getByTestId('recovery-tab');
+  await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
+  await firstTab.click();
+  const dialog = first.getByTestId('recovery-dialog');
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+
+  // The key is shown once, hidden until asked for, and the offer goes away.
+  const shown = dialog.getByTestId('recovery-key');
+  await shown.waitFor(PATIENCE);
+  assert.match(await shown.innerText(), /^[*\s]+$/);
+  await dialog.getByText('Show', { exact: true }).click();
+  const recoveryKey = (await shown.innerText()).trim();
+  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  await dialog.getByRole('button', { name: 'I Have Saved It' }).click();
+  await dialog.waitFor({ state: 'detached', ...PATIENCE });
+  await firstTab.waitFor({ state: 'detached', ...PATIENCE });
+
+  // It writes in an encrypted room, and the key of the message goes to the
+  // backup on the homeserver.
+  await openVault(first, vault);
+  await first.locator('[data-editable-name="RoomInput"]').click();
+  await first.keyboard.type(SECRET);
+  await first.keyboard.press('Enter');
+  await first.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
+  await eventually(async () => {
+    const version = await outside.get('/room_keys/version').catch(() => undefined);
+    return version && version.count > 0;
+  });
+
+  // A second device is told that it is not verified, and cannot read the
+  // message.
+  const second = await newDevice();
+  const secondTab = second.getByTestId('recovery-tab');
+  await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+  await openVault(second, vault);
+  const timeline = second.getByTestId('timeline');
+  await timeline.getByText('Verify this device', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await timeline.getByText(SECRET).count(), 0);
+
+  // A wrong key is refused, and says so. The right one verifies the device,
+  // and the message becomes readable where it stands.
+  await secondTab.click();
+  const verify = second.getByTestId('recovery-dialog');
+  const keyInput = verify.locator('input[name="keyInput"]');
+  await keyInput.fill('EsTc 1234 5678 9abc');
+  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.getByText('That is not the recovery key or passphrase').waitFor(PATIENCE);
+  await keyInput.fill(recoveryKey);
+  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.waitFor({ state: 'detached', ...PATIENCE });
+  await secondTab.waitFor({ state: 'detached', ...PATIENCE });
+  await timeline.getByText(SECRET).waitFor(PATIENCE);
+
+  // It stays verified after a reload.
+  await second.reload();
+  await second.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
+  assert.equal(await second.getByTestId('recovery-tab').count(), 0);
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  try {
+    await run();
+  } catch (error) {
+    // What the pages showed when a step failed says more than the failure.
+    const texts = await Promise.all(
+      pages.map((page) => page.evaluate(() => document.body.innerText).catch(() => ''))
+    );
+    pages.forEach((page, index) => {
+      console.error(['URL', page.url()].join(': '));
+      console.error(['PAGE', texts[index].slice(0, 1200)].join(': '));
+    });
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, setup: true, verify: true, history: true }));
+} finally {
+  await browser.close();
+}
