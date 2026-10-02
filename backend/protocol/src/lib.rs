@@ -12,6 +12,7 @@ pub mod common;
 pub mod crypto;
 pub mod envelope;
 pub mod media;
+pub mod profile;
 pub mod rooms;
 pub mod session;
 pub mod table;

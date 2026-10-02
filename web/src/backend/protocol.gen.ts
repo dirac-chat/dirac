@@ -543,6 +543,19 @@ verified: boolean, };
 
 export type SetAccountDataParams = { type: string, content: JsonValue, roomId?: string, };
 
+export type SetAvatarParams = { 
+/**
+ * The `mxc://` address of an uploaded picture. Without it the avatar
+ * is removed.
+ */
+url?: string, };
+
+export type SetDisplayNameParams = { 
+/**
+ * An empty name removes the display name.
+ */
+displayName: string, };
+
 export type SetLabelParams = { account: string, label?: string, };
 
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
@@ -693,6 +706,8 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'media.upload': { params: UploadParams; result: Uploaded };
+  'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
+  'profile.setAvatar': { params: SetAvatarParams; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -753,6 +768,8 @@ export const COMMANDS = {
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'media.upload': { scope: 'account' },
+  'profile.setDisplayName': { scope: 'account' },
+  'profile.setAvatar': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },

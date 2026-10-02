@@ -5,6 +5,7 @@
 mod auth;
 mod crypto;
 mod media;
+mod profile;
 mod raw;
 mod reconcile;
 mod room;
@@ -18,10 +19,11 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
     BackendError, Command, CryptoEnableRecovery, CryptoRecover, ErrorCode, EventRaw, MediaUpload,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
+    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
+    RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore,
+    UserRoomsOf, UserUnignore,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -298,6 +300,16 @@ impl Inner {
                         BackendError::not_found("the host does not have this file")
                     })?;
                 reply::<MediaUpload>(self.active().await?.upload(p, data).await?)
+            }
+            Request::ProfileSetDisplayName(p) => {
+                let name = self.active().await?.set_display_name(p).await?;
+                self.update_summary(|s| s.display_name = name);
+                reply::<ProfileSetDisplayName>(())
+            }
+            Request::ProfileSetAvatar(p) => {
+                let url = self.active().await?.set_avatar(p).await?;
+                self.update_summary(|s| s.avatar_url = url);
+                reply::<ProfileSetAvatar>(())
             }
             Request::UserRoomsOf(p) => {
                 reply::<UserRoomsOf>(self.active().await?.user_rooms(p).await?)

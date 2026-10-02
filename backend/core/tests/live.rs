@@ -12,6 +12,7 @@ use dirac_core::protocol::{
     auth::{DiscoverParams, LoginPasswordParams},
     crypto::{EnableRecoveryParams, RecoverParams},
     media::{FileRef, UploadParams},
+    profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
         RoomStateParams, SetStateParams,
@@ -687,6 +688,38 @@ async fn spaces_list_their_children() {
     assert!(uploaded.url.starts_with("mxc://"), "{}", uploaded.url);
     let again = ui.try_request::<p::MediaUpload>(Some(&carol), upload).await;
     assert!(again.is_err(), "a file is used once");
+
+    // The account's own name and picture change, and the list of accounts
+    // says so.
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&carol),
+        SetDisplayNameParams {
+            display_name: " Carol of the Projects ".to_owned(),
+        },
+    )
+    .await;
+    ui.request::<p::ProfileSetAvatar>(
+        Some(&carol),
+        SetAvatarParams {
+            url: Some(uploaded.url.clone()),
+        },
+    )
+    .await;
+    ui.wait(accounts_sub, "the new profile", |r| {
+        let summary = r.keyed.get(&carol)?;
+        (summary["displayName"] == "Carol of the Projects"
+            && summary["avatarUrl"] == uploaded.url.as_str())
+        .then_some(())
+    })
+    .await;
+    ui.request::<p::ProfileSetAvatar>(Some(&carol), SetAvatarParams::default())
+        .await;
+    ui.wait(accounts_sub, "the avatar to be gone", |r| {
+        r.keyed.get(&carol)?["avatarUrl"].is_null().then_some(())
+    })
+    .await;
+    ui.unsubscribe(accounts_sub);
 
     // A room that is not open can be marked as read.
     ui.request::<p::RoomMarkRead>(
