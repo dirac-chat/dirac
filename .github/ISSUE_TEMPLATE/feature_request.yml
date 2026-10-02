@@ -1,0 +1,36 @@
+name: Feature request
+description: Something Dirac should do, or should do differently.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to do
+      description: The situation you are in and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What Dirac should do
+      description: How you picture it working. Mention other apps that already do this, if any.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Select every platform the request is about.
+      multiple: true
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Android
+        - Web
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Optional. The version shown in Settings > About.

@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in Dirac does not work the way it should.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems do not belong in a public issue. Report them privately as described in the [security policy](https://github.com/dirac-chat/dirac/security/policy).
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The steps that lead to the problem, in order.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Screenshots help. Leave out anything you do not want to be public.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version shown in Settings > About.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Select every platform where you have seen the problem.
+      multiple: true
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Android
+        - Web
+    validations:
+      required: true
+  - type: input
+    id: homeserver
+    attributes:
+      label: Homeserver software
+      description: Optional. The server software your account is on, such as Synapse, if you know it.
+  - type: textarea
+    id: details
+    attributes:
+      label: Error details
+      description: Optional. If an error screen appeared, press its Copy details button and paste the text here.
+      render: text
