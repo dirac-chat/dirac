@@ -156,6 +156,28 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
 
+  // The composer's commands do the same from the keyboard: a command is
+  // picked from the suggestions, and what follows are its arguments.
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  const runCommand = async (name, rest) => {
+    await composer.click();
+    await page.keyboard.type(`/${name}`);
+    await page.locator('button').getByText(`/${name}`, { exact: true }).click(PATIENCE);
+    await page.keyboard.type(rest);
+    await page.keyboard.press('Enter');
+  };
+  await runCommand('myroomnick', 'Quartermaster');
+  await eventually(
+    async () => (await memberEvent(me.userId)).displayname === 'Quartermaster',
+    PATIENCE
+  );
+  await runCommand('invite', `${stranger.userId} -r join us`);
+  await membershipIs(stranger.userId, 'invite');
+  assert.equal((await memberEvent(stranger.userId)).reason, 'join us');
+  await runCommand('disinvite', stranger.userId);
+  await membershipIs(stranger.userId, 'leave');
+  await timeline.getByText('Quartermaster').first().waitFor(PATIENCE);
+
   // A click on who wrote a message opens the same profile, and from there a
   // conversation with them.
   await timeline
@@ -206,7 +228,13 @@ try {
     await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
   }
   console.log(
-    JSON.stringify({ browser: browserName, list: true, profile: true, moderation: true })
+    JSON.stringify({
+      browser: browserName,
+      list: true,
+      profile: true,
+      moderation: true,
+      commands: true,
+    })
   );
   await context.close();
 } finally {

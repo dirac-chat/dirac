@@ -96,6 +96,8 @@ import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
+import { CommandAutocomplete } from './CommandAutocomplete';
+import { Command, useCommands } from '../../hooks/useCommands';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
@@ -180,6 +182,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const ownUserId = useAccount();
     const command = useCommand();
     const focus = sendFocus;
+    const commands = useCommands(roomId);
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -688,10 +691,21 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       } else if (commandName === TextCommand.UnFlip) {
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
+      } else if (commandName === Command.Poll) {
+        // Making a poll has not moved to the backend yet. The text stays in
+        // the composer rather than being sent as a message.
+        pushNotice('Polls cannot be made yet', 'error');
+        return;
       } else if (commandName) {
-        // The other commands have not moved to the backend yet. The text
-        // stays in the composer rather than being sent as a message.
-        pushNotice(`The /${commandName} command is not available yet`, 'error');
+        const commandContent = commands[commandName as Command];
+        if (!commandContent) {
+          pushNotice(`There is no /${commandName} command`, 'error');
+          return;
+        }
+        commandContent.exe(plainText);
+        resetEditor(editor);
+        resetEditorHistory(editor);
+        sendTypingStatus(false);
         return;
       }
 
@@ -772,6 +786,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editing,
       editItem,
       cancelEdit,
+      commands,
       pushNotice,
       setSelectedFiles,
       setOutbox,
@@ -1142,6 +1157,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         )}
         {autocompleteQuery?.prefix === AutocompletePrefix.UserMention && (
           <UserMentionAutocomplete
+            roomId={roomId}
+            editor={editor}
+            query={autocompleteQuery}
+            requestClose={handleCloseAutocomplete}
+          />
+        )}
+        {autocompleteQuery?.prefix === AutocompletePrefix.Command && (
+          <CommandAutocomplete
             roomId={roomId}
             editor={editor}
             query={autocompleteQuery}

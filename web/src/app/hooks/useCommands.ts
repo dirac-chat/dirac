@@ -1,33 +1,14 @@
-import {
-  Direction,
-  EventTimeline,
-  IContextResponse,
-  MatrixClient,
-  Method,
-  Preset,
-  Room,
-  RoomMember,
-  Visibility,
-} from 'matrix-js-sdk';
-import { RoomServerAclEventContent } from 'matrix-js-sdk/lib/types';
-import { useMemo } from 'react';
-import {
-  addRoomIdToMDirect,
-  getDMRoomFor,
-  guessDmRoomUserId,
-  isRoomAlias,
-  isRoomId,
-  isServerName,
-  isUserId,
-  rateLimitedActions,
-  removeRoomIdFromMDirect,
-} from '../utils/matrix';
+import { useMemo, useRef } from 'react';
+import { isRoomAlias, isRoomId, isServerName, isUserId } from '../utils/matrix';
 import { useRoomNavigate } from './useRoomNavigate';
 import { usePushNotice } from './useNotice';
-import { Membership, StateEvent } from '../../types/matrix/room';
-import { getStateEvent } from '../utils/room';
+import { StateEvent } from '../../types/matrix/room';
 import { splitWithSpace } from '../utils/common';
 import { createRoomEncryptionState } from '../components/create-room';
+import { rateLimited } from '../utils/rateLimited';
+import { useAccount, useCommand } from '../../backend/hooks';
+import { JsonValue } from '../../backend/protocol.gen';
+import { useAccountDataContent, useRooms } from './useRooms';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -92,14 +73,6 @@ export const parseServers = (payload: string): string[] => {
   });
 
   return servers;
-};
-
-const getServerMembers = (room: Room, server: string): RoomMember[] => {
-  const members: RoomMember[] = room
-    .getMembers()
-    .filter((member) => member.userId.endsWith(`:${server}`));
-
-  return members;
 };
 
 export const parseTimestampFlag = (input: string): number | undefined => {
@@ -171,12 +144,84 @@ export type CommandContent = {
 
 export type CommandRecord = Record<Command, CommandContent>;
 
-export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
+type MemberEvent = {
+  state_key?: string;
+  content?: Record<string, unknown> & { membership?: string };
+};
+
+type DirectContent = Record<string, string[]>;
+
+type MessagesPage = {
+  end?: string;
+  chunk?: {
+    event_id: string;
+    type: string;
+    sender: string;
+    unsigned?: { redacted_because?: unknown };
+  }[];
+};
+
+type ServerAclContent = {
+  allow?: string[];
+  allow_ip_literals?: boolean;
+  deny?: string[];
+};
+
+const DIRECT = 'm.direct';
+
+/**
+ * What the composer's slash commands do in a room. The commands that only
+ * change how the text is sent do nothing here: the composer handles them.
+ */
+export const useCommands = (roomId: string): CommandRecord => {
   const { navigateRoom } = useRoomNavigate();
   const pushNotice = usePushNotice();
+  const command = useCommand();
+  const account = useAccount();
+  const rooms = useRooms();
+  // Read when a command runs, not when the commands are made.
+  const direct = useAccountDataContent<DirectContent>(DIRECT);
+  const directRef = useRef(direct);
+  directRef.current = direct;
 
-  const commands: CommandRecord = useMemo(
-    () => ({
+  const commands: CommandRecord = useMemo(() => {
+    const raw = (method: string, path: string, query?: [string, string][], body?: JsonValue) =>
+      command('raw.request', { method, path, query, body });
+    const roomPath = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}`;
+
+    const getState = async <T>(type: string, stateKey = ''): Promise<T | undefined> => {
+      const [event] = await command('room.getState', { roomId, type, stateKey });
+      return (event as { content?: T } | undefined)?.content;
+    };
+    const setState = (type: string, content: unknown, stateKey = '') =>
+      command('room.setState', { roomId, type, stateKey, content: content as JsonValue });
+
+    /** The members of the room whose user IDs are on one of the servers. */
+    const serverMembers = async (servers: string[], withBanned: boolean): Promise<string[]> => {
+      if (servers.length === 0) return [];
+      const events = (await command('room.getState', {
+        roomId,
+        type: StateEvent.RoomMember,
+      })) as MemberEvent[];
+      return events
+        .filter((event) => withBanned || event.content?.membership !== 'ban')
+        .map((event) => event.state_key)
+        .filter(
+          (userId): userId is string =>
+            typeof userId === 'string' && servers.some((server) => userId.endsWith(`:${server}`))
+        );
+    };
+
+    /** The account's record of its direct chats, as it stands. */
+    const directContent = (): DirectContent => {
+      const content = directRef.current;
+      return content && typeof content === 'object' ? { ...content } : {};
+    };
+
+    const fail = (what: string, error: unknown) =>
+      pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
+
+    const record: CommandRecord = {
       [Command.Me]: {
         name: Command.Me,
         description: 'Send action message',
@@ -207,24 +252,30 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         description: 'Start direct message with user. Example: /startdm userId1',
         exe: async (payload) => {
           const rawIds = splitWithSpace(payload);
-          const userIds = rawIds.filter((id) => isUserId(id) && id !== mx.getSafeUserId());
+          const userIds = rawIds.filter((id) => isUserId(id) && id !== account);
           if (userIds.length === 0) return;
           if (userIds.length === 1) {
-            const dmRoomId = getDMRoomFor(mx, userIds[0])?.roomId;
+            const existing = directContent()[userIds[0]];
+            const dmRoomId = Array.isArray(existing)
+              ? existing.find((id) => rooms.get(id)?.membership === 'joined')
+              : undefined;
             if (dmRoomId) {
               navigateRoom(dmRoomId);
               return;
             }
           }
-          const result = await mx.createRoom({
-            is_direct: true,
-            invite: userIds,
-            visibility: Visibility.Private,
-            preset: Preset.TrustedPrivateChat,
-            initial_state: [createRoomEncryptionState()],
+          // The backend records a room created as direct in the account's
+          // list of direct chats.
+          const result = await command('room.create', {
+            request: {
+              is_direct: true,
+              invite: userIds,
+              visibility: 'private',
+              preset: 'trusted_private_chat',
+              initial_state: [createRoomEncryptionState()],
+            },
           });
-          addRoomIdToMDirect(mx, result.room_id, userIds[0]);
-          navigateRoom(result.room_id);
+          navigateRoom(result.roomId);
         },
       },
       [Command.Join]: {
@@ -235,9 +286,9 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
           const roomIdOrAliases = rawIds.filter(
             (idOrAlias) => isRoomId(idOrAlias) || isRoomAlias(idOrAlias)
           );
-          roomIdOrAliases.forEach(async (idOrAlias) => {
-            await mx.joinRoom(idOrAlias);
-          });
+          await Promise.all(
+            roomIdOrAliases.map((idOrAlias) => command('room.join', { idOrAlias, via: [] }))
+          );
         },
       },
       [Command.Leave]: {
@@ -245,12 +296,12 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         description: 'Leave current room.',
         exe: async (payload) => {
           if (payload.trim() === '') {
-            mx.leave(room.roomId);
+            await command('room.leave', { roomId });
             return;
           }
           const rawIds = splitWithSpace(payload);
           const roomIds = rawIds.filter((id) => isRoomId(id));
-          roomIds.map((id) => mx.leave(id));
+          await Promise.all(roomIds.map((id) => command('room.leave', { roomId: id })));
         },
       },
       [Command.Invite]: {
@@ -259,9 +310,10 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const [content, flags] = splitPayloadContentAndFlags(payload);
           const users = parseUsers(content);
-          const flagToContent = parseFlags(flags);
-          const reason = flagToContent.r;
-          users.map((id) => mx.invite(room.roomId, id, reason));
+          const reason = parseFlags(flags).r;
+          await Promise.all(
+            users.map((userId) => command('room.invite', { roomId, userId, reason }))
+          );
         },
       },
       [Command.DisInvite]: {
@@ -270,9 +322,10 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const [content, flags] = splitPayloadContentAndFlags(payload);
           const users = parseUsers(content);
-          const flagToContent = parseFlags(flags);
-          const reason = flagToContent.r;
-          users.map((id) => mx.kick(room.roomId, id, reason));
+          const reason = parseFlags(flags).r;
+          await Promise.all(
+            users.map((userId) => command('room.kick', { roomId, userId, reason }))
+          );
         },
       },
       [Command.Kick]: {
@@ -281,22 +334,11 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const [content, flags] = splitPayloadContentAndFlags(payload);
           const users = parseUsers(content);
-          const servers = parseServers(content);
-          const flagToContent = parseFlags(flags);
-          const reason = flagToContent.r;
-
-          const serverMembers = servers?.flatMap((server) => getServerMembers(room, server));
-          const serverUsers = serverMembers
-            ?.filter((m) => m.membership !== Membership.Ban)
-            .map((m) => m.userId);
-
-          if (Array.isArray(serverUsers)) {
-            serverUsers.forEach((user) => {
-              if (!users.includes(user)) users.push(user);
-            });
-          }
-
-          rateLimitedActions(users, (id) => mx.kick(room.roomId, id, reason));
+          const reason = parseFlags(flags).r;
+          (await serverMembers(parseServers(content), false)).forEach((user) => {
+            if (!users.includes(user)) users.push(user);
+          });
+          await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }));
         },
       },
       [Command.Ban]: {
@@ -305,54 +347,35 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const [content, flags] = splitPayloadContentAndFlags(payload);
           const users = parseUsers(content);
-          const servers = parseServers(content);
-          const flagToContent = parseFlags(flags);
-          const reason = flagToContent.r;
-
-          const serverMembers = servers?.flatMap((server) => getServerMembers(room, server));
-          const serverUsers = serverMembers?.map((m) => m.userId);
-
-          if (Array.isArray(serverUsers)) {
-            serverUsers.forEach((user) => {
-              if (!users.includes(user)) users.push(user);
-            });
-          }
-
-          rateLimitedActions(users, (id) => mx.ban(room.roomId, id, reason));
+          const reason = parseFlags(flags).r;
+          (await serverMembers(parseServers(content), true)).forEach((user) => {
+            if (!users.includes(user)) users.push(user);
+          });
+          await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }));
         },
       },
       [Command.UnBan]: {
         name: Command.UnBan,
         description: 'Unban user from room. Example: /unban userId1 userId2',
         exe: async (payload) => {
-          const rawIds = splitWithSpace(payload);
-          const users = rawIds.filter((id) => isUserId(id));
-          users.map((id) => mx.unban(room.roomId, id));
+          const users = splitWithSpace(payload).filter((id) => isUserId(id));
+          await Promise.all(users.map((userId) => command('room.unban', { roomId, userId })));
         },
       },
       [Command.Ignore]: {
         name: Command.Ignore,
         description: 'Ignore user. Example: /ignore userId1 userId2',
         exe: async (payload) => {
-          const rawIds = splitWithSpace(payload);
-          const userIds = rawIds.filter((id) => isUserId(id));
-          if (userIds.length > 0) {
-            let ignoredUsers = mx.getIgnoredUsers().concat(userIds);
-            ignoredUsers = [...new Set(ignoredUsers)];
-            await mx.setIgnoredUsers(ignoredUsers);
-          }
+          const userIds = splitWithSpace(payload).filter((id) => isUserId(id));
+          if (userIds.length > 0) await command('user.ignore', { userIds });
         },
       },
       [Command.UnIgnore]: {
         name: Command.UnIgnore,
         description: 'Unignore user. Example: /unignore userId1 userId2',
         exe: async (payload) => {
-          const rawIds = splitWithSpace(payload);
-          const userIds = rawIds.filter((id) => isUserId(id));
-          if (userIds.length > 0) {
-            const ignoredUsers = mx.getIgnoredUsers();
-            await mx.setIgnoredUsers(ignoredUsers.filter((id) => !userIds.includes(id)));
-          }
+          const userIds = splitWithSpace(payload).filter((id) => isUserId(id));
+          if (userIds.length > 0) await command('user.unignore', { userIds });
         },
       },
       [Command.MyRoomNick]: {
@@ -361,21 +384,9 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const nick = payload.trim();
           if (nick === '') return;
-          const mEvent = room
-            .getLiveTimeline()
-            .getState(EventTimeline.FORWARDS)
-            ?.getStateEvents(StateEvent.RoomMember, mx.getSafeUserId());
-          const content = mEvent?.getContent();
+          const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
           if (!content) return;
-          await mx.sendStateEvent(
-            room.roomId,
-            StateEvent.RoomMember as any,
-            {
-              ...content,
-              displayname: nick,
-            },
-            mx.getSafeUserId()
-          );
+          await setState(StateEvent.RoomMember, { ...content, displayname: nick }, account);
         },
       },
       [Command.MyRoomAvatar]: {
@@ -393,11 +404,7 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
             return;
           }
 
-          const mEvent = room
-            .getLiveTimeline()
-            .getState(EventTimeline.FORWARDS)
-            ?.getStateEvents(StateEvent.RoomMember, mx.getSafeUserId());
-          const content = mEvent?.getContent();
+          const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
           if (!content) {
             pushNotice('Could not read your membership in this room.', 'error');
             return;
@@ -406,19 +413,14 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
           try {
             let avatarUrl = arg;
             if (isReset) {
-              const profile = await mx.getProfileInfo(mx.getSafeUserId()).catch(() => undefined);
+              const profile = (await raw(
+                'GET',
+                `/_matrix/client/v3/profile/${encodeURIComponent(account)}`
+              ).catch(() => undefined)) as { avatar_url?: string } | null | undefined;
               avatarUrl = profile?.avatar_url ?? '';
             }
 
-            await mx.sendStateEvent(
-              room.roomId,
-              StateEvent.RoomMember as any,
-              {
-                ...content,
-                avatar_url: avatarUrl,
-              },
-              mx.getSafeUserId()
-            );
+            await setState(StateEvent.RoomMember, { ...content, avatar_url: avatarUrl }, account);
 
             pushNotice(
               isReset
@@ -427,12 +429,7 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
               'success'
             );
           } catch (err) {
-            pushNotice(
-              `Couldn't update your room avatar: ${
-                err instanceof Error ? err.message : 'unknown error'
-              }`,
-              'error'
-            );
+            fail("Couldn't update your room avatar", err);
           }
         },
       },
@@ -440,15 +437,28 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         name: Command.ConvertToDm,
         description: 'Convert room to direct message',
         exe: async () => {
-          const dmUserId = guessDmRoomUserId(room, mx.getSafeUserId());
-          await addRoomIdToMDirect(mx, room.roomId, dmUserId);
+          // The chat is with whoever else the room is named after.
+          const room = rooms.get(roomId);
+          const other =
+            room?.directTargets[0] ??
+            room?.heroes.find((hero) => hero.userId !== account)?.userId ??
+            account;
+          const content = directContent();
+          if (content[other]?.includes(roomId)) return;
+          content[other] = [...(content[other] ?? []), roomId];
+          await command('account.setData', { type: DIRECT, content });
         },
       },
       [Command.ConvertToRoom]: {
         name: Command.ConvertToRoom,
         description: 'Convert direct message to room',
         exe: async () => {
-          await removeRoomIdFromMDirect(mx, room.roomId);
+          const content = directContent();
+          Object.keys(content).forEach((userId) => {
+            content[userId] = content[userId].filter((id) => id !== roomId);
+            if (content[userId].length === 0) delete content[userId];
+          });
+          await command('account.setData', { type: DIRECT, content });
         },
       },
       [Command.Delete]: {
@@ -458,7 +468,6 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         exe: async (payload) => {
           const [content, flags] = splitPayloadContentAndFlags(payload);
           const users = parseUsers(content);
-          const servers = parseServers(content);
 
           const flagToContent = parseFlags(flags);
           const reason = flagToContent.r;
@@ -469,52 +478,59 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
           const ts = parseTimestampFlag(pastContent);
           if (!ts) return;
 
-          const serverMembers = servers?.flatMap((server) => getServerMembers(room, server));
-          const serverUsers = serverMembers?.map((m) => m.userId);
-
-          if (Array.isArray(serverUsers)) {
-            serverUsers.forEach((user) => {
-              if (!users.includes(user)) users.push(user);
-            });
-          }
-
-          const result = await mx.timestampToEvent(room.roomId, ts, Direction.Forward);
-          const startEventId = result.event_id;
-
-          const path = `/rooms/${encodeURIComponent(room.roomId)}/context/${encodeURIComponent(
-            startEventId
-          )}`;
-          const eventContext = await mx.http.authedRequest<IContextResponse>(Method.Get, path, {
-            limit: 0,
+          (await serverMembers(parseServers(content), true)).forEach((user) => {
+            if (!users.includes(user)) users.push(user);
           });
 
-          let token: string | undefined = eventContext.start;
+          // The first event after the given time, and from there every page
+          // of the room up to now.
+          const start = (await raw(
+            'GET',
+            `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/timestamp_to_event`,
+            [
+              ['ts', String(Math.floor(ts))],
+              ['dir', 'f'],
+            ]
+          )) as { event_id: string };
+          const context = (await raw(
+            'GET',
+            `${roomPath}/context/${encodeURIComponent(start.event_id)}`,
+            [['limit', '0']]
+          )) as { start?: string };
+
+          let txn = 0;
+          const redact = (eventId: string) => {
+            txn += 1;
+            return raw(
+              'PUT',
+              `${roomPath}/redact/${encodeURIComponent(eventId)}/delete-${Date.now()}-${txn}`,
+              undefined,
+              reason ? { reason } : {}
+            );
+          };
+
+          let token = context.start;
           while (token) {
             // eslint-disable-next-line no-await-in-loop
-            const response = await mx.createMessagesRequest(
-              room.roomId,
-              token,
-              20,
-              Direction.Forward,
-              undefined
-            );
-            const { end, chunk } = response;
-            // remove until the latest event;
-            token = end;
+            const page = (await raw('GET', `${roomPath}/messages`, [
+              ['from', token],
+              ['dir', 'f'],
+              ['limit', '20'],
+            ])) as MessagesPage;
+            // Nothing more to read once a page comes back empty.
+            token = page.chunk && page.chunk.length > 0 ? page.end : undefined;
 
-            const eventsToDelete = chunk.filter(
-              (roomEvent) =>
-                (messageTypes.length > 0 ? messageTypes.includes(roomEvent.type) : true) &&
-                users.includes(roomEvent.sender) &&
-                roomEvent.unsigned?.redacted_because === undefined
-            );
-
-            const eventIds = eventsToDelete.map((roomEvent) => roomEvent.event_id);
+            const eventIds = (page.chunk ?? [])
+              .filter(
+                (roomEvent) =>
+                  (messageTypes.length > 0 ? messageTypes.includes(roomEvent.type) : true) &&
+                  users.includes(roomEvent.sender) &&
+                  roomEvent.unsigned?.redacted_because === undefined
+              )
+              .map((roomEvent) => roomEvent.event_id);
 
             // eslint-disable-next-line no-await-in-loop
-            await rateLimitedActions(eventIds, (eventId) =>
-              mx.redactEvent(room.roomId, eventId, undefined, { reason })
-            );
+            await rateLimited(eventIds, redact);
           }
         },
       },
@@ -536,12 +552,9 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
           const removeAllowList = removeAllowFlag ? splitWithSpace(removeAllowFlag) : [];
           const removeDenyList = removeDenyFlag ? splitWithSpace(removeDenyFlag) : [];
 
-          const serverAcl = getStateEvent(
-            room,
-            StateEvent.RoomServerAcl
-          )?.getContent<RoomServerAclEventContent>();
+          const serverAcl = await getState<ServerAclContent>(StateEvent.RoomServerAcl);
 
-          const aclContent: RoomServerAclEventContent = {
+          const aclContent: ServerAclContent = {
             allow: serverAcl?.allow ? [...serverAcl.allow] : [],
             allow_ip_literals: serverAcl?.allow_ip_literals,
             deny: serverAcl?.deny ? [...serverAcl.deny] : [],
@@ -566,7 +579,7 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
           aclContent.allow?.sort();
           aclContent.deny?.sort();
 
-          await mx.sendStateEvent(room.roomId, StateEvent.RoomServerAcl as any, aclContent);
+          await setState(StateEvent.RoomServerAcl, aclContent);
         },
       },
       [Command.Poll]: {
@@ -574,9 +587,15 @@ export const useCommands = (mx: MatrixClient, room: Room): CommandRecord => {
         description: 'Create a poll',
         exe: async () => undefined,
       },
-    }),
-    [mx, room, navigateRoom, pushNotice]
-  );
+    };
+
+    // A command that fails says so, instead of failing where nobody looks.
+    (Object.keys(record) as Command[]).forEach((name) => {
+      const { exe } = record[name];
+      record[name].exe = (payload) => exe(payload).catch((error) => fail(`/${name} failed`, error));
+    });
+    return record;
+  }, [command, account, rooms, roomId, navigateRoom, pushNotice]);
 
   return commands;
 };
