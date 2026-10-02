@@ -17,7 +17,7 @@ use dirac_protocol::{
     },
 };
 use matrix_sdk::{
-    Client, SessionChange, SessionMeta, SessionTokens,
+    Client, SessionChange, SessionMeta, SessionTokens, ThreadingSupport,
     authentication::matrix::MatrixSession,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     executor::spawn,
@@ -92,6 +92,12 @@ impl Inner {
             // outright keeps a restart from needing the network.
             .sliding_sync_version_builder(VersionBuilder::Native)
             .handle_refresh_tokens()
+            // Threads are kept apart from the room's own timeline, with a
+            // summary on the message each starts at. Subscribing to threads
+            // is a matter of homeserver support that is not there yet.
+            .with_threading_support(ThreadingSupport::Enabled {
+                with_subscriptions: false,
+            })
             .with_encryption_settings(EncryptionSettings {
                 auto_enable_cross_signing: true,
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,

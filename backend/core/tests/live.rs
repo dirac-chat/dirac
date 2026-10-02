@@ -1028,6 +1028,12 @@ async fn the_member_list_follows_moderation() {
     )
     .await;
 
+    // The room is known to its creator once a sync has brought it.
+    let frank_rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(frank_rooms, "the room on Frank's side", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
     let members = ui
         .subscribe::<p::Members>(
             Some(&frank),
@@ -1171,6 +1177,101 @@ async fn the_member_list_follows_moderation() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["sender"], frank.as_str());
     assert_eq!(events[0]["content"]["reason"], "all is forgiven");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_keeps_its_replies_together() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    let dir = data_dir("threads");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let heidi = login(&mut ui, &homeserver, &accounts[7]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&heidi),
+            CreateRoomParams {
+                request: json!({ "name": "Shipyard" }),
+            },
+        )
+        .await
+        .room_id;
+    // The room is known once a sync has brought it.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&heidi), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let room_timeline = ui
+        .subscribe::<p::Timeline>(Some(&heidi), live_timeline(&room_id))
+        .await;
+    let send = |focus: Focus, body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&heidi), send(Focus::Live, "what shall we build?"))
+        .await;
+    let root_id = ui
+        .wait(room_timeline, "the question to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "what shall we build?")
+                .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        })
+        .await;
+
+    // What is written into the thread shows there, under the message the
+    // thread starts at.
+    let thread = Focus::Thread {
+        root_id: root_id.clone(),
+    };
+    let thread_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.request::<p::TimelineSend>(Some(&heidi), send(thread.clone(), "a boat"))
+        .await;
+    ui.wait(thread_timeline, "the thread with its reply", |r| {
+        let bodies: Vec<&str> = messages(&r.list).iter().map(|(_, body)| *body).collect();
+        (bodies == ["what shall we build?", "a boat"]
+            && messages(&r.list)
+                .iter()
+                .all(|(item, _)| item["eventId"].is_string()))
+        .then_some(())
+    })
+    .await;
+
+    // The room's own timeline keeps the reply out, and says on the question
+    // that a thread hangs off it.
+    ui.wait(room_timeline, "the summary of the thread", |r| {
+        let question = messages(&r.list)
+            .into_iter()
+            .find(|(_, body)| *body == "what shall we build?")?
+            .0;
+        (question["threadSummary"]["count"] == 1).then_some(())
+    })
+    .await;
+    assert!(
+        !messages(&ui.replica(room_timeline).list)
+            .iter()
+            .any(|(_, body)| *body == "a boat"),
+        "a thread reply does not show in the room's timeline"
+    );
 
     drop(ui);
     backend.shutdown().await;
