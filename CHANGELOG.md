@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v1.9.3] - 2026-10-02
+
 ### Added
 
 - macOS builds, as a universal app.
