@@ -3,6 +3,7 @@ import FocusTrap from 'focus-trap-react';
 import {
   Box,
   Avatar,
+  Badge,
   Text,
   IconButton,
   Icon,
@@ -30,6 +31,14 @@ import * as css from './RoomViewHeader.css';
 import { copyToClipboard } from '../../utils/dom';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
+import {
+  getRoomNotificationMode,
+  getRoomNotificationModeIcon,
+  useRoomsNotificationPreferencesContext,
+} from '../../hooks/useRoomsNotificationPreferences';
+import { RoomPinMenu } from './room-pin-menu';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
@@ -51,6 +60,8 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, canInvite, requestClose }, ref) => {
     const command = useCommand();
     const [invitePrompt, setInvitePrompt] = useState(false);
+    const notificationPreferences = useRoomsNotificationPreferencesContext();
+    const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
     const markAsRead = useMarkAsRead();
     const { unread } = room;
     const hasUnread =
@@ -86,6 +97,21 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
+          <RoomNotificationModeSwitcher roomId={room.roomId}>
+            {(handleOpen, opened) => (
+              <MenuItem
+                size="300"
+                after={<Icon size="100" src={getRoomNotificationModeIcon(notificationMode)} />}
+                radii="300"
+                aria-pressed={opened}
+                onClick={handleOpen}
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  Notifications
+                </Text>
+              </MenuItem>
+            )}
+          </RoomNotificationModeSwitcher>
           <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
         </Box>
         <Line variant="Surface" size="300" />
@@ -162,6 +188,9 @@ type RoomViewHeaderProps = {
   room: RoomSummary;
   direct: boolean;
   canInvite: boolean;
+  /** The room's pinned events, the one pinned first first. */
+  pinnedEventIds: string[];
+  canPinEvent: boolean;
   /** Whether the member list is showing, where it has a place of its own. */
   membersOpen: boolean;
   onMembersToggle: () => void;
@@ -170,12 +199,16 @@ export function RoomViewHeader({
   room,
   direct,
   canInvite,
+  pinnedEventIds,
+  canPinEvent,
   membersOpen,
   onMembersToggle,
 }: RoomViewHeaderProps) {
   const mediaUrl = useMediaUrl();
   const screenSize = useScreenSizeContext();
+  const { navigateRoom } = useRoomNavigate();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
 
   const { name, topic } = room;
   const avatarUrl = mediaUrl(roomAvatarMxc(room, direct), 96);
@@ -259,6 +292,73 @@ export function RoomViewHeader({
           </Box>
         </Box>
         <Box shrink="No">
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Pinned Messages</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                style={{ position: 'relative' }}
+                onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
+                  setPinMenuAnchor(evt.currentTarget.getBoundingClientRect())
+                }
+                ref={triggerRef}
+                aria-label="Pinned messages"
+                aria-pressed={!!pinMenuAnchor}
+              >
+                {pinnedEventIds.length > 0 && (
+                  <Badge
+                    style={{
+                      position: 'absolute',
+                      left: toRem(3),
+                      top: toRem(3),
+                    }}
+                    variant="Secondary"
+                    size="400"
+                    fill="Solid"
+                    radii="Pill"
+                  >
+                    <Text as="span" size="L400">
+                      {pinnedEventIds.length}
+                    </Text>
+                  </Badge>
+                )}
+                <Icon size="400" src={Icons.Pin} filled={!!pinMenuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <PopOut
+            anchor={pinMenuAnchor}
+            position="Bottom"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  returnFocusOnDeactivate: false,
+                  onDeactivate: () => setPinMenuAnchor(undefined),
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
+                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <RoomPinMenu
+                  roomId={room.roomId}
+                  pinnedEventIds={pinnedEventIds}
+                  canPinEvent={canPinEvent}
+                  onOpen={(eventId) => navigateRoom(room.roomId, eventId)}
+                  requestClose={() => setPinMenuAnchor(undefined)}
+                />
+              </FocusTrap>
+            }
+          />
           <TooltipProvider
             position="Bottom"
             offset={4}

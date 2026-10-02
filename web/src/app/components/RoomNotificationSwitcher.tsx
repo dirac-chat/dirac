@@ -20,7 +20,6 @@ import {
 } from '../hooks/useRoomsNotificationPreferences';
 import { useRoomNotificationOverride } from '../hooks/useNotificationSettings';
 import { useSetRoomNotificationOverrides } from '../state/hooks/roomNotificationOverrides';
-import { useRoomNotificationSyncController } from '../state/hooks/roomNotificationSync';
 import {
   RegularNotificationLevel,
   RoomNotificationOverride,
@@ -58,14 +57,11 @@ export function RoomNotificationModeSwitcher({
 }: NotificationModeSwitcherProps) {
   const setRoomNotificationOverrides = useSetRoomNotificationOverrides();
   const roomOverride = useRoomNotificationOverride(roomId);
-  const syncController = useRoomNotificationSyncController();
   const [menuCords, setMenuCords] = useState<RectCords>();
 
   const muted = roomOverride.muted === true;
-  // `pending-join` behaves exactly like off until the user answers the join
-  // prompt, so it says the same thing: nothing here leaves this device yet.
-  const deviceOnlyMute =
-    syncController.status === 'off' || syncController.status === 'pending-join';
+  // The room settings made here are kept on this device.
+  const deviceOnlyMute = true;
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());

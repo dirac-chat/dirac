@@ -270,6 +270,51 @@ const run = async (page) => {
   await message('back in the present').waitFor(PATIENCE);
   await onScreen(`entry ${HISTORY}`);
 
+  // A message is pinned from its menu, and the header counts it.
+  const newest = message(`entry ${HISTORY}`).first();
+  await newest.hover();
+  await newest.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('button', { name: 'Pin Message', exact: true }).click();
+  const pinButton = page.getByRole('button', { name: 'Pinned messages' });
+  await eventually(async () => (await pinButton.innerText()).includes('1'), PATIENCE);
+  // Another device pins one from long ago. The list has both with what they
+  // say, and opens the old one where it stands in the room.
+  await me.setState(archive, 'm.room.pinned_events', '', {
+    pinned: [entryIds[HISTORY - 1], entryIds[19]],
+  });
+  await eventually(async () => (await pinButton.innerText()).includes('2'), PATIENCE);
+  await pinButton.click();
+  const pins = page.getByTestId('pin-menu');
+  await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
+  await pins.getByText('entry 20', { exact: true }).click();
+  await onScreen('entry 20');
+  // From the list it is unpinned again.
+  await pinButton.click();
+  await pins
+    .locator(`[data-event-id="${entryIds[19]}"]`)
+    .getByRole('button', { name: 'Unpin' })
+    .click();
+  await eventually(async () => {
+    const { pinned } = await me.get(
+      `/rooms/${encodeURIComponent(archive)}/state/m.room.pinned_events/`
+    );
+    return pinned.length === 1 && pinned[0] === entryIds[HISTORY - 1];
+  }, PATIENCE);
+  await page.keyboard.press('Escape');
+
+  // A room's notifications are set from its menu.
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await page.getByRole('button', { name: 'Mute Room' }).click();
+  await eventually(() =>
+    page.evaluate(
+      (roomId) => Object.values(window.localStorage).some((value) => value.includes(roomId)),
+      archive
+    )
+  );
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
   await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();
@@ -391,6 +436,7 @@ try {
       files: true,
       encrypted: true,
       jumps: true,
+      pins: true,
       paging: true,
     })
   );

@@ -139,6 +139,8 @@ export function RoomView({
           room={room}
           direct={direct}
           canInvite={permissions.action('invite')}
+          pinnedEventIds={details.pinnedEventIds}
+          canPinEvent={permissions.stateEvent('m.room.pinned_events')}
           membersOpen={membersOpen}
           onMembersToggle={onMembersToggle}
         />

@@ -42,12 +42,14 @@ import { isRoomAlias } from '../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import {
+  getRoomNotificationMode,
   getRoomNotificationModeIcon,
   RoomNotificationMode,
   shouldShowRoomNotificationBadge,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
+import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
@@ -67,6 +69,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const command = useCommand();
     const markAsRead = useMarkAsRead();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
+    const notificationPreferences = useRoomsNotificationPreferencesContext();
+    const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
 
     const pinnedRooms = usePinnedRooms();
     const { pinRoom, unpinRoom } = usePinnedRoomsActions();
@@ -111,6 +115,21 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
+          <RoomNotificationModeSwitcher roomId={room.roomId}>
+            {(handleOpen, opened) => (
+              <MenuItem
+                size="300"
+                after={<Icon size="100" src={getRoomNotificationModeIcon(notificationMode)} />}
+                radii="300"
+                aria-pressed={opened}
+                onClick={handleOpen}
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  Notifications
+                </Text>
+              </MenuItem>
+            )}
+          </RoomNotificationModeSwitcher>
           <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
         </Box>
         <Line variant="Surface" size="300" />
