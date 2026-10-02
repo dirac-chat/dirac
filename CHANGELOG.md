@@ -15,6 +15,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Exported encryption keys are saved as `dirac-keys.txt`.
 - Images you send are marked as animated with the standard Matrix field, so other clients can tell too.
 
+### Removed
+
+- Cinny's own space and room are no longer listed among the featured communities on the Explore page.
+
 ## [v1.9.2] - 2026-09-29
 
 Stability release: the voter list of a poll opens without crashing, and a failure in one area of the app now stays in that area.
