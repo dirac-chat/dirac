@@ -112,6 +112,32 @@ const run = async (page) => {
   await page.waitForURL(/#\/!/, PATIENCE);
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
 
+  // A space opens on its lobby, which lists what the space holds, joined or
+  // not. A room is joined from its card there and opens inside the space.
+  const harbor = await friend.createRoom({
+    name: 'Harbor',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  const docks = await friend.createRoom({
+    name: 'Docks',
+    topic: 'Ships come and go',
+    preset: 'public_chat',
+  });
+  await friend.send(docks, 'ahoy');
+  await friend.setState(harbor, 'm.space.child', docks, { via: [friend.server] });
+  await me.join(harbor);
+  await page.locator(`button[data-id="${harbor}"]`).click(PATIENCE);
+  await page.waitForURL(/lobby/, PATIENCE);
+  const lobby = page.getByTestId('space-lobby');
+  await lobby.getByText('Docks', { exact: true }).waitFor(PATIENCE);
+  await lobby.getByText('Ships come and go').first().waitFor(PATIENCE);
+  await lobby.getByRole('button', { name: 'Join', exact: true }).click();
+  await lobby.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+  await title.getByText('Docks', { exact: true }).waitFor(PATIENCE);
+  await page.getByTestId('timeline').getByText('ahoy').waitFor(PATIENCE);
+  await row(docks).waitFor(PATIENCE);
+
   // The directory of the account's homeserver lists its public rooms. One
   // is found by a search, joined from its card, and opened. A homeserver set
   // up to keep its directory closed does not list the room; the page is then
@@ -190,6 +216,7 @@ try {
       join: true,
       invites: true,
       direct: true,
+      lobby: true,
       ...outcome,
     })
   );

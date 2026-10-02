@@ -23,6 +23,7 @@ import {
   _CREATE_PATH,
   _FEATURED_PATH,
   _INVITES_PATH,
+  _LOBBY_PATH,
   _ROOM_PATH,
   _SERVER_PATH,
 } from './paths';
@@ -33,6 +34,7 @@ import {
   getInboxInvitesPath,
   getLoginPath,
   getOriginBaseUrl,
+  getSpaceLobbyPath,
 } from './pathUtils';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
@@ -41,6 +43,7 @@ import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
+import { SpaceLobby } from '../features/space-lobby/SpaceLobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -248,7 +251,20 @@ export const createRouter = (
             </RouteSpaceProvider>
           }
         >
-          {mobile ? null : <Route index element={<WelcomePage />} />}
+          {mobile ? null : (
+            <Route
+              index
+              loader={({ params }) => {
+                const { spaceIdOrAlias } = params;
+                if (spaceIdOrAlias) {
+                  return redirect(getSpaceLobbyPath(spaceIdOrAlias));
+                }
+                return null;
+              }}
+              element={<WelcomePage />}
+            />
+          )}
+          <Route path={_LOBBY_PATH} element={<SpaceLobby />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route path={CREATE_PATH} element={<Create />} />
@@ -295,8 +311,8 @@ export const createRouter = (
           <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
           <Route path={_SERVER_PATH} element={<PublicRooms />} />
         </Route>
-        {/* The notifications inbox, the lobby and search return here as they
-            move to the backend. */}
+        {/* The notifications inbox and search return here as they move to the
+            backend. */}
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>

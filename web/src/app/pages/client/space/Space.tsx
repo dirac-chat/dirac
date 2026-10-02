@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import {
+  Avatar,
   Box,
   Button,
   Icon,
@@ -30,10 +31,17 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { mDirectAtom } from '../../../state/mDirectList';
-import { NavCategory, NavCategoryHeader } from '../../../components/nav';
-import { getSpaceRoomPath } from '../../pathUtils';
+import {
+  NavCategory,
+  NavCategoryHeader,
+  NavItem,
+  NavItemContent,
+  NavLink,
+} from '../../../components/nav';
+import { getSpaceLobbyPath, getSpaceRoomPath } from '../../pathUtils';
 import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSpaceLobbySelected } from '../../../hooks/router/useSelectedSpace';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
@@ -326,6 +334,7 @@ export function Space() {
   const notificationPreferences = useRoomsNotificationPreferencesContext();
 
   const selectedRoomId = useSelectedRoom();
+  const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
 
@@ -440,6 +449,24 @@ export function Space() {
           {space?.tombstoned && space.successor && (
             <SpaceTombstone roomId={spaceId} replacementRoomId={space.successor} />
           )}
+          <NavCategory>
+            <NavItem variant="Background" radii="400" aria-selected={lobbySelected}>
+              <NavLink to={getSpaceLobbyPath(spaceIdOrAlias)}>
+                <NavItemContent>
+                  <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                    <Avatar size="200" radii="400">
+                      <Icon src={Icons.Flag} size="100" filled={lobbySelected} />
+                    </Avatar>
+                    <Box as="span" grow="Yes">
+                      <Text as="span" size="Inherit" truncate>
+                        Lobby
+                      </Text>
+                    </Box>
+                  </Box>
+                </NavItemContent>
+              </NavLink>
+            </NavItem>
+          </NavCategory>
           <PinnedRoomsCategory
             allPinnedRoomIds={pinnedRoomIds}
             roomIds={pinnedSpaceRooms}
