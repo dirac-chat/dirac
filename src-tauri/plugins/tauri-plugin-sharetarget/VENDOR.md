@@ -23,8 +23,8 @@ changes that are specific to dirac and that we want under our own build:
 - **Per-item metadata.** Each shared stream is resolved to `{ uri, name, mime }`
   via the ContentResolver, returned as an `items` array (was a single `stream`).
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
-  package; the (small) JS bridge lives in dirac at
-  `web/src/app/dirac/shareTarget.ts`.
+  package; the (small) JS bridge lives in the web client at
+  `web/src/app/utils/shareTarget.ts`.
 - **build.rs.** Dropped `ios_path` (no iOS sources in this vendored copy).
 
 The shared file bytes are read on the JS side from the `content://` URI via

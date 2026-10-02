@@ -1,0 +1,115 @@
+# Browser suites
+
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. No suite contacts a homeserver or needs an account.
+
+These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
+
+## Running a suite
+
+All commands run from `web/`.
+
+1. Install dependencies: `npm ci`.
+2. Start a Vite dev server on the port the suite expects (see the table):
+
+   ```sh
+   npx vite --host 127.0.0.1 --port 8082 --strictPort
+   ```
+
+3. In a second terminal, run the suite:
+
+   ```sh
+   npm run test:pack-media:browser
+   node tests/client-layout.browser.mjs
+   ```
+
+A suite exits with a non-zero code on the first failed assertion and prints a summary line when it passes.
+
+- **Server address.** Every script has a default address, `http://127.0.0.1:<port>`, and a variable that replaces it. The value is the origin without a path. Any dev server serves every harness page, so one server is enough when the variable points at it: `PACK_TEST_URL=http://127.0.0.1:8080 npm run test:pack-media:browser`.
+- **Browser.** Playwright launches an installed browser by channel and does not download one. The default channel is `msedge`. Scripts with a `*_TEST_BROWSER` variable accept another channel, for example `chrome`. The other scripts are fixed to `msedge`.
+- **Screenshots.** `pack-management` and `pack-media-latency` write screenshots to `tmp/`, which git ignores. A `*_SCREENSHOT` variable takes a file path and is optional.
+- **First run.** Vite can reload the page when it first discovers the dependencies of a worker. If a suite fails with a destroyed execution context right after the server starts, run it again.
+
+## Suites
+
+| Suite | Command | Port | Address variable | Other variables |
+| --- | --- | --- | --- | --- |
+| animation-review | `npm run test:animation-review:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
+| avatar-media | `npm run test:avatar-media:browser` | 8087 | `AVATAR_TEST_URL` | `AVATAR_TEST_BROWSER` |
+| client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | |
+| editor | `npm run test:editor:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
+| emoji-usage | `npm run test:emoji-usage:browser` | 8089 | `EMOJI_TEST_URL` | `EMOJI_TEST_BROWSER` |
+| error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | |
+| indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
+| message-edit | `npm run test:message-edit:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
+| message-index | `node tests/message-index.browser.mjs` | 8083 | `FTS_BENCH_URL` | |
+| mobile-surfaces | `node tests/mobile-surfaces.browser.mjs` | 8085 | `MOBILE_SURFACES_TEST_URL` | `MOBILE_SURFACES_SCREENSHOT` |
+| notification-highlights | `node tests/notification-highlights.browser.mjs` | 8082 | `NOTIFICATION_TEST_URL` | `NOTIFICATION_TEST_BROWSER`, `NOTIFICATION_TEST_SCREENSHOT` |
+| pack-management | `npm run test:pack-management:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
+| pack-media | `npm run test:pack-media:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
+| pack-media-latency | `npm run test:pack-media:latency` | 8089 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
+| recent-mentions | `node tests/recent-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
+| room-display-name | `node tests/room-display-name.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
+| search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
+| settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | |
+| sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
+| timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
+
+`pack-media-latency` shares `PACK_TEST_URL` with the other pack suites but defaults to port 8089. `message-index` loads the blank page `perf/fts-benchmark.html`, which is why it reads `FTS_BENCH_URL`. `indexed-mentions` and `room-display-name` use the `recent-mentions` harness page, and `sticker-animation`, `animation-review` and `pack-media-latency` use the `pack-media` one.
+
+## What each suite covers
+
+- **animation-review**: animated emoji and reactions whose metadata does not say whether they animate. One size-limited request for the original settles both picture and playback, an oversized original falls back to the still thumbnail, animated AVIF plays, very large animations stay still until hovered, and reduced motion is respected.
+- **avatar-media**: avatar loading and caching. Covers shared requests, reuse of the memory and disk caches across reloads, remembered failures, no fallback to originals, the per-entry size limit, reduced motion, upload optimization with retry, profile updates, and cache clearing across tabs and at logout.
+- **client-layout**: the mobile navigation between the room list and the timeline: keyboard, a tap on the visible strip of the timeline, swipes in both directions, and index routes.
+- **editor**: the composer, on desktop and on an emulated Android input path. Covers typing, mention autocomplete by pointer and by keyboard, key events owned by an input method, formatting shortcuts, mention and emoji tokens, the inline emoji board, autocorrect replacements and composition input.
+- **emoji-usage**: emoji ranking for messages and reactions, on desktop and mobile. An open surface keeps its order, and the history survives a reload.
+- **error-boundaries**: a crash in a panel, an inline area, a background feature, a dialog, a timeline event or a route stays contained and can be retried. Dialogs with nothing focusable open and close without errors.
+- **indexed-mentions**: Recent Mentions on the real index worker, on desktop and mobile. Covers paging, cancellation, edits, formatted-body parsing in the worker, agreement between the rendered text and the matcher, and the scan controls shown for names that have no searchable token.
+- **message-edit**: editing a message in place: beside an empty composer, saving, a failed save that keeps the draft, retry, cancel, and formatting applied while a save is pending.
+- **message-index**: the message index client on OPFS storage: cursor paging, a count that finishes after the first page, count cancellation, ranked search, and a mention scan that resets after an edit.
+- **mobile-surfaces**: full-screen pages and drawers on a 390 px viewport, Back handling with the browser and hash routers, nested surfaces, and the desktop presentation of the same components.
+- **notification-highlights**: keyword and mention highlighting in rendered messages: links, formatting that splits a word, mention pills, spoilers, code blocks, attributes, reply fallbacks and search highlights.
+- **pack-management**: deleting packs and resetting the personal pack: permissions, confirmation, failures, state that changed elsewhere, bulk deletion with retry, keyboard focus in the confirmation, and the mobile layout.
+- **pack-media**: emoji and sticker uploads (optimization, codecs, GIF timing, EXIF orientation, retry, cancel, optimizing an existing pack) and pack media loading (request sharing, cache use, thumbnail fallback, the auto-load setting, reduced motion).
+- **pack-media-latency**: pack media loading against real IndexedDB: shared disk reads, persistence, request deadlines, cancellation, scrolling a 400-item drawer at 1000 px and at 390 px with a device scale factor of 2, blocked storage, recovery after failed requests, and cleanup at logout. It prints its timings.
+- **recent-mentions**: the Recent Mentions menu on desktop and mobile: repeated tab switches, arrow keys and dismissal.
+- **room-display-name**: display names set for one room, in timeline highlights and in Recent Mentions, through renames and the fallback to the global profile.
+- **search-settings**: the Search settings page on desktop and mobile: the indexed room list, paging that keeps its controls in place, the Index a Room picker, error messages, and Back handling.
+- **settings-navigation**: swiping between the settings menu and its pages on mobile: retained input and scroll position, gestures that must not navigate, history depth, nested surfaces, resizing, the landscape safe area, and the desktop layout.
+- **sticker-animation**: stickers and emoji in the timeline paint more than one frame, also while hovered, focused and on a mobile viewport, and show a still frame under reduced motion.
+- **timeline-touch**: touch handling on timeline rows, images, avatars, links and reactions: long press, tap, drag, scroll and momentum, a second finger, layout shifts, double tap, and the drawer that a long press opens.
+
+## Other files
+
+- `notification-inbox.test.ts` is a unit test for the notification inbox. It lives outside `src/`, so `npm test` does not include it. Run it with `npx tsx --test tests/notification-inbox.test.ts`.
+- `notification-badges.bench.ts` is a timing benchmark for unread badge classification, run with `npx tsx tests/notification-badges.bench.ts`. It needs updating before it runs again: its mock room has no `getMember`, which the notification code calls.
+- `emoji-preview.html` is a manual harness for the emoji preview and the Emojis drawer. Open it on the dev server; it has no runner script.
+- `fixtures/pack-media/` holds generated test images. None of them is user or third-party media.
+
+## Unit tests
+
+`npm test` runs every `src/**/*.test.ts` file with the Node.js test runner through `tsx`, and it does run in CI. These scripts run a subset:
+
+| Script | Area |
+| --- | --- |
+| `test:avatar-media` | avatar media helpers |
+| `test:call` | call plugin |
+| `test:emoji-usage` | emoji usage tracking and recent emoji |
+| `test:hidden-media` | hidden media rules and spoiler links |
+| `test:message-index` | message index |
+| `test:outbox` | outbox state |
+| `test:pack-management` | pack deletion and reset |
+| `test:pack-media` | pack media transfer, cache, codecs and thumbnail policy |
+| `test:settings` | settings state (`src/app/state/*.test.ts`) |
+| `test:thread-local-echo` | local echo in threads |
+
+A single file runs with `npx tsx --test <file>`.
+
+## Limits
+
+The suites run in desktop Chromium. Touch emulation, a 390 px viewport and an Android user agent are not Android WebView or iOS Safari, and synthetic composition events are not a real soft keyboard. Check these on a device before a release that touches the mobile interface:
+
+- drag, pause, release; fling, stop, hold; deliberate holds on an image, a message and a reaction, also while history is loading
+- the system Back gesture and edge swipes
+- typing with autocorrect on a soft keyboard
+- system notifications and unread badges on Android, Linux and Windows

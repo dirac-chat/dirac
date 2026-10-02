@@ -55,7 +55,7 @@ contradict the `is_metered` command.
 ## Permissions
 
 `ACCESS_NETWORK_STATE` reaches the app through
-`scripts/prepare-android-manifest.sh`, which injects it into the generated app
+`scripts/prepare-android.mjs`, which injects it into the generated app
 manifest. **That is the load-bearing path** — `src-tauri/gen/android` is
 gitignored and regenerated, so that script is the durable home for app-manifest
 patches, and the merged-manifest blame report attributes the permission to it.
