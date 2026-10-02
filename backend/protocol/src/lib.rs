@@ -12,6 +12,7 @@ pub mod common;
 pub mod crypto;
 pub mod devices;
 pub mod envelope;
+pub mod events;
 pub mod media;
 pub mod notifications;
 pub mod profile;

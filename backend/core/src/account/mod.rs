@@ -5,6 +5,7 @@
 mod auth;
 mod crypto;
 mod devices;
+mod feed;
 mod media;
 mod notifications;
 mod profile;
@@ -24,8 +25,8 @@ use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
     BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete, DevicesRename,
     ErrorCode, EventRaw, MediaUpload, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
-    RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick,
+    RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
     TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
@@ -295,6 +296,7 @@ impl Inner {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
+            Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
             }
@@ -373,6 +375,7 @@ impl Inner {
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
+                Subscribe::RoomEventsStream(_) => active.room_events_stream(emitter).await,
                 Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(

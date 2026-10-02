@@ -6,8 +6,9 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::Notification,
-    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*,
+    notifications::Notification, profile::*, rooms::*, session::Session, timeline::*,
+    typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -258,6 +259,10 @@ commands! {
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
+    /// A page of a room's history, going back from its newest event or from
+    /// where the page before ended. It comes straight from the homeserver and
+    /// touches no timeline: it is for indexing, not for showing.
+    "room.history" => RoomHistory(HistoryParams) -> History, Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the
@@ -326,6 +331,9 @@ streams! {
     /// The verification with another device of the account that is under
     /// way, or the last one; `null` when there has been none.
     "verification" => VerificationStream(Empty) -> Shape::Value, Option<Verification>, Account;
+    /// What the latest sync brought for an encrypted room, decrypted; `null`
+    /// before the first. Not a state to look at: each snapshot is a delivery.
+    "roomEvents" => RoomEventsStream(Empty) -> Shape::Value, Option<RoomEvents>, Account;
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;

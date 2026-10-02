@@ -280,6 +280,32 @@ export type HelloParams = {
 protocolVersion: number, };
 
 /**
+ * A page of a room's history, going back in time.
+ */
+export type History = { 
+/**
+ * The events, newest first, each as the full event: decrypted where
+ * this device has the key, and as it was sent (`m.room.encrypted`)
+ * where it has not.
+ */
+events: Array<JsonValue>, 
+/**
+ * Where the next page goes on from; absent at the start of the room.
+ */
+end?: string, };
+
+export type HistoryParams = { roomId: string, 
+/**
+ * Where to go on from: the `end` of the page before. Without it the
+ * page starts at the room's newest event.
+ */
+from?: string, 
+/**
+ * How many events to ask the homeserver for, 100 at most.
+ */
+limit: number, };
+
+/**
  * What kind of process the backend runs in.
  */
 export type HostKind = "web" | "native" | "bouncer";
@@ -486,6 +512,28 @@ powerLevels: JsonValue,
  * unlimited power.
  */
 ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string, membersLoaded: boolean, };
+
+/**
+ * What a sync brought for one encrypted room. The `roomEvents` stream
+ * carries one of these at a time; a consumer that must not miss any takes
+ * each snapshot as it comes.
+ */
+export type RoomEvents = { roomId: string, 
+/**
+ * The events, oldest first, each as the full decrypted event. One this
+ * device cannot decrypt (yet) is left out.
+ */
+events: Array<JsonValue>, 
+/**
+ * The sync skipped events before these: what came before the first of
+ * them is not what was last delivered.
+ */
+limited: boolean, 
+/**
+ * These were delivered earlier without being readable, and are now:
+ * their place in the room is where they were then, not at its end.
+ */
+late: boolean, };
 
 export type RoomIdResult = { roomId: string, };
 
@@ -833,6 +881,7 @@ export interface Commands {
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
@@ -865,6 +914,7 @@ export interface Streams {
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
+  'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -905,6 +955,7 @@ export const COMMANDS = {
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
@@ -937,6 +988,7 @@ export const STREAMS = {
   'typing': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
+  'roomEvents': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;

@@ -12,6 +12,7 @@ use dirac_core::protocol::{
     auth::{DiscoverParams, LoginPasswordParams},
     crypto::{EnableRecoveryParams, RecoverParams},
     devices::{DeleteDevicesParams, RenameDeviceParams},
+    events::HistoryParams,
     media::{FileRef, UploadParams},
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
@@ -999,6 +1000,55 @@ async fn a_new_device_recovers_the_encrypted_history() {
         })
         .await;
     assert_eq!(second.replica(members).keyed.len(), 1);
+
+    // The room's history comes back decrypted, page by page, for the search
+    // index: the newest event first.
+    let page = second
+        .request::<p::RoomHistory>(
+            Some(&erin),
+            HistoryParams {
+                room_id: room_id.clone(),
+                from: None,
+                limit: 50,
+            },
+        )
+        .await;
+    let diary = page
+        .events
+        .iter()
+        .find(|event| event["content"]["body"] == "dear diary")
+        .expect("the diary's message in the room's history");
+    assert_eq!(diary["type"], "m.room.message");
+    assert!(diary["event_id"].is_string() && diary["sender"] == erin.as_str());
+
+    // What a sync brings for an encrypted room is handed on decrypted too.
+    let feed = first
+        .subscribe::<p::RoomEventsStream>(Some(&erin), Empty {})
+        .await;
+    second
+        .request::<p::TimelineSend>(
+            Some(&erin),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": "second entry" }),
+                event_type: None,
+                reply_to: None,
+            },
+        )
+        .await;
+    first
+        .wait(feed, "the new entry in the feed", |r| {
+            (r.value["roomId"] == room_id.as_str()
+                && r.value["events"].as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["type"] == "m.room.message"
+                            && event["content"]["body"] == "second entry"
+                    })
+                }))
+            .then_some(())
+        })
+        .await;
 
     // The account's devices are listed: this one and the other, both
     // vouched for by the account now.
