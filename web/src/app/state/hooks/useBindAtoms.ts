@@ -1,17 +1,88 @@
-import { MatrixClient } from 'matrix-js-sdk';
-import { allInvitesAtom, useBindAllInvitesAtom } from '../room-list/inviteList';
-import { allRoomsAtom, useBindAllRoomsAtom } from '../room-list/roomList';
-import { mDirectAtom, useBindMDirectAtom } from '../mDirectList';
-import { roomToUnreadAtom, useBindRoomToUnreadAtom } from '../room/roomToUnread';
-import { roomToParentsAtom, useBindRoomToParentsAtom } from '../room/roomToParents';
-import { roomIdToTypingMembersAtom, useBindRoomIdToTypingMembersAtom } from '../typingMembers';
+import { useEffect } from 'react';
+import { useSetAtom, useStore } from 'jotai';
+import { useAccount, useReplica } from '../../../backend/hooks';
+import { allInvitesAtom } from '../room-list/inviteList';
+import { allRoomsAtom } from '../room-list/roomList';
+import { compareRoomsEqual } from '../room-list/utils';
+import { mDirectAtom } from '../mDirectList';
+import { roomToUnreadAtom } from '../room/roomToUnread';
+import { roomToParentsAtom } from '../room/roomToParents';
+import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } from '../rooms';
 
-export const useBindAtoms = (mx: MatrixClient) => {
-  useBindMDirectAtom(mx, mDirectAtom);
-  useBindAllInvitesAtom(mx, allInvitesAtom);
-  useBindAllRoomsAtom(mx, allRoomsAtom);
-  useBindRoomToParentsAtom(mx, roomToParentsAtom);
-  useBindRoomToUnreadAtom(mx, roomToUnreadAtom);
+const sameSet = (a: Set<string>, b: Set<string>): boolean =>
+  a.size === b.size && Array.from(a).every((item) => b.has(item));
 
-  useBindRoomIdToTypingMembersAtom(mx, roomIdToTypingMembersAtom);
+/**
+ * Keeps the room list atoms equal to what the backend streams: which rooms
+ * the account is in or invited to, which are direct chats, which space each
+ * room belongs to, and what is unread. Each atom is written only when its
+ * content changed, so lists that did not change do not re-render.
+ */
+export const useBindAtoms = () => {
+  const replica = useReplica();
+  const account = useAccount();
+  const store = useStore();
+  const setRooms = useSetAtom(allRoomsAtom);
+  const setInvites = useSetAtom(allInvitesAtom);
+  const setDirects = useSetAtom(mDirectAtom);
+  const setRoomToParents = useSetAtom(roomToParentsAtom);
+  const setRoomToUnread = useSetAtom(roomToUnreadAtom);
+
+  useEffect(() => {
+    const rooms = replica.store('rooms', {}, account);
+    const spaces = replica.store('spaces', {}, account);
+    replica.retain(rooms);
+    replica.retain(spaces);
+
+    const update = () => {
+      const all = rooms.all();
+
+      const joined = all.filter((room) => room.membership === 'joined').map((room) => room.roomId);
+      if (!compareRoomsEqual(store.get(allRoomsAtom), joined)) {
+        setRooms({ type: 'INITIALIZE', rooms: joined });
+      }
+
+      const invited = all
+        .filter((room) => room.membership === 'invited')
+        .map((room) => room.roomId);
+      if (!compareRoomsEqual(store.get(allInvitesAtom), invited)) {
+        setInvites({ type: 'INITIALIZE', rooms: invited });
+      }
+
+      const directs = new Set(all.filter((room) => room.isDirect).map((room) => room.roomId));
+      if (!sameSet(store.get(mDirectAtom), directs)) {
+        setDirects({ type: 'UPDATE', rooms: directs });
+      }
+
+      // Only spaces the account is in arrange its rooms.
+      const roomToParents = roomToParentsOf(spaces.all());
+      if (!sameRoomToParents(store.get(roomToParentsAtom), roomToParents)) {
+        setRoomToParents({ type: 'INITIALIZE', roomToParents });
+      }
+
+      const roomToUnread = roomToUnreadOf(all, store.get(roomToParentsAtom));
+      if (!sameRoomToUnread(store.get(roomToUnreadAtom), roomToUnread)) {
+        setRoomToUnread({ type: 'SET', roomToUnread });
+      }
+    };
+
+    update();
+    const stopRooms = rooms.subscribe(update);
+    const stopSpaces = spaces.subscribe(update);
+    return () => {
+      stopRooms();
+      stopSpaces();
+      replica.release(rooms);
+      replica.release(spaces);
+    };
+  }, [
+    replica,
+    account,
+    store,
+    setRooms,
+    setInvites,
+    setDirects,
+    setRoomToParents,
+    setRoomToUnread,
+  ]);
 };

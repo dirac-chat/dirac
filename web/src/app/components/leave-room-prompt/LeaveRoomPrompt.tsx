@@ -16,8 +16,8 @@ import {
   Button,
   Spinner,
 } from 'folds';
-import { MatrixError } from 'matrix-js-sdk';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
 import { Drawer } from '../drawer/Drawer';
@@ -30,15 +30,13 @@ type LeaveRoomPromptProps = {
   onCancel: () => void;
 };
 export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
 
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
-  const [leaveState, leaveRoom] = useAsyncCallback<undefined, MatrixError, []>(
-    useCallback(async () => {
-      mx.leave(roomId);
-    }, [mx, roomId])
+  const [leaveState, leaveRoom] = useAsyncCallback<null, BackendError, []>(
+    useCallback(() => command('room.leave', { roomId }), [command, roomId])
   );
 
   const handleLeave = () => {

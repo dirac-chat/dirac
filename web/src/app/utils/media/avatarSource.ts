@@ -1,4 +1,4 @@
-import type { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
 
 export const avatarSize = (cssPixels: number, dpr: number) =>
   [64, 128, 256, 512].find(
@@ -7,7 +7,7 @@ export const avatarSize = (cssPixels: number, dpr: number) =>
 
 // Compatibility adapter for existing callers that already resolved an MXC.
 // Only our homeserver's Matrix paths are reversible/eligible for credentials.
-export const avatarMxc = (mx: MatrixClient, source?: string): string | undefined => {
+export const avatarMxc = (mx: MediaClient, source?: string): string | undefined => {
   if (source?.startsWith('mxc://')) return source;
   if (!source) return undefined;
   try {
@@ -25,7 +25,7 @@ export const avatarMxc = (mx: MatrixClient, source?: string): string | undefined
 };
 
 export const avatarSource = (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxc: string,
   size: number,
   animated: boolean,

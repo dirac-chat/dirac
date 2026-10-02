@@ -1,16 +1,17 @@
 import { useMatch, useParams } from 'react-router-dom';
-import { getCanonicalAliasRoomId, isRoomAlias } from '../../utils/matrix';
-import { useMatrixClient } from '../useMatrixClient';
+import { isRoomAlias } from '../../utils/matrix';
+import { roomIdForAlias } from '../../state/rooms';
+import { useRooms } from '../useRooms';
 import { getSpaceLobbyPath, getSpaceSearchPath } from '../../pages/pathUtils';
 
 export const useSelectedSpace = (): string | undefined => {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
 
   const { spaceIdOrAlias } = useParams();
 
   const spaceId =
     spaceIdOrAlias && isRoomAlias(spaceIdOrAlias)
-      ? getCanonicalAliasRoomId(mx, spaceIdOrAlias)
+      ? roomIdForAlias(rooms, spaceIdOrAlias)
       : spaceIdOrAlias;
 
   return spaceId;

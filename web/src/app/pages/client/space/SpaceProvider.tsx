@@ -1,33 +1,31 @@
 import React, { ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useSpaces } from '../../../state/hooks/roomList';
+import { Box, Text } from 'folds';
+import { useRooms } from '../../../hooks/useRooms';
+import { useSpaces } from '../../../state/hooks/roomSelectors';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
-import { SpaceProvider } from '../../../hooks/useSpace';
-import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
-import { useSearchParamsViaServers } from '../../../hooks/router/useSearchParamsViaServers';
+import { SpaceIdProvider } from '../../../hooks/useSpaceRooms';
 
 type RouteSpaceProviderProps = {
   children: ReactNode;
 };
 export function RouteSpaceProvider({ children }: RouteSpaceProviderProps) {
-  const mx = useMatrixClient();
-  const joinedSpaces = useSpaces(mx, allRoomsAtom);
-
-  const { spaceIdOrAlias } = useParams();
-  const viaServers = useSearchParamsViaServers();
-
+  const rooms = useRooms();
+  const joinedSpaces = useSpaces(rooms, allRoomsAtom);
   const selectedSpaceId = useSelectedSpace();
-  const space = mx.getRoom(selectedSpaceId);
 
-  if (!space || !joinedSpaces.includes(space.roomId)) {
-    return <JoinBeforeNavigate roomIdOrAlias={spaceIdOrAlias ?? ''} viaServers={viaServers} />;
+  if (!selectedSpaceId || !joinedSpaces.includes(selectedSpaceId)) {
+    // Joining a space from its address has not moved to the backend yet.
+    return (
+      <Box grow="Yes" alignItems="Center" justifyContent="Center">
+        <Text>You are not in this space.</Text>
+      </Box>
+    );
   }
 
   return (
-    <SpaceProvider key={space.roomId} value={space}>
+    <SpaceIdProvider key={selectedSpaceId} value={selectedSpaceId}>
       {children}
-    </SpaceProvider>
+    </SpaceIdProvider>
   );
 }

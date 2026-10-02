@@ -8,6 +8,7 @@ mod reconcile;
 mod room;
 mod rooms;
 mod session;
+mod spaces;
 mod timeline;
 
 use std::sync::{Arc, Mutex};
@@ -15,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
     BackendError, Command, ErrorCode, EventRaw, RawRequest, Request, RoomBan, RoomCreate,
-    RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomSetState,
-    RoomSetTyping, RoomUnban, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -275,6 +276,10 @@ impl Inner {
             Request::RoomSetTyping(p) => {
                 reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
             }
+            Request::RoomVia(p) => reply::<RoomVia>(self.active().await?.via(p).await?),
+            Request::RoomMarkRead(p) => {
+                reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
+            }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
             }
@@ -295,6 +300,7 @@ impl Inner {
             match subscribe {
                 Subscribe::SessionStream(_) => active.session_stream(emitter).await,
                 Subscribe::Rooms(_) => active.rooms_stream(emitter).await,
+                Subscribe::Spaces(_) => active.spaces_stream(emitter).await,
                 Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,
                 Subscribe::Timeline(p) => active.timeline_stream(p, emitter).await,
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,

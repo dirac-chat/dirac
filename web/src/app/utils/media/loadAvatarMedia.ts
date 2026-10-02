@@ -1,5 +1,5 @@
 /* eslint-disable no-await-in-loop, max-classes-per-file */
-import type { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
 import {
   buildMediaCacheKey,
   getCachedMedia,
@@ -104,7 +104,7 @@ export type AvatarOptions = {
   retry?: boolean;
 };
 export const avatarKeys = (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxc: string,
   options: AvatarOptions,
   local = false
@@ -134,14 +134,14 @@ export const avatarKeys = (
   };
 };
 
-export const peekAvatarMedia = (mx: MatrixClient, mxc: string, options: AvatarOptions) =>
+export const peekAvatarMedia = (mx: MediaClient, mxc: string, options: AvatarOptions) =>
   getCachedMedia(options.original ? 'full' : 'avatar', avatarKeys(mx, mxc, options).memory) ??
   (!options.original
     ? getCachedMedia('avatar', avatarKeys(mx, mxc, options, true).memory)
     : undefined);
 
 export const loadAvatarMedia = async (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxc: string,
   options: AvatarOptions
 ): Promise<Blob> => {
@@ -247,7 +247,7 @@ export const loadAvatarMedia = async (
 };
 
 export const seedAvatarMedia = async (
-  mx: MatrixClient,
+  mx: MediaClient,
   mxc: string,
   blob: Blob,
   authentication: boolean,

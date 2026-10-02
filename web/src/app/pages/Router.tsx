@@ -12,77 +12,33 @@ import { ClientConfig } from '../hooks/useClientConfig';
 import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
   DIRECT_PATH,
-  EXPLORE_PATH,
   HOME_PATH,
   LOGIN_PATH,
-  INBOX_PATH,
   REGISTER_PATH,
   RESET_PASSWORD_PATH,
   SPACE_PATH,
-  _CREATE_PATH,
-  _FEATURED_PATH,
-  _INVITES_PATH,
-  _JOIN_PATH,
-  _LOBBY_PATH,
-  _NOTIFICATIONS_PATH,
   _ROOM_PATH,
-  _SEARCH_PATH,
-  _SERVER_PATH,
-  CREATE_PATH,
 } from './paths';
-import {
-  getAppPathFromHref,
-  getExploreFeaturedPath,
-  getHomePath,
-  getInboxNotificationsPath,
-  getLoginPath,
-  getOriginBaseUrl,
-  getSpaceLobbyPath,
-} from './pathUtils';
+import { getAppPathFromHref, getHomePath, getLoginPath, getOriginBaseUrl } from './pathUtils';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
-import { Home, HomeRouteRoomProvider, HomeSearch } from './client/home';
-import { Direct, DirectCreate, DirectRouteRoomProvider } from './client/direct';
-import { RouteSpaceProvider, Space, SpaceRouteRoomProvider, SpaceSearch } from './client/space';
-import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
-import { Notifications, Inbox, Invites } from './client/inbox';
+import { Home } from './client/home';
+import { Direct } from './client/direct';
+import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { getLastActivePath } from './lastActivePath';
-import { Room } from '../features/room';
-import { Lobby } from '../features/lobby';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
 import { ScreenSize } from '../hooks/useScreenSize';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
-import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
-import { ReceiveSelfDeviceVerification } from '../components/DeviceVerification';
-import { RoomSettingsRenderer } from '../features/room-settings';
 import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
-import { SpaceSettingsRenderer } from '../features/space-settings';
-import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
-import { CreateRoomModalRenderer } from '../features/create-room';
-import { HomeCreateRoom } from './client/home/CreateRoom';
-import { Create } from './client/create';
-import { CreateSpaceModalRenderer } from '../features/create-space';
-import { SearchModalRenderer } from '../features/search';
-import { ShareTargetManager } from '../features/share/ShareTargetManager';
-import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
-import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
-import { OutboxManager, OutboxPersistence } from '../features/outbox';
-import { ClientCryptoRecovery } from '../features/crypto/ClientCryptoRecovery';
 import { AppBackend, loggedInAccounts } from '../state/backend';
-import { PortInProgress } from './client/PortInProgress';
+import { RoomPending } from './client/RoomPending';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
-import { CallEmbedProvider } from '../components/CallEmbedProvider';
-import { CallStatusRenderer } from './CallStatusRenderer';
-import {
-  PanelErrorBoundary,
-  FeatureErrorBoundary,
-  RouteErrorScreen,
-} from '../components/error-boundary';
+import { PanelErrorBoundary, RouteErrorScreen } from '../components/error-boundary';
 
 export const createRouter = (
   clientConfig: ClientConfig,
@@ -162,7 +118,25 @@ export const createRouter = (
         element={
           <AuthRouteThemeManager>
             <ClientRoot>
-              <PortInProgress />
+              <ClientInitStorageAtom>
+                <ClientBindAtoms>
+                  <ClientRoomsNotificationPreferences>
+                    <ClientLayout
+                      nav={
+                        <MobileFriendlyClientNav>
+                          <PanelErrorBoundary label="Sidebar" variant="icon">
+                            <SidebarNav />
+                          </PanelErrorBoundary>
+                        </MobileFriendlyClientNav>
+                      }
+                    >
+                      <PanelErrorBoundary label="This page">
+                        <Outlet />
+                      </PanelErrorBoundary>
+                    </ClientLayout>
+                  </ClientRoomsNotificationPreferences>
+                </ClientBindAtoms>
+              </ClientInitStorageAtom>
             </ClientRoot>
           </AuthRouteThemeManager>
         }
@@ -182,17 +156,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
-          <Route path={_JOIN_PATH} element={<p>join</p>} />
-          <Route path={_SEARCH_PATH} element={<HomeSearch />} />
-          <Route
-            path={_ROOM_PATH}
-            element={
-              <HomeRouteRoomProvider>
-                <Room />
-              </HomeRouteRoomProvider>
-            }
-          />
+          <Route path={_ROOM_PATH} element={<RoomPending />} />
         </Route>
         <Route
           path={DIRECT_PATH}
@@ -209,15 +173,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_CREATE_PATH} element={<DirectCreate />} />
-          <Route
-            path={_ROOM_PATH}
-            element={
-              <DirectRouteRoomProvider>
-                <Room />
-              </DirectRouteRoomProvider>
-            }
-          />
+          <Route path={_ROOM_PATH} element={<RoomPending />} />
         </Route>
         <Route
           path={SPACE_PATH}
@@ -235,79 +191,11 @@ export const createRouter = (
             </RouteSpaceProvider>
           }
         >
-          {mobile ? null : (
-            <Route
-              index
-              loader={({ params }) => {
-                const { spaceIdOrAlias } = params;
-                if (spaceIdOrAlias) {
-                  return redirect(getSpaceLobbyPath(spaceIdOrAlias));
-                }
-                return null;
-              }}
-              element={<WelcomePage />}
-            />
-          )}
-          <Route path={_LOBBY_PATH} element={<Lobby />} />
-          <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
-          <Route
-            path={_ROOM_PATH}
-            element={
-              <SpaceRouteRoomProvider>
-                <Room />
-              </SpaceRouteRoomProvider>
-            }
-          />
+          {mobile ? null : <Route index element={<WelcomePage />} />}
+          <Route path={_ROOM_PATH} element={<RoomPending />} />
         </Route>
-        <Route
-          path={EXPLORE_PATH}
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav path={EXPLORE_PATH}>
-                  <Explore />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
-          {mobile ? null : (
-            <Route
-              index
-              loader={() => redirect(getExploreFeaturedPath())}
-              element={<WelcomePage />}
-            />
-          )}
-          <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
-          <Route path={_SERVER_PATH} element={<PublicRooms />} />
-        </Route>
-        <Route path={CREATE_PATH} element={<Create />} />
-        <Route
-          path={INBOX_PATH}
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav path={INBOX_PATH}>
-                  <Inbox />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
-          {mobile ? null : (
-            <Route
-              index
-              loader={() => redirect(getInboxNotificationsPath())}
-              element={<WelcomePage />}
-            />
-          )}
-          <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
-          <Route path={_INVITES_PATH} element={<Invites />} />
-        </Route>
+        {/* Explore, create, inbox, the lobby, search and the room view itself
+            return here as they move to the backend. */}
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>

@@ -1,4 +1,4 @@
-import type { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
 import { avatarMxc } from './avatarSource';
 import { loadAvatarMedia, peekAvatarMedia } from './loadAvatarMedia';
 import { avatarGeneration, avatarSessionActive, subscribeAvatarSession } from './avatarSession';
@@ -6,7 +6,7 @@ import { avatarGeneration, avatarSessionActive, subscribeAvatarSession } from '.
 // Notifications are delivered immediately. A cold icon warms the cache for a
 // subsequent notification; notification creation never waits on network/IDB.
 export const avatarNotificationIcon = (
-  mx: MatrixClient,
+  mx: MediaClient,
   source: string | undefined,
   authentication: boolean
 ) => {

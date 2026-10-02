@@ -10,7 +10,10 @@ use dirac_core::protocol::{
     self as p, Empty, HelloParams, PROTOCOL_VERSION,
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams},
-    rooms::{CreateRoomParams, JoinParams, MemberActionParams, RoomParams},
+    rooms::{
+        CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
+        SetStateParams,
+    },
     timeline::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
         SendParams, TimelineParams,
@@ -529,6 +532,202 @@ async fn two_accounts_talk_and_survive_a_restart() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spaces_list_their_children() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let dir = data_dir("spaces");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let carol = login(&mut ui, &homeserver, &accounts[2]).await;
+
+    let rooms = ui.subscribe::<p::Rooms>(Some(&carol), Empty {}).await;
+    let spaces = ui.subscribe::<p::Spaces>(Some(&carol), Empty {}).await;
+    assert!(ui.replica(spaces).keyed.is_empty());
+
+    let space_id = ui
+        .request::<p::RoomCreate>(
+            Some(&carol),
+            CreateRoomParams {
+                request: json!({ "name": "Projects", "creation_content": { "type": "m.space" } }),
+            },
+        )
+        .await
+        .room_id;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&carol),
+            CreateRoomParams {
+                request: json!({ "name": "Roadmap" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the space and the room", |r| {
+        (r.keyed.get(&space_id).is_some_and(|s| s["isSpace"] == true)
+            && r.keyed.get(&room_id).is_some_and(|s| s["isSpace"] == false))
+        .then_some(())
+    })
+    .await;
+    ui.wait(spaces, "the space without children", |r| {
+        r.keyed
+            .get(&space_id)
+            .filter(|s| s["children"].as_array().is_some_and(Vec::is_empty))
+            .map(|_| ())
+    })
+    .await;
+
+    // The room is added to the space, with an order.
+    let server = carol.split_once(':').unwrap().1.to_owned();
+    ui.request::<p::RoomSetState>(
+        Some(&carol),
+        SetStateParams {
+            room_id: space_id.clone(),
+            event_type: "m.space.child".to_owned(),
+            state_key: room_id.clone(),
+            content: json!({ "via": [server], "order": "a", "suggested": true }),
+        },
+    )
+    .await;
+    let child = ui
+        .wait(spaces, "the child in the space", |r| {
+            r.keyed
+                .get(&space_id)
+                .and_then(|s| s["children"].as_array()?.first().cloned())
+        })
+        .await;
+    assert_eq!(child["roomId"], room_id.as_str());
+    assert_eq!(child["order"], "a");
+    assert_eq!(child["suggested"], true);
+    assert_eq!(child["via"][0], server.as_str());
+
+    // An empty child event removes it again.
+    ui.request::<p::RoomSetState>(
+        Some(&carol),
+        SetStateParams {
+            room_id: space_id.clone(),
+            event_type: "m.space.child".to_owned(),
+            state_key: room_id.clone(),
+            content: json!({}),
+        },
+    )
+    .await;
+    ui.wait(spaces, "the child to be gone", |r| {
+        r.keyed
+            .get(&space_id)
+            .filter(|s| s["children"].as_array().is_some_and(Vec::is_empty))
+            .map(|_| ())
+    })
+    .await;
+
+    // Leaving the space takes it out of the stream.
+    ui.request::<p::RoomLeave>(
+        Some(&carol),
+        RoomParams {
+            room_id: space_id.clone(),
+        },
+    )
+    .await;
+    ui.wait(spaces, "the space to be gone", |r| {
+        r.keyed.is_empty().then_some(())
+    })
+    .await;
+    ui.wait(rooms, "the space to leave the room list", |r| {
+        (!r.keyed.contains_key(&space_id)).then_some(())
+    })
+    .await;
+
+    // A room that is not open can be marked as read.
+    ui.request::<p::RoomMarkRead>(
+        Some(&carol),
+        MarkRoomReadParams {
+            room_id: room_id.clone(),
+            private: false,
+        },
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rooms_made_elsewhere_arrive_with_their_names() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs a fourth account");
+    // Two devices of one account, each with a backend of its own.
+    let watching_dir = data_dir("names-watching");
+    let acting_dir = data_dir("names-acting");
+    let watching = start(&watching_dir).await;
+    let acting = start(&acting_dir).await;
+    let mut ui = Ui::connect(&watching);
+    let mut other = Ui::connect(&acting);
+    let dave = login(&mut ui, &homeserver, &accounts[3]).await;
+    assert_eq!(login(&mut other, &homeserver, &accounts[3]).await, dave);
+
+    let rooms = ui.subscribe::<p::Rooms>(Some(&dave), Empty {}).await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&dave), Empty {})
+        .await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+
+    // Rooms created in quick succession on the other device.
+    let names = [
+        "General",
+        "Release planning",
+        "Design review",
+        "Android builds",
+        "Random",
+        "Lobby",
+    ];
+    let mut created = Vec::new();
+    for name in names {
+        let room_id = other
+            .request::<p::RoomCreate>(
+                Some(&dave),
+                CreateRoomParams {
+                    request: json!({ "name": name, "preset": "public_chat" }),
+                },
+            )
+            .await
+            .room_id;
+        created.push((room_id, name));
+    }
+    ui.wait(rooms, "every room with its name", |r| {
+        created
+            .iter()
+            .all(|(room_id, name)| {
+                r.keyed
+                    .get(room_id)
+                    .is_some_and(|room| room["name"] == *name)
+            })
+            .then_some(())
+    })
+    .await;
+    for (room_id, _) in &created {
+        let room = &ui.replica(rooms).keyed[room_id];
+        assert_eq!(room["joinRule"], "public");
+        assert_eq!(room["membership"], "joined");
+    }
+
+    drop(ui);
+    drop(other);
+    watching.shutdown().await;
+    acting.shutdown().await;
+    let _ = std::fs::remove_dir_all(&watching_dir);
+    let _ = std::fs::remove_dir_all(&acting_dir);
 }
 
 fn r_str<'a>(value: &'a Value, key: &str) -> &'a str {

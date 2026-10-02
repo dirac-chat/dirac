@@ -23,8 +23,6 @@ import App from './app/pages/App';
 
 // import i18n (needs to be bundled ;))
 import './app/i18n';
-import { syncSessionToSW } from './sw-session';
-import { getFallbackMediaSession } from './app/state/sessions';
 import { AppErrorBoundary } from './app/components/error-boundary';
 
 document.body.classList.add(configClass, varsClass);
@@ -39,27 +37,9 @@ if ('serviceWorker' in navigator) {
       ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`
       : `/dev-sw.js?dev-sw`;
 
-  const sendSessionToSW = () => {
-    syncSessionToSW(getFallbackMediaSession());
-  };
-
-  navigator.serviceWorker
-    .register(swUrl)
-    .then(sendSessionToSW)
-    .catch(() => undefined);
-  navigator.serviceWorker.ready.then(sendSessionToSW).catch(() => undefined);
-  window.addEventListener('load', sendSessionToSW);
-  window.addEventListener('online', sendSessionToSW);
-
-  // When returning from background
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      sendSessionToSW();
-    }
-  });
-
-  // When restored from bfcache (important on iOS)
-  window.addEventListener('pageshow', sendSessionToSW);
+  // The worker adds the access token to media requests. It gets the token
+  // from the backend, not from this page.
+  navigator.serviceWorker.register(swUrl).catch(() => undefined);
 }
 
 const mountApp = () => {

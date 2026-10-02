@@ -16,7 +16,9 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
-use dirac_core::{AccountBackend, AppBackend, Connection, Emitter, Host, app::pending_key};
+use dirac_core::{
+    AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession, app::pending_key,
+};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppGetState, AppHello, BackendError, Capability, Command, Down, HostKind, Request, Scope,
@@ -43,6 +45,14 @@ extern "C" {
     async fn kv_remove(key: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
     async fn delete_databases(prefix: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = mediaSessionSet, catch)]
+    async fn media_session_set(
+        slot: &str,
+        base_url: &str,
+        access_token: &str,
+    ) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = mediaSessionRemove, catch)]
+    async fn media_session_remove(slot: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = openBus)]
     fn open_bus(name: &str, on_message: &js_sys::Function) -> JsValue;
     #[wasm_bindgen(js_name = postBus)]
@@ -121,6 +131,22 @@ impl Host for WebHost {
 
     async fn remove(&self, key: &str) -> Result<(), String> {
         kv_remove(key).await.map_err(js_error)
+    }
+
+    async fn set_media_session(
+        &self,
+        slot: &str,
+        session: Option<MediaSession>,
+    ) -> Result<(), String> {
+        // The service worker reads these and adds the token to media
+        // requests, so pages load media by plain address.
+        match session {
+            Some(session) => {
+                media_session_set(slot, &session.homeserver, &session.access_token).await
+            }
+            None => media_session_remove(slot).await,
+        }
+        .map_err(js_error)
     }
 }
 
@@ -405,6 +431,7 @@ impl Hub {
             // No worker runs this account, so nothing holds its data open.
             self.wiping.borrow_mut().remove(slot);
             let _ = self.host.remove(&format!("session/{slot}")).await;
+            let _ = self.host.set_media_session(slot, None).await;
             let _ = self.host.delete_stores(slot).await;
         }
         self.app.remove(slot).await

@@ -17,11 +17,11 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { Link } from 'react-router-dom';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
-import { Link } from 'react-router-dom';
 import { getMxIdServer, isUserId } from '../../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../../hooks/useAuthServer';

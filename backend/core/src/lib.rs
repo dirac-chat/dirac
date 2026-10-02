@@ -34,7 +34,7 @@ use dirac_protocol::{
     AppGetState, AppHello, BackendError, Command, Request, Scope, Subscribe, Up,
     accounts::BeginLogin,
 };
-pub use host::Host;
+pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
 use serde_json::Value;
 

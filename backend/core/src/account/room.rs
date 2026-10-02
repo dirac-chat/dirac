@@ -402,6 +402,18 @@ impl Active {
         Ok(events.iter().filter_map(state_json).collect())
     }
 
+    pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {
+        let servers = self
+            .room(&params.room_id)?
+            .route()
+            .await
+            .context("choosing servers for a link")?;
+        Ok(servers
+            .into_iter()
+            .map(|server| server.to_string())
+            .collect())
+    }
+
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
         self.room(&params.room_id)?
             .typing_notice(params.typing)

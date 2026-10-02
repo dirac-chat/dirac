@@ -163,6 +163,41 @@ pub struct Member {
     pub ignored: bool,
 }
 
+/// A joined space and the rooms it lists. The `spaces` stream is keyed by
+/// `roomId`. The UI derives the tree, parents and orphans from these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceNode {
+    pub room_id: String,
+    /// Every child the space lists with at least one server to reach it
+    /// through, joined or not.
+    pub children: Vec<SpaceChild>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceChild {
+    pub room_id: String,
+    pub via: Vec<String>,
+    /// The `order` the space gives the child, for sorting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub order: Option<String>,
+    pub suggested: bool,
+    /// When the child was added, in milliseconds since the epoch.
+    #[ts(type = "number")]
+    pub ts: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkRoomReadParams {
+    pub room_id: String,
+    /// Send a private read receipt instead of a public one.
+    #[serde(default)]
+    pub private: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomParams {

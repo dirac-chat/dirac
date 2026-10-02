@@ -263,6 +263,12 @@ export type MarkReadParams = { roomId: string, focus: Focus,
  */
 private: boolean, };
 
+export type MarkRoomReadParams = { roomId: string, 
+/**
+ * Send a private read receipt instead of a public one.
+ */
+private: boolean, };
+
 export type MatrixErrorInfo = { errcode: string, status: number, retryAfterMs?: number, };
 
 /**
@@ -480,6 +486,27 @@ export type SetStateParams = { roomId: string, type: string, stateKey: string, c
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
 
+export type SpaceChild = { roomId: string, via: Array<string>, 
+/**
+ * The `order` the space gives the child, for sorting.
+ */
+order?: string, suggested: boolean, 
+/**
+ * When the child was added, in milliseconds since the epoch.
+ */
+ts: number, };
+
+/**
+ * A joined space and the rooms it lists. The `spaces` stream is keyed by
+ * `roomId`. The UI derives the tree, parents and orphans from these.
+ */
+export type SpaceNode = { roomId: string, 
+/**
+ * Every child the space lists with at least one server to reach it
+ * through, joined or not.
+ */
+children: Array<SpaceChild>, };
+
 export type SsoInfo = { providers: Array<SsoProvider>, };
 
 export type SsoProvider = { id: string, name: string, icon?: string, brand?: string, };
@@ -567,6 +594,8 @@ export interface Commands {
   'room.setState': { params: SetStateParams; result: EventIdResult };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.setTyping': { params: TypingParams; result: null };
+  'room.via': { params: RoomParams; result: Array<string> };
+  'room.markRead': { params: MarkRoomReadParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
@@ -576,6 +605,7 @@ export interface Streams {
   'accounts': { params: Empty; shape: 'keyed'; item: AccountSummary; snapshot: Array<AccountSummary>; op: KeyedOp<AccountSummary> };
   'session': { params: Empty; shape: 'value'; item: Session; snapshot: Session; op: never };
   'rooms': { params: Empty; shape: 'keyed'; item: RoomSummary; snapshot: Array<RoomSummary>; op: KeyedOp<RoomSummary> };
+  'spaces': { params: Empty; shape: 'keyed'; item: SpaceNode; snapshot: Array<SpaceNode>; op: KeyedOp<SpaceNode> };
   'room': { params: RoomParams; shape: 'value'; item: RoomDetails; snapshot: RoomDetails; op: never };
   'timeline': { params: TimelineParams; shape: 'list'; item: TimelineItem; snapshot: Array<TimelineItem>; op: ListOp<TimelineItem> };
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
@@ -617,6 +647,8 @@ export const COMMANDS = {
   'room.setState': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
+  'room.via': { scope: 'account' },
+  'room.markRead': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
@@ -626,6 +658,7 @@ export const STREAMS = {
   'accounts': { scope: 'app', shape: 'keyed', key: 'account' },
   'session': { scope: 'account', shape: 'value' },
   'rooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
+  'spaces': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'room': { scope: 'account', shape: 'value' },
   'timeline': { scope: 'account', shape: 'list' },
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },

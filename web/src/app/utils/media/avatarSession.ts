@@ -1,11 +1,11 @@
-import type { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
 import { clearMediaCache } from '../media-cache';
 
 let generation = 0;
 let ended = false;
 let nextClient = 0;
-const clients = new WeakMap<MatrixClient, number>();
-const blocked = new WeakSet<MatrixClient>();
+const clients = new WeakMap<MediaClient, number>();
+const blocked = new WeakSet<MediaClient>();
 const blockedAccounts = new Set<string>();
 const listeners = new Set<() => void>();
 export const avatarGeneration = () => generation;
@@ -15,16 +15,16 @@ export const subscribeAvatarSession = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
-export const avatarClientScope = (mx: MatrixClient) => {
+export const avatarClientScope = (mx: MediaClient) => {
   if (!clients.has(mx)) {
     nextClient += 1;
     clients.set(mx, nextClient);
   }
   return `avatar:${clients.get(mx)}:${generation}`;
 };
-export const avatarAccountScope = (mx: MatrixClient) =>
+export const avatarAccountScope = (mx: MediaClient) =>
   JSON.stringify([mx.getHomeserverUrl(), mx.getUserId()]);
-export const avatarSessionActive = (mx: MatrixClient, epoch: number) =>
+export const avatarSessionActive = (mx: MediaClient, epoch: number) =>
   !ended &&
   epoch === generation &&
   !blocked.has(mx) &&
@@ -47,7 +47,7 @@ channel?.addEventListener('message', (event) => {
   }
   invalidate();
 });
-export const invalidateAvatarSession = (mx?: MatrixClient, broadcast = true) => {
+export const invalidateAvatarSession = (mx?: MediaClient, broadcast = true) => {
   if (mx) blocked.add(mx);
   else ended = true;
   invalidate();

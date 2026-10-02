@@ -22,6 +22,60 @@ const browser = engines[browserName]
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 
+/**
+ * A second device of a test account, talking to the homeserver directly. It
+ * does what other people and other devices would do, so the app can be
+ * watched reacting to it.
+ */
+const device = async ({ user, password }) => {
+  const call = async (method, path, body, token) => {
+    const response = await fetch(`${homeserver}/_matrix/client/v3${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json = await response.json();
+    if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json)}`);
+    return json;
+  };
+  const session = await call('POST', '/login', {
+    type: 'm.login.password',
+    identifier: { type: 'm.id.user', user },
+    password,
+  });
+  const token = session.access_token;
+  const userId = session.user_id;
+  const room = (roomId) => encodeURIComponent(roomId);
+  let txn = 0;
+  return {
+    userId,
+    server: userId.split(':').slice(1).join(':'),
+    createRoom: async (request) => (await call('POST', '/createRoom', request, token)).room_id,
+    join: (roomId) => call('POST', `/join/${room(roomId)}`, {}, token),
+    setState: (roomId, type, stateKey, content) =>
+      call(
+        'PUT',
+        `/rooms/${room(roomId)}/state/${type}/${encodeURIComponent(stateKey)}`,
+        content,
+        token
+      ),
+    send: (roomId, body) => {
+      txn += 1;
+      return call(
+        'PUT',
+        `/rooms/${room(roomId)}/send/m.room.message/test-${Date.now()}-${txn}`,
+        { msgtype: 'm.text', body },
+        token
+      );
+    },
+    setAccountData: (type, content) =>
+      call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
+  };
+};
+
 const fillLogin = async (page, user, password) => {
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
@@ -30,6 +84,9 @@ const fillLogin = async (page, user, password) => {
 
 const errors = [];
 const consoleLines = [];
+
+/** The row of a room in whichever room list is showing. */
+const row = (page, roomId) => page.locator(`[data-room-id="${roomId}"]`);
 
 const run = async (context, page) => {
   // With no account, the app opens on the login page of the default
@@ -42,16 +99,69 @@ const run = async (context, page) => {
   await fillLogin(page, accounts[0].user, 'not the password');
   await page.getByText('Invalid Username or Password.').waitFor();
 
-  // The right one opens the client.
+  // Rooms the account already has are all there after the first sync, each
+  // under its own name.
+  const me = await device(accounts[0]);
+  const friend = await device(accounts[1]);
+  const existing = [];
+  for (const name of ['General', 'Release planning', 'Design review', 'Android builds', 'Random']) {
+    existing.push([await me.createRoom({ name, preset: 'public_chat' }), name]);
+  }
+
+  // The right password opens the client on the home list.
   await fillLogin(page, accounts[0].user, accounts[0].password);
-  const signedIn = page.getByTestId('signed-in-as');
-  await signedIn.waitFor(PATIENCE);
-  assert.match(await signedIn.textContent(), new RegExp(`@${accounts[0].user}:`));
+  for (const [roomId, name] of existing) {
+    await row(page, roomId).getByText(name, { exact: true }).waitFor(PATIENCE);
+  }
   assert.match(page.url(), /#\/home\//);
 
-  // A reload restores the session without a login.
+  // Rooms made on another device show up without a reload: a room in the
+  // home list, a space in the sidebar, and a direct chat under its tab.
+  const lounge = await me.createRoom({ name: 'Lounge', preset: 'public_chat' });
+  await row(page, lounge).getByText('Lounge').waitFor(PATIENCE);
+
+  const space = await me.createRoom({ name: 'Workshop', creation_content: { type: 'm.space' } });
+  const bench = await me.createRoom({ name: 'Bench' });
+  await me.setState(space, 'm.space.child', bench, { via: [me.server] });
+  const spaceTab = page.locator(`button[data-id="${space}"]`);
+  await spaceTab.waitFor(PATIENCE);
+  // A room that belongs to a space is not in the home list.
+  await row(page, bench).waitFor({ state: 'detached', ...PATIENCE });
+
+  const chat = await me.createRoom({ is_direct: true, invite: [friend.userId] });
+  await friend.join(chat);
+  await me.setAccountData('m.direct', { [friend.userId]: [chat] });
+  await row(page, chat).waitFor({ state: 'detached', ...PATIENCE });
+
+  // A message from someone else marks the room unread; reading it from the
+  // row's menu clears that again.
+  await friend.join(lounge);
+  await friend.send(lounge, 'anyone here?');
+  await page.locator(`[data-room-id="${lounge}"][data-highlight="true"]`).waitFor(PATIENCE);
+  await row(page, lounge).hover();
+  await row(page, lounge).getByRole('button', { name: 'Room options' }).click();
+  await page.getByRole('button', { name: 'Mark as Read' }).click();
+  await page.locator(`[data-room-id="${lounge}"][data-highlight="false"]`).waitFor(PATIENCE);
+
+  // A rename shows in the list as it happens.
+  await me.setState(lounge, 'm.room.name', '', { name: 'Lounge, renamed' });
+  await row(page, lounge).getByText('Lounge, renamed').waitFor(PATIENCE);
+
+  // Opening a room keeps the list and shows which room is open.
+  await row(page, lounge).getByText('Lounge, renamed').click();
+  await page.getByTestId('room-title').getByText('Lounge, renamed').waitFor();
+  assert.match(page.url(), /#\/home\//);
+
+  // The space lists its room, and the direct tab the direct chat.
+  await spaceTab.click();
+  await row(page, bench).getByText('Bench').waitFor(PATIENCE);
+  await page.goto(`${base}/#/direct/`);
+  await row(page, chat).waitFor(PATIENCE);
+
+  // A reload restores the session without a login, with the lists in place.
+  await page.goto(`${base}/#/home/`);
   await page.reload();
-  await signedIn.waitFor(PATIENCE);
+  await row(page, lounge).getByText('Lounge, renamed').waitFor(PATIENCE);
 
   // The login page sends a logged-in user back to the client.
   await page.goto(loginUrl);
@@ -60,10 +170,11 @@ const run = async (context, page) => {
   // A second tab is logged in as well.
   const second = await context.newPage();
   await second.goto(`${base}/`);
-  await second.getByTestId('signed-in-as').waitFor(PATIENCE);
+  await row(second, lounge).waitFor(PATIENCE);
   await second.close();
 
   // Logging out returns to the login page, and the session is gone for good.
+  await page.getByTestId('account-tab').click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.goto(`${base}/#/home/`);
@@ -94,13 +205,16 @@ try {
   } catch (error) {
     // What the page showed when a step failed says more than the failure.
     const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
     console.error(['URL', page.url()].join(': '));
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
-    console.error(['CONSOLE', ...consoleLines.slice(-30)].join(' | '));
+    console.error(['CONSOLE', ...lines].join(' | '));
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, login: true, restore: true, logout: true }));
+  console.log(
+    JSON.stringify({ browser: browserName, login: true, lists: true, restore: true, logout: true })
+  );
   await context.close();
 } finally {
   await browser.close();

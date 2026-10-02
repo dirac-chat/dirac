@@ -29,6 +29,25 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
 
     async fn remove(&self, key: &str) -> Result<(), String>;
+
+    /// Tells the host what its media route needs to fetch an account's
+    /// media, or that the account has none any more. Hosts that serve media
+    /// through the backend itself have nothing to do here.
+    async fn set_media_session(
+        &self,
+        _slot: &str,
+        _session: Option<MediaSession>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// What a host needs to fetch an account's media from its homeserver.
+#[derive(Clone, Debug)]
+pub struct MediaSession {
+    /// The homeserver's base URL.
+    pub homeserver: String,
+    pub access_token: String,
 }
 
 #[cfg(not(target_family = "wasm"))]

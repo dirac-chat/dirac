@@ -1,9 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
-  Avatar,
   Box,
-  Button,
   Icon,
   IconButton,
   Icons,
@@ -17,41 +14,27 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
-import { factoryRoomIdByActivity, factoryRoomIdByAtoZ } from '../../../utils/sort';
 import {
-  NavButton,
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import {
   NavCategory,
   NavCategoryHeader,
   NavEmptyCenter,
   NavEmptyLayout,
-  NavItem,
-  NavItemContent,
-  NavLink,
 } from '../../../components/nav';
-import {
-  encodeSearchParamValueArray,
-  getExplorePath,
-  getHomeCreatePath,
-  getHomeRoomPath,
-  getHomeSearchPath,
-  withSearchParam,
-} from '../../pathUtils';
-import { getCanonicalAliasOrRoomId } from '../../../utils/matrix';
+import { getHomeRoomPath } from '../../pathUtils';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
-import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
-import {
-  useHomeCreateSelected,
-  useHomeSearchSelected,
-} from '../../../hooks/router/useHomeSelected';
 import { useHomeRooms } from './useHomeRooms';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useRooms } from '../../../hooks/useRooms';
+import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
-  RoomThreadsCategory,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
@@ -59,21 +42,14 @@ import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { PageNav, PageNavHeader, PageNavContent } from '../../../components/page';
 import { useRoomsUnread } from '../../../state/hooks/unread';
-import { markAsRead } from '../../../utils/notifications';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
 import {
   getRoomNotificationMode,
   shouldShowRoomWhenSectionCollapsed,
   shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
-import { UseStateProvider } from '../../../components/UseStateProvider';
-import { JoinAddressPrompt } from '../../../components/join-address-prompt';
-import { _RoomSearchParams } from '../../paths';
-import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 
@@ -82,13 +58,12 @@ type HomeMenuProps = {
 };
 const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose }, ref) => {
   const orphanRooms = useHomeRooms();
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
-  const mx = useMatrixClient();
+  const markAsRead = useMarkAsRead();
 
   const handleMarkAsRead = () => {
     if (!unread) return;
-    orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    markAsRead(orphanRooms);
     requestClose();
   };
 
@@ -165,8 +140,6 @@ function HomeHeader() {
 }
 
 function HomeEmpty() {
-  const navigate = useNavigate();
-
   return (
     <NavEmptyCenter>
       <NavEmptyLayout
@@ -181,25 +154,6 @@ function HomeEmpty() {
             You do not have any rooms yet.
           </Text>
         }
-        options={
-          <>
-            <Button onClick={() => navigate(getHomeCreatePath())} variant="Secondary" size="300">
-              <Text size="B300" truncate>
-                Create Room
-              </Text>
-            </Button>
-            <Button
-              onClick={() => navigate(getExplorePath())}
-              variant="Secondary"
-              fill="Soft"
-              size="300"
-            >
-              <Text size="B300" truncate>
-                Explore Community Rooms
-              </Text>
-            </Button>
-          </>
-        }
       />
     </NavEmptyCenter>
   );
@@ -208,20 +162,15 @@ function HomeEmpty() {
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('home', 'room');
 const PINNED_CATEGORY_ID = makeNavCategoryId('home', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('home', 'muted');
-const THREAD_CATEGORY_ID = makeNavCategoryId('home', 'threads');
 export function Home() {
-  const mx = useMatrixClient();
+  const roomLookup = useRooms();
   useNavToActivePathMapper('home');
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
   const notificationPreferences = useRoomsNotificationPreferencesContext();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const navigate = useNavigate();
 
   const selectedRoomId = useSelectedRoom();
-  const selectedThreadId = useSelectedThread();
-  const createRoomSelected = useHomeCreateSelected();
-  const searchSelected = useHomeSearchSelected();
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
   const noRoomToDisplay = rooms.length === 0;
@@ -229,12 +178,10 @@ export function Home() {
 
   const orderedRooms = useMemo(() => {
     const items = Array.from(rooms).sort(
-      closedCategories.has(DEFAULT_CATEGORY_ID)
-        ? factoryRoomIdByActivity(mx)
-        : factoryRoomIdByAtoZ(mx)
+      closedCategories.has(DEFAULT_CATEGORY_ID) ? byActivity(roomLookup) : byName(roomLookup)
     );
     return items;
-  }, [mx, rooms, closedCategories]);
+  }, [roomLookup, rooms, closedCategories]);
 
   const [sortedRooms, mutedRooms] = useMemo(
     () =>
@@ -307,9 +254,6 @@ export function Home() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
-  const { openThread } = useRoomThreadNavigation();
-  const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
-  const threadRoom = selectedRoom && rooms.includes(selectedRoom.roomId) ? selectedRoom : undefined;
 
   return (
     <PageNav>
@@ -319,78 +263,6 @@ export function Home() {
       ) : (
         <PageNavContent scrollRef={scrollRef}>
           <Box direction="Column" gap="300">
-            <NavCategory>
-              <NavItem variant="Background" radii="400" aria-selected={createRoomSelected}>
-                <NavButton onClick={() => navigate(getHomeCreatePath())}>
-                  <NavItemContent>
-                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                      <Avatar size="200" radii="400">
-                        <Icon src={Icons.Plus} size="100" />
-                      </Avatar>
-                      <Box as="span" grow="Yes">
-                        <Text as="span" size="Inherit" truncate>
-                          Create Room
-                        </Text>
-                      </Box>
-                    </Box>
-                  </NavItemContent>
-                </NavButton>
-              </NavItem>
-              <UseStateProvider initial={false}>
-                {(open, setOpen) => (
-                  <>
-                    <NavItem variant="Background" radii="400">
-                      <NavButton onClick={() => setOpen(true)}>
-                        <NavItemContent>
-                          <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                            <Avatar size="200" radii="400">
-                              <Icon src={Icons.Link} size="100" />
-                            </Avatar>
-                            <Box as="span" grow="Yes">
-                              <Text as="span" size="Inherit" truncate>
-                                Join with Address
-                              </Text>
-                            </Box>
-                          </Box>
-                        </NavItemContent>
-                      </NavButton>
-                    </NavItem>
-                    {open && (
-                      <JoinAddressPrompt
-                        onCancel={() => setOpen(false)}
-                        onOpen={(roomIdOrAlias, viaServers, eventId) => {
-                          setOpen(false);
-                          const path = getHomeRoomPath(roomIdOrAlias, eventId);
-                          navigate(
-                            viaServers
-                              ? withSearchParam<_RoomSearchParams>(path, {
-                                  viaServers: encodeSearchParamValueArray(viaServers),
-                                })
-                              : path
-                          );
-                        }}
-                      />
-                    )}
-                  </>
-                )}
-              </UseStateProvider>
-              <NavItem variant="Background" radii="400" aria-selected={searchSelected}>
-                <NavLink to={getHomeSearchPath()}>
-                  <NavItemContent>
-                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                      <Avatar size="200" radii="400">
-                        <Icon src={Icons.Search} size="100" filled={searchSelected} />
-                      </Avatar>
-                      <Box as="span" grow="Yes">
-                        <Text as="span" size="Inherit" truncate>
-                          Message Search
-                        </Text>
-                      </Box>
-                    </Box>
-                  </NavItemContent>
-                </NavLink>
-              </NavItem>
-            </NavCategory>
             <PinnedRoomsCategory
               allPinnedRoomIds={pinnedRoomIds}
               roomIds={sortedPinnedRooms}
@@ -400,8 +272,7 @@ export function Home() {
               closed={closedCategories.has(PINNED_CATEGORY_ID)}
               onCategoryClick={handleCategoryClick}
               scrollRef={scrollRef}
-              getRoom={(roomId) => mx.getRoom(roomId) ?? undefined}
-              getLinkPath={(roomId) => getHomeRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+              getLinkPath={(roomId) => getHomeRoomPath(aliasOrRoomId(roomLookup, roomId))}
               getNotificationMode={(roomId) =>
                 getRoomNotificationMode(notificationPreferences, roomId)
               }
@@ -424,8 +295,6 @@ export function Home() {
               >
                 {roomVirtualizer.getVirtualItems().map((vItem) => {
                   const roomId = sortedRooms[vItem.index];
-                  const room = mx.getRoom(roomId);
-                  if (!room) return null;
                   const selected = selectedRoomId === roomId;
 
                   return (
@@ -435,13 +304,10 @@ export function Home() {
                       ref={roomVirtualizer.measureElement}
                     >
                       <RoomNavItem
-                        room={room}
+                        roomId={roomId}
                         selected={selected}
-                        linkPath={getHomeRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
-                        notificationMode={getRoomNotificationMode(
-                          notificationPreferences,
-                          room.roomId
-                        )}
+                        linkPath={getHomeRoomPath(aliasOrRoomId(roomLookup, roomId))}
+                        notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
                       />
                     </VirtualTile>
                   );
@@ -467,8 +333,6 @@ export function Home() {
                 >
                   {mutedVirtualizer.getVirtualItems().map((vItem) => {
                     const roomId = visibleMutedRooms[vItem.index];
-                    const room = mx.getRoom(roomId);
-                    if (!room) return null;
                     const selected = selectedRoomId === roomId;
 
                     return (
@@ -478,12 +342,12 @@ export function Home() {
                         ref={mutedVirtualizer.measureElement}
                       >
                         <RoomNavItem
-                          room={room}
+                          roomId={roomId}
                           selected={selected}
-                          linkPath={getHomeRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+                          linkPath={getHomeRoomPath(aliasOrRoomId(roomLookup, roomId))}
                           notificationMode={getRoomNotificationMode(
                             notificationPreferences,
-                            room.roomId
+                            roomId
                           )}
                         />
                       </VirtualTile>
@@ -492,14 +356,6 @@ export function Home() {
                 </div>
               </NavCategory>
             )}
-            <RoomThreadsCategory
-              room={threadRoom}
-              selectedThreadId={selectedThreadId}
-              categoryId={THREAD_CATEGORY_ID}
-              closed={closedCategories.has(THREAD_CATEGORY_ID)}
-              onCategoryClick={handleCategoryClick}
-              onThreadClick={openThread}
-            />
           </Box>
         </PageNavContent>
       )}

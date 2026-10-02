@@ -13,7 +13,7 @@ import {
   Text,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import React, { MouseEventHandler, ReactNode, useCallback, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
   drawerAwareAllowOutsideClick,
@@ -35,6 +35,8 @@ import {
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
+import { makeMediaClient } from '../../utils/media/mediaClient';
+import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getLoginPath } from '../pathUtils';
 import { AccountSummary } from '../../../backend/protocol.gen';
 
@@ -154,6 +156,11 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
+  const homeserver = session?.homeserver;
+  const mediaClient = useMemo(
+    () => (homeserver ? makeMediaClient(homeserver, account) : undefined),
+    [homeserver, account]
+  );
   // Opened here and kept for as long as the client is mounted, so every room
   // list below reads a replica that is already there.
   const roomsStatus = useStreamStatus('rooms', {}, account);
@@ -164,7 +171,7 @@ function ClientSession({ children }: { children: ReactNode }) {
   const loading =
     !session || roomsStatus !== 'ready' || (!session.roomListLoaded && roomCount === 0);
 
-  if (loading) {
+  if (loading || !mediaClient) {
     return (
       <>
         <ClientRootOptions />
@@ -173,10 +180,10 @@ function ClientSession({ children }: { children: ReactNode }) {
     );
   }
   return (
-    <>
+    <MediaClientProvider value={mediaClient}>
       <SyncStatus />
       {children}
-    </>
+    </MediaClientProvider>
   );
 }
 

@@ -252,6 +252,11 @@ commands! {
     /// State events as the backend has them stored, raw.
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
     "room.setTyping" => RoomSetTyping(TypingParams) -> (), Account;
+    /// The servers a link to the room should name, so that someone who is
+    /// not in the room yet can reach it.
+    "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
+    /// Marks a room as read up to its latest event, without opening it.
+    "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
 
@@ -265,6 +270,8 @@ streams! {
     "session" => SessionStream(Empty) -> Shape::Value, Session, Account;
     /// Every room the account has not left.
     "rooms" => Rooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomSummary, Account;
+    /// Every joined space with its children.
+    "spaces" => Spaces(Empty) -> Shape::Keyed { key: "roomId" }, SpaceNode, Account;
     "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
     "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;

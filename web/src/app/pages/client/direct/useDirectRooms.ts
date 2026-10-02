@@ -1,12 +1,11 @@
 import { useAtomValue } from 'jotai';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useRooms } from '../../../hooks/useRooms';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { useDirects } from '../../../state/hooks/roomList';
+import { useDirects } from '../../../state/hooks/roomSelectors';
 
 export const useDirectRooms = () => {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
-  const directs = useDirects(mx, allRoomsAtom, mDirects);
-  return directs;
+  return useDirects(rooms, allRoomsAtom, mDirects);
 };

@@ -1,10 +1,12 @@
 import { createContext, useContext, useMemo } from 'react';
 import { Icons, IconSrc } from 'folds';
 import { useAtomValue } from 'jotai';
-import { useMatrixClient } from './useMatrixClient';
 import { mDirectAtom } from '../state/mDirectList';
+import { allRoomsAtom } from '../state/room-list/roomList';
+import { allInvitesAtom } from '../state/room-list/inviteList';
+import { useRooms } from './useRooms';
 import { RoomToUnread, Unread } from '../../types/matrix/room';
-import { useNotificationSettings, resolveNotificationTarget } from './useNotificationSettings';
+import { useNotificationSettings } from './useNotificationSettings';
 import {
   NotificationTarget,
   RegularNotificationLevel,
@@ -22,7 +24,9 @@ export type RoomsNotificationPreferences = {
   getEffectiveSpecialLevel: (roomId: string) => SpecialNotificationLevel;
 };
 
-const RoomsNotificationPreferencesContext = createContext<RoomsNotificationPreferences | null>(null);
+const RoomsNotificationPreferencesContext = createContext<RoomsNotificationPreferences | null>(
+  null
+);
 export const RoomsNotificationPreferencesProvider = RoomsNotificationPreferencesContext.Provider;
 
 export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPreferences => {
@@ -36,18 +40,29 @@ export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPrefe
 };
 
 export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences => {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
+  // The lookup does not change when rooms do; the lists of room IDs do.
+  const joinedRooms = useAtomValue(allRoomsAtom);
+  const invitedRooms = useAtomValue(allInvitesAtom);
   const directRooms = useAtomValue(mDirectAtom);
   const notificationSettings = useNotificationSettings();
 
   return useMemo(() => {
     const roomTargets = new Map<string, NotificationTarget>();
 
-    mx.getRooms().forEach((room) => {
-      roomTargets.set(room.roomId, resolveNotificationTarget(room, directRooms));
+    [...joinedRooms, ...invitedRooms].forEach((roomId) => {
+      const direct = directRooms.has(roomId);
+      const encrypted = rooms.get(roomId)?.encrypted === true;
+      let target: NotificationTarget = 'room';
+      if (direct && encrypted) target = 'encrypted_dm';
+      else if (direct) target = 'dm';
+      else if (encrypted) target = 'encrypted_room';
+      roomTargets.set(roomId, target);
     });
 
-    const maxGlobalSpecialLevel = Object.values(notificationSettings.specials).reduce<SpecialNotificationLevel>(
+    const maxGlobalSpecialLevel = Object.values(
+      notificationSettings.specials
+    ).reduce<SpecialNotificationLevel>(
       (current, level) => maxSpecialNotificationLevel(current, level),
       'disable'
     );
@@ -56,17 +71,13 @@ export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences 
       roomTargets,
       roomOverrides: notificationSettings.roomOverrides,
       resolveRoomPolicy: (roomId: string) =>
-        resolveNotificationPolicy(
-          notificationSettings,
-          roomId,
-          roomTargets.get(roomId) ?? 'room'
-        ),
+        resolveNotificationPolicy(notificationSettings, roomId, roomTargets.get(roomId) ?? 'room'),
       getEffectiveSpecialLevel: (roomId: string) => {
         const override = notificationSettings.roomOverrides[roomId];
         return override?.specialMessages ?? maxGlobalSpecialLevel;
       },
     };
-  }, [mx, directRooms, notificationSettings]);
+  }, [rooms, joinedRooms, invitedRooms, directRooms, notificationSettings]);
 };
 
 export enum RoomNotificationMode {
@@ -159,16 +170,14 @@ export const getRoomNotificationBadgeCount = (
   preferences: RoomsNotificationPreferences,
   roomId: string,
   unread?: Unread
-): number => (shouldShowRoomNotificationBadge(preferences, roomId, unread) ? unread?.total ?? 0 : 0);
+): number =>
+  shouldShowRoomNotificationBadge(preferences, roomId, unread) ? unread?.total ?? 0 : 0;
 
 export const getRoomNotificationHighlight = (
   preferences: RoomsNotificationPreferences,
   roomId: string,
   unread?: Unread
-): boolean =>
-  !!unread &&
-  unread.highlight > 0 &&
-  !preferences.resolveRoomPolicy(roomId).muted;
+): boolean => !!unread && unread.highlight > 0 && !preferences.resolveRoomPolicy(roomId).muted;
 
 export const aggregateNotificationUnread = (
   preferences: RoomsNotificationPreferences,
@@ -188,7 +197,9 @@ export const aggregateNotificationUnread = (
     };
 
     const count = getRoomNotificationBadgeCount(preferences, roomId, unread);
-    const highlight = getRoomNotificationHighlight(preferences, roomId, unread) ? unread?.highlight ?? 0 : 0;
+    const highlight = getRoomNotificationHighlight(preferences, roomId, unread)
+      ? unread?.highlight ?? 0
+      : 0;
     next.total += count;
     next.highlight += highlight;
     if (unread) {
@@ -204,7 +215,12 @@ export const aggregateNotificationUnread = (
     return undefined;
   }
 
-  if (aggregate.total <= 0 && aggregate.highlight <= 0 && aggregate.from && aggregate.from.size > 0) {
+  if (
+    aggregate.total <= 0 &&
+    aggregate.highlight <= 0 &&
+    aggregate.from &&
+    aggregate.from.size > 0
+  ) {
     return {
       ...aggregate,
       total: 0,

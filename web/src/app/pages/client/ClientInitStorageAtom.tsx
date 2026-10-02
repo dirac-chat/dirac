@@ -1,5 +1,5 @@
 import React, { ReactNode, useMemo } from 'react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount } from '../../../backend/hooks';
 import { makeClosedNavCategoriesAtom } from '../../state/closedNavCategories';
 import { ClosedNavCategoriesProvider } from '../../state/hooks/closedNavCategories';
 import { makeClosedLobbyCategoriesAtom } from '../../state/closedLobbyCategories';
@@ -12,17 +12,14 @@ import { makeCallPreferencesAtom } from '../../state/callPreferences';
 import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
-import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
-import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
 
 type ClientInitStorageAtomProps = {
   children: ReactNode;
 };
 export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) {
-  const mx = useMatrixClient();
-  const userId = mx.getUserId()!;
+  const userId = useAccount();
 
   const closedNavCategoriesAtom = useMemo(() => makeClosedNavCategoriesAtom(userId), [userId]);
 
@@ -46,9 +43,7 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
                 <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
-                  <HiddenMediaSync>
-                    <RoomNotificationSync>{children}</RoomNotificationSync>
-                  </HiddenMediaSync>
+                  {children}
                 </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </CallPreferencesProvider>

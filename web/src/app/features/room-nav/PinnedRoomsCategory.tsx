@@ -18,10 +18,10 @@ import {
   attachClosestEdge,
   extractClosestEdge,
 } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
-import { Room } from 'matrix-js-sdk';
 import { NavCategory, NavCategoryHeader } from '../../components/nav';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
+import { useRooms } from '../../hooks/useRooms';
 import { RoomNotificationMode } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomNavCategoryButton } from './RoomNavCategoryButton';
 import { RoomNavItem } from './RoomNavItem';
@@ -58,7 +58,6 @@ type PinnedRoomsCategoryProps = {
   closed: boolean;
   onCategoryClick: MouseEventHandler<HTMLButtonElement>;
   scrollRef: RefObject<HTMLElement>;
-  getRoom: (roomId: string) => Room | undefined;
   getLinkPath: (roomId: string) => string;
   getNotificationMode: (roomId: string) => RoomNotificationMode | undefined;
   showAvatar?: (roomId: string) => boolean;
@@ -109,7 +108,7 @@ function Placeholder({ active }: PlaceholderProps) {
 }
 
 type RowProps = {
-  room: Room;
+  roomId: string;
   index: number;
   selected: boolean;
   linkPath: string;
@@ -121,7 +120,7 @@ type RowProps = {
   onHoverChange: (hover?: HoverState) => void;
 };
 function PinnedRoomRow({
-  room,
+  roomId,
   index,
   selected,
   linkPath,
@@ -145,11 +144,11 @@ function PinnedRoomRow({
       dragHandle,
       getInitialData: (): DragData => ({
         type: 'pinned-room',
-        roomId: room.roomId,
+        roomId,
       }),
-      onDragStart: () => onDragStart(room.roomId),
+      onDragStart: () => onDragStart(roomId),
     });
-  }, [disabled, onDragStart, room.roomId]);
+  }, [disabled, onDragStart, roomId]);
 
   useEffect(() => {
     const target = targetRef.current;
@@ -159,13 +158,13 @@ function PinnedRoomRow({
       element: target,
       canDrop: ({ source }) => {
         const data = source.data as DragData;
-        return data.type === 'pinned-room' && data.roomId !== room.roomId;
+        return data.type === 'pinned-room' && data.roomId !== roomId;
       },
       getData: ({ input, element }) => {
         const data = attachClosestEdge(
           {
             type: 'pinned-row',
-            roomId: room.roomId,
+            roomId,
             index,
           },
           {
@@ -178,7 +177,7 @@ function PinnedRoomRow({
 
         if (closestEdge === 'top' || closestEdge === 'bottom') {
           onHoverChange({
-            roomId: room.roomId,
+            roomId,
             closestEdge,
           });
         }
@@ -186,12 +185,12 @@ function PinnedRoomRow({
         return data;
       },
     });
-  }, [disabled, index, onHoverChange, room.roomId]);
+  }, [disabled, index, onHoverChange, roomId]);
 
   return (
     <div ref={targetRef}>
       <RoomNavItem
-        room={room}
+        roomId={roomId}
         selected={selected}
         showAvatar={showAvatar}
         direct={direct}
@@ -212,12 +211,12 @@ export function PinnedRoomsCategory({
   closed,
   onCategoryClick,
   scrollRef,
-  getRoom,
   getLinkPath,
   getNotificationMode,
   showAvatar,
   direct,
 }: PinnedRoomsCategoryProps) {
+  const rooms = useRooms();
   const { setPinnedRooms } = usePinnedRoomsActions();
   const [dragSession, setDragSession] = useState<DragSession>();
   const dragSessionRef = useRef<DragSession>();
@@ -368,14 +367,13 @@ export function PinnedRoomsCategory({
         </RoomNavCategoryButton>
       </NavCategoryHeader>
       {displayRoomIds.map((roomId, index) => {
-        const room = getRoom(roomId);
-        if (!room) return null;
+        if (!rooms.get(roomId)) return null;
 
         return (
           <React.Fragment key={roomId}>
             <Placeholder active={placeholderIndex === index} />
             <PinnedRoomRow
-              room={room}
+              roomId={roomId}
               index={index}
               selected={selectedRoomId === roomId}
               linkPath={getLinkPath(roomId)}

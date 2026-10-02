@@ -38,6 +38,11 @@ export type RoomToUnreadAction =
       unreadInfos: UnreadInfo[];
     }
   | {
+      // The whole map, already summed up into the spaces.
+      type: 'SET';
+      roomToUnread: RoomToUnread;
+    }
+  | {
       type: 'PUT';
       unreadInfo: UnreadInfo;
     }
@@ -121,6 +126,10 @@ const baseRoomToUnread = atom<RoomToUnread>(new Map());
 export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefined>(
   (get) => get(baseRoomToUnread),
   (get, set, action) => {
+    if (action.type === 'SET') {
+      set(baseRoomToUnread, action.roomToUnread);
+      return;
+    }
     if (action.type === 'RESET') {
       const draftRoomToUnread: RoomToUnread = new Map();
       action.unreadInfos.forEach((unreadInfo) => {

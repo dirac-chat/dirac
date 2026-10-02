@@ -1,9 +1,7 @@
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import {
-  Avatar,
   Box,
-  Button,
   Icon,
   IconButton,
   Icons,
@@ -16,29 +14,26 @@ import {
 } from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
-import { useNavigate } from 'react-router-dom';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { factoryRoomIdByActivity } from '../../../utils/sort';
 import {
-  NavButton,
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import { useRooms } from '../../../hooks/useRooms';
+import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { aliasOrRoomId, byActivity } from '../../../state/rooms';
+import {
   NavCategory,
   NavCategoryHeader,
   NavEmptyCenter,
   NavEmptyLayout,
-  NavItem,
-  NavItemContent,
 } from '../../../components/nav';
-import { getDirectCreatePath, getDirectRoomPath } from '../../pathUtils';
-import { getCanonicalAliasOrRoomId } from '../../../utils/matrix';
+import { getDirectRoomPath } from '../../pathUtils';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
-import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
-  RoomThreadsCategory,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
@@ -48,18 +43,13 @@ import { useDirectRooms } from './useDirectRooms';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { useRoomsUnread } from '../../../state/hooks/unread';
-import { markAsRead } from '../../../utils/notifications';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
 import {
   getRoomNotificationMode,
   shouldShowRoomWhenSectionCollapsed,
   shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
-import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
-import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 
@@ -67,14 +57,13 @@ type DirectMenuProps = {
   requestClose: () => void;
 };
 const DirectMenu = forwardRef<HTMLDivElement, DirectMenuProps>(({ requestClose }, ref) => {
-  const mx = useMatrixClient();
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const markAsRead = useMarkAsRead();
   const orphanRooms = useDirectRooms();
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
 
   const handleMarkAsRead = () => {
     if (!unread) return;
-    orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    markAsRead(orphanRooms);
     requestClose();
   };
 
@@ -151,8 +140,6 @@ function DirectHeader() {
 }
 
 function DirectEmpty() {
-  const navigate = useNavigate();
-
   return (
     <NavEmptyCenter>
       <NavEmptyLayout
@@ -167,13 +154,6 @@ function DirectEmpty() {
             You do not have any direct messages yet.
           </Text>
         }
-        options={
-          <Button variant="Secondary" size="300" onClick={() => navigate(getDirectCreatePath())}>
-            <Text size="B300" truncate>
-              Direct Message
-            </Text>
-          </Button>
-        }
       />
     </NavEmptyCenter>
   );
@@ -182,29 +162,25 @@ function DirectEmpty() {
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('direct', 'direct');
 const PINNED_CATEGORY_ID = makeNavCategoryId('direct', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('direct', 'muted');
-const THREAD_CATEGORY_ID = makeNavCategoryId('direct', 'threads');
 export function Direct() {
-  const mx = useMatrixClient();
+  const roomLookup = useRooms();
   useNavToActivePathMapper('direct');
   const scrollRef = useRef<HTMLDivElement>(null);
   const directs = useDirectRooms();
   const notificationPreferences = useRoomsNotificationPreferencesContext();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const navigate = useNavigate();
 
-  const createDirectSelected = useDirectCreateSelected();
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
 
   const selectedRoomId = useSelectedRoom();
-  const selectedThreadId = useSelectedThread();
   const noRoomToDisplay = directs.length === 0;
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
   const orderedDirects = useMemo(() => {
-    const items = Array.from(directs).sort(factoryRoomIdByActivity(mx));
+    const items = Array.from(directs).sort(byActivity(roomLookup));
     return items;
-  }, [mx, directs]);
+  }, [roomLookup, directs]);
 
   const [sortedDirects, mutedDirects] = useMemo(
     () =>
@@ -277,10 +253,6 @@ export function Direct() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
-  const { openThread } = useRoomThreadNavigation();
-  const selectedRoom = selectedRoomId ? mx.getRoom(selectedRoomId) : undefined;
-  const threadRoom =
-    selectedRoom && directs.includes(selectedRoom.roomId) ? selectedRoom : undefined;
 
   return (
     <PageNav>
@@ -290,24 +262,6 @@ export function Direct() {
       ) : (
         <PageNavContent scrollRef={scrollRef}>
           <Box direction="Column" gap="300">
-            <NavCategory>
-              <NavItem variant="Background" radii="400" aria-selected={createDirectSelected}>
-                <NavButton onClick={() => navigate(getDirectCreatePath())}>
-                  <NavItemContent>
-                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                      <Avatar size="200" radii="400">
-                        <Icon src={Icons.Plus} size="100" />
-                      </Avatar>
-                      <Box as="span" grow="Yes">
-                        <Text as="span" size="Inherit" truncate>
-                          Create Chat
-                        </Text>
-                      </Box>
-                    </Box>
-                  </NavItemContent>
-                </NavButton>
-              </NavItem>
-            </NavCategory>
             <PinnedRoomsCategory
               allPinnedRoomIds={pinnedRoomIds}
               roomIds={sortedPinnedDirects}
@@ -317,8 +271,7 @@ export function Direct() {
               closed={closedCategories.has(PINNED_CATEGORY_ID)}
               onCategoryClick={handleCategoryClick}
               scrollRef={scrollRef}
-              getRoom={(roomId) => mx.getRoom(roomId) ?? undefined}
-              getLinkPath={(roomId) => getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+              getLinkPath={(roomId) => getDirectRoomPath(aliasOrRoomId(roomLookup, roomId))}
               getNotificationMode={(roomId) =>
                 getRoomNotificationMode(notificationPreferences, roomId)
               }
@@ -343,8 +296,6 @@ export function Direct() {
               >
                 {directVirtualizer.getVirtualItems().map((vItem) => {
                   const roomId = sortedDirects[vItem.index];
-                  const room = mx.getRoom(roomId);
-                  if (!room) return null;
                   const selected = selectedRoomId === roomId;
 
                   return (
@@ -354,15 +305,12 @@ export function Direct() {
                       ref={directVirtualizer.measureElement}
                     >
                       <RoomNavItem
-                        room={room}
+                        roomId={roomId}
                         selected={selected}
                         showAvatar
                         direct
-                        linkPath={getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
-                        notificationMode={getRoomNotificationMode(
-                          notificationPreferences,
-                          room.roomId
-                        )}
+                        linkPath={getDirectRoomPath(aliasOrRoomId(roomLookup, roomId))}
+                        notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
                       />
                     </VirtualTile>
                   );
@@ -388,8 +336,6 @@ export function Direct() {
                 >
                   {mutedVirtualizer.getVirtualItems().map((vItem) => {
                     const roomId = visibleMutedDirects[vItem.index];
-                    const room = mx.getRoom(roomId);
-                    if (!room) return null;
                     const selected = selectedRoomId === roomId;
 
                     return (
@@ -399,14 +345,14 @@ export function Direct() {
                         ref={mutedVirtualizer.measureElement}
                       >
                         <RoomNavItem
-                          room={room}
+                          roomId={roomId}
                           selected={selected}
                           showAvatar
                           direct
-                          linkPath={getDirectRoomPath(getCanonicalAliasOrRoomId(mx, roomId))}
+                          linkPath={getDirectRoomPath(aliasOrRoomId(roomLookup, roomId))}
                           notificationMode={getRoomNotificationMode(
                             notificationPreferences,
-                            room.roomId
+                            roomId
                           )}
                         />
                       </VirtualTile>
@@ -415,14 +361,6 @@ export function Direct() {
                 </div>
               </NavCategory>
             )}
-            <RoomThreadsCategory
-              room={threadRoom}
-              selectedThreadId={selectedThreadId}
-              categoryId={THREAD_CATEGORY_ID}
-              closed={closedCategories.has(THREAD_CATEGORY_ID)}
-              onCategoryClick={handleCategoryClick}
-              onThreadClick={openThread}
-            />
           </Box>
         </PageNavContent>
       )}

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { useMatrixClient } from './useMatrixClient';
-import { useMediaAuthentication } from './useMediaAuthentication';
+import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
 import { avatarMxc, avatarSize } from '../utils/media/avatarSource';
@@ -18,8 +17,9 @@ export const useAvatarMedia = (
   source?: string,
   options?: { size?: number; eager?: boolean; original?: boolean; enabled?: boolean }
 ) => {
-  const mx = useMatrixClient();
-  const authentication = useMediaAuthentication();
+  const mx = useMediaClient();
+  // Every homeserver this app works with serves media to logged-in users only.
+  const authentication = true;
   const reduced = useReducedMotion();
   const generation = useSyncExternalStore(subscribeAvatarSession, avatarGeneration);
   const [element, setElement] = useState<Element | null>(null);

@@ -1,194 +1,71 @@
 /// <reference lib="WebWorker" />
 
-import type { SWSessionMessage } from './sw-session';
-
 export type {};
 declare const self: ServiceWorkerGlobalScope;
+
+// The service worker lets pages load Matrix media by plain address: it adds
+// the access token to media requests. The backend's account workers write
+// each account's media session into the store below; the token never passes
+// through a page.
 
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
-type SessionInfo = {
-  accessToken: string;
+type MediaSession = {
+  /** The account the session belongs to. */
+  slot: string;
   baseUrl: string;
+  accessToken: string;
 };
 
-type PersistedClientSession = SessionInfo & {
-  clientId: string;
-  updatedAt: number;
-};
-
+// Shared with the backend's web host (`backend/host-web/src/glue.js`).
 const SESSION_DB_NAME = 'dirac-sw';
-const SESSION_DB_VERSION = 1;
-const SESSION_STORE_NAME = 'client_media_sessions';
+const SESSION_DB_VERSION = 2;
+const SESSION_STORE_NAME = 'media_sessions';
 
-const sessions = new Map<string, SessionInfo>();
+/** How long sessions read from the store are used before reading again. */
+const SESSION_CACHE_MS = 5000;
 
-let sessionDbPromise: Promise<IDBDatabase> | undefined;
+let cached: { at: number; sessions: MediaSession[] } | undefined;
 
-function openSessionDb(): Promise<IDBDatabase> {
-  if (sessionDbPromise) return sessionDbPromise;
-
-  sessionDbPromise = new Promise((resolve, reject) => {
-    let request: IDBOpenDBRequest;
-
-    try {
-      request = indexedDB.open(SESSION_DB_NAME, SESSION_DB_VERSION);
-    } catch (error) {
-      reject(error);
-      return;
-    }
-
-    request.onupgradeneeded = () => {
-      const db = request.result;
-
-      if (!db.objectStoreNames.contains(SESSION_STORE_NAME)) {
-        db.createObjectStore(SESSION_STORE_NAME, { keyPath: 'clientId' });
-      }
+function readSessions(): Promise<MediaSession[]> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(SESSION_DB_NAME, SESSION_DB_VERSION);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      Array.from(db.objectStoreNames).forEach((name) => db.deleteObjectStore(name));
+      db.createObjectStore(SESSION_STORE_NAME, { keyPath: 'slot' });
     };
-
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onclose = () => {
-        sessionDbPromise = undefined;
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const request = db
+        .transaction(SESSION_STORE_NAME, 'readonly')
+        .objectStore(SESSION_STORE_NAME)
+        .getAll();
+      request.onsuccess = () => {
+        db.close();
+        resolve(request.result as MediaSession[]);
       };
-      resolve(db);
-    };
-    request.onerror = () => {
-      sessionDbPromise = undefined;
-      reject(request.error ?? new Error('Failed to open service worker session database'));
+      request.onerror = () => {
+        db.close();
+        reject(request.error);
+      };
     };
   });
-
-  return sessionDbPromise;
 }
 
-function runRequest<T>(
-  mode: IDBTransactionMode,
-  execute: (store: IDBObjectStore) => IDBRequest<T>
-): Promise<T> {
-  return openSessionDb().then(
-    (db) =>
-      new Promise<T>((resolve, reject) => {
-        const transaction = db.transaction(SESSION_STORE_NAME, mode);
-        const store = transaction.objectStore(SESSION_STORE_NAME);
-        const request = execute(store);
-
-        request.onsuccess = () => {
-          resolve(request.result);
-        };
-        request.onerror = () => {
-          reject(request.error ?? new Error('Service worker session request failed'));
-        };
-        transaction.onerror = () => {
-          reject(transaction.error ?? new Error('Service worker session transaction failed'));
-        };
-        transaction.onabort = () => {
-          reject(transaction.error ?? new Error('Service worker session transaction aborted'));
-        };
-      })
-  );
-}
-
-async function putClientSession(session: PersistedClientSession): Promise<void> {
-  await runRequest('readwrite', (store) => store.put(session));
-}
-
-async function getClientSession(clientId: string): Promise<SessionInfo | undefined> {
-  const session = await runRequest<PersistedClientSession | undefined>('readonly', (store) =>
-    store.get(clientId)
-  );
-
-  if (!session) {
-    return undefined;
-  }
-
-  return {
-    accessToken: session.accessToken,
-    baseUrl: session.baseUrl,
-  };
-}
-
-async function deleteClientSession(clientId: string): Promise<void> {
-  await runRequest('readwrite', (store) => store.delete(clientId));
-}
-
-async function listClientSessionIds(): Promise<string[]> {
-  return runRequest('readonly', (store) => store.getAllKeys()).then((keys) =>
-    keys.map((key) => String(key))
-  );
-}
-
-async function cleanupDeadClients() {
-  const activeClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const activeIds = new Set(activeClients.map((c) => c.id));
-
-  Array.from(sessions.keys()).forEach((id) => {
-    if (!activeIds.has(id)) {
-      sessions.delete(id);
-    }
-  });
-
+async function loadSessions(fresh = false): Promise<MediaSession[]> {
+  if (!fresh && cached && Date.now() - cached.at < SESSION_CACHE_MS) return cached.sessions;
   try {
-    const persistedIds = await listClientSessionIds();
-
-    await Promise.all(
-      persistedIds.map(async (id) => {
-        if (!activeIds.has(id)) {
-          await deleteClientSession(id);
-        }
-      })
-    );
+    cached = { at: Date.now(), sessions: await readSessions() };
   } catch {
-    // IndexedDB is optional. Falling back to in-memory sessions keeps media auth working
-    // until the worker is restarted again.
+    // Without the store there is nothing to add; the request goes out as it is.
+    cached = { at: Date.now(), sessions: [] };
   }
+  return cached.sessions;
 }
-
-self.addEventListener('message', (event: ExtendableMessageEvent) => {
-  const client = event.source as Client | null;
-  if (!client) return;
-
-  const message = event.data as SWSessionMessage | undefined;
-  if (!message) return;
-
-  event.waitUntil(
-    (async () => {
-      await cleanupDeadClients();
-
-      if (message.type === 'setSession') {
-        const session = {
-          accessToken: message.accessToken,
-          baseUrl: message.baseUrl,
-        };
-
-        sessions.set(client.id, session);
-
-        try {
-          await putClientSession({
-            clientId: client.id,
-            updatedAt: Date.now(),
-            ...session,
-          });
-        } catch {
-          // IndexedDB persistence is best-effort. Keep the in-memory cache even if IDB fails.
-        }
-        return;
-      }
-
-      if (message.type === 'clearSession') {
-        sessions.delete(client.id);
-
-        try {
-          await deleteClientSession(client.id);
-        } catch {
-          // Best-effort cleanup only.
-        }
-      }
-    })()
-  );
-});
 
 function validMediaRequest(url: string, baseUrl: string): boolean {
   const downloadUrl = new URL('/_matrix/client/v1/media/download', baseUrl);
@@ -205,6 +82,10 @@ function isMediaRequest(url: string): boolean {
   );
 }
 
+// The token only ever goes to the homeserver it belongs to.
+const sessionFor = (url: string, sessions: MediaSession[]): MediaSession | undefined =>
+  sessions.find((session) => validMediaRequest(url, session.baseUrl));
+
 function fetchConfig(token: string): RequestInit {
   return {
     headers: {
@@ -218,42 +99,29 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   const { url, method } = event.request;
 
   if (method !== 'GET') return;
-  // Blob loaders already authorize their requests and own cancellation. Let
-  // the browser execute those unchanged; this bridge serves plain image URLs.
+  // Requests that already carry a token are left alone.
   if (event.request.headers.has('Authorization')) return;
   if (!event.clientId) return;
   if (!isMediaRequest(url)) return;
 
   event.respondWith(
     (async () => {
-      let session = sessions.get(event.clientId);
+      // An account that just logged in is not in the cached list yet.
+      const session =
+        sessionFor(url, await loadSessions()) ?? sessionFor(url, await loadSessions(true));
+      if (!session) return fetch(event.request);
 
-      if (!session) {
-        try {
-          session = await getClientSession(event.clientId);
-        } catch {
-          session = undefined;
-        }
+      const response = await fetch(url, fetchConfig(session.accessToken));
+      if (response.status !== 401) return response;
 
-        if (session) {
-          sessions.set(event.clientId, session);
-        }
-      }
-
-      if (!session || !validMediaRequest(url, session.baseUrl)) {
-        return fetch(event.request);
-      }
-
-      return fetch(url, fetchConfig(session.accessToken));
+      // The token was refreshed since it was read.
+      const renewed = sessionFor(url, await loadSessions(true));
+      if (!renewed || renewed.accessToken === session.accessToken) return response;
+      return fetch(url, fetchConfig(renewed.accessToken));
     })()
   );
 });
 
 self.addEventListener('activate', (event: ExtendableEvent) => {
-  event.waitUntil(
-    (async () => {
-      await self.clients.claim();
-      await cleanupDeadClients();
-    })()
-  );
+  event.waitUntil(self.clients.claim());
 });

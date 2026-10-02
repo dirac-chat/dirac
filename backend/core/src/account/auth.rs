@@ -34,7 +34,10 @@ use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
 use super::{Active, Inner, Phase, timeline::Timelines};
-use crate::error::{Context, Result};
+use crate::{
+    error::{Context, Result},
+    host::MediaSession,
+};
 
 /// How many servers' lookups are kept for a login to pick from.
 const REMEMBERED_SERVERS: usize = 4;
@@ -324,6 +327,17 @@ impl Inner {
         Ok(logged_in)
     }
 
+    /// Hands the host's media route the current access token.
+    async fn publish_media_session(&self, client: &Client) {
+        let session = client.access_token().map(|access_token| MediaSession {
+            homeserver: client.homeserver().to_string(),
+            access_token,
+        });
+        if let Err(error) = self.host.set_media_session(&self.slot, session).await {
+            tracing::warn!(%error, "could not hand the media session to the host");
+        }
+    }
+
     async fn save_session(&self, client: &Client) -> Result<()> {
         let session = client
             .matrix_auth()
@@ -375,6 +389,7 @@ impl Inner {
             s.attention = None;
         });
 
+        self.publish_media_session(&client).await;
         active.sync.start().await;
 
         // Refreshed tokens must outlive this run; a token the server no
@@ -389,6 +404,7 @@ impl Inner {
                         if let Err(error) = this.save_session(&session_client).await {
                             tracing::error!(%error, "could not store the refreshed session");
                         }
+                        this.publish_media_session(&session_client).await;
                     }
                     SessionChange::UnknownToken(data) => {
                         let attention = if data.soft_logout {
@@ -424,6 +440,9 @@ impl Inner {
             tracing::warn!(%error, "the homeserver did not confirm the logout");
         }
         active.stop_tasks();
+        if let Err(error) = self.host.set_media_session(&self.slot, None).await {
+            tracing::warn!(%error, "could not withdraw the media session from the host");
+        }
         self.host
             .remove(&self.session_key())
             .await

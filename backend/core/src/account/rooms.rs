@@ -37,9 +37,12 @@ pub(crate) fn membership(state: RoomState) -> Membership {
     }
 }
 
-/// Whether the room belongs in the `rooms` stream.
+/// Whether the room belongs in the `rooms` stream. A room the SDK has not
+/// named yet is still being filled in by the sync that brought it; it joins
+/// the stream when its name is there, a moment later.
 fn listed(room: &Room) -> bool {
     !matches!(room.state(), RoomState::Left | RoomState::Banned)
+        && room.cached_display_name().is_some()
 }
 
 /// What an event shows, from its raw JSON. Used where no timeline is open:
@@ -161,12 +164,12 @@ fn local_latest(
 
 pub(crate) async fn summarize(room: &Room) -> RoomSummary {
     let info = room.clone_info();
+    // Only ever the name the SDK computed. Computing one here would race
+    // with the sync that is filling the room in, and could leave a name made
+    // from half of its state in the cache.
     let name = match room.cached_display_name() {
         Some(name) => name.to_string(),
-        None => match room.display_name().await {
-            Ok(name) => name.to_string(),
-            Err(_) => room.room_id().to_string(),
-        },
+        None => room.name().unwrap_or_default(),
     };
     let state = room.state();
     let inviter = if state == RoomState::Invited {

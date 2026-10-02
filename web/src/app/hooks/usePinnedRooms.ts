@@ -1,28 +1,26 @@
 import { useCallback, useMemo } from 'react';
-import { useMatrixClient } from './useMatrixClient';
-import { useAccountData } from './useAccountData';
+import { useCommand } from '../../backend/hooks';
+import { useAccountDataContent, useRooms } from './useRooms';
 import { DiracPinnedRoomsContent, AccountDataEvent } from '../../types/matrix/accountData';
+import { Rooms } from '../state/rooms';
 
-const getPinnedRoomIds = (
-  mx: ReturnType<typeof useMatrixClient>,
-  content?: DiracPinnedRoomsContent
-): string[] => {
+const getPinnedRoomIds = (rooms: Rooms, content?: DiracPinnedRoomsContent): string[] => {
   if (!Array.isArray(content?.room_ids)) return [];
 
   return Array.from(
     new Set(
       content.room_ids.filter(
-        (roomId): roomId is string => typeof roomId === 'string' && !!mx.getRoom(roomId)
+        (roomId): roomId is string => typeof roomId === 'string' && !!rooms.get(roomId)
       )
     )
   );
 };
 
 export const usePinnedRoomIds = (): string[] => {
-  const mx = useMatrixClient();
-  const event = useAccountData(AccountDataEvent.DiracPinnedRooms);
+  const rooms = useRooms();
+  const content = useAccountDataContent<DiracPinnedRoomsContent>(AccountDataEvent.DiracPinnedRooms);
 
-  return useMemo(() => getPinnedRoomIds(mx, event?.getContent<DiracPinnedRoomsContent>()), [mx, event]);
+  return useMemo(() => getPinnedRoomIds(rooms, content), [rooms, content]);
 };
 
 export const usePinnedRooms = (): Set<string> => {
@@ -32,43 +30,44 @@ export const usePinnedRooms = (): Set<string> => {
 };
 
 export const usePinnedRoomsActions = () => {
-  const mx = useMatrixClient();
-  const event = useAccountData(AccountDataEvent.DiracPinnedRooms);
+  const rooms = useRooms();
+  const command = useCommand();
+  const content = useAccountDataContent<DiracPinnedRoomsContent>(AccountDataEvent.DiracPinnedRooms);
 
   const setPinnedRooms = useCallback(
     async (roomIds: Iterable<string>) => {
       const pinnedRoomIds = Array.from(
-        new Set(Array.from(roomIds).filter((roomId) => !!mx.getRoom(roomId)))
+        new Set(Array.from(roomIds).filter((roomId) => !!rooms.get(roomId)))
       );
 
-      await mx.setAccountData(AccountDataEvent.DiracPinnedRooms as any, {
-        ...(event?.getContent<DiracPinnedRoomsContent>() ?? {}),
-        room_ids: pinnedRoomIds,
-      } as any);
+      await command('account.setData', {
+        type: AccountDataEvent.DiracPinnedRooms,
+        content: { ...(content ?? {}), room_ids: pinnedRoomIds },
+      });
     },
-    [mx, event]
+    [rooms, command, content]
   );
 
   const pinRoom = useCallback(
     async (roomId: string) => {
-      if (!mx.getRoom(roomId)) return;
+      if (!rooms.get(roomId)) return;
 
-      const pinnedRooms = getPinnedRoomIds(mx, event?.getContent<DiracPinnedRoomsContent>());
+      const pinnedRooms = getPinnedRoomIds(rooms, content);
       if (pinnedRooms.includes(roomId)) return;
 
       await setPinnedRooms([...pinnedRooms, roomId]);
     },
-    [mx, event, setPinnedRooms]
+    [rooms, content, setPinnedRooms]
   );
 
   const unpinRoom = useCallback(
     async (roomId: string) => {
-      const pinnedRooms = getPinnedRoomIds(mx, event?.getContent<DiracPinnedRoomsContent>());
+      const pinnedRooms = getPinnedRoomIds(rooms, content);
       if (!pinnedRooms.includes(roomId)) return;
 
       await setPinnedRooms(pinnedRooms.filter((id) => id !== roomId));
     },
-    [mx, event, setPinnedRooms]
+    [rooms, content, setPinnedRooms]
   );
 
   return { pinRoom, unpinRoom, setPinnedRooms };

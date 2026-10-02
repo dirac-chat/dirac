@@ -24,7 +24,6 @@ import {
   toRem,
 } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
-import { Room } from 'matrix-js-sdk';
 import {
   draggable,
   dropTargetForElements,
@@ -44,13 +43,17 @@ import {
 } from '../../../components/drawer/focusTrap';
 import {
   useOrphanSpaces,
-  useRecursiveChildScopeFactory,
+  useRecursiveChildScope,
   useSpaceChildren,
-} from '../../../state/hooks/roomList';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+} from '../../../state/hooks/roomSelectors';
+import { useCommand } from '../../../../backend/hooks';
+import { RoomSummary } from '../../../../backend/protocol.gen';
+import { useAccountDataContent, useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { aliasOrRoomId } from '../../../state/rooms';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { getSpaceLobbyPath, getSpacePath, joinPathComponent } from '../../pathUtils';
+import { getSpacePath, joinPathComponent } from '../../pathUtils';
 import {
   SidebarAvatar,
   SidebarItem,
@@ -63,15 +66,16 @@ import {
 } from '../../../components/sidebar';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { UnreadBadge } from '../../../components/unread-badge';
-import { getCanonicalAliasOrRoomId, isRoomAlias } from '../../../utils/matrix';
+import { isRoomAlias } from '../../../utils/matrix';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
   ISidebarFolder,
+  InCinnySpacesContent,
   SidebarItems,
   TSidebarItem,
-  makeCinnySpacesContent,
-  parseSidebar,
+  parseSidebarItems,
+  sidebarContent,
   sidebarItemWithout,
   useSidebarItems,
 } from '../../../hooks/useSidebarItems';
@@ -79,22 +83,11 @@ import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useOpenedSidebarFolderAtom } from '../../../state/hooks/openedSidebarFolder';
-import { usePowerLevels } from '../../../hooks/usePowerLevels';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { markAsRead } from '../../../utils/notifications';
 import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
-import { getViaServers } from '../../../plugins/via-servers';
-import { getRoomAvatarUrl } from '../../../utils/room';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
-import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
-import { useRoomCreators } from '../../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../../hooks/useRoomPermissions';
-import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import {
   aggregateNotificationUnread,
   useRoomsNotificationPreferencesContext,
@@ -104,24 +97,17 @@ import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 
 type SpaceMenuProps = {
-  room: Room;
+  room: RoomSummary;
   requestClose: () => void;
   onUnpin?: (roomId: string) => void;
   mobile?: boolean;
 };
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
   ({ room, requestClose, onUnpin, mobile }, ref) => {
-    const mx = useMatrixClient();
-    const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const rooms = useRooms();
+    const command = useCommand();
+    const markAsRead = useMarkAsRead();
     const roomToParents = useAtomValue(roomToParentsAtom);
-    const powerLevels = usePowerLevels(room);
-    const creators = useRoomCreators(room);
-
-    const permissions = useRoomPermissions(creators, powerLevels);
-    const canInvite = permissions.action('invite', mx.getSafeUserId());
-    const openSpaceSettings = useOpenSpaceSettings();
-
-    const [invitePrompt, setInvitePrompt] = useState(false);
 
     const stopMenuPropagation = (evt: React.SyntheticEvent) => {
       if (mobileOrTablet()) {
@@ -132,12 +118,12 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const allChild = useSpaceChildren(
       allRoomsAtom,
       room.roomId,
-      useRecursiveChildScopeFactory(mx, roomToParents)
+      useRecursiveChildScope(rooms, roomToParents)
     );
     const unread = useRoomsUnread(allChild, roomToUnreadAtom);
 
     const handleMarkAsRead = () => {
-      allChild.forEach((childRoomId) => markAsRead(mx, childRoomId, hideActivity));
+      markAsRead(allChild);
       requestClose();
     };
 
@@ -146,19 +132,13 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
       requestClose();
     };
 
-    const handleCopyLink = () => {
-      const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, room.roomId);
-      const viaServers = isRoomAlias(roomIdOrAlias) ? undefined : getViaServers(room);
+    const handleCopyLink = async () => {
+      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
+      // A link by room ID only works with servers to reach the space through.
+      const viaServers = isRoomAlias(roomIdOrAlias)
+        ? undefined
+        : await command('room.via', { roomId: room.roomId }).catch(() => undefined);
       copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
-      requestClose();
-    };
-
-    const handleInvite = () => {
-      setInvitePrompt(true);
-    };
-
-    const handleRoomSettings = () => {
-      openSpaceSettings(room.roomId);
       requestClose();
     };
 
@@ -170,9 +150,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
         onPointerDown={stopMenuPropagation}
         onTouchStart={stopMenuPropagation}
       >
-        {invitePrompt && room && (
-          <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
-        )}
         <Box
           direction="Column"
           gap="100"
@@ -209,20 +186,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
         >
           <MenuItem
-            onClick={handleInvite}
-            variant="Primary"
-            fill="None"
-            size={mobile ? '400' : '300'}
-            after={<Icon size="100" src={Icons.UserPlus} />}
-            radii="300"
-            aria-pressed={invitePrompt}
-            disabled={!canInvite}
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Invite
-            </Text>
-          </MenuItem>
-          <MenuItem
             onClick={handleCopyLink}
             size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.Link} />}
@@ -230,16 +193,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Copy Link
-            </Text>
-          </MenuItem>
-          <MenuItem
-            onClick={handleRoomSettings}
-            size={mobile ? '400' : '300'}
-            after={<Icon size="100" src={Icons.Setting} />}
-            radii="300"
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Space Settings
             </Text>
           </MenuItem>
         </Box>
@@ -418,7 +371,7 @@ const useDnDMonitor = (
 };
 
 type SpaceTabProps = {
-  space: Room;
+  spaceId: string;
   selected: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
   folder?: ISidebarFolder;
@@ -426,7 +379,7 @@ type SpaceTabProps = {
   disabled?: boolean;
   onUnpin?: (roomId: string) => void;
 };
-function SpaceTab({
+function SpaceTabView({
   space,
   selected,
   onClick,
@@ -434,9 +387,8 @@ function SpaceTab({
   onDragging,
   disabled,
   onUnpin,
-}: SpaceTabProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+}: Omit<SpaceTabProps, 'spaceId'> & { space: RoomSummary }) {
+  const rooms = useRooms();
   const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
@@ -446,7 +398,7 @@ function SpaceTab({
   const allChild = useSpaceChildren(
     allRoomsAtom,
     space.roomId,
-    useRecursiveChildScopeFactory(mx, roomToParents)
+    useRecursiveChildScope(rooms, roomToParents)
   );
   const unread = aggregateNotificationUnread(notificationPreferences, allChild, roomToUnread);
 
@@ -501,7 +453,7 @@ function SpaceTab({
           <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
             <RoomAvatar
               roomId={space.roomId}
-              src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
+              src={space.avatarUrl}
               alt={space.name}
               renderFallback={() => (
                 <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
@@ -556,6 +508,13 @@ function SpaceTab({
   );
 }
 
+/** One space in the sidebar. It follows the space: a rename shows at once. */
+function SpaceTab({ spaceId, ...props }: SpaceTabProps) {
+  const space = useRoomSummary(spaceId);
+  if (!space) return null;
+  return <SpaceTabView space={space} {...props} />;
+}
+
 type OpenedSpaceFolderProps = {
   folder: ISidebarFolder;
   onClose: MouseEventHandler<HTMLButtonElement>;
@@ -602,8 +561,7 @@ function ClosedSpaceFolder({
   onDragging,
   disabled,
 }: ClosedSpaceFolderProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const rooms = useRooms();
   const handlerRef = useRef<HTMLButtonElement | null>(null);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -615,7 +573,7 @@ function ClosedSpaceFolder({
   const dropType = dropState?.type;
 
   const tooltipName =
-    folder.name ?? folder.content.map((i) => mx.getRoom(i)?.name ?? '').join(', ') ?? 'Unnamed';
+    folder.name ?? folder.content.map((i) => rooms.get(i)?.name ?? '').join(', ') ?? 'Unnamed';
 
   return (
     <SidebarItem
@@ -636,14 +594,14 @@ function ClosedSpaceFolder({
         {(tooltipRef) => (
           <SidebarFolder ref={tooltipRef}>
             {folder.content.map((sId) => {
-              const space = mx.getRoom(sId);
+              const space = rooms.get(sId);
               if (!space) return null;
 
               return (
                 <SidebarAvatar key={sId} size="200" radii="300">
                   <RoomAvatar
                     roomId={space.roomId}
-                    src={getRoomAvatarUrl(mx, space, 96, useAuthentication) ?? undefined}
+                    src={space.avatarUrl}
                     alt={space.name}
                     renderFallback={() => (
                       <Text size="Inherit">
@@ -671,10 +629,24 @@ type SpaceTabsProps = {
 };
 export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
   const navigate = useNavigate();
-  const mx = useMatrixClient();
+  const rooms = useRooms();
+  const command = useCommand();
+  const spacesContent = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
   const screenSize = useScreenSizeContext();
   const roomToParents = useAtomValue(roomToParentsAtom);
-  const orphanSpaces = useOrphanSpaces(mx, allRoomsAtom, roomToParents);
+  const orphanSpaces = useOrphanSpaces(rooms, allRoomsAtom, roomToParents);
+
+  // Shows the new arrangement at once and stores it in the account data.
+  const saveSidebar = useCallback(
+    (items: SidebarItems, showNow: (items: SidebarItems) => void) => {
+      const content = sidebarContent(spacesContent, items);
+      showNow(parseSidebarItems(rooms, orphanSpaces, content));
+      command('account.setData', { type: AccountDataEvent.CinnySpaces, content }).catch(
+        () => undefined
+      );
+    },
+    [rooms, command, spacesContent, orphanSpaces]
+  );
   const [sidebarItems, localEchoSidebarItem] = useSidebarItems(orphanSpaces);
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
   const [openedFolder, setOpenedFolder] = useAtom(useOpenedSidebarFolderAtom());
@@ -805,11 +777,9 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
           newItems.push(i);
         });
 
-        const newSpacesContent = makeCinnySpacesContent(mx, newItems);
-        localEchoSidebarItem(parseSidebar(mx, orphanSpaces, newSpacesContent));
-        mx.setAccountData(AccountDataEvent.CinnySpaces as any, newSpacesContent as any);
+        saveSidebar(newItems, localEchoSidebarItem);
       },
-      [mx, sidebarItems, setOpenedFolder, localEchoSidebarItem, orphanSpaces]
+      [sidebarItems, setOpenedFolder, localEchoSidebarItem, saveSidebar]
     )
   );
 
@@ -820,7 +790,7 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
     const targetSpaceId = target.getAttribute('data-id');
     if (!targetSpaceId) return;
 
-    const spacePath = getSpacePath(getCanonicalAliasOrRoomId(mx, targetSpaceId));
+    const spacePath = getSpacePath(aliasOrRoomId(rooms, targetSpaceId));
     if (screenSize === ScreenSize.Mobile) {
       navigate(spacePath);
       return;
@@ -832,7 +802,7 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
       return;
     }
 
-    navigate(getSpaceLobbyPath(getCanonicalAliasOrRoomId(mx, targetSpaceId)));
+    navigate(spacePath);
   };
 
   const handleFolderToggle: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -849,13 +819,9 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
   const handleUnpin = useCallback(
     (roomId: string) => {
       if (orphanSpaces.includes(roomId)) return;
-      const newItems = sidebarItemWithout(sidebarItems, roomId);
-
-      const newSpacesContent = makeCinnySpacesContent(mx, newItems);
-      localEchoSidebarItem(parseSidebar(mx, orphanSpaces, newSpacesContent));
-      mx.setAccountData(AccountDataEvent.CinnySpaces as any, newSpacesContent as any);
+      saveSidebar(sidebarItemWithout(sidebarItems, roomId), localEchoSidebarItem);
     },
-    [mx, sidebarItems, orphanSpaces, localEchoSidebarItem]
+    [sidebarItems, orphanSpaces, localEchoSidebarItem, saveSidebar]
   );
 
   if (sidebarItems.length === 0) return null;
@@ -868,26 +834,20 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
             if (openedFolder.has(item.id)) {
               return (
                 <OpenedSpaceFolder key={item.id} folder={item} onClose={handleFolderToggle}>
-                  {item.content.map((sId) => {
-                    const space = mx.getRoom(sId);
-                    if (!space) return null;
-                    return (
-                      <SpaceTab
-                        key={space.roomId}
-                        space={space}
-                        selected={space.roomId === selectedSpaceId}
-                        onClick={handleSpaceClick}
-                        folder={item}
-                        onDragging={setDraggingItem}
-                        disabled={
-                          typeof draggingItem === 'object'
-                            ? draggingItem.spaceId === space.roomId
-                            : false
-                        }
-                        onUnpin={orphanSpaces.includes(space.roomId) ? undefined : handleUnpin}
-                      />
-                    );
-                  })}
+                  {item.content.map((sId) => (
+                    <SpaceTab
+                      key={sId}
+                      spaceId={sId}
+                      selected={sId === selectedSpaceId}
+                      onClick={handleSpaceClick}
+                      folder={item}
+                      onDragging={setDraggingItem}
+                      disabled={
+                        typeof draggingItem === 'object' ? draggingItem.spaceId === sId : false
+                      }
+                      onUnpin={orphanSpaces.includes(sId) ? undefined : handleUnpin}
+                    />
+                  ))}
                 </OpenedSpaceFolder>
               );
             }
@@ -906,18 +866,15 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
             );
           }
 
-          const space = mx.getRoom(item);
-          if (!space) return null;
-
           return (
             <SpaceTab
-              key={space.roomId}
-              space={space}
-              selected={space.roomId === selectedSpaceId}
+              key={item}
+              spaceId={item}
+              selected={item === selectedSpaceId}
               onClick={handleSpaceClick}
               onDragging={setDraggingItem}
-              disabled={typeof draggingItem === 'string' ? draggingItem === space.roomId : false}
-              onUnpin={orphanSpaces.includes(space.roomId) ? undefined : handleUnpin}
+              disabled={typeof draggingItem === 'string' ? draggingItem === item : false}
+              onUnpin={orphanSpaces.includes(item) ? undefined : handleUnpin}
             />
           );
         })}

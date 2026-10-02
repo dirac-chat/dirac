@@ -4,11 +4,8 @@ import React, {
   RefObject,
   forwardRef,
   useCallback,
-  useMemo,
   useState,
 } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
-import { Room } from 'matrix-js-sdk';
 import {
   Avatar,
   Box,
@@ -22,7 +19,6 @@ import {
   toRem,
   Line,
   RectCords,
-  Badge,
   Spinner,
 } from 'folds';
 import { useFocusWithin, useHover } from 'react-aria';
@@ -32,98 +28,46 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
-import { StackedAvatar } from '../../components/stacked-avatar';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import {
-  getDirectRoomAvatarUrl,
-  getMemberAvatarMxc,
-  getMemberDisplayName,
-  getRoomAvatarUrl,
-} from '../../utils/room';
 import { nameInitials } from '../../utils/common';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { usePowerLevels } from '../../hooks/usePowerLevels';
 import { copyToClipboard } from '../../utils/dom';
-import { markAsRead } from '../../utils/notifications';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
-import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
-import { TypingIndicator } from '../../components/typing-indicator';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
-import {
-  getCanonicalAliasOrRoomId,
-  getMxIdLocalPart,
-  isRoomAlias,
-  mxcUrlToHttp,
-} from '../../utils/matrix';
-import { getViaServers } from '../../plugins/via-servers';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { isRoomAlias } from '../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { RoomSettingsPage } from '../../state/roomSettings';
-import { useSpaceOptionally } from '../../hooks/useSpace';
 import {
   getRoomNotificationModeIcon,
   RoomNotificationMode,
   shouldShowRoomNotificationBadge,
-  shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
-import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../hooks/useRoomPermissions';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useEncryptedSearchAvailability } from '../message-index/useEncryptedSearchAvailability';
-import { useCallMembers, useOptionalCallSession } from '../../hooks/useCall';
-import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
-import { callChatAtom } from '../../state/callEmbed';
-import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
-import { useLivekitSupport } from '../../hooks/useLivekitSupport';
-import { areCallsDisabled } from '../../utils/desktop';
-import { UserAvatar } from '../../components/user-avatar';
-import * as css from './styles.css';
 import { PopOut } from '../../components/popout';
-
-const CALL_MEMBER_AVATAR_LIMIT = 3;
-
-type CallParticipant = {
-  userId: string;
-  name: string;
-  avatarUrl?: string;
-};
+import { useCommand } from '../../../backend/hooks';
+import { RoomSummary } from '../../../backend/protocol.gen';
+import { useRoomSummary, useRooms } from '../../hooks/useRooms';
+import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { aliasOrRoomId, roomAvatarMxc } from '../../state/rooms';
 
 type RoomNavItemMenuProps = {
-  room: Room;
+  room: RoomSummary;
   requestClose: () => void;
-  notificationMode?: RoomNotificationMode;
 };
 const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
-  ({ room, requestClose, notificationMode }, ref) => {
-    const mx = useMatrixClient();
-    const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
-    const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
-    const { unavailableReason: encryptedSearchUnavailableReason } =
-      useEncryptedSearchAvailability();
+  ({ room, requestClose }, ref) => {
+    const rooms = useRooms();
+    const command = useCommand();
+    const markAsRead = useMarkAsRead();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
-    const powerLevels = usePowerLevels(room);
-    const creators = useRoomCreators(room);
 
-    const permissions = useRoomPermissions(creators, powerLevels);
-    const canInvite = permissions.action('invite', mx.getSafeUserId());
-    const openRoomSettings = useOpenRoomSettings();
-    const space = useSpaceOptionally();
-
-    const [invitePrompt, setInvitePrompt] = useState(false);
     const pinnedRooms = usePinnedRooms();
     const { pinRoom, unpinRoom } = usePinnedRoomsActions();
     const pinned = pinnedRooms.has(room.roomId);
@@ -138,34 +82,23 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       }, [pinned, pinRoom, room.roomId, unpinRoom])
     );
 
-    const isEncrypted = room.hasEncryptionStateEvent();
-
     const handleMarkAsRead = () => {
-      markAsRead(mx, room.roomId, hideActivity, { clearThreads: true });
+      markAsRead(room.roomId);
       requestClose();
     };
 
-    const handleInvite = () => {
-      setInvitePrompt(true);
-    };
-
-    const handleCopyLink = () => {
-      const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, room.roomId);
-      const viaServers = isRoomAlias(roomIdOrAlias) ? undefined : getViaServers(room);
+    const handleCopyLink = async () => {
+      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
+      // A link by room ID only works with servers to reach the room through.
+      const viaServers = isRoomAlias(roomIdOrAlias)
+        ? undefined
+        : await command('room.via', { roomId: room.roomId }).catch(() => undefined);
       copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
-      requestClose();
-    };
-
-    const handleRoomSettings = () => {
-      openRoomSettings(room.roomId, space?.roomId);
       requestClose();
     };
 
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
-        {invitePrompt && room && (
-          <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
-        )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
             onClick={handleMarkAsRead}
@@ -178,48 +111,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
-          <RoomNotificationModeSwitcher roomId={room.roomId}>
-            {(handleOpen, opened, changing) => (
-              <MenuItem
-                size="300"
-                after={
-                  changing ? (
-                    <Spinner size="100" variant="Secondary" />
-                  ) : (
-                    <Icon size="100" src={getRoomNotificationModeIcon(notificationMode)} />
-                  )
-                }
-                radii="300"
-                aria-pressed={opened}
-                onClick={handleOpen}
-              >
-                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                  Notifications
-                </Text>
-              </MenuItem>
-            )}
-          </RoomNotificationModeSwitcher>
           <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
-          {isEncrypted && encryptedSearchIndex && (
-            <MenuItem
-              onClick={() => {
-                openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
-                requestClose();
-              }}
-              size="300"
-              after={
-                <Icon
-                  size="100"
-                  src={encryptedSearchUnavailableReason ? Icons.Warning : Icons.Search}
-                />
-              }
-              radii="300"
-            >
-              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                {encryptedSearchUnavailableReason ? 'Search Index Unavailable' : 'Search Index'}
-              </Text>
-            </MenuItem>
-          )}
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -241,20 +133,6 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
             </Text>
           </MenuItem>
           <MenuItem
-            onClick={handleInvite}
-            variant="Primary"
-            fill="None"
-            size="300"
-            after={<Icon size="100" src={Icons.UserPlus} />}
-            radii="300"
-            aria-pressed={invitePrompt}
-            disabled={!canInvite}
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Invite
-            </Text>
-          </MenuItem>
-          <MenuItem
             onClick={handleCopyLink}
             size="300"
             after={<Icon size="100" src={Icons.Link} />}
@@ -262,16 +140,6 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Copy Link
-            </Text>
-          </MenuItem>
-          <MenuItem
-            onClick={handleRoomSettings}
-            size="300"
-            after={<Icon size="100" src={Icons.Setting} />}
-            radii="300"
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Room Settings
             </Text>
           </MenuItem>
         </Box>
@@ -309,26 +177,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   }
 );
 
-function CallChatToggle() {
-  const [chat, setChat] = useAtom(callChatAtom);
-
-  return (
-    <IconButton
-      onClick={() => setChat(!chat)}
-      aria-pressed={chat}
-      aria-label="Toggle Chat"
-      variant="Background"
-      fill="None"
-      size="300"
-      radii="300"
-    >
-      <Icon size="50" src={Icons.Message} filled={chat} />
-    </IconButton>
-  );
-}
-
 type RoomNavItemProps = {
-  room: Room;
+  roomId: string;
   selected: boolean;
   linkPath: string;
   notificationMode?: RoomNotificationMode;
@@ -337,7 +187,8 @@ type RoomNavItemProps = {
   itemOptions?: ReactNode;
   dragHandleRef?: RefObject<HTMLElement>;
 };
-export function RoomNavItem({
+
+function RoomNavRow({
   room,
   selected,
   showAvatar,
@@ -346,9 +197,7 @@ export function RoomNavItem({
   linkPath,
   itemOptions,
   dragHandleRef,
-}: RoomNavItemProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+}: Omit<RoomNavItemProps, 'roomId'> & { room: RoomSummary }) {
   const screenSize = useScreenSizeContext();
   const selectedRoomId = useSelectedRoom();
   // On mobile the room list is reached two ways: navigating to an index route
@@ -363,10 +212,6 @@ export function RoomNavItem({
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
-  const typingMember = useRoomTypingMember(room.roomId).filter(
-    (receipt) => receipt.userId !== mx.getUserId()
-  );
-  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode);
   const showNotificationBadge = shouldShowRoomNotificationBadge(
     notificationPreferences,
     room.roomId,
@@ -392,64 +237,13 @@ export function RoomNavItem({
   };
 
   const optionsVisible = hover || !!menuAnchor;
-  const callRoom = room.isCallRoom();
-  const callSession = useOptionalCallSession(room, callRoom);
-  const callMembers = useCallMembers(room, callSession);
-  const startCall = useCallStart(direct);
-  const callEmbed = useCallEmbed();
-  const callPref = useAtomValue(useCallPreferencesAtom());
-  const livekitSupported = useLivekitSupport();
-  const callParticipants = useMemo<CallParticipant[]>(() => {
-    if (!callRoom || callMembers.length === 0) return [];
 
-    const seen = new Set<string>();
-
-    return callMembers.reduce<CallParticipant[]>((acc, member) => {
-      const { userId } = member;
-      if (!userId || seen.has(userId)) return acc;
-
-      seen.add(userId);
-
-      const name = getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
-      const avatarMxc = getMemberAvatarMxc(room, userId);
-      const avatarUrl = avatarMxc
-        ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 48, 48) ?? undefined
-        : undefined;
-
-      acc.push({ userId, name, avatarUrl });
-      return acc;
-    }, []);
-  }, [callMembers, callRoom, mx, room, useAuthentication]);
-  const visibleCallParticipants = callParticipants.slice(0, CALL_MEMBER_AVATAR_LIMIT);
-  const callParticipantCount = callParticipants.length;
-
-  const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
-    // Falls through to plain navigation; the call view then explains that
-    // calls are disabled instead of silently doing nothing.
-    if (areCallsDisabled()) {
-      return;
-    }
-    if (!livekitSupported && callMembers.length === 0) {
-      return;
-    }
-    if (callEmbed) {
-      return;
-    }
-    if (selected) {
-      evt.preventDefault();
-      startCall(room, callPref);
-    }
-  };
   const avatarNode = (
     <Avatar size="200" radii="400">
       {showAvatar ? (
         <RoomAvatar
           roomId={room.roomId}
-          src={
-            direct
-              ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-              : getRoomAvatarUrl(mx, room, 96, useAuthentication)
-          }
+          src={roomAvatarMxc(room, direct)}
           alt={room.name}
           renderFallback={() => (
             <Text as="span" size="H6">
@@ -465,8 +259,8 @@ export function RoomNavItem({
           }}
           filled={selected}
           size="100"
-          joinRule={room.getJoinRule()}
-          roomType={room.getType()}
+          joinRule={room.joinRule}
+          roomType={room.roomType}
         />
       )}
     </Avatar>
@@ -479,11 +273,6 @@ export function RoomNavItem({
           {room.name}
         </Text>
       </Box>
-      {!optionsVisible && !hideRoomActivity && !unread && !selected && typingMember.length > 0 && (
-        <Badge size="300" variant="Secondary" fill="Soft" radii="Pill" outlined>
-          <TypingIndicator size="300" disableAnimation />
-        </Badge>
-      )}
       {!optionsVisible && unread && (
         <UnreadBadgeCenter>
           <UnreadBadge
@@ -494,33 +283,6 @@ export function RoomNavItem({
       )}
       {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
         <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
-      )}
-      {callParticipantCount > 0 && (
-        <Box as="span" className={css.CallActivity}>
-          <Box as="span" className={css.CallAvatarStack}>
-            {visibleCallParticipants.map((participant) => (
-              <StackedAvatar
-                key={participant.userId}
-                size="200"
-                variant="Background"
-                radii="Pill"
-                title={participant.name}
-              >
-                <UserAvatar
-                  userId={participant.userId}
-                  src={participant.avatarUrl}
-                  alt={participant.name}
-                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                />
-              </StackedAvatar>
-            ))}
-          </Box>
-          <Badge className={css.CallCount} variant="Critical" fill="Solid" size="400">
-            <Text as="span" size="L400" truncate>
-              {optionsVisible ? callParticipantCount : `${callParticipantCount} Live`}
-            </Text>
-          </Badge>
-        </Box>
       )}
     </Box>
   );
@@ -533,6 +295,7 @@ export function RoomNavItem({
       highlight={unread !== undefined}
       aria-selected={selected}
       data-hover={!!menuAnchor}
+      data-room-id={room.roomId}
       onContextMenu={handleContextMenu}
       {...hoverProps}
       {...focusWithinProps}
@@ -554,22 +317,14 @@ export function RoomNavItem({
           >
             {avatarNode}
           </Box>
-          <NavLink
-            to={linkPath}
-            replace={replaceHistory}
-            onClick={callRoom ? handleStartCall : undefined}
-          >
+          <NavLink to={linkPath} replace={replaceHistory}>
             <NavItemContent style={{ paddingLeft: 0, ...navItemContentStyle }}>
               {contentNode}
             </NavItemContent>
           </NavLink>
         </Box>
       ) : (
-        <NavLink
-          to={linkPath}
-          replace={replaceHistory}
-          onClick={callRoom ? handleStartCall : undefined}
-        >
+        <NavLink to={linkPath} replace={replaceHistory}>
           <NavItemContent style={navItemContentStyle}>{contentNode}</NavItemContent>
         </NavLink>
       )}
@@ -577,51 +332,52 @@ export function RoomNavItem({
         <NavItemOptions>
           {itemOptions}
           {optionsVisible && (
-            <>
-              {selected && (callEmbed?.roomId === room.roomId || callRoom) && <CallChatToggle />}
-              <PopOut
-                anchor={menuAnchor}
-                offset={menuAnchor?.width === 0 ? 0 : undefined}
-                alignOffset={menuAnchor?.width === 0 ? 0 : -5}
-                position="Bottom"
-                align={menuAnchor?.width === 0 ? 'Start' : 'End'}
-                content={
-                  <FocusTrap
-                    focusTrapOptions={{
-                      initialFocus: false,
-                      returnFocusOnDeactivate: false,
-                      onDeactivate: () => setMenuAnchor(undefined),
-                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                      allowOutsideClick: drawerAwareAllowOutsideClick,
-                      isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                      isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                      escapeDeactivates: stopPropagation,
-                    }}
-                  >
-                    <RoomNavItemMenu
-                      room={room}
-                      requestClose={() => setMenuAnchor(undefined)}
-                      notificationMode={notificationMode}
-                    />
-                  </FocusTrap>
-                }
-              >
-                <IconButton
-                  onClick={handleOpenMenu}
-                  aria-pressed={!!menuAnchor}
-                  variant="Background"
-                  fill="None"
-                  size="300"
-                  radii="300"
-                  data-nav-keep-open
+            <PopOut
+              anchor={menuAnchor}
+              offset={menuAnchor?.width === 0 ? 0 : undefined}
+              alignOffset={menuAnchor?.width === 0 ? 0 : -5}
+              position="Bottom"
+              align={menuAnchor?.width === 0 ? 'Start' : 'End'}
+              content={
+                <FocusTrap
+                  focusTrapOptions={{
+                    initialFocus: false,
+                    returnFocusOnDeactivate: false,
+                    onDeactivate: () => setMenuAnchor(undefined),
+                    clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                    allowOutsideClick: drawerAwareAllowOutsideClick,
+                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                    escapeDeactivates: stopPropagation,
+                  }}
                 >
-                  <Icon size="50" src={Icons.VerticalDots} />
-                </IconButton>
-              </PopOut>
-            </>
+                  <RoomNavItemMenu room={room} requestClose={() => setMenuAnchor(undefined)} />
+                </FocusTrap>
+              }
+            >
+              <IconButton
+                onClick={handleOpenMenu}
+                aria-pressed={!!menuAnchor}
+                aria-label="Room options"
+                variant="Background"
+                fill="None"
+                size="300"
+                radii="300"
+                data-nav-keep-open
+              >
+                <Icon size="50" src={Icons.VerticalDots} />
+              </IconButton>
+            </PopOut>
           )}
         </NavItemOptions>
       )}
     </NavItem>
   );
+}
+
+/** One room in a room list. It follows the room: a rename shows at once. */
+export function RoomNavItem({ roomId, ...props }: RoomNavItemProps) {
+  const room = useRoomSummary(roomId);
+  if (!room) return null;
+  return <RoomNavRow room={room} {...props} />;
 }

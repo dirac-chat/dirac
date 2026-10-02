@@ -60,6 +60,47 @@ export async function deleteDatabases(prefix) {
   );
 }
 
+// Media sessions, in the store the service worker reads them from. The names
+// here are the service worker's; see `web/src/sw.ts`.
+const MEDIA_DATABASE = 'dirac-sw';
+const MEDIA_STORE = 'media_sessions';
+
+function openMedia() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(MEDIA_DATABASE, 2);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      Array.from(database.objectStoreNames).forEach((name) => database.deleteObjectStore(name));
+      database.createObjectStore(MEDIA_STORE, { keyPath: 'slot' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function withMediaStore(run) {
+  const database = await openMedia();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(MEDIA_STORE, 'readwrite');
+      run(transaction.objectStore(MEDIA_STORE));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+export async function mediaSessionSet(slot, baseUrl, accessToken) {
+  await withMediaStore((store) => store.put({ slot, baseUrl, accessToken, updatedAt: Date.now() }));
+}
+
+export async function mediaSessionRemove(slot) {
+  await withMediaStore((store) => store.delete(slot));
+}
+
 // The bus the hub worker and the account workers talk over.
 export function openBus(name, onMessage) {
   const channel = new BroadcastChannel(name);
