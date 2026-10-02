@@ -55,6 +55,7 @@ import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRoom
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
 import { useCommand } from '../../../backend/hooks';
+import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
@@ -245,6 +246,8 @@ function RoomNavRow({
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+  // A room under the pointer or the focus is likely to be opened next.
+  useWarmRoom(room.roomId, hover && !selected);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
   const notificationPreferences = useRoomsNotificationPreferencesContext();
