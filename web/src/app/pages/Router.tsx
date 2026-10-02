@@ -51,6 +51,7 @@ import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
+import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
@@ -174,6 +175,9 @@ export const createRouter = (
                           crashes can't take the rest of the client down with it. */}
                       <FeatureErrorBoundary label="Notifications">
                         <ClientNonUIFeatures />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Device verification">
+                        <DeviceVerification />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />

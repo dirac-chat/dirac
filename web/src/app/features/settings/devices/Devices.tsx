@@ -185,13 +185,20 @@ function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
         after={
           !edit && (
             <Box shrink="No" alignItems="Center" gap="200">
-              {device.verified ? (
+              {device.verified && (
                 <Badge variant="Success" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Verified</Text>
                 </Badge>
-              ) : (
+              )}
+              {!device.verified && device.hasKeys && (
                 <Badge variant="Critical" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Unverified</Text>
+                </Badge>
+              )}
+              {/* A device that takes no part in encryption has nothing to verify. */}
+              {!device.hasKeys && (
+                <Badge variant="Secondary" fill="Soft" radii="Pill" outlined>
+                  <Text size="L400">No Encryption</Text>
                 </Badge>
               )}
               <Chip variant="Secondary" radii="Pill" onClick={() => setEdit(true)}>

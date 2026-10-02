@@ -31,8 +31,17 @@ type RecoveryDialogProps = {
   /** Without it the dialog can only be left through what it shows. */
   onClose?: () => void;
   children: ReactNode;
+  testId?: string;
+  /** Told to the tests, for a dialog that goes through phases. */
+  phase?: string;
 };
-function RecoveryDialog({ title, onClose, children }: RecoveryDialogProps) {
+export function RecoveryDialog({
+  title,
+  onClose,
+  children,
+  testId = 'recovery-dialog',
+  phase,
+}: RecoveryDialogProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -44,7 +53,7 @@ function RecoveryDialog({ title, onClose, children }: RecoveryDialogProps) {
             escapeDeactivates: onClose ? stopPropagation : false,
           }}
         >
-          <Dialog variant="Surface" data-testid="recovery-dialog">
+          <Dialog variant="Surface" data-testid={testId} data-phase={phase}>
             <Header
               style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
               variant="Surface"
@@ -78,6 +87,45 @@ const recoverFailure = (error: unknown): string => {
   }
   return error instanceof Error ? error.message : 'Unexpected Error!';
 };
+
+type UseAnotherDeviceProps = {
+  onAsked: () => void;
+  disabled?: boolean;
+};
+/**
+ * Asks the account's other devices to verify this one. The verification
+ * dialog takes over from there, wherever the user is.
+ */
+function UseAnotherDevice({ onAsked, disabled }: UseAnotherDeviceProps) {
+  const command = useCommand();
+  const [state, ask] = useAsyncCallback<void, unknown, []>(
+    useCallback(async () => {
+      await command('verification.request', {});
+      onAsked();
+    }, [command, onAsked])
+  );
+  const asking = state.status === AsyncStatus.Loading;
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="Secondary"
+        fill="Soft"
+        disabled={disabled || asking}
+        before={asking && <Spinner size="200" variant="Secondary" />}
+        onClick={() => ask().catch(() => undefined)}
+      >
+        <Text size="B400">Use Another Device</Text>
+      </Button>
+      {state.status === AsyncStatus.Error && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+        </Text>
+      )}
+    </>
+  );
+}
 
 type VerifyWithRecoveryProps = {
   onClose: () => void;
@@ -129,6 +177,10 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
         >
           <Text size="B400">Verify</Text>
         </Button>
+        <Text size="T300">
+          Or compare a few emoji with a device of yours that is verified already.
+        </Text>
+        <UseAnotherDevice onAsked={onClose} disabled={loading} />
       </Box>
     </RecoveryDialog>
   );
@@ -257,9 +309,10 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
         Encrypted messages from before this login cannot be read here.
       </Text>
       <Text size="T300">
-        Verifying with another device is not available in this version yet. Set up recovery on a
-        device that is verified, then enter its key here.
+        Verify it with a device of yours that is verified already: both show a few emoji, and you
+        say whether they are the same.
       </Text>
+      <UseAnotherDevice onAsked={onClose} />
       <Button onClick={onClose} variant="Secondary" fill="Soft">
         <Text size="B400">Close</Text>
       </Button>

@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `members`, `notifications`, `recovery`, `room`, `room-settings` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `members`, `notifications`, `recovery`, `room`, `room-settings`, `settings` and `verification` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -62,6 +62,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | |
 | sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
+| verification | `node tests/verification.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 
 `pack-media-latency` shares `PACK_TEST_URL` with the other pack suites but defaults to port 8089. `message-index` loads the blank page `perf/fts-benchmark.html`, which is why it reads `FTS_BENCH_URL`. `indexed-mentions` and `room-display-name` use the `recent-mentions` harness page, and `sticker-animation`, `animation-review` and `pack-media-latency` use the `pack-media` one.
 
@@ -96,6 +97,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 - **settings-navigation**: swiping between the settings menu and its pages on mobile: retained input and scroll position, gestures that must not navigate, history depth, nested surfaces, resizing, the landscape safe area, and the desktop layout.
 - **sticker-animation**: stickers and emoji in the timeline paint more than one frame, also while hovered, focused and on a mobile viewport, and show a still frame under reduced motion.
 - **timeline-touch**: touch handling on timeline rows, images, avatars, links and reactions: long press, tap, drag, scroll and momentum, a second finger, layout shifts, double tap, and the drawer that a long press opens.
+- **verification**: verifying a device with another one, in the real app against a real homeserver, with a browser per device of one account. A new device cannot read an encrypted message and asks the first device instead of entering the recovery key (asking again when the first has not heard of it yet). The first says who asks and accepts, both show the same seven emoji, one confirms and waits, the other confirms, and both say that it is done. The new device then reads the message and lists both devices as verified. A third device asks and is declined: it says so and stays unverified. It needs what `app` needs, and an account that has never used encryption.
 
 ## Other files
 

@@ -130,3 +130,26 @@ export const eventually = async (check, { timeout = 30_000, every = 250 } = {}) 
     });
   }
 };
+
+/**
+ * Types a message into the composer of the open room and sends it.
+ *
+ * A browser tells the editor where the caret is a moment after the click
+ * that put it there. A script types sooner than that, and what it types too
+ * early is dropped: so the text is checked, and typed again if it is not
+ * all there.
+ */
+export const say = async (page, text) => {
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.click();
+  await eventually(async () => {
+    await page.keyboard.type(text);
+    const typed = (await composer.innerText()).trim();
+    if (typed === text) return true;
+    // Part of it may have gone in: start over from an empty composer.
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    return false;
+  });
+  await page.keyboard.press('Enter');
+};

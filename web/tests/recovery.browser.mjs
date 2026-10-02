@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -98,9 +98,7 @@ const run = async () => {
   // It writes in an encrypted room, and the key of the message goes to the
   // backup on the homeserver.
   await openVault(first, vault);
-  await first.locator('[data-editable-name="RoomInput"]').click();
-  await first.keyboard.type(SECRET);
-  await first.keyboard.press('Enter');
+  await say(first, SECRET);
   await first.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
   await eventually(async () => {
     const version = await outside.get('/room_keys/version').catch(() => undefined);
@@ -137,8 +135,8 @@ const run = async () => {
   assert.equal(await second.getByTestId('recovery-tab').count(), 0);
 
   // The settings list the account's devices: this one, and the others. The
-  // account vouches for the two that hold its identity, and not for the one
-  // that only ever talked to the homeserver.
+  // account vouches for the two that hold its identity; the one that only
+  // ever talked to the homeserver takes no part in encryption.
   await second.getByTestId('account-tab').click();
   await second.getByRole('button', { name: 'Devices', exact: true }).click();
   await second
@@ -149,7 +147,7 @@ const run = async () => {
   const others = second.getByTestId('other-devices');
   await current.getByText('Verified', { exact: true }).waitFor(PATIENCE);
   const stranger = others.locator(`[data-device-id="${outside.deviceId}"]`);
-  await stranger.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+  await stranger.getByText('No Encryption', { exact: true }).waitFor(PATIENCE);
   const sibling = others.locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`);
   await sibling.getByText('Verified', { exact: true }).waitFor(PATIENCE);
   assert.equal(await others.locator('[data-device-id]').count(), 2);
