@@ -168,8 +168,8 @@ const mutedRoomIdsOf = (overrides: RoomNotificationOverrides): Set<string> =>
  * while offline, on an account that has neither source, is adopted away on the
  * next start instead of being retried — the push failed, the dirty flag did not
  * survive the restart, and the empty account now wins. Accepted for now: it is
- * the same gap the spec already documents for "push fails while remote exists,
- * then the app restarts", and the persisted dirty flag deferred there is what
+ * the same gap as "push fails while remote exists,
+ * then the app restarts" (docs/notifications.md, Reconcile rules), and a persisted dirty flag is what
  * would close both.
  */
 export const readRemoteOverrides = (

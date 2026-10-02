@@ -1138,7 +1138,7 @@ export const Message = as<'div', MessageProps>(
           `priority` is opacity), so tinting here recolors the message content with
           no layout shift. `display: contents` keeps this wrapper out of the box
           tree entirely — the body stays a direct flex child of the column, exactly
-          as when nothing failed — while colour still inherits through it. The
+          as when nothing failed — while color still inherits through it. The
           quoted reply, reactions and thread summary sit outside it so a failed
           reply never paints the original message in the error tone.
         */}

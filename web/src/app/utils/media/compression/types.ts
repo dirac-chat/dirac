@@ -1,5 +1,5 @@
 // Shared types for the opt-in original-image compression and the unconditional
-// geo-data stripping features. See docs/image-compression-spec.md.
+// geo-data stripping features. See docs/media.md, "Image compression on upload".
 
 export type CompressionCategory = 'lossy' | 'lossless' | 'transparent' | 'animated';
 

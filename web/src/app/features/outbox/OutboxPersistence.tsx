@@ -7,8 +7,8 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { forgetTextSend, outboxAtom, restoreOutboxEntries } from '../../state/outbox';
 
 /**
- * The journal half of the outbox (spec §5.2), kept out of `OutboxManager` so
- * the manager stays a pure in-memory pipeline driver:
+ * The journal half of the outbox (see docs/sending.md, Journal), kept out of
+ * `OutboxManager` so the manager stays a pure in-memory pipeline driver:
  *
  * - on mount, restores this user's unconfirmed sends into the tray (after
  *   reconciling them against what the rooms already contain);
@@ -98,15 +98,16 @@ export function OutboxPersistence() {
       const txnId = mEvent.getTxnId();
       if (!txnId) return;
       // `SENT` = the server took it; `null` = the id swap on the remote echo;
-      // `CANCELLED` = the user pressed Delete on a failed echo (§4.1). Anything
-      // else (SENDING/QUEUED/NOT_SENT) is exactly what the record is for.
+      // `CANCELLED` = the user pressed Delete on a failed echo (see
+      // docs/sending.md, Failed text messages). Anything else
+      // (SENDING/QUEUED/NOT_SENT) is exactly what the record is for.
       const { status } = mEvent;
       if (status === EventStatus.SENT || status === null || status === EventStatus.CANCELLED) {
         settle(txnId);
       }
     };
 
-    // Belt and suspenders (spec §5.2): a remote echo that arrives without the local
+    // Belt and suspenders: a remote echo that arrives without the local
     // echo still around to be updated — e.g. it was sent from here, then the
     // timeline was reset — carries our transaction id in `unsigned`.
     const handleTimeline: RoomEventHandlerMap[RoomEvent.Timeline] = (

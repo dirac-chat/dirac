@@ -27,6 +27,7 @@ type TauriWindow = Window & {
 
 const SOURCE_CODE_URL = 'https://github.com/dirac-chat/dirac';
 const RELEASES_URL = 'https://github.com/dirac-chat/dirac/releases';
+const PRIVACY_URL = 'https://dirac.chat/privacy.html';
 
 export function About({ requestClose }: AboutProps) {
   const mx = useMatrixClient();
@@ -92,7 +93,13 @@ export function About({ requestClose }: AboutProps) {
                       <Text size="H3">{displayName}</Text>
                       <Text size="T200">v{appVersion}</Text>
                     </Box>
-                    <Text>A Matrix chat client.</Text>
+                    <Text>A Matrix chat client, built on Cinny.</Text>
+                    <Text size="T200">
+                      Published by Marduk Institute, LLC.{' '}
+                      <a href={PRIVACY_URL} rel="noreferrer noopener" target="_blank">
+                        Privacy policy
+                      </a>
+                    </Text>
                   </Box>
 
                   <Box gap="200" wrap="Wrap">
@@ -187,6 +194,27 @@ export function About({ requestClose }: AboutProps) {
                       paddingLeft: config.space.S400,
                     }}
                   >
+                    <li>
+                      <Text size="T300">
+                        {displayName} is based on{' '}
+                        <a
+                          href="https://github.com/cinnyapp/cinny"
+                          rel="noreferrer noopener"
+                          target="_blank"
+                        >
+                          Cinny
+                        </a>
+                        , which is © Ajay Bura and contributors, and is released under the terms of{' '}
+                        <a
+                          href="https://www.gnu.org/licenses/agpl-3.0.html"
+                          rel="noreferrer noopener"
+                          target="_blank"
+                        >
+                          AGPL 3.0
+                        </a>
+                        .
+                      </Text>
+                    </li>
                     <li>
                       <Text size="T300">
                         The{' '}
@@ -291,6 +319,34 @@ export function About({ requestClose }: AboutProps) {
                           rel="noreferrer noopener"
                         >
                           CC-BY 4.0
+                        </a>
+                        .
+                      </Text>
+                    </li>
+                    <li>
+                      <Text size="T300">
+                        <a
+                          href="https://github.com/catdad-experiments/libheif-js"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          libheif-js
+                        </a>{' '}
+                        packages{' '}
+                        <a
+                          href="https://github.com/strukturag/libheif"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          libheif
+                        </a>
+                        , which is © struktur AG, used under the terms of{' '}
+                        <a
+                          href="https://www.gnu.org/licenses/lgpl-3.0.html"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          LGPL 3.0
                         </a>
                         .
                       </Text>

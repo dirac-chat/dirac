@@ -28,7 +28,7 @@ function ExportKeys() {
         const blob = new Blob([encKeys], {
           type: 'text/plain;charset=us-ascii',
         });
-        await saveFile(blob, 'cinny-keys.txt');
+        await saveFile(blob, 'dirac-keys.txt');
       },
       [mx]
     )

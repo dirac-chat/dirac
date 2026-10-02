@@ -151,15 +151,15 @@ const launch = async () => {
   // First run only: put the session into localStorage before the app boots.
   await context.addInitScript(
     ({ s, hs, cache }) => {
-      if (!localStorage.getItem('cinny_access_token')) {
-        localStorage.setItem('cinny_access_token', s.accessToken);
-        localStorage.setItem('cinny_device_id', s.deviceId);
-        localStorage.setItem('cinny_user_id', s.userId);
-        localStorage.setItem('cinny_hs_base_url', hs);
+      if (!localStorage.getItem('dirac_access_token')) {
+        localStorage.setItem('dirac_access_token', s.accessToken);
+        localStorage.setItem('dirac_device_id', s.deviceId);
+        localStorage.setItem('dirac_user_id', s.userId);
+        localStorage.setItem('dirac_hs_base_url', hs);
       }
       localStorage.setItem('dirac_perf', '1');
       localStorage.setItem('dirac_perf_raw_ids', '1');
-      if (cache === 'empty') localStorage.removeItem('cinny_message_cache');
+      if (cache === 'empty') localStorage.removeItem('dirac_message_cache');
       if (cache === 'full') {
         // Simulate a long-used client: 5000 cached messages of realistic size.
         const c = {};
@@ -173,7 +173,7 @@ const launch = async () => {
             msgtype: 'm.text',
           };
         }
-        localStorage.setItem('cinny_message_cache', JSON.stringify(c));
+        localStorage.setItem('dirac_message_cache', JSON.stringify(c));
       }
     },
     { s: session, hs: HS, cache: has('fullcache') ? 'full' : has('emptycache') ? 'empty' : 'keep' }

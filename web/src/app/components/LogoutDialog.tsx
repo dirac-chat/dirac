@@ -22,7 +22,8 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
       useCallback(async () => {
         // Before the reload in `logoutClient`: outbox records can hold plaintext
         // media staged for encrypted rooms, so they die with the session
-        // (spec §5.2). Only this user's records — the DB is keyed by userId.
+        // (see docs/sending.md, Logout). Only this user's records — the DB is
+        // keyed by userId.
         await purgeOutbox(mx);
         await logoutClient(mx);
       }, [mx])

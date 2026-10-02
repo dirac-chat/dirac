@@ -1,4 +1,4 @@
-const CACHE_KEY = 'cinny_message_cache';
+const CACHE_KEY = 'dirac_message_cache';
 const MAX_CACHE_SIZE = 5000;
 // Upper bound on how long a dirty cache may wait for an idle period before it
 // is written anyway, so continuous activity (scrolling, a busy room) still

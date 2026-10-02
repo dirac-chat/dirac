@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 type MessageCacheModule = typeof import('./message-cache');
 
-const CACHE_KEY = 'cinny_message_cache';
+const CACHE_KEY = 'dirac_message_cache';
 const MAX_CACHE_SIZE = 5000;
 
 let stored: string | null = null;

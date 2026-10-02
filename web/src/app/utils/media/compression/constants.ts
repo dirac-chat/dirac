@@ -1,5 +1,5 @@
-// All tunable numbers for the compression feature live here (the spec's
-// "Default values (v1)" section). Keeping them in one place avoids drift.
+// All tunable numbers for the compression feature live here (see
+// "Compression defaults" in docs/media.md). Keeping them in one place avoids drift.
 
 import {
   CategoryThresholdSetting,

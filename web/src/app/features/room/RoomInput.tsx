@@ -734,9 +734,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         });
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
         setOutbox({ type: 'ADD', entry });
-        // Crash journal (spec §5.2), fire-and-forget: the atom stays the source
-        // of truth for this session and the record only matters if we never get
-        // as far as issuing the sends.
+        // Crash journal (see docs/sending.md, Journal), fire-and-forget: the atom
+        // stays the source of truth for this session and the record only matters
+        // if we never get as far as issuing the sends.
         persistMediaEntry(mx, entry);
         // Ownership hand-off, deliberately not `handleRemoveUpload`: the entry
         // still needs these files' upload atoms (adopting an upload the board
@@ -853,7 +853,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       // Own the txn id so the send can be journaled and, after a crash, resent
       // under the same id — the homeserver dedupes by (device, txnId), so a
-      // retry of a send that did reach it cannot double-post (spec §4.1).
+      // retry of a send that did reach it cannot double-post (see
+      // docs/sending.md, Failed text messages).
       const txnId = mx.makeTxnId();
       perfMark('send:submit');
       persistTextSend(mx, { txnId, roomId, threadId, content });

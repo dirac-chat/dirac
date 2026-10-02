@@ -4,8 +4,8 @@ export enum AccountDataEvent {
   IgnoredUserList = 'm.ignored_user_list',
 
   CinnySpaces = 'in.cinny.spaces',
-  CinnyPinnedRooms = 'in.cinny.pinned_rooms',
 
+  DiracPinnedRooms = 'chat.dirac.pinned_rooms',
   DiracHiddenMedia = 'chat.dirac.hidden_media',
   DiracRoomNotifications = 'chat.dirac.room_notifications',
 
@@ -24,7 +24,7 @@ export enum AccountDataEvent {
 
 export type MDirectContent = Record<string, string[]>;
 
-export type CinnyPinnedRoomsContent = {
+export type DiracPinnedRoomsContent = {
   room_ids?: string[];
 };
 

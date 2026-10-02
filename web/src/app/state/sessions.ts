@@ -35,22 +35,22 @@ export function setFallbackSession(
   userId: string,
   baseUrl: string
 ) {
-  localStorage.setItem('cinny_access_token', accessToken);
-  localStorage.setItem('cinny_device_id', deviceId);
-  localStorage.setItem('cinny_user_id', userId);
-  localStorage.setItem('cinny_hs_base_url', baseUrl);
+  localStorage.setItem('dirac_access_token', accessToken);
+  localStorage.setItem('dirac_device_id', deviceId);
+  localStorage.setItem('dirac_user_id', userId);
+  localStorage.setItem('dirac_hs_base_url', baseUrl);
 }
 export const removeFallbackSession = () => {
-  localStorage.removeItem('cinny_hs_base_url');
-  localStorage.removeItem('cinny_user_id');
-  localStorage.removeItem('cinny_device_id');
-  localStorage.removeItem('cinny_access_token');
+  localStorage.removeItem('dirac_hs_base_url');
+  localStorage.removeItem('dirac_user_id');
+  localStorage.removeItem('dirac_device_id');
+  localStorage.removeItem('dirac_access_token');
 };
 export const getFallbackSession = (): Session | undefined => {
-  const baseUrl = localStorage.getItem('cinny_hs_base_url');
-  const userId = localStorage.getItem('cinny_user_id');
-  const deviceId = localStorage.getItem('cinny_device_id');
-  const accessToken = localStorage.getItem('cinny_access_token');
+  const baseUrl = localStorage.getItem('dirac_hs_base_url');
+  const userId = localStorage.getItem('dirac_user_id');
+  const deviceId = localStorage.getItem('dirac_device_id');
+  const accessToken = localStorage.getItem('dirac_access_token');
 
   if (baseUrl && userId && deviceId && accessToken) {
     const session: Session = {

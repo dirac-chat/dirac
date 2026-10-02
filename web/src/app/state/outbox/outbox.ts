@@ -28,9 +28,9 @@ type JotaiStore = ReturnType<typeof createStore>;
  *   sends are issued, because the SDK local echo takes over from there.
  * - `failed` — terminal until the user retries.
  * - `interrupted` — restored from the persistence journal after a restart, and
- *   paused: the manager never touches it until the user presses Resume (spec
- *   §4.2, "no auto-resume" — a silent send hours after the app was closed is a
- *   footgun).
+ *   paused: the manager never touches it until the user presses Resume (see
+ *   docs/sending.md, Restore after restart — a silent send hours after the app
+ *   was closed is a footgun).
  */
 export type OutboxEntryStatus =
   | 'uploading'
@@ -128,9 +128,9 @@ export type SendErrorKind = 'network' | 'server';
 
 /**
  * Split a send/upload failure into "the request never got an answer" and "the
- * server answered no" (spec §5.7). Only the first is safe to retry on its own:
- * the second is the homeserver's verdict and repeating it just repeats the
- * rejection.
+ * server answered no" (see docs/sending.md, Retries). Only the first is safe to
+ * retry on its own: the second is the homeserver's verdict and repeating it
+ * just repeats the rejection.
  *
  * What matrix-js-sdk 41.2.0 actually rejects with:
  * - `mx.uploadContent` (`http-api/index.ts`): `DOMException('Aborted',
@@ -173,12 +173,12 @@ export const classifySendError = (error: unknown): SendErrorKind => {
   }
 
   const httpStatus = typeof err.httpStatus === 'number' ? err.httpStatus : undefined;
-  // Gateway/upstream failures are transient by nature (spec §5.7).
+  // Gateway/upstream failures are transient by nature.
   if (httpStatus !== undefined && httpStatus >= 500) return 'network';
 
   const errcode = typeof err.errcode === 'string' && err.errcode ? err.errcode : undefined;
   // Rate limiting after the SDK has already backed off is a "come back later",
-  // not a refusal (spec §5.7).
+  // not a refusal.
   if (errcode === 'M_LIMIT_EXCEEDED') return 'network';
 
   if (errcode !== undefined || httpStatus !== undefined) return 'server';

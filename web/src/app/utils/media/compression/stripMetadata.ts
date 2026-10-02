@@ -5,7 +5,7 @@
 // JPEG / PNG / WebP containers WITHOUT re-encoding pixels. Camera/lens/exposure
 // EXIF and PNG text chunks (character cards / AI-gen payloads) are preserved.
 //
-// See docs/image-compression-spec.md → Metadata policy.
+// See docs/media.md, "Metadata policy".
 
 const ascii = new TextDecoder('ascii');
 const readAscii = (b: Uint8Array, s: number, n: number) => ascii.decode(b.subarray(s, s + n));

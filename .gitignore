@@ -12,3 +12,18 @@ src-tauri/gen/apple/
 
 # Claude Code local config (preview launch configs, personal settings)
 .claude/
+
+# Local files
+.local/
+CLAUDE.local.md
+AGENTS.local.md
+
+# Secrets and local state
+.env*
+.dev.vars*
+*.key
+*.keystore
+*.base64
+sessions.json
+perf-rooms.json
+profile-*/

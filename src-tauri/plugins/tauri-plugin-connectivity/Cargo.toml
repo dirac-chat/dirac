@@ -9,7 +9,7 @@ version = "0.1.0"
 license = "AGPL-3.0-only"
 keywords = [ "tauri-plugin", "connectivity", "network" ]
 categories = [ "gui", "web-programming" ]
-authors = [ "suzu-shii" ]
+authors = [ "Marduk Institute, LLC" ]
 edition = "2021"
 rust-version = "1.77.2"
 # Required: tauri-build reads DEP_<links>_ANDROID_LIBRARY_PATH to wire the

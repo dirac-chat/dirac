@@ -2,7 +2,7 @@
 /*
  * Synthetic-data seeder and activity generator for performance testing.
  *
- * Usage (run from the cinny/ directory so node_modules resolve):
+ * Usage (run from the web/ directory so node_modules resolve):
  *   PERF_SESSIONS=path/to/sessions.json PERF_HS=https://matrix.example node perf/seed.mjs seed
  *   PERF_SESSIONS=... node perf/seed.mjs activity --room dm-peer1 --interval 8
  *   PERF_SESSIONS=... node perf/seed.mjs burst --room group-7 --count 50

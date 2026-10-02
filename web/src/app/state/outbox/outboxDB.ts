@@ -3,7 +3,7 @@ import { IContent } from 'matrix-js-sdk';
 import { IReplyDraft, TUploadCaption, TUploadMetadata } from '../room/roomInputDrafts';
 
 /**
- * The outbox's crash-recovery journal (spec §5.2).
+ * The outbox's crash-recovery journal (see docs/sending.md, Journal).
  *
  * Deliberately *not* a mirror of `outboxAtom`: the atom is the source of truth
  * for a live session, and these records only ever answer "what had the user
@@ -11,10 +11,10 @@ import { IReplyDraft, TUploadCaption, TUploadMetadata } from '../room/roomInputD
  * create → (media→text hand-off) → delete, and nothing else; per-progress
  * updates would be pure noise.
  *
- * Records are keyed by userId (multi-account, spec §5.8) and purged on logout:
- * a media record holds the **plaintext** original of a file bound for an
- * encrypted room — same trust level as the crypto store, and it must not
- * outlive the session.
+ * Records are keyed by userId (multi-account) and purged on logout (see
+ * docs/sending.md, Logout): a media record holds the **plaintext** original of
+ * a file bound for an encrypted room — same trust level as the crypto store,
+ * and it must not outlive the session.
  */
 const DB_NAME = 'dirac-outbox';
 const DB_VERSION = 1;
@@ -171,7 +171,7 @@ export const getOutboxRecords = (userId: string): Promise<OutboxRecord[]> =>
     store.index(USER_ID_INDEX).getAll(IDBKeyRange.only(userId))
   );
 
-/** Logout purge — this user's records only (spec §5.8, multi-account). */
+/** Logout purge — this user's records only (multi-account). */
 export const deleteUserOutboxRecords = (userId: string): Promise<void> =>
   openOutboxDb().then(
     (db) =>

@@ -19,7 +19,7 @@ type PersistedClientSession = SessionInfo & {
   updatedAt: number;
 };
 
-const SESSION_DB_NAME = 'cinny-sw';
+const SESSION_DB_NAME = 'dirac-sw';
 const SESSION_DB_VERSION = 1;
 const SESSION_STORE_NAME = 'client_media_sessions';
 

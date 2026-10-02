@@ -6,8 +6,8 @@
         "urls": [
             "http://localhost:8080",
             "http://127.0.0.1:8080",
-            "http://localhost:44548",
-            "http://127.0.0.1:44548"
+            "http://localhost:43917",
+            "http://127.0.0.1:43917"
         ]
     },
     "windows": [

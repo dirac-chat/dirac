@@ -8,7 +8,7 @@ import { isAndroid } from './user-agent';
 // event whenever that answer changes. "No network at all" is reported as
 // metered, which is the conservative answer for an "only on unmetered" feature.
 //
-// The plugin is registered only on Android (see the desktop repo's
+// The plugin is registered only on Android (see
 // `src-tauri/src/lib.rs`), so every call here has to survive the command simply
 // not existing.
 

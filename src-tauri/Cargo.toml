@@ -3,8 +3,8 @@
 [package]
 name = "dirac"
 version = "1.9.2"
-description = "A Matrix chat client"
-authors = ["Ajay Bura", "suzu-shii"]
+description = "A Matrix chat client for desktop, Android and the web"
+authors = ["Marduk Institute, LLC", "Ajay Bura"]
 license = "AGPL-3.0-only"
 repository = "https://github.com/dirac-chat/dirac"
 default-run = "dirac"

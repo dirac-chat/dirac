@@ -21,7 +21,7 @@ export function WelcomePage() {
             title={`Welcome to ${displayName}`}
             subTitle={
               <span>
-                A Matrix chat client.{' '}
+                A Matrix chat client. See the{' '}
                 <a
                   href="https://github.com/dirac-chat/dirac/releases"
                   target="_blank"

@@ -30,7 +30,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": "v1Compatible",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -40,7 +40,9 @@
     ],
     "resources": [],
     "externalBin": [],
-    "copyright": "",
+    "publisher": "Marduk Institute, LLC",
+    "homepage": "https://dirac.chat",
+    "copyright": "Marduk Institute, LLC and contributors",
     "category": "SocialNetworking",
     "shortDescription": "A Matrix chat client",
     "longDescription": "",
@@ -51,9 +53,9 @@
     },
     "macOS": {
       "frameworks": [],
-      "minimumSystemVersion": "",
+      "minimumSystemVersion": "10.13",
       "exceptionDomain": "",
-      "signingIdentity": null,
+      "signingIdentity": "-",
       "providerShortName": null,
       "entitlements": null
     },
@@ -75,7 +77,7 @@
       "endpoints": [
         "https://github.com/dirac-chat/dirac/releases/latest/download/latest.json"
       ],
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRFNkVFMEZENDQ4RTE4NjcKUldSbkdJNUUvZUJ1VHJHanp6ZEVKWTlVK3VTSEVrL1I2ZjhiV01vTUdGSTdvdWRXR1pwOTlCaHoK",
       "windows": {
         "installMode": "basicUi"
       }

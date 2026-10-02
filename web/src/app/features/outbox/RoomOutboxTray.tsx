@@ -29,8 +29,9 @@ const fileName = (file: TUploadContent): string => ('name' in file ? file.name :
 
 /**
  * Entries restored from a previous session show their age once they are over a
- * day old (spec §4.2) — they are still resumable, but the user should know how
- * stale the content is before sending it.
+ * day old (see docs/sending.md, Restore after restart) — they are still
+ * resumable, but the user should know how stale the content is before sending
+ * it.
  */
 const entryAge = (createdAt: number): string | undefined => {
   const elapsed = Date.now() - createdAt;
@@ -254,8 +255,8 @@ type OutboxTextCardProps = {
 };
 /**
  * A text message that was submitted in a previous session and never confirmed
- * (spec §4.1, "Failure after refresh"). There is no upload and no progress —
- * just the message and the two ways out of it.
+ * (see docs/sending.md, Failed text messages). There is no upload and no
+ * progress — just the message and the two ways out of it.
  */
 function OutboxTextCard({ entry, threadBadge }: OutboxTextCardProps) {
   const mx = useMatrixClient();
@@ -281,7 +282,7 @@ function OutboxTextCard({ entry, threadBadge }: OutboxTextCardProps) {
       // away, this resolves to the same event instead of double-posting.
       resendTextEntry(mx, entry).catch(() => {
         // The SDK owns the local echo from here: a repeat failure surfaces as
-        // the in-timeline failed message (phase 1), and the journal record
+        // the in-timeline failed message, and the journal record
         // survives untouched for the next restart.
       });
     } catch {

@@ -21,7 +21,7 @@ import { TUploadItem } from '../room/roomInputDrafts';
 import { TUploadContent } from '../../utils/matrix';
 
 // The journal is best-effort: a failed IndexedDB write costs crash recovery,
-// never the send itself, so every call site is fire-and-forget (spec §5.2).
+// never the send itself, so every call site is fire-and-forget.
 const journalError = (error: unknown) => {
   console.warn('[Outbox] Persistence write failed:', error);
 };
@@ -142,9 +142,9 @@ export const forgetOutboxEntry = (mx: MatrixClient, entry: OutboxEntry): void =>
 };
 
 /**
- * Logout purge (spec §5.2/§5.8). Media records hold plaintext originals of
- * files bound for encrypted rooms, so they must not outlive the session — but a
- * failure here must not block the logout either.
+ * Logout purge (see docs/sending.md, Logout). Media records hold plaintext
+ * originals of files bound for encrypted rooms, so they must not outlive the
+ * session — but a failure here must not block the logout either.
  */
 export const purgeOutbox = (mx: MatrixClient): Promise<void> => {
   const userId = mx.getUserId();
@@ -213,7 +213,8 @@ const scanTimelinesForTxn = (start: EventTimeline | null, txnId: string): boolea
  * Did this send actually land? The SDK's own pending-event persistence is inert
  * under `Chronological` ordering, so an unconfirmed record means either the
  * send never completed *or* the confirmation arrived while we were closed —
- * only the room's own timeline can tell the two apart (spec §5.2).
+ * only the room's own timeline can tell the two apart (see docs/sending.md,
+ * Restore after restart).
  */
 const isTxnConfirmed = (room: Room, record: TextOutboxRecord): boolean => {
   if (scanTimelinesForTxn(room.getLiveTimeline(), record.txnId)) return true;
@@ -270,8 +271,9 @@ const restoreEntry = (record: OutboxRecord): OutboxEntry => {
     roomId: record.roomId,
     threadId: record.threadId,
     createdAt: record.createdAt,
-    // Paused, never auto-resumed (spec §4.2): the user's send intent is old
-    // enough that a silent send would be a surprise.
+    // Paused, never auto-resumed (see docs/sending.md, Restore after restart):
+    // the user's send intent is old enough that a silent send would be a
+    // surprise.
     status: 'interrupted',
     caption: record.caption,
     replyTo: record.replyTo,

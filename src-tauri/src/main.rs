@@ -17,7 +17,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
     #[cfg(all(desktop, not(debug_assertions)))]
-    let port = 44548;
+    let port = 43917;
 
     // `mut` is only needed on desktop (proxy + localhost URL rewrites below).
     #[cfg_attr(not(desktop), allow(unused_mut))]

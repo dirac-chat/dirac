@@ -37,7 +37,8 @@ const CONCURRENT_UPLOADS = 3;
 const PROGRESS_THROTTLE_MS = 200;
 // A network-classified failure while we still believe we are connected gets a
 // couple of quiet retries before it becomes a terminal, user-visible failure
-// (spec §5.7). Offline is not this case: there the reconnect resumes us.
+// (see docs/sending.md, Retries). Offline is not this case: there the
+// reconnect resumes us.
 const RETRY_DELAYS_MS = [2000, 5000];
 
 // Sends are fire-and-forget (the composer freed on submit), so the promise
@@ -401,7 +402,8 @@ export function OutboxManager() {
         const runtime = ensureRuntime(entry);
 
         // Restored from the journal and paused until the user says Resume
-        // (spec §4.2): never auto-resumed, however connected we are.
+        // (see docs/sending.md, Restore after restart): never auto-resumed,
+        // however connected we are.
         if (entry.status === 'interrupted') return;
 
         // Terminal until the user presses Retry.

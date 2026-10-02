@@ -115,8 +115,9 @@ function ClientRootOptions({ mx }: { mx?: MatrixClient }) {
                     if (mx) {
                       // Purge this user's outbox journal first — it can hold
                       // plaintext media for encrypted rooms and must not
-                      // outlive the session (spec §5.2). `logoutClient` reloads
-                      // the page, so it has to wait for the purge either way.
+                      // outlive the session (see docs/sending.md, Logout).
+                      // `logoutClient` reloads the page, so it has to wait for
+                      // the purge either way.
                       purgeOutbox(mx).finally(() => logoutClient(mx));
                       return;
                     }
@@ -150,7 +151,8 @@ const useLogoutListener = (mx?: MatrixClient) => {
       syncSessionToSW();
       mx?.stopClient();
       // Forced logout (the server invalidated our token) is still a logout: the
-      // outbox journal can hold plaintext media for encrypted rooms (spec §5.2).
+      // outbox journal can hold plaintext media for encrypted rooms (see
+      // docs/sending.md, Logout).
       if (mx) await purgeOutbox(mx);
       await mx?.clearStores();
       window.localStorage.clear();

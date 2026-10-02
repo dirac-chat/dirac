@@ -28,7 +28,7 @@ test('avatar variants normalize legacy/authenticated URLs and measured DPR sizes
   assert.equal(
     avatarMxc(
       mx,
-      'https://matrix.test/_matrix/client/v1/media/thumbnail/server/id?width=100&_cinny_avatar_retry=1'
+      'https://matrix.test/_matrix/client/v1/media/thumbnail/server/id?width=100&_dirac_avatar_retry=1'
     ),
     'mxc://server/id'
   );

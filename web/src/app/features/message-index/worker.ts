@@ -336,7 +336,7 @@ async function initDatabase(userId: string): Promise<void> {
   let DbClass;
   try {
     const poolUtil = await sqlite3.installOpfsSAHPoolVfs({
-      name: 'cinny-msg-index',
+      name: 'dirac-msg-index',
       initialCapacity: 6,
     });
     DbClass = poolUtil.OpfsSAHPoolDb;
