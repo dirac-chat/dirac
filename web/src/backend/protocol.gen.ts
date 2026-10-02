@@ -322,11 +322,47 @@ export type JoinParams = { idOrAlias: string, via: Array<string>, };
  */
 export type KeyedOp<T> = { "op": "upsert", value: T, } | { "op": "remove", key: string, };
 
+export type ListNotificationsParams = { 
+/**
+ * Where to go on from: the `nextToken` of the page before.
+ */
+from?: string, 
+/**
+ * How many to ask the homeserver for, 100 at most.
+ */
+limit: number, 
+/**
+ * Only the ones the push rules mark as naming the user.
+ */
+onlyHighlights: boolean, };
+
 /**
  * One change to a list stream. The operations are those of the SDK's
  * `VectorDiff`, so list streams are forwarded almost unchanged.
  */
 export type ListOp<T> = { "op": "append", values: Array<T>, } | { "op": "clear" } | { "op": "pushFront", value: T, } | { "op": "pushBack", value: T, } | { "op": "popFront" } | { "op": "popBack" } | { "op": "insert", index: number, value: T, } | { "op": "set", index: number, value: T, } | { "op": "remove", index: number, } | { "op": "truncate", length: number, } | { "op": "reset", values: Array<T>, };
+
+/**
+ * An event the homeserver's push rules notified about, from its record of
+ * them.
+ */
+export type ListedNotification = { roomId: string, 
+/**
+ * Whether the account has read past the event.
+ */
+read: boolean, 
+/**
+ * When the homeserver made the notification, in milliseconds.
+ */
+ts: number, highlight: boolean, 
+/**
+ * The full event, decrypted where this device has the key.
+ */
+event: JsonValue, 
+/**
+ * The sender as the room knows them, when it does.
+ */
+senderName?: string, senderAvatarUrl?: string, };
 
 /**
  * The result of a successful login: the account's permanent key.
@@ -422,6 +458,11 @@ sound: boolean,
 highlight: boolean, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
+
+/**
+ * A page of the homeserver's record of notifications, newest first.
+ */
+export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
 
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
@@ -881,6 +922,7 @@ export interface Commands {
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
@@ -955,6 +997,7 @@ export const COMMANDS = {
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'notifications.list': { scope: 'account' },
   'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },

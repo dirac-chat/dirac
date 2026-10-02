@@ -1,13 +1,16 @@
 //! Events the account's push rules say to tell the user about.
 
-use dirac_protocol::notifications::Notification;
+use dirac_protocol::{
+    BackendError, ErrorCode, RawRequestParams,
+    notifications::{ListNotificationsParams, ListedNotification, Notification, NotificationsPage},
+};
 use std::time::Duration;
 
 use matrix_sdk::{
     Room,
     deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
     executor::spawn,
-    ruma::{OwnedUserId, events::AnySyncTimelineEvent, push::Action, serde::Raw},
+    ruma::{OwnedUserId, RoomId, events::AnySyncTimelineEvent, push::Action, serde::Raw},
     sleep::sleep,
     sync::Notification as SyncNotification,
 };
@@ -128,6 +131,95 @@ async fn describe(notification: &SyncNotification, room: &Room) -> Option<Notifi
 }
 
 impl Active {
+    /// A page of the homeserver's record of notifications.
+    pub(super) async fn list_notifications(
+        &self,
+        params: ListNotificationsParams,
+    ) -> Result<NotificationsPage> {
+        let mut query = vec![("limit".to_owned(), params.limit.clamp(1, 100).to_string())];
+        if let Some(from) = params.from {
+            query.push(("from".to_owned(), from));
+        }
+        if params.only_highlights {
+            query.push(("only".to_owned(), "highlight".to_owned()));
+        }
+        let response = self
+            .raw_request(RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/notifications".to_owned(),
+                query: Some(query),
+                body: None,
+            })
+            .await
+            .map_err(|error| {
+                // Some homeservers keep no such record at all.
+                let missing = error.matrix.as_ref().is_some_and(|m| {
+                    m.errcode == "M_UNRECOGNIZED" || (m.status == 404 && m.errcode == "M_NOT_FOUND")
+                });
+                if missing {
+                    BackendError::new(
+                        ErrorCode::Unsupported,
+                        "the homeserver keeps no list of notifications",
+                    )
+                } else {
+                    error
+                }
+            })?;
+
+        let mut notifications = Vec::new();
+        for item in response["notifications"].as_array().into_iter().flatten() {
+            let Some(room_id) = item["room_id"].as_str() else {
+                continue;
+            };
+            // A room the account has left still has its record.
+            let Some(room) = RoomId::parse(room_id)
+                .ok()
+                .and_then(|room_id| self.client.get_room(&room_id))
+            else {
+                continue;
+            };
+            let mut event = item["event"].clone();
+            if event["type"] == ENCRYPTED
+                && let Ok(raw) = serde_json::value::to_raw_value(&event)
+            {
+                let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
+                if let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                    && let Ok(read) = serde_json::from_str(read.raw().json().get())
+                {
+                    event = read;
+                }
+            }
+            let sender = event["sender"]
+                .as_str()
+                .and_then(|sender| OwnedUserId::try_from(sender).ok());
+            let member = match &sender {
+                Some(sender) => room.get_member_no_sync(sender).await.ok().flatten(),
+                None => None,
+            };
+            notifications.push(ListedNotification {
+                room_id: room_id.to_owned(),
+                read: item["read"].as_bool().unwrap_or(false),
+                ts: item["ts"].as_u64().unwrap_or(0),
+                highlight: item["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|action| action["set_tweak"] == "highlight" && action["value"] != false),
+                event,
+                sender_name: member
+                    .as_ref()
+                    .and_then(|member| member.display_name().map(str::to_owned)),
+                sender_avatar_url: member
+                    .as_ref()
+                    .and_then(|member| member.avatar_url().map(|url| url.to_string())),
+            });
+        }
+        Ok(NotificationsPage {
+            notifications,
+            next_token: response["next_token"].as_str().map(str::to_owned),
+        })
+    }
+
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {
         let mut feed = self.notifications.subscribe();
         emitter.snap(&None::<Notification>);

@@ -34,3 +34,49 @@ pub struct Notification {
     /// The push rules mark the event as one that names the user.
     pub highlight: bool,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListNotificationsParams {
+    /// Where to go on from: the `nextToken` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    /// How many to ask the homeserver for, 100 at most.
+    pub limit: u32,
+    /// Only the ones the push rules mark as naming the user.
+    #[serde(default)]
+    pub only_highlights: bool,
+}
+
+/// An event the homeserver's push rules notified about, from its record of
+/// them.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedNotification {
+    pub room_id: String,
+    /// Whether the account has read past the event.
+    pub read: bool,
+    /// When the homeserver made the notification, in milliseconds.
+    pub ts: u64,
+    pub highlight: bool,
+    /// The full event, decrypted where this device has the key.
+    pub event: Json,
+    /// The sender as the room knows them, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_avatar_url: Option<String>,
+}
+
+/// A page of the homeserver's record of notifications, newest first.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationsPage {
+    pub notifications: Vec<ListedNotification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_token: Option<String>,
+}

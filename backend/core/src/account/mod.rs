@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
     BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete, DevicesRename,
-    ErrorCode, EventRaw, MediaUpload, ProfileSetAvatar, ProfileSetDisplayName,
+    ErrorCode, EventRaw, MediaUpload, NotificationsList, ProfileSetAvatar, ProfileSetDisplayName,
     RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
     RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
     RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
@@ -305,6 +305,9 @@ impl Inner {
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
             Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
+            Request::NotificationsList(p) => {
+                reply::<NotificationsList>(self.active().await?.list_notifications(p).await?)
+            }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
             }

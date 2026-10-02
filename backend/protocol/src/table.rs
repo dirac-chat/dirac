@@ -6,9 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*,
-    notifications::Notification, profile::*, rooms::*, session::Session, timeline::*,
-    typescript::Collector, verification::*,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*, notifications::*,
+    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -259,6 +258,11 @@ commands! {
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
+    /// A page of the events the homeserver notified about, newest first, in
+    /// rooms the account is in. The homeserver keeps this record by its push
+    /// rules alone; encrypted events are decrypted here. Fails `unsupported`
+    /// where the homeserver keeps no such record.
+    "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
     /// A page of a room's history, going back from its newest event or from
     /// where the page before ended. It comes straight from the homeserver and
     /// touches no timeline: it is for indexing, not for showing.

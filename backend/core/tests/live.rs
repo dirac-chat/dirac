@@ -14,6 +14,7 @@ use dirac_core::protocol::{
     devices::{DeleteDevicesParams, RenameDeviceParams},
     events::HistoryParams,
     media::{FileRef, UploadParams},
+    notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams, MemberActionParams,
@@ -1668,6 +1669,47 @@ async fn the_member_list_follows_moderation() {
     .await;
     ui.unsubscribe(grace_vault);
     ui.unsubscribe(notifications);
+
+    // The homeserver's own record of what it notified about has both, the
+    // encrypted one decrypted, each with who sent it. Not every homeserver
+    // keeps one.
+    let listed = ui
+        .try_request::<p::NotificationsList>(
+            Some(&frank),
+            ListNotificationsParams {
+                from: None,
+                limit: 20,
+                only_highlights: false,
+            },
+        )
+        .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(error) => {
+            assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
+            p::notifications::NotificationsPage {
+                notifications: Vec::new(),
+                next_token: None,
+            }
+        }
+    };
+    if !listed.notifications.is_empty() || listed.next_token.is_some() {
+        let bodies: Vec<&str> = listed
+            .notifications
+            .iter()
+            .filter_map(|n| n.event["content"]["body"].as_str())
+            .collect();
+        assert!(bodies.contains(&"anyone at the gate?"), "{bodies:?}");
+        assert!(bodies.contains(&"the code is 4-2"), "{bodies:?}");
+        assert!(
+            listed
+                .notifications
+                .iter()
+                .all(|n| n.event["sender"] == grace.as_str() && n.sender_name.is_some()),
+            "{:?}",
+            listed.notifications
+        );
+    }
 
     // Each step shows in the list, whether or not the homeserver sends the
     // member's state along with the event.
