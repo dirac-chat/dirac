@@ -124,26 +124,38 @@ impl Active {
                         password,
                     );
                     auth.session = info.session.clone();
-                    self.client
+                    match self
+                        .client
                         .delete_devices(&device_ids, Some(AuthData::Password(auth)))
                         .await
-                        .map(|_| ())
-                        .context("signing the devices out")
+                    {
+                        Ok(_) => Ok(()),
+                        // Asked again: the password was not the right one.
+                        Err(error) if error.as_uiaa_response().is_some() => {
+                            Err(unauthorized("the homeserver did not accept the password"))
+                        }
+                        Err(error) => Err(error).context("signing the devices out"),
+                    }
                 }
-                (Some(_), None) => Err(BackendError {
-                    code: ErrorCode::Matrix,
-                    message: "the homeserver asks for the password".to_owned(),
-                    matrix: Some(MatrixErrorInfo {
-                        errcode: "M_FORBIDDEN".to_owned(),
-                        status: 401,
-                        retry_after_ms: None,
-                    }),
-                }),
+                (Some(_), None) => Err(unauthorized("the homeserver asks for the password")),
                 (None, _) => Err(error).context("signing the devices out"),
             },
         };
         let _ = self.devices_changed.send(());
         outcome
+    }
+}
+
+/// What `devices.delete` fails with while the homeserver wants the password.
+fn unauthorized(message: &str) -> BackendError {
+    BackendError {
+        code: ErrorCode::Matrix,
+        message: message.to_owned(),
+        matrix: Some(MatrixErrorInfo {
+            errcode: "M_FORBIDDEN".to_owned(),
+            status: 401,
+            retry_after_ms: None,
+        }),
     }
 }
 

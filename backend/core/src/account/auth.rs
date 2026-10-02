@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::broadcast::error::RecvError;
+
 use dirac_protocol::{
     BackendError, ErrorCode,
     accounts::{AccountPhase, Attention},
@@ -443,23 +445,37 @@ impl Inner {
         let mut changes = client.subscribe_to_session_changes();
         let this = self.clone();
         let session_client = client.clone();
+        let sync = active.sync.clone();
         active.keep(spawn(async move {
-            while let Ok(change) = changes.recv().await {
-                match change {
-                    SessionChange::TokensRefreshed => {
-                        if let Err(error) = this.save_session(&session_client).await {
-                            tracing::error!(%error, "could not store the refreshed session");
-                        }
-                        this.publish_media_session(&session_client).await;
-                    }
-                    SessionChange::UnknownToken(data) => {
+            let store = async || {
+                if let Err(error) = this.save_session(&session_client).await {
+                    tracing::error!(%error, "could not store the refreshed session");
+                }
+                this.publish_media_session(&session_client).await;
+            };
+            loop {
+                match changes.recv().await {
+                    Ok(SessionChange::TokensRefreshed) => store().await,
+                    Ok(SessionChange::UnknownToken(data)) => {
                         let attention = if data.soft_logout {
                             Attention::SoftLogout
                         } else {
                             Attention::LoggedOut
                         };
                         this.update_summary(|s| s.attention = Some(attention));
+                        if !data.soft_logout {
+                            // Nothing the server says will bring this session
+                            // back, and a sync left running asks again and
+                            // again.
+                            sync.stop().await;
+                        }
                     }
+                    // The channel holds a single change, and several requests
+                    // that fail together each announce theirs. The latest is
+                    // still to come; one that was skipped may have been new
+                    // tokens.
+                    Err(RecvError::Lagged(_)) => store().await,
+                    Err(RecvError::Closed) => break,
                 }
             }
         }));

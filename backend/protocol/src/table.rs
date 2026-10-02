@@ -269,8 +269,8 @@ commands! {
     /// Changes the name a device shows in the list of the account's devices.
     "devices.rename" => DevicesRename(RenameDeviceParams) -> (), Account;
     /// Signs devices of the account out. A homeserver that asks who is there
-    /// is answered with the password; without one the command fails with
-    /// `M_FORBIDDEN`, and the UI asks for it.
+    /// is answered with the password; without one, or with a wrong one, the
+    /// command fails with `M_FORBIDDEN`, and the UI asks for it.
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.

@@ -977,6 +977,21 @@ async fn a_new_device_recovers_the_encrypted_history() {
         })
         .await;
 
+    // With the member list open, the room says when the list is complete.
+    let vault = RoomParams {
+        room_id: room_id.clone(),
+    };
+    let details = second
+        .subscribe::<p::RoomStream>(Some(&erin), vault.clone())
+        .await;
+    let members = second.subscribe::<p::Members>(Some(&erin), vault).await;
+    second
+        .wait(details, "the member list to be complete", |r| {
+            (r.value["membersLoaded"] == true).then_some(())
+        })
+        .await;
+    assert_eq!(second.replica(members).keyed.len(), 1);
+
     // The account's devices are listed: this one and the other, both
     // vouched for by the account now.
     let devices = second.subscribe::<p::Devices>(Some(&erin), Empty {}).await;
@@ -1023,6 +1038,16 @@ async fn a_new_device_recovers_the_encrypted_history() {
     {
         let errcode = refused.matrix.as_ref().map(|m| m.errcode.as_str());
         assert_eq!(errcode, Some("M_FORBIDDEN"), "{refused:?}");
+        let wrong = second
+            .try_request::<p::DevicesDelete>(Some(&erin), sign_out(Some("not it".to_owned())))
+            .await
+            .expect_err("a wrong password is refused");
+        assert_eq!(
+            wrong.matrix.map(|m| m.status),
+            Some(401),
+            "{}",
+            wrong.message
+        );
         second
             .request::<p::DevicesDelete>(Some(&erin), sign_out(Some(account.password.clone())))
             .await;
@@ -1030,6 +1055,18 @@ async fn a_new_device_recovers_the_encrypted_history() {
     second
         .wait(devices, "one device left", |r| {
             (r.keyed.len() == 1 && r.keyed.contains_key(&this_device)).then_some(())
+        })
+        .await;
+
+    // The device that was signed out learns that its session is over, and
+    // stops asking the homeserver.
+    let sessions = first.subscribe::<p::Accounts>(None, Empty {}).await;
+    first
+        .wait(sessions, "the signed-out device to say so", |r| {
+            r.keyed
+                .values()
+                .any(|s| s["attention"] == "loggedOut" && s["sync"] == "idle")
+                .then_some(())
         })
         .await;
 
