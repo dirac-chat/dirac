@@ -1,70 +1,420 @@
-import React from 'react';
-import { Box, Text, Scroll } from 'folds';
+import React, { FormEventHandler, useCallback, useMemo, useState } from 'react';
+import {
+  Badge,
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Input,
+  Scroll,
+  Spinner,
+  Text,
+  color,
+  config,
+  toRem,
+} from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useDeviceIds, useDeviceList, useSplitCurrentDevice } from '../../../hooks/useDeviceList';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { LocalBackup } from './LocalBackup';
-import { DeviceLogoutBtn, DeviceKeyDetails, DeviceTile, DeviceTilePlaceholder } from './DeviceTile';
-import { OtherDevices } from './OtherDevices';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { PasswordInput } from '../../../components/password-input';
+import { BreakWord } from '../../../styles/Text.css';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { stopPropagation } from '../../../utils/keyboard';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
+import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../../utils/time';
 import {
-  DeviceVerificationOptions,
-  EnableVerification,
-  VerificationStatusBadge,
-  VerifyCurrentDeviceTile,
-} from './Verification';
+  useAccount,
+  useCommand,
+  useStreamItems,
+  useStreamStatus,
+  useStreamValue,
+} from '../../../../backend/hooks';
+import { BackendError } from '../../../../backend/client';
+import { Device } from '../../../../backend/protocol.gen';
+import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
-  useDeviceVerificationStatus,
-  useUnverifiedDeviceCount,
-  VerificationStatus,
-} from '../../../hooks/useDeviceVerificationStatus';
-import {
-  useSecretStorageDefaultKeyId,
-  useSecretStorageKeyContent,
-} from '../../../hooks/useSecretStorage';
-import { useCrossSigningActive } from '../../../hooks/useCrossSigning';
-import { BackupRestoreTile } from '../../../components/BackupRestore';
+  SetUpRecovery,
+  UnverifiedNotice,
+  VerifyWithRecovery,
+} from '../../recovery/RecoveryDialogs';
 
-function DevicesPlaceholder() {
+function DeviceTilePlaceholder() {
   return (
-    <Box direction="Column" gap="100">
-      <DeviceTilePlaceholder />
-      <DeviceTilePlaceholder />
+    <SequenceCard
+      className={SequenceCardStyle}
+      style={{ height: toRem(66) }}
+      variant="SurfaceVariant"
+      direction="Column"
+      gap="400"
+    />
+  );
+}
+
+function DeviceActiveTime({ ts }: { ts: number }) {
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+
+  let day = timeDayMonYear(ts, dateFormatString);
+  if (today(ts)) day = 'Today';
+  else if (yesterday(ts)) day = 'Yesterday';
+  return (
+    <Text className={BreakWord} size="T200">
+      <Text size="Inherit" as="span" priority="300">
+        {'Last activity: '}
+      </Text>
+      {`${day} ${timeHourMinute(ts, hour24Clock)}`}
+    </Text>
+  );
+}
+
+type DeviceRenameProps = {
+  device: Device;
+  onDone: () => void;
+};
+function DeviceRename({ device, onDone }: DeviceRenameProps) {
+  const command = useCommand();
+  const [renameState, rename] = useAsyncCallback<void, Error, [string]>(
+    useCallback(
+      async (displayName) => {
+        await command('devices.rename', { deviceId: device.deviceId, displayName });
+        onDone();
+      },
+      [command, device.deviceId, onDone]
+    )
+  );
+  const renaming = renameState.status === AsyncStatus.Loading;
+
+  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (renaming) return;
+    const input = (evt.target as HTMLFormElement).nameInput as HTMLInputElement | undefined;
+    const name = input?.value.trim();
+    if (!name || name === device.displayName) return;
+    rename(name).catch(() => undefined);
+  };
+
+  return (
+    <Box as="form" onSubmit={handleSubmit} direction="Column" gap="100">
+      <Text size="L400">Device Name</Text>
+      <Box gap="200">
+        <Box grow="Yes" direction="Column">
+          <Input
+            name="nameInput"
+            size="300"
+            variant="Secondary"
+            radii="300"
+            defaultValue={device.displayName}
+            autoFocus
+            required
+            readOnly={renaming}
+          />
+        </Box>
+        <Button
+          type="submit"
+          size="300"
+          variant="Success"
+          radii="300"
+          disabled={renaming}
+          before={renaming && <Spinner size="100" variant="Success" fill="Solid" />}
+        >
+          <Text size="B300">Save</Text>
+        </Button>
+        <Button
+          type="button"
+          size="300"
+          variant="Secondary"
+          fill="Soft"
+          radii="300"
+          onClick={onDone}
+          disabled={renaming}
+        >
+          <Text size="B300">Cancel</Text>
+        </Button>
+      </Box>
+      {renameState.status === AsyncStatus.Error ? (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          {renameState.error.message}
+        </Text>
+      ) : (
+        <Text size="T200">Device names are visible to public.</Text>
+      )}
     </Box>
   );
 }
 
+type DeviceTileProps = {
+  device: Device;
+  /** Whether the tile is picked for signing out. */
+  picked?: boolean;
+  onPick?: (deviceId: string) => void;
+};
+function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
+  const [details, setDetails] = useState(false);
+  const [edit, setEdit] = useState(false);
+  const closeEdit = useCallback(() => setEdit(false), []);
+
+  return (
+    <SequenceCard
+      className={SequenceCardStyle}
+      variant={picked ? 'Critical' : 'SurfaceVariant'}
+      direction="Column"
+      gap="300"
+      data-device-id={device.deviceId}
+    >
+      <SettingTile
+        before={
+          <IconButton
+            variant={picked ? 'Critical' : 'Secondary'}
+            outlined={details}
+            radii="300"
+            onClick={() => setDetails(!details)}
+            aria-label="Details"
+            aria-pressed={details}
+          >
+            <Icon size="50" src={details ? Icons.ChevronBottom : Icons.ChevronRight} />
+          </IconButton>
+        }
+        after={
+          !edit && (
+            <Box shrink="No" alignItems="Center" gap="200">
+              {device.verified ? (
+                <Badge variant="Success" fill="Soft" radii="Pill" outlined>
+                  <Text size="L400">Verified</Text>
+                </Badge>
+              ) : (
+                <Badge variant="Critical" fill="Soft" radii="Pill" outlined>
+                  <Text size="L400">Unverified</Text>
+                </Badge>
+              )}
+              <Chip variant="Secondary" radii="Pill" onClick={() => setEdit(true)}>
+                <Text size="B300">Rename</Text>
+              </Chip>
+              {onPick && (
+                <Chip
+                  variant={picked ? 'Critical' : 'Secondary'}
+                  radii="Pill"
+                  aria-pressed={picked}
+                  onClick={() => onPick(device.deviceId)}
+                >
+                  <Text size="B300">{picked ? 'Keep' : 'Sign Out'}</Text>
+                </Chip>
+              )}
+            </Box>
+          )
+        }
+      >
+        <Text size="T300">{device.displayName ?? device.deviceId}</Text>
+        <Box direction="Column">
+          {typeof device.lastSeenTs === 'number' && <DeviceActiveTime ts={device.lastSeenTs} />}
+          {details && (
+            <>
+              <Text className={BreakWord} size="T200" priority="300">
+                Device ID: <i>{device.deviceId}</i>
+              </Text>
+              {device.lastSeenIp && (
+                <Text className={BreakWord} size="T200" priority="300">
+                  IP Address: <i>{device.lastSeenIp}</i>
+                </Text>
+              )}
+            </>
+          )}
+        </Box>
+      </SettingTile>
+      {edit && <DeviceRename device={device} onDone={closeEdit} />}
+    </SequenceCard>
+  );
+}
+
+const needsPassword = (error: unknown): boolean =>
+  error instanceof BackendError && error.matrix?.status === 401;
+
+type SignOutBarProps = {
+  deviceIds: string[];
+  onDone: () => void;
+  onCancel: () => void;
+};
+/** Signs the picked devices out, asking for the password when the homeserver does. */
+function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
+  const command = useCommand();
+  const [askPassword, setAskPassword] = useState(false);
+  const [signOutState, signOut] = useAsyncCallback<void, unknown, [string | undefined]>(
+    useCallback(
+      async (password) => {
+        try {
+          await command('devices.delete', { deviceIds, password });
+        } catch (error) {
+          // The homeserver wants the password before it lets devices go.
+          if (!password && needsPassword(error)) {
+            setAskPassword(true);
+            return;
+          }
+          throw error;
+        }
+        setAskPassword(false);
+        onDone();
+      },
+      [command, deviceIds, onDone]
+    )
+  );
+  const busy = signOutState.status === AsyncStatus.Loading;
+  let failure: string | undefined;
+  if (signOutState.status === AsyncStatus.Error) {
+    const { error } = signOutState;
+    if (needsPassword(error)) failure = 'That is not your password.';
+    else failure = (error instanceof Error && error.message) || 'Unexpected Error!';
+  }
+
+  const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (busy) return;
+    const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
+    if (input?.value) signOut(input.value).catch(() => undefined);
+  };
+
+  return (
+    <>
+      <SequenceCard
+        className={SequenceCardStyle}
+        variant="Critical"
+        direction="Column"
+        gap="200"
+        data-testid="sign-out-bar"
+      >
+        <Box alignItems="Center" gap="300">
+          <Box grow="Yes" direction="Column">
+            <Text size="T300">
+              {deviceIds.length === 1
+                ? 'Sign 1 device out?'
+                : `Sign ${deviceIds.length} devices out?`}
+            </Text>
+            {failure && !askPassword && (
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                {failure}
+              </Text>
+            )}
+          </Box>
+          <Button
+            size="300"
+            variant="Secondary"
+            fill="Soft"
+            radii="300"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            <Text size="B300">Cancel</Text>
+          </Button>
+          <Button
+            size="300"
+            variant="Critical"
+            radii="300"
+            onClick={() => signOut(undefined).catch(() => undefined)}
+            disabled={busy}
+            before={busy && !askPassword && <Spinner size="100" variant="Critical" fill="Solid" />}
+          >
+            <Text size="B300">Sign Out</Text>
+          </Button>
+        </Box>
+      </SequenceCard>
+      <DrawerOrModal
+        open={askPassword}
+        desktopContent
+        scope="devices-password"
+        requestClose={() => !busy && setAskPassword(false)}
+        focusTrapOptions={{
+          onDeactivate: () => !busy && setAskPassword(false),
+          clickOutsideDeactivates: true,
+          escapeDeactivates: stopPropagation,
+        }}
+      >
+        <Dialog variant="Surface" data-testid="devices-password">
+          <Header
+            style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
+            variant="Surface"
+            size="500"
+          >
+            <Box grow="Yes">
+              <Text size="H4">Confirm It Is You</Text>
+            </Box>
+          </Header>
+          <Box
+            as="form"
+            onSubmit={handlePassword}
+            style={{ padding: config.space.S400, paddingTop: 0 }}
+            direction="Column"
+            gap="400"
+          >
+            <Text size="T300">
+              Your homeserver asks for your password before it signs devices out.
+            </Text>
+            <Box direction="Column" gap="100">
+              <Text size="L400">Password</Text>
+              <PasswordInput name="passwordInput" size="400" autoFocus required readOnly={busy} />
+              {failure && (
+                <Text size="T200" style={{ color: color.Critical.Main }}>
+                  <b>{failure}</b>
+                </Text>
+              )}
+            </Box>
+            <Button
+              type="submit"
+              variant="Critical"
+              disabled={busy}
+              before={busy && <Spinner size="200" variant="Critical" fill="Solid" />}
+            >
+              <Text size="B400">Sign Out</Text>
+            </Button>
+          </Box>
+        </Dialog>
+      </DrawerOrModal>
+    </>
+  );
+}
+
+type RecoveryDialog = 'verify' | 'setup' | 'unverified';
+
 type DevicesProps = {
   requestClose: () => void;
 };
+/**
+ * The devices the account is logged in on: this one, the others, whether
+ * the account vouches for each, and signing the others out.
+ */
 export function Devices({ requestClose }: DevicesProps) {
-  const mx = useMatrixClient();
-  const crypto = mx.getCrypto();
-  const crossSigningActive = useCrossSigningActive();
-  const [devices, refreshDeviceList] = useDeviceList();
+  const account = useAccount();
+  const session = useStreamValue('session', {}, account);
+  const devices = useStreamItems('devices', {}, account);
+  const status = useStreamStatus('devices', {}, account);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [dialog, setDialog] = useState<RecoveryDialog>();
 
-  const [currentDevice, otherDevices] = useSplitCurrentDevice(devices);
-  const verificationStatus = useDeviceVerificationStatus(
-    crypto,
-    mx.getSafeUserId(),
-    currentDevice?.device_id,
-    { mode: 'current-session' }
+  const current = useMemo(() => devices.find((device) => device.current), [devices]);
+  const others = useMemo(
+    () =>
+      devices
+        .filter((device) => !device.current)
+        .sort((a, b) => (b.lastSeenTs ?? 0) - (a.lastSeenTs ?? 0)),
+    [devices]
   );
+  // A device that was signed out elsewhere drops out of what is picked.
+  const pickedIds = picked.filter((id) => others.some((device) => device.deviceId === id));
 
-  const otherDevicesId = useDeviceIds(otherDevices);
-  const unverifiedDeviceCount = useUnverifiedDeviceCount(
-    crypto,
-    mx.getSafeUserId(),
-    otherDevicesId
-  );
+  const togglePick = useCallback((deviceId: string) => {
+    setPicked((ids) =>
+      ids.includes(deviceId) ? ids.filter((id) => id !== deviceId) : [...ids, deviceId]
+    );
+  }, []);
+  const clearPicked = useCallback(() => setPicked([]), []);
 
-  const defaultSecretStorageKeyId = useSecretStorageDefaultKeyId();
-  const defaultSecretStorageKeyContent = useSecretStorageKeyContent(
-    defaultSecretStorageKeyId ?? ''
-  );
+  const need = recoveryNeed(session);
+  const verified = session?.verified === true;
 
   return (
     <Page>
@@ -84,7 +434,7 @@ export function Devices({ requestClose }: DevicesProps) {
         <Scroll hideTrack visibility="Hover">
           <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
-              <Box direction="Column" gap="100">
+              <Box direction="Column" gap="100" data-testid="device-security">
                 <Text size="L400">Security</Text>
                 <SequenceCard
                   className={SequenceCardStyle}
@@ -94,70 +444,72 @@ export function Devices({ requestClose }: DevicesProps) {
                 >
                   <SettingTile
                     title="Device Verification"
-                    description="To verify device identity and grant access to encrypted messages."
+                    description={
+                      verified
+                        ? 'This device is verified and reads your encrypted messages.'
+                        : 'Verify this device to read your encrypted messages on it.'
+                    }
                     after={
-                      <>
-                        <EnableVerification visible={!crossSigningActive} />
-                        {crossSigningActive && (
-                          <Box gap="200" alignItems="Center">
-                            <VerificationStatusBadge
-                              verificationStatus={verificationStatus}
-                              otherUnverifiedCount={unverifiedDeviceCount}
-                            />
-                            <DeviceVerificationOptions />
-                          </Box>
+                      <Box gap="200" alignItems="Center">
+                        <Badge
+                          variant={verified ? 'Success' : 'Critical'}
+                          fill="Soft"
+                          radii="Pill"
+                          outlined
+                        >
+                          <Text size="L400">{verified ? 'Verified' : 'Unverified'}</Text>
+                        </Badge>
+                        {need && (
+                          <Button
+                            size="300"
+                            radii="300"
+                            variant={need === 'setup' ? 'Secondary' : 'Critical'}
+                            fill="Soft"
+                            onClick={() => setDialog(need)}
+                          >
+                            <Text size="B300">
+                              {need === 'setup' ? 'Set Up Recovery' : 'Verify'}
+                            </Text>
+                          </Button>
                         )}
-                      </>
+                      </Box>
                     }
                   />
                 </SequenceCard>
               </Box>
-              <Box direction="Column" gap="100">
+              <Box direction="Column" gap="100" data-testid="current-device">
                 <Text size="L400">Current</Text>
-                {currentDevice ? (
-                  <SequenceCard
-                    className={SequenceCardStyle}
-                    variant="SurfaceVariant"
-                    direction="Column"
-                    gap="400"
-                  >
-                    <DeviceTile
-                      device={currentDevice}
-                      refreshDeviceList={refreshDeviceList}
-                      options={<DeviceLogoutBtn />}
-                    >
-                      {crypto && <DeviceKeyDetails crypto={crypto} />}
-                    </DeviceTile>
-                    {crossSigningActive &&
-                      verificationStatus !== VerificationStatus.Verified &&
-                      defaultSecretStorageKeyId &&
-                      defaultSecretStorageKeyContent && (
-                        <VerifyCurrentDeviceTile
-                          secretStorageKeyId={defaultSecretStorageKeyId}
-                          secretStorageKeyContent={defaultSecretStorageKeyContent}
-                        />
-                      )}
-                    {crypto && <BackupRestoreTile crypto={crypto} />}
-                  </SequenceCard>
-                ) : (
-                  <DeviceTilePlaceholder />
-                )}
+                {current ? <DeviceTile device={current} /> : <DeviceTilePlaceholder />}
               </Box>
-              {devices === undefined && <DevicesPlaceholder />}
-              {otherDevices && (
-                <OtherDevices
-                  devices={otherDevices}
-                  refreshDeviceList={refreshDeviceList}
-                  showVerification={
-                    crossSigningActive && verificationStatus === VerificationStatus.Verified
-                  }
-                />
+              {status !== 'ready' && devices.length === 0 && (
+                <Box direction="Column" gap="100">
+                  <DeviceTilePlaceholder />
+                  <DeviceTilePlaceholder />
+                </Box>
               )}
-              <LocalBackup />
+              {others.length > 0 && (
+                <Box direction="Column" gap="100" data-testid="other-devices">
+                  <Text size="L400">Others</Text>
+                  {others.map((device) => (
+                    <DeviceTile
+                      key={device.deviceId}
+                      device={device}
+                      picked={pickedIds.includes(device.deviceId)}
+                      onPick={togglePick}
+                    />
+                  ))}
+                  {pickedIds.length > 0 && (
+                    <SignOutBar deviceIds={pickedIds} onDone={clearPicked} onCancel={clearPicked} />
+                  )}
+                </Box>
+              )}
             </Box>
           </PageContent>
         </Scroll>
       </Box>
+      {dialog === 'verify' && <VerifyWithRecovery onClose={() => setDialog(undefined)} />}
+      {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
+      {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
     </Page>
   );
 }

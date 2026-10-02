@@ -42,6 +42,7 @@ export const device = async (homeserver, { user, password }) => {
   };
   return {
     userId,
+    deviceId: session.device_id,
     server: userId.split(':').slice(1).join(':'),
     createRoom: async (request) => (await call('POST', '/createRoom', request, token)).room_id,
     join: (roomId) => call('POST', `/join/${room(roomId)}`, {}, token),

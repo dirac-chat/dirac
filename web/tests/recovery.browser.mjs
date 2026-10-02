@@ -1,7 +1,9 @@
 // Drives recovery of the encrypted history in the real app against a real
 // homeserver: one device sets recovery up and writes in an encrypted room, a
 // second device of the same account reads the message once it has been given
-// the recovery key. It needs what the `app` suite needs; see the README.
+// the recovery key. The second device then looks at the account's devices,
+// renames itself and signs the others out. It needs what the `app` suite
+// needs; see the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -60,6 +62,8 @@ const openVault = async (page, vault) => {
   await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
   await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
 };
+
+let asked = false;
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -132,6 +136,61 @@ const run = async () => {
   await second.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
   assert.equal(await second.getByTestId('recovery-tab').count(), 0);
 
+  // The settings list the account's devices: this one, and the others. The
+  // account vouches for the two that hold its identity, and not for the one
+  // that only ever talked to the homeserver.
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  await second
+    .getByTestId('device-security')
+    .getByText('Verified', { exact: true })
+    .waitFor(PATIENCE);
+  const current = second.getByTestId('current-device');
+  const others = second.getByTestId('other-devices');
+  await current.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  const stranger = others.locator(`[data-device-id="${outside.deviceId}"]`);
+  await stranger.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+  const sibling = others.locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`);
+  await sibling.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await others.locator('[data-device-id]').count(), 2);
+
+  // A new name reaches the homeserver.
+  await current.getByText('Rename', { exact: true }).click();
+  await current.locator('input[name="nameInput"]').fill('Harbor laptop');
+  await current.getByRole('button', { name: 'Save', exact: true }).click();
+  await current.getByText('Harbor laptop', { exact: true }).waitFor(PATIENCE);
+  const listed = await outside.get('/devices');
+  assert.ok(listed.devices.some((entry) => entry.display_name === 'Harbor laptop'));
+
+  // Both other devices are signed out at once. A homeserver that asks who is
+  // there gets the password: a wrong one is refused, the right one goes
+  // through.
+  await stranger.getByText('Sign Out', { exact: true }).click();
+  await sibling.getByText('Sign Out', { exact: true }).click();
+  const bar = second.getByTestId('sign-out-bar');
+  await bar.getByText('Sign 2 devices out?').waitFor(PATIENCE);
+  await bar.getByRole('button', { name: 'Sign Out', exact: true }).click();
+  const confirm = second.getByTestId('devices-password');
+  await Promise.race([
+    confirm.waitFor(PATIENCE),
+    others.waitFor({ state: 'detached', ...PATIENCE }),
+  ]);
+  asked = (await confirm.count()) > 0;
+  if (asked) {
+    const passwordInput = confirm.locator('input[name="passwordInput"]');
+    await passwordInput.fill('not the password');
+    await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+    await confirm.getByText('That is not your password.').waitFor(PATIENCE);
+    await passwordInput.fill(accounts[0].password);
+    await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+    await confirm.waitFor({ state: 'detached', ...PATIENCE });
+  }
+  await others.waitFor({ state: 'detached', ...PATIENCE });
+
+  // The device that was signed out says so and offers to log in again.
+  await first.getByText('has ended. Log in again to continue.').waitFor(PATIENCE);
+  await first.getByRole('button', { name: 'Log in again' }).waitFor(PATIENCE);
+
   assert.deepEqual(errors, []);
 };
 
@@ -152,7 +211,16 @@ try {
     console.error(['CONSOLE', ...lines].join(' | '));
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, setup: true, verify: true, history: true }));
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      setup: true,
+      verify: true,
+      history: true,
+      devices: true,
+      password: asked,
+    })
+  );
 } finally {
   await browser.close();
 }
