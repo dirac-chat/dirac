@@ -19,6 +19,7 @@ use dirac_protocol::{
     RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
     RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel, TimelineEdit,
     TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    UserIgnore, UserRoomsOf, UserUnignore,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -282,6 +283,15 @@ impl Inner {
             }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
+            }
+            Request::UserRoomsOf(p) => {
+                reply::<UserRoomsOf>(self.active().await?.user_rooms(p).await?)
+            }
+            Request::UserIgnore(p) => {
+                reply::<UserIgnore>(self.active().await?.ignore(p, true).await?)
+            }
+            Request::UserUnignore(p) => {
+                reply::<UserUnignore>(self.active().await?.ignore(p, false).await?)
             }
             Request::RawRequest(p) => {
                 reply::<RawRequest>(self.active().await?.raw_request(p).await?)

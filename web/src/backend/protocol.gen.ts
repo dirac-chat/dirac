@@ -587,10 +587,28 @@ markedUnread: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
+export type UserParams = { userId: string, };
+
 /**
  * A user as shown next to something they did.
  */
 export type UserRef = { userId: string, displayName?: string, avatarUrl?: string, };
+
+/**
+ * Where the account has met a user, as far as this device knows. Members
+ * of large rooms load lazily, so a room can be missing from either list.
+ */
+export type UserRooms = { 
+/**
+ * The joined rooms the user is in as well.
+ */
+shared: Array<string>, 
+/**
+ * The joined rooms the user is banned from.
+ */
+bannedIn: Array<string>, };
+
+export type UsersParams = { userIds: Array<string>, };
 
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
@@ -631,6 +649,9 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'user.rooms': { params: UserParams; result: UserRooms };
+  'user.ignore': { params: UsersParams; result: null };
+  'user.unignore': { params: UsersParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 
@@ -685,6 +706,9 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'user.rooms': { scope: 'account' },
+  'user.ignore': { scope: 'account' },
+  'user.unignore': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
 

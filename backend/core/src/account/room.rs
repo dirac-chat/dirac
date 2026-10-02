@@ -6,7 +6,7 @@ use dirac_protocol::{
     rooms::{
         AccountDataParams, CreateRoomParams, EventIdResult, GetStateParams, JoinParams, Member,
         MemberActionParams, RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams,
-        SetAccountDataParams, SetStateParams, TypingParams,
+        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use matrix_sdk::{
@@ -357,6 +357,21 @@ impl Active {
     pub(super) async fn create(&self, params: CreateRoomParams) -> Result<RoomIdResult> {
         // The request body is passed through as it is, so every option of
         // the endpoint is available without the protocol naming each one.
+        // A direct chat is also recorded as one in the account's data, which
+        // the homeserver does not do.
+        let direct_with: Vec<OwnedUserId> =
+            if params.request.get("is_direct").and_then(Value::as_bool) == Some(true) {
+                params
+                    .request
+                    .get("invite")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|user| UserId::parse(user.as_str()?).ok())
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let response = self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
@@ -369,6 +384,12 @@ impl Active {
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
+        if !direct_with.is_empty() {
+            let id = Self::room_id(room_id)?;
+            if let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await {
+                tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
+            }
+        }
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
         })
@@ -471,6 +492,40 @@ impl Active {
             .into_iter()
             .map(|server| server.to_string())
             .collect())
+    }
+
+    pub(super) async fn user_rooms(&self, params: UserParams) -> Result<UserRooms> {
+        let user_id = user_id(&params.user_id)?;
+        let mut rooms = UserRooms {
+            shared: Vec::new(),
+            banned_in: Vec::new(),
+        };
+        for room in self.client.joined_rooms() {
+            // Only what is stored: this must not fetch every member list.
+            let Ok(Some(member)) = room.get_member_no_sync(&user_id).await else {
+                continue;
+            };
+            match member.membership() {
+                MembershipState::Join => rooms.shared.push(room.room_id().to_string()),
+                MembershipState::Ban => rooms.banned_in.push(room.room_id().to_string()),
+                _ => {}
+            }
+        }
+        Ok(rooms)
+    }
+
+    pub(super) async fn ignore(&self, params: UsersParams, ignore: bool) -> Result<()> {
+        let account = self.client.account();
+        for id in &params.user_ids {
+            let user_id = user_id(id)?;
+            if ignore {
+                account.ignore_user(&user_id).await
+            } else {
+                account.unignore_user(&user_id).await
+            }
+            .context("changing the ignored users")?;
+        }
+        Ok(())
     }
 
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {

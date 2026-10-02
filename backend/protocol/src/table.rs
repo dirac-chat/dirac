@@ -259,6 +259,11 @@ commands! {
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// The joined rooms this device knows a user to be in, or banned from.
+    "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
+    /// Stops showing what these users send, invites included.
+    "user.ignore" => UserIgnore(UsersParams) -> (), Account;
+    "user.unignore" => UserUnignore(UsersParams) -> (), Account;
 
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }

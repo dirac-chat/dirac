@@ -314,6 +314,29 @@ pub struct GetStateParams {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct UserParams {
+    pub user_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsersParams {
+    pub user_ids: Vec<String>,
+}
+
+/// Where the account has met a user, as far as this device knows. Members
+/// of large rooms load lazily, so a room can be missing from either list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRooms {
+    /// The joined rooms the user is in as well.
+    pub shared: Vec<String>,
+    /// The joined rooms the user is banned from.
+    pub banned_in: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct TypingParams {
     pub room_id: String,
     pub typing: bool,
