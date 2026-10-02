@@ -146,6 +146,9 @@ fn origin_ts(event: &Value) -> u64 {
 /// How long after asking the homeserver for a room's state a gap in the
 /// sync makes the backend ask again.
 const STATE_REFETCH_AFTER_MS: u64 = 30_000;
+/// How long what the homeserver said about a room's state is used without
+/// asking again.
+const STATE_CACHE_MS: u64 = 60_000;
 
 /// Takes in a state event that is newer than what is known under its key.
 fn upsert_state(known: &mut Vec<Value>, event: Value) {
@@ -362,7 +365,8 @@ impl Active {
                         let waited = u64::from(now.0).saturating_sub(u64::from(fetched_at.0));
                         if updates.timeline.limited && waited >= STATE_REFETCH_AFTER_MS {
                             fetched_at = now;
-                            let fetched = self.fetch_state(&room, &params.event_type).await;
+                            let fetched =
+                                self.fetch_state_since(&room, &params.event_type, 0).await;
                             if !fetched.is_empty() {
                                 known = fetched;
                             }
@@ -383,6 +387,9 @@ impl Active {
                     Err(RecvError::Closed) => return Ok(()),
                 },
             }
+            if unsynced {
+                self.remember_state(room.room_id(), &params.event_type, &known);
+            }
             let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
             let ops = differ.update(keyed(merged));
             if !ops.is_empty() {
@@ -391,12 +398,40 @@ impl Active {
         }
     }
 
+    /// Keeps what a stream learned of a room's state for the next one.
+    fn remember_state(&self, room_id: &RoomId, event_type: &str, events: &[Value]) {
+        let mut cache = self.state_cache.lock().unwrap();
+        if let Some((_, cached)) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
+            *cached = events.to_vec();
+        }
+    }
+
     /// Asks the homeserver for a room's state of one type, for the types the
     /// sync does not carry: empty for the others, and when the homeserver
     /// does not answer.
     async fn fetch_state(&self, room: &Room, event_type: &str) -> Vec<Value> {
+        self.fetch_state_since(room, event_type, STATE_CACHE_MS)
+            .await
+    }
+
+    /// Like `fetch_state`, with what was fetched less than `max_age_ms` ago
+    /// taken from the cache: opening a room opens the state of its spaces
+    /// too, and switching rooms would otherwise ask for it every time.
+    async fn fetch_state_since(
+        &self,
+        room: &Room,
+        event_type: &str,
+        max_age_ms: u64,
+    ) -> Vec<Value> {
         if SYNCED_STATE.contains(&event_type) || room.state() != RoomState::Joined {
             return Vec::new();
+        }
+        let key = (room.room_id().to_owned(), event_type.to_owned());
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        if let Some((at, events)) = self.state_cache.lock().unwrap().get(&key)
+            && now.saturating_sub(*at) < max_age_ms
+        {
+            return events.clone();
         }
         // A sync request of its own, for this room and this type alone: the
         // only request that returns the state of one type under every key.
@@ -417,20 +452,27 @@ impl Active {
             })),
         };
         match self.raw_request(request).await {
-            Ok(response) => response
-                .pointer(&format!(
-                    "/rooms/{}/required_state",
-                    room_id.replace('~', "~0").replace('/', "~1")
-                ))
-                .and_then(Value::as_array)
-                .map(|events| {
-                    events
-                        .iter()
-                        .filter(|event| event["type"] == event_type)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
+            Ok(response) => {
+                let events: Vec<Value> = response
+                    .pointer(&format!(
+                        "/rooms/{}/required_state",
+                        room_id.replace('~', "~0").replace('/', "~1")
+                    ))
+                    .and_then(Value::as_array)
+                    .map(|events| {
+                        events
+                            .iter()
+                            .filter(|event| event["type"] == event_type)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.state_cache
+                    .lock()
+                    .unwrap()
+                    .insert(key, (now, events.clone()));
+                events
+            }
             Err(error) => {
                 tracing::debug!(%room_id, event_type, %error.message, "could not fetch room state");
                 Vec::new()
@@ -677,18 +719,25 @@ impl Active {
             )
             .await
             .context("sending the state event")?;
-        // Streams of state the sync does not carry learn of it here.
-        let _ = self.state_sent.send((
-            room.room_id().to_owned(),
-            serde_json::json!({
-                "type": params.event_type,
-                "state_key": params.state_key,
-                "content": params.content,
-                "sender": self.user_id,
-                "event_id": response.event_id,
-                "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
-            }),
-        ));
+        // Streams of state the sync does not carry learn of it here, and so
+        // does the cache for the ones opened later.
+        let sent = serde_json::json!({
+            "type": params.event_type,
+            "state_key": params.state_key,
+            "content": params.content,
+            "sender": self.user_id,
+            "event_id": response.event_id,
+            "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+        });
+        if let Some((_, cached)) = self
+            .state_cache
+            .lock()
+            .unwrap()
+            .get_mut(&(room.room_id().to_owned(), params.event_type.clone()))
+        {
+            upsert_state(cached, sent.clone());
+        }
+        let _ = self.state_sent.send((room.room_id().to_owned(), sent));
         Ok(EventIdResult {
             event_id: response.event_id.to_string(),
         })

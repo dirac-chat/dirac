@@ -430,6 +430,7 @@ impl Inner {
             notifications,
             devices_changed,
             state_sent: tokio::sync::broadcast::channel(16).0,
+            state_cache: Default::default(),
             verifications,
             tasks: Default::default(),
         });

@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
     BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete, DevicesRename,
-    ErrorCode, EventRaw, MediaUpload, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
-    RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick,
-    RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    ErrorCode, EventRaw, MediaUpload, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
+    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
+    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
+    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -66,6 +66,10 @@ enum Phase {
 }
 
 /// A logged-in account.
+/// Fetched room state by room and type, with the time it was fetched.
+pub(crate) type StateCache =
+    std::collections::HashMap<(OwnedRoomId, String), (u64, Vec<serde_json::Value>)>;
+
 pub(crate) struct Active {
     pub client: Client,
     pub sync: Arc<SyncService>,
@@ -77,6 +81,8 @@ pub(crate) struct Active {
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
     /// The state events this device set, as the homeserver will send them.
     pub state_sent: tokio::sync::broadcast::Sender<(OwnedRoomId, serde_json::Value)>,
+    /// State the sync does not carry, as the homeserver last said, with when.
+    pub state_cache: Mutex<StateCache>,
     pub verifications: Arc<verification::Verifications>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
