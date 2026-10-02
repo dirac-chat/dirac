@@ -4,7 +4,6 @@ import { compressStillImage } from './compression/compressImage';
 import { ImageClassification } from './compression/types';
 import { QUALITY_PRESETS } from './compression/constants';
 import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
-import { MATRIX_IMAGE_ANIMATED_PROPERTY_NAME } from '../../../types/matrix/common';
 import {
   acceptPackCandidate,
   packMediaTargets,
@@ -44,7 +43,6 @@ const imageInfo = (file: File, c: ImageClassification): PreparedPackMedia['info'
     ? {}
     : {
         is_animated: c.animated,
-        [MATRIX_IMAGE_ANIMATED_PROPERTY_NAME]: c.animated,
       }),
 });
 

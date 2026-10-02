@@ -5,7 +5,6 @@ import to from 'await-to-js';
 import {
   IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
-  MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
 import {
@@ -259,7 +258,7 @@ export const getImageMsgContent = async (
       content.info = {
         ...getImageInfo(imgEl, originalFile),
         [MATRIX_BLUR_HASH_PROPERTY_NAME]: blurHash,
-        [MATRIX_IMAGE_ANIMATED_PROPERTY_NAME]: inspection.animated,
+        is_animated: inspection.animated,
         ...thumbContent,
       };
     }

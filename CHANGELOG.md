@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The desktop app uses a local port of its own, so it runs side by side with Cinny.
 - Exported encryption keys are saved as `dirac-keys.txt`.
+- Images you send are marked as animated with the standard Matrix field, so other clients can tell too.
 
 ## [v1.9.2] - 2026-09-29
 

@@ -2,6 +2,7 @@ import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { MsgType } from 'matrix-js-sdk';
 
 export const MATRIX_BLUR_HASH_PROPERTY_NAME = 'xyz.amorgan.blurhash';
+// Read only, for images sent before `is_animated` was written. New events carry `is_animated`.
 export const MATRIX_IMAGE_ANIMATED_PROPERTY_NAME = 'page.codeberg.everypizza.animated';
 export const MATRIX_SPOILER_PROPERTY_NAME = 'page.codeberg.everypizza.msc4193.spoiler';
 export const MATRIX_SPOILER_REASON_PROPERTY_NAME =
