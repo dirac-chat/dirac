@@ -10,12 +10,13 @@ use dirac_protocol::{
     },
 };
 use matrix_sdk::{
-    Room, RoomMemberships,
-    deserialized_responses::RawAnySyncOrStrippedState,
+    Room, RoomMemberships, RoomState,
+    deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
     event_handler::RawEvent,
     room::RoomMember,
     ruma::{
-        OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, UserId,
+        OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UserId,
+        api::client::membership::invite_user::{self, v3::InviteUserId},
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, GlobalAccountDataEventType,
             RoomAccountDataEventType, StateEventType,
@@ -23,6 +24,7 @@ use matrix_sdk::{
         },
         serde::Raw,
     },
+    sync::RoomUpdate,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -44,6 +46,42 @@ fn power_level(level: UserPowerLevel) -> Option<i64> {
         // A room creator in room versions that give creators unlimited power.
         _ => None,
     }
+}
+
+/// Whether a membership the timeline just showed is missing from the stored
+/// member list.
+async fn members_behind(room: &Room, events: &[TimelineEvent]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Content {
+        membership: MembershipState,
+    }
+    #[derive(serde::Deserialize)]
+    struct MemberEvent {
+        #[serde(rename = "type")]
+        event_type: String,
+        state_key: OwnedUserId,
+        content: Content,
+    }
+
+    for event in events {
+        // Anything that is not a membership fails to parse as one.
+        let Ok(event) = serde_json::from_str::<MemberEvent>(event.raw().json().get()) else {
+            continue;
+        };
+        if event.event_type != "m.room.member" {
+            continue;
+        }
+        let stored = room
+            .get_member_no_sync(&event.state_key)
+            .await
+            .ok()
+            .flatten()
+            .map(|member| member.membership().clone());
+        if stored.as_ref() != Some(&event.content.membership) {
+            return true;
+        }
+    }
+    false
 }
 
 fn member(member: &RoomMember) -> Member {
@@ -177,12 +215,26 @@ impl Active {
         }
 
         loop {
-            match updates.recv().await {
-                Ok(_) | Err(RecvError::Lagged(_)) => {
-                    emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+            // The stored list falls behind in two ways: a sync with a gap
+            // marks it incomplete, and some homeservers show a membership
+            // change in the timeline without sending the state that goes
+            // with it. Either way the list is fetched again.
+            let behind = match updates.recv().await {
+                Ok(RoomUpdate::Joined { updates, .. }) => {
+                    members_behind(&room, &updates.timeline.events).await
                 }
+                Ok(_) | Err(RecvError::Lagged(_)) => false,
                 Err(RecvError::Closed) => return Ok(()),
+            };
+            if behind {
+                room.mark_members_missing();
             }
+            if !room.are_members_synced()
+                && let Err(error) = room.sync_members().await
+            {
+                tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+            }
+            emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
         }
     }
 
@@ -426,10 +478,13 @@ impl Active {
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .invite_user_by_id(&user_id(&params.user_id)?)
-            .await
-            .context("inviting")
+        // The SDK's own call has no place for the reason.
+        let room = self.room(&params.room_id)?;
+        let mut recipient = InviteUserId::new(user_id(&params.user_id)?);
+        recipient.reason = params.reason;
+        let request = invite_user::v3::Request::new(room.room_id().to_owned(), recipient.into());
+        self.client.send(request).await.context("inviting")?;
+        Ok(())
     }
 
     pub(super) async fn kick(&self, params: MemberActionParams) -> Result<()> {
@@ -511,7 +566,62 @@ impl Active {
                 _ => {}
             }
         }
+        // The stored member lists are incomplete for rooms that were never
+        // opened. A homeserver that can tell fills the rest in.
+        for room_id in self.server_mutual_rooms(&user_id).await.unwrap_or_default() {
+            let joined = RoomId::parse(&room_id)
+                .ok()
+                .and_then(|id| self.client.get_room(&id))
+                .is_some_and(|room| room.state() == RoomState::Joined);
+            if joined && !rooms.shared.contains(&room_id) {
+                rooms.shared.push(room_id);
+            }
+        }
         Ok(rooms)
+    }
+
+    /// The rooms the homeserver knows the account to share with a user, from
+    /// a homeserver that offers the lookup (MSC2666).
+    async fn server_mutual_rooms(&self, user_id: &UserId) -> Option<Vec<String>> {
+        const FEATURE: &str = "uk.half-shot.msc2666.query_mutual_rooms.stable";
+        const PATH: &str = "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms";
+        // More pages than any account needs; a homeserver that never stops
+        // handing out tokens is not followed forever.
+        const MAX_PAGES: usize = 20;
+
+        let features = self.client.unstable_features().await.ok()?;
+        if !features.iter().any(|feature| feature.as_str() == FEATURE) {
+            return None;
+        }
+
+        let mut rooms = Vec::new();
+        let mut batch_token: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![("user_id".to_owned(), user_id.to_string())];
+            if let Some(token) = batch_token.take() {
+                query.push(("batch_token".to_owned(), token));
+            }
+            let page = self
+                .raw_request(RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: PATH.to_owned(),
+                    query: Some(query),
+                    body: None,
+                })
+                .await
+                .ok()?;
+            rooms.extend(
+                page.get("joined")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|room_id| room_id.as_str().map(str::to_owned)),
+            );
+            match page.get("next_batch_token").and_then(Value::as_str) {
+                Some(token) => batch_token = Some(token.to_owned()),
+                None => break,
+            }
+        }
+        Some(rooms)
     }
 
     pub(super) async fn ignore(&self, params: UsersParams, ignore: bool) -> Result<()> {

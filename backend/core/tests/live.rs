@@ -7,15 +7,15 @@
 mod support;
 
 use dirac_core::protocol::{
-    self as p, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION,
+    self as p, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams},
     crypto::{EnableRecoveryParams, RecoverParams},
     media::{FileRef, UploadParams},
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
-        RoomStateParams, SetStateParams,
+        CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams, MemberActionParams,
+        RoomParams, RoomStateParams, SetStateParams,
     },
     timeline::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
@@ -232,10 +232,25 @@ async fn two_accounts_talk_and_survive_a_restart() {
         MemberActionParams {
             room_id: room_id.clone(),
             user_id: bob.clone(),
-            reason: None,
+            reason: Some("please come".to_owned()),
         },
     )
     .await;
+    // The invitation carries its reason. The homeserver is asked, because not
+    // every homeserver sends the inviter the member's event with the sync.
+    let invitation = ui
+        .request::<p::RawRequest>(
+            Some(&alice),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.member/{bob}"),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(invitation["membership"], "invite", "{invitation}");
+    assert_eq!(invitation["reason"], "please come", "{invitation}");
     ui.wait(bob_rooms, "Bob's invite", |r| {
         r.keyed
             .get(&room_id)
@@ -967,4 +982,96 @@ async fn a_new_device_recovers_the_encrypted_history() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// Waits until the member list has a user under a membership.
+async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
+    ui.wait(members, wanted, |r| {
+        (r.keyed.get(user_id)?["membership"] == wanted).then_some(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_member_list_follows_moderation() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("moderation");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Gatehouse", "invite": [grace.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    ui.wait(grace_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&frank),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    membership(&mut ui, members, &grace, "joined").await;
+
+    // Each step shows in the list, whether or not the homeserver sends the
+    // member's state along with the event.
+    let action = |reason: Option<&str>| MemberActionParams {
+        room_id: room_id.clone(),
+        user_id: grace.clone(),
+        reason: reason.map(str::to_owned),
+    };
+    ui.request::<p::RoomKick>(Some(&frank), action(Some("left the gate open")))
+        .await;
+    membership(&mut ui, members, &grace, "left").await;
+    ui.request::<p::RoomBan>(Some(&frank), action(None)).await;
+    membership(&mut ui, members, &grace, "banned").await;
+    ui.request::<p::RoomUnban>(Some(&frank), action(None)).await;
+    membership(&mut ui, members, &grace, "left").await;
+    ui.request::<p::RoomInvite>(Some(&frank), action(Some("all is forgiven")))
+        .await;
+    membership(&mut ui, members, &grace, "invited").await;
+
+    // The event behind a membership is there to read: who did it, and why.
+    let events = ui
+        .request::<p::RoomGetState>(
+            Some(&frank),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: "m.room.member".to_owned(),
+                state_key: Some(grace.clone()),
+            },
+        )
+        .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["sender"], frank.as_str());
+    assert_eq!(events[0]["content"]["reason"], "all is forgiven");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
