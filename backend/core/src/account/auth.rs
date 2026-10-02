@@ -36,6 +36,9 @@ use serde::{Deserialize, Serialize};
 use super::{Active, Inner, Phase, timeline::Timelines};
 use crate::error::{Context, Result};
 
+/// How many servers' lookups are kept for a login to pick from.
+const REMEMBERED_SERVERS: usize = 4;
+
 /// What `auth.discover` found, kept for the login that follows it.
 pub(crate) struct Discovered {
     /// A client without stores, used only for requests that need no session.
@@ -208,18 +211,35 @@ impl Inner {
             sso,
             oauth,
         };
-        *self.discovered.lock().await = Some(Discovered {
-            probe,
-            info: info.clone(),
-        });
+        let mut discovered = self.discovered.lock().unwrap();
+        discovered.retain(|(known, _)| known != server);
+        if discovered.len() >= REMEMBERED_SERVERS {
+            discovered.remove(0);
+        }
+        discovered.push((
+            server.to_owned(),
+            Arc::new(Discovered {
+                probe,
+                info: info.clone(),
+            }),
+        ));
         Ok(info)
     }
 
+    /// What `auth.discover` found for a server.
+    fn discovered(&self, server: &str) -> Result<Arc<Discovered>> {
+        let server = server_of(server);
+        self.discovered
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(known, _)| known == server)
+            .map(|(_, discovered)| discovered.clone())
+            .ok_or_else(|| BackendError::bad_request(format!("auth.discover {server} first")))
+    }
+
     pub(super) async fn sso_url(&self, params: SsoUrlParams) -> Result<SsoUrl> {
-        let discovered = self.discovered.lock().await;
-        let discovered = discovered
-            .as_ref()
-            .ok_or_else(|| BackendError::bad_request("auth.discover first"))?;
+        let discovered = self.discovered(&params.server)?;
         let url = discovered
             .probe
             .matrix_auth()
@@ -241,7 +261,7 @@ impl Inner {
             UserIdentifier::Matrix(MatrixUserIdentifier::new(user.to_owned()))
         };
         let info = LoginInfo::Password(Password::new(identifier, params.password));
-        self.login(info, params.device_name).await
+        self.login(&params.server, info, params.device_name).await
     }
 
     pub(super) async fn login_token(
@@ -249,6 +269,7 @@ impl Inner {
         params: LoginTokenParams,
     ) -> Result<LoggedIn> {
         self.login(
+            &params.server,
             LoginInfo::Token(Token::new(params.token)),
             params.device_name,
         )
@@ -257,16 +278,14 @@ impl Inner {
 
     async fn login(
         self: &Arc<Self>,
+        server: &str,
         info: LoginInfo,
         device_name: Option<String>,
     ) -> Result<LoggedIn> {
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(BackendError::bad_request("already logged in"));
         }
-        let discovered = self.discovered.lock().await;
-        let discovered = discovered
-            .as_ref()
-            .ok_or_else(|| BackendError::bad_request("auth.discover first"))?;
+        let discovered = self.discovered(server)?;
         if !discovered.info.sliding_sync {
             return Err(BackendError::unsupported(
                 "this homeserver does not offer simplified sliding sync, which Dirac requires",
@@ -419,7 +438,7 @@ impl Inner {
 
     pub(super) async fn wipe(&self) -> Result<()> {
         self.logout().await?;
-        *self.discovered.lock().await = None;
+        self.discovered.lock().unwrap().clear();
         self.host
             .remove(&self.session_key())
             .await

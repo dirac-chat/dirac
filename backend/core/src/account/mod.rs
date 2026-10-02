@@ -100,8 +100,10 @@ pub(crate) struct Inner {
     pub host: Arc<dyn Host>,
     pub slot: String,
     phase: watch::Sender<Phase>,
-    /// The client `auth.discover` built, kept for the login that follows.
-    discovered: tokio::sync::Mutex<Option<auth::Discovered>>,
+    /// What `auth.discover` found, by server, kept for the login that
+    /// follows. Lookups of several servers can be in flight at once and
+    /// finish in any order, so a login names the server it is for.
+    discovered: Mutex<Vec<(String, Arc<auth::Discovered>)>>,
     summary: SharedObservable<AccountSummary>,
 }
 
@@ -132,7 +134,7 @@ impl AccountBackend {
             host,
             slot: slot.to_owned(),
             phase: watch::channel(Phase::Starting).0,
-            discovered: tokio::sync::Mutex::new(None),
+            discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
         });
         let starting = inner.clone();

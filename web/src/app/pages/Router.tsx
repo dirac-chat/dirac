@@ -72,8 +72,10 @@ import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPr
 import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
 import { OutboxManager, OutboxPersistence } from '../features/outbox';
 import { ClientCryptoRecovery } from '../features/crypto/ClientCryptoRecovery';
-import { getFallbackMediaSession, getFallbackSession } from '../state/sessions';
-import { syncSessionToSW } from '../../sw-session';
+import { AppBackend, loggedInAccounts } from '../state/backend';
+import { PortInProgress } from './client/PortInProgress';
+import { ServerInfoLoader } from './auth/ServerInfoLoader';
+import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
 import { CallEmbedProvider } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import {
@@ -82,16 +84,23 @@ import {
   RouteErrorScreen,
 } from '../components/error-boundary';
 
-export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize) => {
+export const createRouter = (
+  clientConfig: ClientConfig,
+  screenSize: ScreenSize,
+  backend: AppBackend
+) => {
   const { hashRouter } = clientConfig;
   const mobile = screenSize === ScreenSize.Mobile;
+  // The backend is running and its account list has arrived before the
+  // router exists, so the guards can read it synchronously.
+  const hasSession = () => loggedInAccounts(backend.accounts.all()).length > 0;
 
   const routes = createRoutesFromElements(
     <Route errorElement={<RouteErrorScreen />}>
       <Route
         index
         loader={() => {
-          if (getFallbackSession()) return redirect(getLastActivePath() ?? getHomePath());
+          if (hasSession()) return redirect(getLastActivePath() ?? getHomePath());
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
           return redirect(getLoginPath());
@@ -99,7 +108,7 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
       />
       <Route
         loader={() => {
-          if (getFallbackSession()) {
+          if (hasSession()) {
             return redirect(getHomePath());
           }
 
@@ -112,15 +121,35 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
           </>
         }
       >
-        <Route path={LOGIN_PATH} element={<Login />} />
-        <Route path={REGISTER_PATH} element={<Register />} />
-        <Route path={RESET_PASSWORD_PATH} element={<ResetPassword />} />
+        <Route
+          path={LOGIN_PATH}
+          element={
+            <ServerInfoLoader>
+              <Login />
+            </ServerInfoLoader>
+          }
+        />
+        <Route
+          path={REGISTER_PATH}
+          element={
+            <LegacyAuthFlows>
+              <Register />
+            </LegacyAuthFlows>
+          }
+        />
+        <Route
+          path={RESET_PASSWORD_PATH}
+          element={
+            <LegacyAuthFlows>
+              <ResetPassword />
+            </LegacyAuthFlows>
+          }
+        />
       </Route>
 
       <Route
         loader={() => {
-          const session = getFallbackSession();
-          if (!session) {
+          if (!hasSession()) {
             const afterLoginPath = getAppPathFromHref(
               getOriginBaseUrl(hashRouter),
               window.location.href
@@ -128,85 +157,12 @@ export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize)
             if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
             return redirect(getLoginPath());
           }
-          syncSessionToSW(getFallbackMediaSession());
           return null;
         }}
         element={
           <AuthRouteThemeManager>
             <ClientRoot>
-              <ClientInitStorageAtom>
-                <ClientRoomsNotificationPreferences>
-                  <ClientBindAtoms>
-                    <ClientNonUIFeatures>
-                      <CallEmbedProvider>
-                        <ClientLayout
-                          nav={
-                            <MobileFriendlyClientNav>
-                              <PanelErrorBoundary label="Sidebar" variant="icon">
-                                <SidebarNav />
-                              </PanelErrorBoundary>
-                            </MobileFriendlyClientNav>
-                          }
-                        >
-                          <PanelErrorBoundary label="This page">
-                            <Outlet />
-                          </PanelErrorBoundary>
-                        </ClientLayout>
-                        <FeatureErrorBoundary label="Call status">
-                          <CallStatusRenderer />
-                        </FeatureErrorBoundary>
-                      </CallEmbedProvider>
-                      {/* Each client feature gets its own boundary, so one that
-                          crashes can't take the rest of the client down with it. */}
-                      <FeatureErrorBoundary label="Search">
-                        <SearchModalRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Sharing">
-                        <ShareTargetManager />
-                      </FeatureErrorBoundary>
-                      {/* Client-level, not per-room: the media auto-load
-                          question has to be asked before the first room is
-                          opened, and it is not about any one room. */}
-                      <FeatureErrorBoundary label="Media auto-load prompt">
-                        <MediaAutoLoadPrompt />
-                      </FeatureErrorBoundary>
-                      {/* Same chain: yields while the question above is up, and
-                          the encrypted link-preview prompt yields to it. */}
-                      <FeatureErrorBoundary label="Sync prompt">
-                        <SyncJoinPrompt />
-                      </FeatureErrorBoundary>
-                      {/* One boundary for both, so a retry remounts them in order. */}
-                      <FeatureErrorBoundary label="Message sending">
-                        <OutboxManager />
-                        {/* After the manager: its unmount clears the outbox, so
-                            the restore must re-run behind it, never in front. */}
-                        <OutboxPersistence />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="User profile">
-                        <UserRoomProfileRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Create room">
-                        <CreateRoomModalRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Create space">
-                        <CreateSpaceModalRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Room settings">
-                        <RoomSettingsRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Space settings">
-                        <SpaceSettingsRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Device verification">
-                        <ReceiveSelfDeviceVerification />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Encryption recovery">
-                        <ClientCryptoRecovery />
-                      </FeatureErrorBoundary>
-                    </ClientNonUIFeatures>
-                  </ClientBindAtoms>
-                </ClientRoomsNotificationPreferences>
-              </ClientInitStorageAtom>
+              <PortInProgress />
             </ClientRoot>
           </AuthRouteThemeManager>
         }

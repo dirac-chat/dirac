@@ -19,7 +19,10 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 
 import { useDebounce } from '../../hooks/useDebounce';
 import { stopPropagation } from '../../utils/keyboard';

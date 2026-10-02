@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
@@ -7,10 +7,12 @@ import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 
 import { ClientConfigLoader } from '../components/ClientConfigLoader';
 import { ClientConfig, ClientConfigProvider, clientDisplayName } from '../hooks/useClientConfig';
-import { ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
+import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
+import { BackendLoader } from '../components/BackendLoader';
+import { AppBackend } from '../state/backend';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
-import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
+import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
@@ -27,6 +29,19 @@ function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig })
   }, [displayName]);
 
   return null;
+}
+
+type AppRouterProps = {
+  clientConfig: ClientConfig;
+  screenSize: ScreenSize;
+  backend: AppBackend;
+};
+function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
+  const router = useMemo(
+    () => createRouter(clientConfig, screenSize, backend),
+    [clientConfig, screenSize, backend]
+  );
+  return <RouterProvider router={router} />;
 }
 
 function App() {
@@ -64,7 +79,18 @@ function App() {
                             app-wide managers and seeds the atom once. */}
                         <MeteredConnectionBinder />
                         <PWAInstallRenderer />
-                        <RouterProvider router={createRouter(clientConfig, screenSize)} />
+                        <BackendLoader
+                          fallback={() => <ConfigConfigLoading />}
+                          error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
+                        >
+                          {(backend) => (
+                            <AppRouter
+                              clientConfig={clientConfig}
+                              screenSize={screenSize}
+                              backend={backend}
+                            />
+                          )}
+                        </BackendLoader>
                       </JotaiProvider>
                       {/* Devtools self-disable in prod; also hide the floating
                           panel on phones/tablets where it just covers the UI. */}

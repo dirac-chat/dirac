@@ -239,6 +239,10 @@ account: string, deviceId: string, };
 
 export type LoginPasswordParams = { 
 /**
+ * The server to log in to, as it was given to `auth.discover`.
+ */
+server: string, 
+/**
  * A localpart, an MXID, or an email address.
  */
 user: string, password: string, 
@@ -247,7 +251,11 @@ user: string, password: string,
  */
 deviceName?: string, };
 
-export type LoginTokenParams = { token: string, deviceName?: string, };
+export type LoginTokenParams = { 
+/**
+ * The server to log in to, as it was given to `auth.discover`.
+ */
+server: string, token: string, deviceName?: string, };
 
 export type MarkReadParams = { roomId: string, focus: Focus, 
 /**
@@ -479,6 +487,10 @@ export type SsoProvider = { id: string, name: string, icon?: string, brand?: str
 export type SsoUrl = { url: string, };
 
 export type SsoUrlParams = { 
+/**
+ * The server to log in to, as it was given to `auth.discover`.
+ */
+server: string, 
 /**
  * Where the homeserver sends the browser back to, with a `loginToken`.
  */

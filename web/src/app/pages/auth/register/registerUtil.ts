@@ -10,14 +10,8 @@ import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LoginPathSearchParams } from '../../paths';
 import { ErrorCode } from '../../../cs-errorcode';
-import {
-  deleteAfterLoginRedirectPath,
-  getAfterLoginRedirectPath,
-} from '../../afterLoginRedirectPath';
-import { getHomePath, getLoginPath, withSearchParam } from '../../pathUtils';
+import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
-import { setFallbackSession } from '../../../state/sessions';
-import { syncSessionToSW } from '../../../../sw-session';
 
 export enum RegisterError {
   UserTaken = 'UserTaken',
@@ -117,27 +111,24 @@ export const useRegisterComplete = (data?: CustomRegisterResponse) => {
 
       const userId = response.user_id;
       const accessToken = response.access_token;
-      const deviceId = response.device_id;
 
-      if (accessToken && deviceId) {
-        setFallbackSession(accessToken, deviceId, userId, baseUrl);
-        syncSessionToSW({
-          baseUrl,
-          accessToken,
-        });
-        const afterLoginRedirectPath = getAfterLoginRedirectPath();
-        deleteAfterLoginRedirectPath();
-        navigate(afterLoginRedirectPath ?? getHomePath(), { replace: true });
-      } else {
-        const username = getMxIdLocalPart(userId);
-        const userServer = getMxIdServer(userId);
-        navigate(
-          withSearchParam<LoginPathSearchParams>(getLoginPath(userServer), {
-            username,
-          }),
-          { replace: true }
-        );
+      // Registration still runs outside the backend, and the backend owns
+      // every session. So a session the homeserver handed out here is ended
+      // again, and the new user logs in through the backend.
+      if (accessToken) {
+        fetch(`${baseUrl}/_matrix/client/v3/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }).catch(() => undefined);
       }
+      const username = getMxIdLocalPart(userId);
+      const userServer = getMxIdServer(userId);
+      navigate(
+        withSearchParam<LoginPathSearchParams>(getLoginPath(userServer), {
+          username,
+        }),
+        { replace: true }
+      );
     }
   }, [data, navigate]);
 };

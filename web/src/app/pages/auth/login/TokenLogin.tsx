@@ -11,11 +11,11 @@ import {
   config,
 } from 'folds';
 import React, { useCallback, useEffect } from 'react';
-import { MatrixError } from 'matrix-js-sdk';
-import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
-import { CustomLoginResponse, LoginError, login, useLoginComplete } from './loginUtil';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { LoginError, LoginFailure, loginWithToken, useLoginComplete } from './loginUtil';
 
 function LoginTokenError({ message }: { message: string }) {
   return (
@@ -46,22 +46,20 @@ type TokenLoginProps = {
 };
 export function TokenLogin({ token }: TokenLoginProps) {
   const displayName = useDeviceDisplayName();
-  const discovery = useAutoDiscoveryInfo();
-  const baseUrl = discovery['m.homeserver'].base_url;
+  const backend = useAppBackend();
+  const { account, server } = useServerInfo();
 
-  const [loginState, startLogin] = useAsyncCallback<
-    CustomLoginResponse,
-    MatrixError,
-    Parameters<typeof login>
-  >(useCallback(login, []));
+  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, []>(
+    useCallback(
+      () => loginWithToken(backend, account, server, token, displayName),
+      [backend, account, server, token, displayName]
+    )
+  );
 
   useEffect(() => {
-    startLogin(baseUrl, {
-      type: 'm.login.token',
-      token,
-      initial_device_display_name: displayName,
-    });
-  }, [baseUrl, token, startLogin, displayName]);
+    // The state carries the error; the rejection has no other consumer.
+    startLogin().catch(() => undefined);
+  }, [startLogin]);
 
   useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
 
@@ -80,6 +78,9 @@ export function TokenLogin({ token }: TokenLoginProps) {
           )}
           {loginState.error.errcode === LoginError.RateLimited && (
             <LoginTokenError message="Failed to login. Your login request has been rate-limited by server, Please try after some time." />
+          )}
+          {loginState.error.errcode === LoginError.UnsupportedServer && (
+            <LoginTokenError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
           )}
           {loginState.error.errcode === LoginError.Unknown && (
             <LoginTokenError message="Failed to login. Unknown reason." />

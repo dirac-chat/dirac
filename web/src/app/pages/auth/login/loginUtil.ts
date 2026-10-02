@@ -1,52 +1,21 @@
-import to from 'await-to-js';
-import { LoginRequest, LoginResponse, MatrixError, createClient } from 'matrix-js-sdk';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { BackendError } from '../../../../backend/client';
+import { ServerInfo } from '../../../../backend/protocol.gen';
 import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
-import { autoDiscovery, specVersions } from '../../../cs-api';
 import { ErrorCode } from '../../../cs-errorcode';
 import {
   deleteAfterLoginRedirectPath,
   getAfterLoginRedirectPath,
 } from '../../afterLoginRedirectPath';
 import { getHomePath } from '../../pathUtils';
-import { setFallbackSession } from '../../../state/sessions';
-import { syncSessionToSW } from '../../../../sw-session';
-
-export enum GetBaseUrlError {
-  NotAllow = 'NotAllow',
-  NotFound = 'NotFound',
-}
-export const factoryGetBaseUrl = (clientConfig: ClientConfig, server: string) => {
-  const getBaseUrl = async (): Promise<string> => {
-    if (!clientAllowedServer(clientConfig, server)) {
-      throw new Error(GetBaseUrlError.NotAllow);
-    }
-
-    const [, discovery] = await to(autoDiscovery(fetch, server));
-
-    let mxIdBaseUrl: string | undefined;
-    const [, discoveryInfo] = discovery ?? [];
-
-    if (discoveryInfo) {
-      mxIdBaseUrl = discoveryInfo['m.homeserver'].base_url;
-    }
-
-    if (!mxIdBaseUrl) {
-      throw new Error(GetBaseUrlError.NotFound);
-    }
-    const [, versions] = await to(specVersions(fetch, mxIdBaseUrl));
-    if (!versions) {
-      throw new Error(GetBaseUrlError.NotFound);
-    }
-    return mxIdBaseUrl;
-  };
-  return getBaseUrl;
-};
+import { AppBackend, waitForAccount } from '../../../state/backend';
+import { useAppBackend } from '../../../components/BackendLoader';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
   InvalidServer = 'InvalidServer',
+  UnsupportedServer = 'UnsupportedServer',
   Forbidden = 'Forbidden',
   UserDeactivated = 'UserDeactivated',
   InvalidRequest = 'InvalidRequest',
@@ -54,75 +23,133 @@ export enum LoginError {
   Unknown = 'Unknown',
 }
 
-export type CustomLoginResponse = {
-  baseUrl: string;
-  response: LoginResponse;
-};
-export const login = async (
-  serverBaseUrl: string | (() => Promise<string>),
-  data: LoginRequest
-): Promise<CustomLoginResponse> => {
-  const [urlError, url] =
-    typeof serverBaseUrl === 'function' ? await to(serverBaseUrl()) : [undefined, serverBaseUrl];
-  if (urlError) {
-    throw new MatrixError({
-      errcode:
-        urlError.message === GetBaseUrlError.NotAllow
-          ? LoginError.ServerNotAllowed
-          : LoginError.InvalidServer,
-    });
+/** A login that did not go through, with the reason the forms show. */
+export class LoginFailure extends Error {
+  readonly errcode: LoginError;
+
+  constructor(errcode: LoginError) {
+    super(errcode);
+    this.name = 'LoginFailure';
+    this.errcode = errcode;
   }
+}
 
-  const mx = createClient({ baseUrl: url });
-  const [err, res] = await to<LoginResponse, MatrixError>(mx.loginRequest(data));
-
-  if (err) {
-    if (err.httpStatus === 400) {
-      throw new MatrixError({
-        errcode: LoginError.InvalidRequest,
-      });
-    }
-    if (err.httpStatus === 429) {
-      throw new MatrixError({
-        errcode: LoginError.RateLimited,
-      });
-    }
-    if (err.errcode === ErrorCode.M_USER_DEACTIVATED) {
-      throw new MatrixError({
-        errcode: LoginError.UserDeactivated,
-      });
-    }
-
-    if (err.httpStatus === 403) {
-      throw new MatrixError({
-        errcode: LoginError.Forbidden,
-      });
-    }
-
-    throw new MatrixError({
-      errcode: LoginError.Unknown,
-    });
+const toLoginFailure = (error: unknown): LoginFailure => {
+  if (error instanceof LoginFailure) return error;
+  if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
+  if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
+  const status = error.matrix?.status;
+  if (status === 400) return new LoginFailure(LoginError.InvalidRequest);
+  if (status === 429) return new LoginFailure(LoginError.RateLimited);
+  if (error.errcode === ErrorCode.M_USER_DEACTIVATED) {
+    return new LoginFailure(LoginError.UserDeactivated);
   }
-  return {
-    baseUrl: url,
-    response: res,
-  };
+  if (status === 403) return new LoginFailure(LoginError.Forbidden);
+  return new LoginFailure(LoginError.Unknown);
 };
 
-export const useLoginComplete = (data?: CustomLoginResponse) => {
+let pending: Promise<string> | undefined;
+
+/**
+ * The pending account that logins run on. One is enough at a time: a login
+ * that was started and abandoned is picked up again instead of piling up.
+ */
+export const pendingAccount = (backend: AppBackend): Promise<string> => {
+  if (!pending) {
+    const existing = backend.accounts.all().find((account) => account.phase === 'pending');
+    pending = existing
+      ? Promise.resolve(existing.account)
+      : backend.client.request('accounts.beginLogin', {}).then((result) => result.account);
+    pending.catch(() => {
+      pending = undefined;
+    });
+  }
+  return pending;
+};
+
+export type PasswordLogin = {
+  /** The server picked on the page, as it was looked up. */
+  server: string;
+  user: string;
+  password: string;
+  deviceName: string;
+  /**
+   * The server of a full Matrix ID that is not the server picked on the
+   * page: the login goes there instead.
+   */
+  otherServer?: string;
+};
+
+/** Logs in and returns the account's key, its Matrix ID. */
+export const loginWithPassword = async (
+  backend: AppBackend,
+  clientConfig: ClientConfig,
+  account: string,
+  { server, user, password, deviceName, otherServer }: PasswordLogin
+): Promise<string> => {
+  try {
+    if (otherServer) {
+      if (!clientAllowedServer(clientConfig, otherServer)) {
+        throw new LoginFailure(LoginError.ServerNotAllowed);
+      }
+      let info: ServerInfo;
+      try {
+        info = await backend.client.request('auth.discover', { server: otherServer }, account);
+      } catch {
+        throw new LoginFailure(LoginError.InvalidServer);
+      }
+      if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
+    }
+    const result = await backend.client.request(
+      'auth.loginPassword',
+      { server: otherServer ?? server, user, password, deviceName },
+      account
+    );
+    pending = undefined;
+    return result.account;
+  } catch (error) {
+    throw toLoginFailure(error);
+  }
+};
+
+export const loginWithToken = async (
+  backend: AppBackend,
+  account: string,
+  server: string,
+  token: string,
+  deviceName: string
+): Promise<string> => {
+  try {
+    const result = await backend.client.request(
+      'auth.loginToken',
+      { server, token, deviceName },
+      account
+    );
+    pending = undefined;
+    return result.account;
+  } catch (error) {
+    throw toLoginFailure(error);
+  }
+};
+
+/** Opens the app once the account that just logged in is ready. */
+export const useLoginComplete = (account?: string) => {
   const navigate = useNavigate();
+  const backend = useAppBackend();
 
   useEffect(() => {
-    if (data) {
-      const { response: loginRes, baseUrl: loginBaseUrl } = data;
-      setFallbackSession(loginRes.access_token, loginRes.device_id, loginRes.user_id, loginBaseUrl);
-      syncSessionToSW({
-        baseUrl: loginBaseUrl,
-        accessToken: loginRes.access_token,
-      });
+    if (!account) return undefined;
+    let alive = true;
+    waitForAccount(backend, account).then(() => {
+      if (!alive) return;
+      backend.lastActive = account;
+      backend.client.request('accounts.setActive', { account }).catch(() => undefined);
       const afterLoginRedirectUrl = getAfterLoginRedirectPath();
       deleteAfterLoginRedirectPath();
       navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true });
-    }
-  }, [data, navigate]);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [account, backend, navigate]);
 };

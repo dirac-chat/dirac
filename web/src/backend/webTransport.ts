@@ -57,6 +57,9 @@ export class WebTransport implements Transport {
 
   private readonly tabLock = `dirac-tab-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 
+  /** Resolves when the tab holds its lock; never, where locks do not exist. */
+  private readonly lockHeld: Promise<void>;
+
   private readonly options: WebTransportOptions;
 
   constructor(options: WebTransportOptions = {}) {
@@ -65,7 +68,13 @@ export class WebTransport implements Transport {
     // Held for as long as the tab lives. A worker asks for the same lock and
     // gets it once the tab is gone, which is how it learns to drop the tab's
     // streams: ports have no close event.
-    navigator.locks?.request(this.tabLock, forever);
+    this.lockHeld = new Promise((resolve) => {
+      if (!navigator.locks) return;
+      navigator.locks.request(this.tabLock, () => {
+        resolve();
+        return forever();
+      });
+    });
     this.port(HUB).postMessage({
       t: 'sub',
       id: ACCOUNTS_SUB,
@@ -156,7 +165,9 @@ export class WebTransport implements Transport {
       dedicated.onmessage = onMessage;
       port = dedicated;
     }
-    port.postMessage({ t: 'attach', lock: this.tabLock });
+    // Only once the tab holds its lock: a worker that asked for it earlier
+    // would get it at once and take the tab for gone.
+    this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock }));
     this.ports.set(worker, port);
     return port;
   }

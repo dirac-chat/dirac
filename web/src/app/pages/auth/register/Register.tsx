@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Box, Text, color } from 'folds';
 import { Link, useSearchParams } from 'react-router-dom';
-import { SSOAction } from 'matrix-js-sdk';
+import { SSOAction, createClient } from 'matrix-js-sdk';
 import { useAuthServer } from '../../../hooks/useAuthServer';
 import { RegisterFlowStatus, useAuthFlows } from '../../../hooks/useAuthFlows';
 import { useParsedLoginFlows } from '../../../hooks/useParsedLoginFlows';
@@ -12,6 +12,7 @@ import { SupportedUIAFlowsLoader } from '../../../components/SupportedUIAFlowsLo
 import { getLoginPath } from '../../pathUtils';
 import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { RegisterPathSearchParams } from '../../paths';
+import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 
 const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
   useMemo(
@@ -32,6 +33,8 @@ export function Register() {
 
   // redirect to /login because only that path handle m.login.token
   const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
+  const baseUrl = useAutoDiscoveryInfo()['m.homeserver'].base_url;
+  const mx = useMemo(() => createClient({ baseUrl }), [baseUrl]);
 
   return (
     <Box direction="Column" gap="500">
@@ -83,8 +86,10 @@ export function Register() {
         <>
           <SSOLogin
             providers={sso.identity_providers}
-            redirectUrl={ssoRedirectUrl}
-            action={SSOAction.REGISTER}
+            ssoUrl={(providerId) =>
+              mx.getSsoLoginUrl(ssoRedirectUrl, 'sso', providerId, SSOAction.REGISTER)
+            }
+            iconUrl={(mxc) => mx.mxcUrlToHttp(mxc, 96, 96, 'crop', false) ?? undefined}
             saveScreenSpace={registerFlows.status === RegisterFlowStatus.FlowRequired}
           />
           <span data-spacing-node />

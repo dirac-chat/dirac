@@ -38,9 +38,25 @@ async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
         "the test homeserver must offer simplified sliding sync"
     );
     assert!(info.password_login);
+    // A wrong password is refused with the homeserver's error, and the same
+    // pending account can try again.
+    let refused = ui
+        .try_request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: homeserver.to_owned(),
+                user: account.user.clone(),
+                password: "not the password".to_owned(),
+                device_name: None,
+            },
+        )
+        .await
+        .expect_err("a wrong password is refused");
+    assert_eq!(refused.matrix.as_ref().map(|m| m.status), Some(403));
     ui.request::<p::AuthLoginPassword>(
         Some(&pending),
         LoginPasswordParams {
+            server: homeserver.to_owned(),
             user: account.user.clone(),
             password: account.password.clone(),
             device_name: None,

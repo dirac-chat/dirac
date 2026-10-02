@@ -1,0 +1,48 @@
+import React, { ReactNode, useCallback, useEffect } from 'react';
+import { BackendError } from '../../../backend/client';
+import { useAppBackend } from '../../components/BackendLoader';
+import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { useAuthServer } from '../../hooks/useAuthServer';
+import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
+import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
+import { pendingAccount } from './login/loginUtil';
+
+/**
+ * Has the backend look up the picked homeserver, on the pending account the
+ * login then runs on, and renders the page once it is known what the server
+ * offers.
+ */
+export function ServerInfoLoader({ children }: { children: ReactNode }) {
+  const backend = useAppBackend();
+  const server = useAuthServer();
+
+  const [state, discover] = useAsyncCallback<DiscoveredServer, BackendError | Error, []>(
+    useCallback(async () => {
+      const account = await pendingAccount(backend);
+      const info = await backend.client.request('auth.discover', { server }, account);
+      return { server, info, account };
+    }, [backend, server])
+  );
+
+  useEffect(() => {
+    // The state carries the error; the rejection has no other consumer.
+    discover().catch(() => undefined);
+  }, [discover]);
+
+  if (state.status === AsyncStatus.Error) {
+    const notFound = state.error instanceof BackendError && state.error.code === 'not_found';
+    return (
+      <AuthLayoutError
+        message={
+          notFound
+            ? 'Failed to find homeserver.'
+            : 'Failed to connect. Either homeserver is unavailable at this moment or does not exist.'
+        }
+      />
+    );
+  }
+  if (state.status !== AsyncStatus.Success) {
+    return <AuthLayoutLoading message="Looking for homeserver..." />;
+  }
+  return <ServerInfoProvider value={state.data}>{children}</ServerInfoProvider>;
+}

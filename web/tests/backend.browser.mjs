@@ -68,10 +68,21 @@ const login = async (page, account) => {
   const { account: pending } = await request(page, 'accounts.beginLogin', {});
   const info = await request(page, 'auth.discover', { server: homeserver }, pending);
   assert.equal(info.slidingSync, true);
+  // A refused login leaves the pending account usable.
+  const refused = await request(
+    page,
+    'auth.loginPassword',
+    { server: homeserver, user: account.user, password: 'not the password' },
+    pending
+  ).then(
+    () => undefined,
+    (error) => error.message
+  );
+  assert.match(refused ?? '', /Invalid username or password/i);
   const loggedIn = await request(
     page,
     'auth.loginPassword',
-    { user: account.user, password: account.password },
+    { server: homeserver, user: account.user, password: account.password },
     pending
   );
   return loggedIn.account;

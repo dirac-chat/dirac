@@ -1,10 +1,9 @@
 import React, { useMemo } from 'react';
 import { Box, Text, color } from 'folds';
 import { Link, useSearchParams } from 'react-router-dom';
-import { SSOAction } from 'matrix-js-sdk';
-import { useAuthFlows } from '../../../hooks/useAuthFlows';
 import { useAuthServer } from '../../../hooks/useAuthServer';
-import { useParsedLoginFlows } from '../../../hooks/useParsedLoginFlows';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordLoginForm } from './PasswordLoginForm';
 import { SSOLogin } from '../SSOLogin';
 import { TokenLogin } from './TokenLogin';
@@ -34,10 +33,27 @@ const useLoginSearchParams = (searchParams: URLSearchParams): LoginPathSearchPar
     [searchParams]
   );
 
+/**
+ * Where a provider icon loads from before anyone is logged in: the media
+ * endpoint that needs no authentication. Servers that have turned it off
+ * show no icon.
+ */
+const providerIconUrl = (baseUrl: string, mxc: string): string | undefined => {
+  const [, serverName, mediaId] = mxc.match(/^mxc:\/\/([^/]+)\/([^/?#]+)$/) ?? [];
+  if (!serverName || !mediaId) return undefined;
+  const url = new URL(
+    `/_matrix/media/v3/thumbnail/${encodeURIComponent(serverName)}/${encodeURIComponent(mediaId)}`,
+    baseUrl
+  );
+  url.search = new URLSearchParams({ width: '96', height: '96', method: 'crop' }).toString();
+  return url.toString();
+};
+
 export function Login() {
   const server = useAuthServer();
   const { hashRouter } = useClientConfig();
-  const { loginFlows } = useAuthFlows();
+  const backend = useAppBackend();
+  const { info, account, server: lookedUpServer } = useServerInfo();
   const [searchParams] = useSearchParams();
   const loginSearchParams = useLoginSearchParams(searchParams);
   const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
@@ -52,38 +68,56 @@ export function Login() {
     );
   }
 
-  const parsedFlows = useParsedLoginFlows(loginFlows.flows);
+  if (!info.slidingSync) {
+    return (
+      <Box direction="Column" gap="500">
+        <Text size="H2" priority="400">
+          Login
+        </Text>
+        <Text style={{ color: color.Critical.Main }}>
+          {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
+        </Text>
+        <span data-spacing-node />
+      </Box>
+    );
+  }
 
   return (
     <Box direction="Column" gap="500">
       <Text size="H2" priority="400">
         Login
       </Text>
-      {parsedFlows.token && loginSearchParams.loginToken && (
-        <TokenLogin token={loginSearchParams.loginToken} />
-      )}
-      {parsedFlows.password && (
+      {loginSearchParams.loginToken && <TokenLogin token={loginSearchParams.loginToken} />}
+      {info.passwordLogin && (
         <>
           <PasswordLoginForm
             defaultUsername={loginSearchParams.username}
             defaultEmail={loginSearchParams.email}
           />
           <span data-spacing-node />
-          {parsedFlows.sso && <OrDivider />}
+          {info.sso && <OrDivider />}
         </>
       )}
-      {parsedFlows.sso && (
+      {info.sso && (
         <>
           <SSOLogin
-            providers={parsedFlows.sso.identity_providers}
-            redirectUrl={ssoRedirectUrl}
-            action={SSOAction.LOGIN}
-            saveScreenSpace={parsedFlows.password !== undefined}
+            providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
+            ssoUrl={async (idpId) =>
+              (
+                await backend.client.request(
+                  'auth.ssoUrl',
+                  { server: lookedUpServer, redirectUrl: ssoRedirectUrl, idpId },
+                  account
+                )
+              ).url
+            }
+            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+            saveScreenSpace={info.passwordLogin}
           />
           <span data-spacing-node />
         </>
       )}
-      {!parsedFlows.password && !parsedFlows.sso && (
+      {!info.passwordLogin && !info.sso && (
         <>
           <Text style={{ color: color.Critical.Main }}>
             {`This client does not support login on "${server}" homeserver. Password and SSO based login method not found.`}

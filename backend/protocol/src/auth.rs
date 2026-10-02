@@ -51,6 +51,8 @@ pub struct SsoProvider {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginPasswordParams {
+    /// The server to log in to, as it was given to `auth.discover`.
+    pub server: String,
     /// A localpart, an MXID, or an email address.
     pub user: String,
     pub password: String,
@@ -63,6 +65,8 @@ pub struct LoginPasswordParams {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SsoUrlParams {
+    /// The server to log in to, as it was given to `auth.discover`.
+    pub server: String,
     /// Where the homeserver sends the browser back to, with a `loginToken`.
     pub redirect_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +83,8 @@ pub struct SsoUrl {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginTokenParams {
+    /// The server to log in to, as it was given to `auth.discover`.
+    pub server: String,
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

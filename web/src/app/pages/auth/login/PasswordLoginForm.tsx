@@ -17,21 +17,23 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { Link } from 'react-router-dom';
-import { MatrixError } from 'matrix-js-sdk';
-import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../../utils/matrix';
-import { EMAIL_REGEX } from '../../../utils/regex';
-import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
+import { getMxIdServer, isUserId } from '../../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../../hooks/useAuthServer';
 import { useClientConfig } from '../../../hooks/useClientConfig';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
 import {
-  CustomLoginResponse,
   LoginError,
-  factoryGetBaseUrl,
-  login,
+  LoginFailure,
+  PasswordLogin,
+  loginWithPassword,
   useLoginComplete,
 } from './loginUtil';
 import { PasswordInput } from '../../../components/password-input';
@@ -118,58 +120,17 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   const clientConfig = useClientConfig();
   const displayName = useDeviceDisplayName();
 
-  const serverDiscovery = useAutoDiscoveryInfo();
-  const baseUrl = serverDiscovery['m.homeserver'].base_url;
+  const backend = useAppBackend();
+  const { account, info, server: lookedUpServer } = useServerInfo();
 
-  const [loginState, startLogin] = useAsyncCallback<
-    CustomLoginResponse,
-    MatrixError,
-    Parameters<typeof login>
-  >(useCallback(login, []));
+  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, [PasswordLogin]>(
+    useCallback(
+      (login) => loginWithPassword(backend, clientConfig, account, login),
+      [backend, clientConfig, account]
+    )
+  );
 
   useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
-
-  const handleUsernameLogin = (username: string, password: string) => {
-    startLogin(baseUrl, {
-      type: 'm.login.password',
-      identifier: {
-        type: 'm.id.user',
-        user: username,
-      },
-      password,
-      initial_device_display_name: displayName,
-    });
-  };
-
-  const handleMxIdLogin = async (mxId: string, password: string) => {
-    const mxIdServer = getMxIdServer(mxId);
-    const mxIdUsername = getMxIdLocalPart(mxId);
-    if (!mxIdServer || !mxIdUsername) return;
-
-    const getBaseUrl = factoryGetBaseUrl(clientConfig, mxIdServer);
-
-    startLogin(getBaseUrl, {
-      type: 'm.login.password',
-      identifier: {
-        type: 'm.id.user',
-        user: mxIdUsername,
-      },
-      password,
-      initial_device_display_name: displayName,
-    });
-  };
-  const handleEmailLogin = (email: string, password: string) => {
-    startLogin(baseUrl, {
-      type: 'm.login.password',
-      identifier: {
-        type: 'm.id.thirdparty',
-        medium: 'email',
-        address: email,
-      },
-      password,
-      initial_device_display_name: displayName,
-    });
-  };
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -189,15 +150,20 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
       return;
     }
 
-    if (isUserId(username)) {
-      handleMxIdLogin(username, password);
-      return;
-    }
-    if (EMAIL_REGEX.test(username)) {
-      handleEmailLogin(username, password);
-      return;
-    }
-    handleUsernameLogin(username, password);
+    // A full Matrix ID may name another server than the one picked above;
+    // the login then goes to that server. The backend tells user names,
+    // Matrix IDs and email addresses apart itself.
+    const mxIdServer = isUserId(username) ? getMxIdServer(username) : undefined;
+    const pickedServer = new URL(info.baseUrl).host;
+    const otherServer =
+      mxIdServer && mxIdServer !== server && mxIdServer !== pickedServer ? mxIdServer : undefined;
+    startLogin({
+      server: lookedUpServer,
+      user: username,
+      password,
+      deviceName: displayName,
+      otherServer,
+    }).catch(() => undefined);
   };
 
   return (
@@ -246,6 +212,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
               )}
               {loginState.error.errcode === LoginError.RateLimited && (
                 <FieldError message="Failed to login. Your login request has been rate-limited by server, Please try after some time." />
+              )}
+              {loginState.error.errcode === LoginError.UnsupportedServer && (
+                <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
               )}
               {loginState.error.errcode === LoginError.Unknown && (
                 <FieldError message="Failed to login. Unknown reason." />

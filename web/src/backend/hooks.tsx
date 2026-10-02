@@ -127,6 +127,17 @@ export const useStreamItems = <S extends KeyedStream>(
   return useSyncExternalStore(store.subscribe, store.all);
 };
 
+/** How many items a keyed stream has. Re-renders only when the count changes. */
+export const useStreamSize = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): number => {
+  const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
+  const get = useCallback(() => store.size, [store]);
+  return useSyncExternalStore(store.subscribe, get);
+};
+
 /** The items of a list stream, in order. */
 export const useStreamList = <S extends ListStream>(
   stream: S,

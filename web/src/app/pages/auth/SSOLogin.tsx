@@ -1,27 +1,32 @@
 import { Avatar, AvatarImage, Box, Button, Text } from 'folds';
-import { IIdentityProvider, SSOAction, createClient } from 'matrix-js-sdk';
-import React, { useMemo } from 'react';
-import { useAutoDiscoveryInfo } from '../../hooks/useAutoDiscoveryInfo';
+import React from 'react';
+
+export type SSOProvider = {
+  id: string;
+  name: string;
+  icon?: string | null;
+};
 
 type SSOLoginProps = {
-  providers?: IIdentityProvider[];
-  redirectUrl: string;
-  action?: SSOAction;
+  providers?: SSOProvider[];
+  /** The address that starts single sign-on, with the provider when one is named. */
+  ssoUrl: (providerId?: string) => string | Promise<string>;
+  /** An address the provider's icon loads from, if it has one. */
+  iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
-export function SSOLogin({ providers, redirectUrl, action, saveScreenSpace }: SSOLoginProps) {
-  const discovery = useAutoDiscoveryInfo();
-  const baseUrl = discovery['m.homeserver'].base_url;
-  const mx = useMemo(() => createClient({ baseUrl }), [baseUrl]);
+export function SSOLogin({ providers, ssoUrl, iconUrl, saveScreenSpace }: SSOLoginProps) {
+  const open = async (providerId?: string) => {
+    window.location.assign(await ssoUrl(providerId));
+  };
 
-  const getSSOIdUrl = (ssoId?: string): string =>
-    mx.getSsoLoginUrl(redirectUrl, 'sso', ssoId, action);
-
-  const withoutIcon = providers
-    ? providers.find(
-        (provider) => !provider.icon || !mx.mxcUrlToHttp(provider.icon, 96, 96, 'crop', false)
-      )
-    : true;
+  const icons = new Map(
+    (providers ?? []).map((provider) => [
+      provider.id,
+      provider.icon ? iconUrl?.(provider.icon) : undefined,
+    ])
+  );
+  const withoutIcon = providers ? providers.some((provider) => !icons.get(provider.id)) : true;
 
   const renderAsIcons = withoutIcon ? false : saveScreenSpace && providers && providers.length > 2;
 
@@ -29,8 +34,8 @@ export function SSOLogin({ providers, redirectUrl, action, saveScreenSpace }: SS
     <Box justifyContent="Center" gap="600" wrap="Wrap">
       {providers ? (
         providers.map((provider) => {
-          const { id, name, icon } = provider;
-          const iconUrl = icon && mx.mxcUrlToHttp(icon, 96, 96, 'crop', false);
+          const { id, name } = provider;
+          const icon = icons.get(id);
 
           const buttonTitle = `Continue with ${name}`;
 
@@ -39,13 +44,13 @@ export function SSOLogin({ providers, redirectUrl, action, saveScreenSpace }: SS
               <Avatar
                 style={{ cursor: 'pointer' }}
                 key={id}
-                as="a"
-                href={getSSOIdUrl(id)}
+                as="button"
+                onClick={() => open(id)}
                 aria-label={buttonTitle}
                 size="300"
                 radii="300"
               >
-                <AvatarImage src={iconUrl!} alt={name} title={buttonTitle} />
+                <AvatarImage src={icon!} alt={name} title={buttonTitle} />
               </Avatar>
             );
           }
@@ -54,16 +59,15 @@ export function SSOLogin({ providers, redirectUrl, action, saveScreenSpace }: SS
             <Button
               style={{ width: '100%' }}
               key={id}
-              as="a"
-              href={getSSOIdUrl(id)}
+              onClick={() => open(id)}
               size="500"
               variant="Secondary"
               fill="Soft"
               outlined
               before={
-                iconUrl && (
+                icon && (
                   <Avatar size="200" radii="300">
-                    <AvatarImage src={iconUrl} alt={name} />
+                    <AvatarImage src={icon} alt={name} />
                   </Avatar>
                 )
               }
@@ -77,8 +81,7 @@ export function SSOLogin({ providers, redirectUrl, action, saveScreenSpace }: SS
       ) : (
         <Button
           style={{ width: '100%' }}
-          as="a"
-          href={getSSOIdUrl()}
+          onClick={() => open()}
           size="500"
           variant="Secondary"
           fill="Soft"
