@@ -128,6 +128,9 @@ const INITIAL_ROWS = 60;
 const PAGE_ROWS = 80;
 /** How close to the top, in pixels, loading older events starts. */
 const LOAD_MORE_DISTANCE = 600;
+// How long the timeline has to be done loading before it is decided whether
+// to offer the way to where reading stopped.
+const UNREAD_LOOK_DELAY = 800;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 
@@ -505,6 +508,10 @@ const DEFAULT_POWER_TAGS: PowerLevelTags = {
   50: { name: 'Moderator' },
   0: { name: 'Member' },
 };
+
+// The place reading stopped that the user was already offered, by room: it
+// is not offered again when the room's timeline is built anew.
+const dismissedUnread = new Map<string, string>();
 
 type RoomTimelineProps = {
   room: RoomSummary;
@@ -903,8 +910,63 @@ export function RoomTimeline({
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
 
+  // Where reading stopped, when the room opens with unread messages and that
+  // place is more than a screen above what is shown: the user is offered to
+  // go there, and the room is not marked as read behind their back.
+  const [unreadTarget, setUnreadTarget] = useState<string>();
+  const unreadTargetRef = useRef<string>();
+  unreadTargetRef.current = unreadTarget;
+  // Whether it has been decided to make the offer or not. Until then the
+  // room is not marked as read either.
+  const [unreadLooked, setUnreadLooked] = useState(false);
+  const unreadLookedRef = useRef(false);
+  const { fullyReadEventId } = details;
+  /** Whether the row of an event is on screen, or less than a screen above. */
+  const rowNear = useCallback((targetId: string): boolean => {
+    const scroll = scrollRef.current;
+    const item = itemsRef.current.find(
+      (entry) => entry.kind === 'event' && entry.eventId === targetId
+    );
+    if (!scroll || !item) return false;
+    const element = contentRef.current?.querySelector<HTMLElement>(
+      `[data-item-id="${CSS.escape(item.id)}"]`
+    );
+    if (!element) return false;
+    const view = scroll.getBoundingClientRect();
+    return element.getBoundingClientRect().bottom > view.top - view.height;
+  }, []);
+  useEffect(() => {
+    if (focus.t !== 'live' || status !== 'ready' || unreadLookedRef.current) return undefined;
+    // A room loads more than it starts with as it opens: the look comes once
+    // the loading has settled.
+    const timer = window.setTimeout(() => {
+      unreadLookedRef.current = true;
+      setUnreadLooked(true);
+      if (!hasUnreadRef.current || !fullyReadEventId) return;
+      if (dismissedUnread.get(roomId) === fullyReadEventId) return;
+      if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
+    }, UNREAD_LOOK_DELAY);
+    return () => window.clearTimeout(timer);
+  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear]);
+  const dismissUnreadTarget = useCallback(() => {
+    if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
+    setUnreadTarget(undefined);
+  }, [roomId]);
+  // Scrolling up to the place by hand ends the offer as well.
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !unreadTarget) return undefined;
+    const onScroll = () => {
+      if (rowNear(unreadTarget)) dismissUnreadTarget();
+    };
+    scroll.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroll.removeEventListener('scroll', onScroll);
+  }, [unreadTarget, rowNear, dismissUnreadTarget]);
+
   const tryMarkAsRead = useCallback(() => {
     if (!live || !latestEventId || !followingRef.current || !document.hasFocus()) return;
+    if (unreadTargetRef.current) return;
+    if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
     if (markedRef.current === undefined && !hasUnreadRef.current) {
       // Nothing new since the room was last read.
@@ -922,7 +984,14 @@ export function RoomTimeline({
     // Give the view a moment: opening a room and leaving at once reads nothing.
     const timer = window.setTimeout(tryMarkAsRead, 600);
     return () => window.clearTimeout(timer);
-  }, [status, tryMarkAsRead, following, hasUnread]);
+  }, [status, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+
+  const handleMarkAsRead = () => {
+    dismissUnreadTarget();
+    command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+      console.error('[RoomTimeline] Failed to mark the room as read:', error);
+    });
+  };
 
   useDocumentFocusChange(
     useCallback(
@@ -967,10 +1036,9 @@ export function RoomTimeline({
     )
   );
 
-  const handleOpenReply: MouseEventHandler = useCallback(
-    (evt) => {
-      const targetId = evt.currentTarget.getAttribute('data-event-id');
-      if (!targetId) return;
+  /** Shows an event: where it stands if it is loaded, around it otherwise. */
+  const showEvent = useCallback(
+    (targetId: string) => {
       const target = findItem((item) => item.eventId === targetId);
       if (!target) {
         // Not among the loaded events: open the timeline around it.
@@ -992,6 +1060,20 @@ export function RoomTimeline({
     },
     [findItem, setFollowingState, onJump]
   );
+
+  const handleOpenReply: MouseEventHandler = useCallback(
+    (evt) => {
+      const targetId = evt.currentTarget.getAttribute('data-event-id');
+      if (targetId) showEvent(targetId);
+    },
+    [showEvent]
+  );
+
+  const handleJumpToUnread = () => {
+    const target = unreadTarget;
+    dismissUnreadTarget();
+    if (target) showEvent(target);
+  };
 
   const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback(
     (evt) => {
@@ -1313,6 +1395,28 @@ export function RoomTimeline({
           )}
         </Box>
       </Scroll>
+      {unreadTarget && focus.t === 'live' && (
+        <TimelineFloat position="Top">
+          <Chip
+            variant="Primary"
+            radii="Pill"
+            outlined
+            before={<Icon size="50" src={Icons.MessageUnread} />}
+            onClick={handleJumpToUnread}
+          >
+            <Text size="L400">Jump to Unread</Text>
+          </Chip>
+          <Chip
+            variant="SurfaceVariant"
+            radii="Pill"
+            outlined
+            before={<Icon size="50" src={Icons.CheckTwice} />}
+            onClick={handleMarkAsRead}
+          >
+            <Text size="L400">Mark as Read</Text>
+          </Chip>
+        </TimelineFloat>
+      )}
       {(!following || !live) && (
         <TimelineFloat position="Bottom">
           <Chip

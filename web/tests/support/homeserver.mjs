@@ -73,6 +73,8 @@ export const device = async (homeserver, { user, password }) => {
       call('POST', `/rooms/${room(roomId)}/invite`, { user_id: invitee }, token),
     /** Reads anything else of the client-server API. */
     get: (path) => call('GET', path, undefined, token),
+    /** Posts to anything else of the client-server API. */
+    post: (path, body) => call('POST', path, body, token),
     getAccountData: (type) =>
       call('GET', `/user/${encodeURIComponent(userId)}/account_data/${type}`, undefined, token),
     setAccountData: (type, content) =>
