@@ -6,8 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, media::*, profile::*, rooms::*, session::Session,
-    timeline::*, typescript::Collector,
+    accounts::*, auth::*, common::*, crypto::*, media::*, notifications::Notification, profile::*,
+    rooms::*, session::Session, timeline::*, typescript::Collector,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -299,6 +299,9 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// The latest event to notify about, once one arrived after the first
+    /// sync; `null` before.
+    "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
 }

@@ -5,6 +5,7 @@
 mod auth;
 mod crypto;
 mod media;
+mod notifications;
 mod profile;
 mod raw;
 mod reconcile;
@@ -66,6 +67,7 @@ pub(crate) struct Active {
     pub room_list: matrix_sdk_ui::room_list_service::RoomList,
     pub user_id: OwnedUserId,
     pub timelines: timeline::Timelines,
+    pub notifications: notifications::Feed,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -343,6 +345,7 @@ impl Inner {
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

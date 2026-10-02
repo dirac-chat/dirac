@@ -323,6 +323,39 @@ export type MemberActionParams = { roomId: string, userId: string, reason?: stri
 
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
 
+/**
+ * One event to notify about. The `notifications` stream carries the latest
+ * one: every new value is a new notification, and the value a subscription
+ * starts with is `null`, so that nothing is announced twice.
+ *
+ * The homeserver's push rules only say that the event is worth telling
+ * about. The UI decides whether to show a notification and what it says:
+ * the room may be on screen, and the user's own settings come on top.
+ */
+export type Notification = { roomId: string, eventId: string, sender: string, 
+/**
+ * The sender's display name in the room, when the room knows it.
+ */
+senderName?: string, 
+/**
+ * The type of the event; `m.room.encrypted` for one this device could
+ * not decrypt.
+ */
+type: string, 
+/**
+ * The content of the event, decrypted. The UI reads it for the rules
+ * that are its own: keywords, names, and how a room is set to notify.
+ */
+content: JsonValue, 
+/**
+ * The push rules ask for a sound.
+ */
+sound: boolean, 
+/**
+ * The push rules mark the event as one that names the user.
+ */
+highlight: boolean, };
+
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
@@ -725,6 +758,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
 
@@ -787,5 +821,6 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;

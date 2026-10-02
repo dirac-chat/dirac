@@ -1038,6 +1038,107 @@ async fn the_member_list_follows_moderation() {
         .await;
     membership(&mut ui, members, &grace, "joined").await;
 
+    // A message from someone else is worth a notification, once the first
+    // sync is through. It says who wrote, and where.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&frank), Empty {})
+        .await;
+    ui.wait(session, "Frank's first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&frank), Empty {})
+        .await;
+    assert!(ui.replica(notifications).value.is_null());
+    let grace_timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": "anyone at the gate?" }),
+            event_type: None,
+            reply_to: None,
+        },
+    )
+    .await;
+    ui.wait(notifications, "the notification", |r| {
+        let notification = &r.value;
+        (notification["roomId"] == room_id.as_str()
+            && notification["sender"] == grace.as_str()
+            && notification["eventId"].is_string()
+            && notification["type"] == "m.room.message"
+            && notification["content"]["body"] == "anyone at the gate?")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(grace_timeline);
+
+    // What is written in an encrypted room arrives readable.
+    let vault_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Vault",
+                    "invite": [grace.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(grace_rooms, "the invitation to the vault", |r| {
+        r.keyed.get(&vault_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: vault_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(grace_rooms, "Grace in the vault", |r| {
+        r.keyed
+            .get(&vault_id)
+            .filter(|room| room["membership"] == "joined" && room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let grace_vault = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&vault_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        SendParams {
+            room_id: vault_id.clone(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": "the code is 4-2" }),
+            event_type: None,
+            reply_to: None,
+        },
+    )
+    .await;
+    ui.wait(notifications, "the notification from the vault", |r| {
+        let notification = &r.value;
+        (notification["roomId"] == vault_id.as_str()
+            && notification["type"] == "m.room.message"
+            && notification["content"]["body"] == "the code is 4-2")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(grace_vault);
+    ui.unsubscribe(notifications);
+
     // Each step shows in the list, whether or not the homeserver sends the
     // member's state along with the event.
     let action = |reason: Option<&str>| MemberActionParams {

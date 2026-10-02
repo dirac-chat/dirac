@@ -36,7 +36,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
-use super::{Active, Inner, Phase, timeline::Timelines};
+use super::{Active, Inner, Phase, notifications, timeline::Timelines};
 use crate::{
     error::{Context, Result},
     host::MediaSession,
@@ -399,12 +399,30 @@ impl Inner {
             .await
             .context("setting up the room list")?;
 
+        // What the push rules make of each synced event is handed to the
+        // UIs that listen for notifications.
+        let notifications = notifications::feed();
+        let feed = notifications.clone();
+        client
+            .register_notification_handler(move |notification, room, _| {
+                let feed = feed.clone();
+                async move {
+                    if let Some(notification) = notifications::describe(&notification, &room).await
+                    {
+                        // Nobody listening is not an error.
+                        let _ = feed.send(notification);
+                    }
+                }
+            })
+            .await;
+
         let active = Arc::new(Active {
             client: client.clone(),
             sync: Arc::new(sync),
             room_list,
             user_id: user_id.clone(),
             timelines: Timelines::default(),
+            notifications,
             tasks: Default::default(),
         });
 
@@ -450,6 +468,7 @@ impl Inner {
             active.clone(),
         )));
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
+        active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
 
         self.phase.send_replace(Phase::Active(active.clone()));
         Ok(active)
