@@ -142,6 +142,18 @@ const run = async () => {
     .waitFor(PATIENCE);
   assert.ok(page.url().includes(encodeURIComponent(mine)) || page.url().includes(mine));
 
+  // The room's header searches the room alone.
+  await page.getByRole('button', { name: 'Search in this room' }).click();
+  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  assert.ok(page.url().includes('rooms='));
+  await search('lantern', harbor);
+  assert.equal(await groups.count(), 1);
+  await page
+    .locator(`[data-room-id="${harbor}"]:not([data-testid])`)
+    .getByText('Harbor log', { exact: true })
+    .click();
+  await page.getByTestId('room-title').getByText('Harbor log', { exact: true }).waitFor(PATIENCE);
+
   // The home list has an entry for the search as well.
   await page.getByRole('button', { name: 'Message Search' }).click();
   await page.locator('input[name="searchInput"]').waitFor(PATIENCE);

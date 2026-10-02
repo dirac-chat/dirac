@@ -1,5 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
+import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Avatar,
@@ -50,7 +51,11 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { roomAvatarMxc } from '../../state/rooms';
+import { aliasOrRoomId, roomAvatarMxc } from '../../state/rooms';
+import { useRooms } from '../../hooks/useRooms';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
+import { _SearchPathSearchParams } from '../../pages/paths';
 
 type RoomMenuProps = {
   room: RoomSummary;
@@ -231,6 +236,20 @@ export function RoomViewHeader({
 
   const setMobileNavOpen = useSetMobileNavOpen();
 
+  // The search opens on this room alone: the homeserver's for a room it can
+  // read, the device's own index for an encrypted one.
+  const navigate = useNavigate();
+  const rooms = useRooms();
+  const spaceId = useSpaceIdOptionally();
+  const handleSearchClick = () => {
+    const searchParams: _SearchPathSearchParams = {
+      mode: room.encrypted ? 'encrypted' : 'unencrypted',
+      rooms: room.roomId,
+    };
+    const path = spaceId ? getSpaceSearchPath(aliasOrRoomId(rooms, spaceId)) : getHomeSearchPath();
+    navigate(withSearchParam(path, searchParams));
+  };
+
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
@@ -308,6 +327,26 @@ export function RoomViewHeader({
           </Box>
         </Box>
         <Box shrink="No">
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                ref={triggerRef}
+                onClick={handleSearchClick}
+                aria-label="Search in this room"
+              >
+                <Icon size="400" src={Icons.Search} />
+              </IconButton>
+            )}
+          </TooltipProvider>
           <TooltipProvider
             position="Bottom"
             offset={4}
