@@ -75,6 +75,8 @@ pub(crate) struct Active {
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
+    /// The state events this device set, as the homeserver will send them.
+    pub state_sent: tokio::sync::broadcast::Sender<(OwnedRoomId, serde_json::Value)>,
     pub verifications: Arc<verification::Verifications>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }

@@ -15,7 +15,8 @@ use matrix_sdk::{
     event_handler::RawEvent,
     room::RoomMember,
     ruma::{
-        OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId,
+        UserId,
         api::client::membership::invite_user::{self, v3::InviteUserId},
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, GlobalAccountDataEventType,
@@ -110,8 +111,72 @@ fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
     }
 }
 
-fn state_event(event: &RawAnySyncOrStrippedState) -> Option<RoomStateEvent> {
-    let event = state_json(event)?;
+/// The state the sync brings for every room. Anything else, such as an
+/// emoji pack or the names a room gives its power levels, is in the store
+/// only if it happened to pass by in a timeline, and has to be asked for.
+const SYNCED_STATE: &[&str] = &[
+    "m.room.name",
+    "m.room.encryption",
+    "m.room.member",
+    "m.room.topic",
+    "m.room.avatar",
+    "m.room.canonical_alias",
+    "m.room.power_levels",
+    "m.room.join_rules",
+    "m.room.tombstone",
+    "m.room.create",
+    "m.room.history_visibility",
+    "m.room.pinned_events",
+    "m.space.parent",
+    "m.space.child",
+];
+
+/// The name of the connection the state requests are made on, apart from the
+/// ones the SDK syncs on.
+const STATE_CONNECTION: &str = "dirac-state";
+const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
+
+fn origin_ts(event: &Value) -> u64 {
+    event
+        .get("origin_server_ts")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// How long after asking the homeserver for a room's state a gap in the
+/// sync makes the backend ask again.
+const STATE_REFETCH_AFTER_MS: u64 = 30_000;
+
+/// Takes in a state event that is newer than what is known under its key.
+fn upsert_state(known: &mut Vec<Value>, event: Value) {
+    let Some(key) = event.get("state_key").and_then(Value::as_str) else {
+        return;
+    };
+    known.retain(|e| e.get("state_key").and_then(Value::as_str) != Some(key));
+    known.push(event);
+}
+
+/// Puts what the store has and what the homeserver said together: for each
+/// state key, the later of the two.
+fn merge_state(stored: Vec<Value>, fetched: &[Value]) -> Vec<Value> {
+    let mut merged = stored;
+    for event in fetched {
+        let Some(key) = event.get("state_key").and_then(Value::as_str) else {
+            continue;
+        };
+        let known = merged
+            .iter_mut()
+            .find(|e| e.get("state_key").and_then(Value::as_str) == Some(key));
+        match known {
+            Some(known) if origin_ts(known) >= origin_ts(event) => {}
+            Some(known) => *known = event.clone(),
+            None => merged.push(event.clone()),
+        }
+    }
+    merged
+}
+
+fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     Some(RoomStateEvent {
         state_key: event.get("state_key")?.as_str()?.to_owned(),
         event_id: event
@@ -248,33 +313,127 @@ impl Active {
         let mut differ = KeyedDiffer::new();
         let event_type = StateEventType::from(params.event_type.as_str());
 
-        let load = |room: Room, event_type: StateEventType| async move {
+        let stored = |room: Room, event_type: StateEventType| async move {
             let events = room
                 .get_state_events(event_type)
                 .await
                 .context("reading room state")?;
-            Ok::<_, BackendError>(events.iter().filter_map(state_event).collect::<Vec<_>>())
+            Ok::<_, BackendError>(events.iter().filter_map(state_json).collect::<Vec<_>>())
         };
-        let keyed = |events: &[RoomStateEvent]| {
+        let keyed = |events: Vec<Value>| {
             events
                 .iter()
-                .map(|e| (e.state_key.clone(), e.clone()))
+                .filter_map(state_event_of)
+                .map(|e| (e.state_key.clone(), e))
                 .collect::<Vec<_>>()
         };
 
-        let events = load(room.clone(), event_type.clone()).await?;
-        differ.reset(keyed(&events));
-        emitter.snap(&events);
+        // What is stored comes first. State of a type the sync does not
+        // carry follows from the homeserver, and is kept here from then on:
+        // the SDK stores no state it did not ask for.
+        let unsynced = !SYNCED_STATE.contains(&params.event_type.as_str());
+        let mut sent = self.state_sent.subscribe();
+        let events = keyed(stored(room.clone(), event_type.clone()).await?);
+        differ.reset(events.clone());
+        emitter.snap(&events.into_iter().map(|(_, e)| e).collect::<Vec<_>>());
+        let mut known = self.fetch_state(&room, &params.event_type).await;
+        let mut fetched_at = MilliSecondsSinceUnixEpoch::now();
+        if !known.is_empty() {
+            let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
+            emitter.diff(&differ.update(keyed(merged)));
+        }
 
         loop {
-            match updates.recv().await {
-                Ok(_) | Err(RecvError::Lagged(_)) => {
-                    let ops = differ.update(keyed(&load(room.clone(), event_type.clone()).await?));
-                    if !ops.is_empty() {
-                        emitter.diff(&ops);
+            tokio::select! {
+                update = updates.recv() => match update {
+                    Ok(RoomUpdate::Joined { updates, .. }) if unsynced => {
+                        // A change goes by in the timeline like any event.
+                        for event in &updates.timeline.events {
+                            if let Some(event) = raw_value(event.raw())
+                                && event["type"] == params.event_type.as_str()
+                            {
+                                upsert_state(&mut known, event);
+                            }
+                        }
+                        // After a gap one may have gone by unseen: the
+                        // homeserver is asked again, though not at every gap
+                        // of a busy room.
+                        let now = MilliSecondsSinceUnixEpoch::now();
+                        let waited = u64::from(now.0).saturating_sub(u64::from(fetched_at.0));
+                        if updates.timeline.limited && waited >= STATE_REFETCH_AFTER_MS {
+                            fetched_at = now;
+                            let fetched = self.fetch_state(&room, &params.event_type).await;
+                            if !fetched.is_empty() {
+                                known = fetched;
+                            }
+                        }
                     }
-                }
-                Err(RecvError::Closed) => return Ok(()),
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+                // What this device set itself is known before the sync says so.
+                change = sent.recv() => match change {
+                    Ok((room_id, event))
+                        if room_id == room.room_id()
+                            && event["type"] == params.event_type.as_str() =>
+                    {
+                        upsert_state(&mut known, event);
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+            }
+            let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
+            let ops = differ.update(keyed(merged));
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
+        }
+    }
+
+    /// Asks the homeserver for a room's state of one type, for the types the
+    /// sync does not carry: empty for the others, and when the homeserver
+    /// does not answer.
+    async fn fetch_state(&self, room: &Room, event_type: &str) -> Vec<Value> {
+        if SYNCED_STATE.contains(&event_type) || room.state() != RoomState::Joined {
+            return Vec::new();
+        }
+        // A sync request of its own, for this room and this type alone: the
+        // only request that returns the state of one type under every key.
+        let room_id = room.room_id().to_string();
+        let mut subscriptions = serde_json::Map::new();
+        subscriptions.insert(
+            room_id.clone(),
+            serde_json::json!({ "required_state": [[event_type, "*"]], "timeline_limit": 0 }),
+        );
+        let request = RawRequestParams {
+            method: "POST".to_owned(),
+            path: SLIDING_SYNC_PATH.to_owned(),
+            query: Some(vec![("timeout".to_owned(), "0".to_owned())]),
+            body: Some(serde_json::json!({
+                "conn_id": STATE_CONNECTION,
+                "lists": {},
+                "room_subscriptions": subscriptions,
+            })),
+        };
+        match self.raw_request(request).await {
+            Ok(response) => response
+                .pointer(&format!(
+                    "/rooms/{}/required_state",
+                    room_id.replace('~', "~0").replace('/', "~1")
+                ))
+                .and_then(Value::as_array)
+                .map(|events| {
+                    events
+                        .iter()
+                        .filter(|event| event["type"] == event_type)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(error) => {
+                tracing::debug!(%room_id, event_type, %error.message, "could not fetch room state");
+                Vec::new()
             }
         }
     }
@@ -509,11 +668,27 @@ impl Active {
     }
 
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
-        let response = self
-            .room(&params.room_id)?
-            .send_state_event_raw(&params.event_type, &params.state_key, params.content)
+        let room = self.room(&params.room_id)?;
+        let response = room
+            .send_state_event_raw(
+                &params.event_type,
+                &params.state_key,
+                params.content.clone(),
+            )
             .await
             .context("sending the state event")?;
+        // Streams of state the sync does not carry learn of it here.
+        let _ = self.state_sent.send((
+            room.room_id().to_owned(),
+            serde_json::json!({
+                "type": params.event_type,
+                "state_key": params.state_key,
+                "content": params.content,
+                "sender": self.user_id,
+                "event_id": response.event_id,
+                "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+            }),
+        ));
         Ok(EventIdResult {
             event_id: response.event_id.to_string(),
         })
@@ -534,7 +709,16 @@ impl Active {
                 .await
                 .context("reading room state")?,
         };
-        Ok(events.iter().filter_map(state_json).collect())
+        let stored: Vec<Value> = events.iter().filter_map(state_json).collect();
+        let fetched = self.fetch_state(&room, &params.event_type).await;
+        let wanted = |event: &Value| {
+            params
+                .state_key
+                .as_deref()
+                .is_none_or(|key| event.get("state_key").and_then(Value::as_str) == Some(key))
+        };
+        let fetched: Vec<Value> = fetched.into_iter().filter(wanted).collect();
+        Ok(merge_state(stored, &fetched))
     }
 
     pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {

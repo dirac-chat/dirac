@@ -1409,6 +1409,105 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
     let _ = std::fs::remove_dir_all(&away_dir);
 }
 
+/// State of a type the sync does not carry, such as an emoji pack, is asked
+/// of the homeserver when somebody wants it.
+#[tokio::test(flavor = "multi_thread")]
+async fn state_the_sync_leaves_out_is_fetched() {
+    const PACK: &str = "im.ponies.room_emotes";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("custom-state");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+
+    // A room that had a pack from the start: whoever joins later never sees
+    // the event that made it go by.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Studio",
+                    "preset": "public_chat",
+                    "initial_state": [{
+                        "type": PACK,
+                        "state_key": "cats",
+                        "content": { "pack": { "display_name": "Cats" } },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // The stream of the room's packs has it all the same.
+    let packs = ui
+        .subscribe::<p::RoomState>(
+            Some(&grace),
+            RoomStateParams {
+                room_id: room_id.clone(),
+                event_type: PACK.to_owned(),
+            },
+        )
+        .await;
+    ui.wait(packs, "the pack the room started with", |r| {
+        (r.keyed.get("cats")?["content"]["pack"]["display_name"] == "Cats").then_some(())
+    })
+    .await;
+
+    // And so has the command that reads state once.
+    let events = ui
+        .request::<p::RoomGetState>(
+            Some(&grace),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: PACK.to_owned(),
+                state_key: None,
+            },
+        )
+        .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["state_key"], "cats");
+
+    // A change made now reaches the stream.
+    ui.request::<p::RoomSetState>(
+        Some(&frank),
+        SetStateParams {
+            room_id: room_id.clone(),
+            event_type: PACK.to_owned(),
+            state_key: "cats".to_owned(),
+            content: json!({ "pack": { "display_name": "Big cats" } }),
+        },
+    )
+    .await;
+    ui.wait(packs, "the pack's new name", |r| {
+        (r.keyed.get("cats")?["content"]["pack"]["display_name"] == "Big cats").then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {

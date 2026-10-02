@@ -429,6 +429,7 @@ impl Inner {
             timelines: Timelines::default(),
             notifications,
             devices_changed,
+            state_sent: tokio::sync::broadcast::channel(16).0,
             verifications,
             tasks: Default::default(),
         });
