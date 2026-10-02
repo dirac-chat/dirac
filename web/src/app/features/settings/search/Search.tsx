@@ -16,12 +16,12 @@ import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useAccount } from '../../../../backend/hooks';
+import { useRooms } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { getBackfillManager } from '../../message-index/BackfillManager';
-import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
+import { enableRoomBackfetch } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { IndexedRoomStatus } from '../../message-index/types';
 import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../../message-index/useEncryptedSearchAvailability';
@@ -253,18 +253,18 @@ function IndexedRoomsSection({
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
-  const mx = useMatrixClient();
+  const roomStore = useRooms();
 
   const roomItems = useMemo(
     () =>
       rooms.map((status) => {
-        const room = mx.getRoom(status.roomId);
+        const room = roomStore.get(status.roomId);
         return {
           ...status,
           name: room?.name ?? status.roomId,
         };
       }),
-    [mx, rooms]
+    [roomStore, rooms]
   );
   const pageStart = totalRooms === 0 ? 0 : page * pageSize + 1;
   const pageEnd = Math.min((page + 1) * pageSize, totalRooms);
@@ -486,7 +486,8 @@ type SearchProps = {
 
 export function Search({ requestClose }: SearchProps) {
   const PAGE_SIZE = 4;
-  const mx = useMatrixClient();
+  const userId = useAccount();
+  const roomStore = useRooms();
   const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
     settingsAtom,
     'encryptedSearchIndex'
@@ -507,37 +508,6 @@ export function Search({ requestClose }: SearchProps) {
   const [indexRoomPickerOpen, setIndexRoomPickerOpen] = useState(false);
   const [indexRoomPick, setIndexRoomPick] = useState<IndexRoomPick>();
   const [refreshKey, setRefreshKey] = useState(0);
-
-  const waitForLatestEventId = useCallback(
-    (roomId: string, timeoutMs: number): Promise<string | undefined> => {
-      const getLatestEventId = () => {
-        const room = mx.getRoom(roomId);
-        const liveEvents = room?.getLiveTimeline().getEvents();
-        return liveEvents?.[liveEvents.length - 1]?.getId();
-      };
-
-      const immediate = getLatestEventId();
-      if (immediate) return Promise.resolve(immediate);
-
-      return new Promise((resolve) => {
-        const startedAt = Date.now();
-        const timer = window.setInterval(() => {
-          const latestEventId = getLatestEventId();
-          if (latestEventId) {
-            window.clearInterval(timer);
-            resolve(latestEventId);
-            return;
-          }
-
-          if (Date.now() - startedAt >= timeoutMs) {
-            window.clearInterval(timer);
-            resolve(undefined);
-          }
-        }, 250);
-      });
-    },
-    [mx]
-  );
 
   const refreshIndexedRooms = useCallback(() => {
     const client = getMessageIndexClient();
@@ -572,14 +542,6 @@ export function Search({ requestClose }: SearchProps) {
 
   useEffect(() => {
     let cancelled = false;
-    const userId = mx.getUserId();
-    if (!userId) {
-      setOpfsSupported(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
     const client = getMessageIndexClient();
     client
       .init(userId)
@@ -606,7 +568,7 @@ export function Search({ requestClose }: SearchProps) {
     return () => {
       cancelled = true;
     };
-  }, [mx, encryptedSearchIndex, setEncryptedSearchIndex, refreshIndexedRooms]);
+  }, [userId, encryptedSearchIndex, setEncryptedSearchIndex, refreshIndexedRooms]);
 
   useEffect(() => {
     if (!encryptedSearchIndex) {
@@ -655,27 +617,10 @@ export function Search({ requestClose }: SearchProps) {
 
   const setRoomBackfetch = useCallback(
     async (roomId: string, enabled: boolean) => {
-      const client = getMessageIndexClient();
-      let latestEventId: string | undefined;
-      if (enabled) {
-        latestEventId = await waitForLatestEventId(roomId, 5_000);
-
-        if (!latestEventId) {
-          throw new Error(
-            'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
-          );
-        }
-      }
-
-      await client.setBackfetchEnabled(roomId, enabled, latestEventId);
-      if (enabled) {
-        const manager = getBackfillManager(mx);
-        manager.start();
-        manager.wake();
-        requestRoomIndexReconcile(roomId);
-      }
+      if (enabled) await enableRoomBackfetch(roomId);
+      else await getMessageIndexClient().setBackfetchEnabled(roomId, false);
     },
-    [mx, waitForLatestEventId]
+    []
   );
 
   const handleToggleBackfetch = useCallback(
@@ -700,7 +645,7 @@ export function Search({ requestClose }: SearchProps) {
 
   const handlePickRoom = useCallback(
     async (roomId: string) => {
-      const roomName = mx.getRoom(roomId)?.name ?? roomId;
+      const roomName = roomStore.get(roomId)?.name ?? roomId;
       setIndexRoomPick({ roomId, roomName });
       try {
         await setRoomBackfetch(roomId, true);
@@ -726,7 +671,7 @@ export function Search({ requestClose }: SearchProps) {
       if (position !== null) setPage(Math.floor(position / PAGE_SIZE));
       setRefreshKey((key) => key + 1);
     },
-    [PAGE_SIZE, clearRoomToggleError, mx, setRoomBackfetch]
+    [PAGE_SIZE, clearRoomToggleError, roomStore, setRoomBackfetch]
   );
 
   const closeIndexRoomPicker = useCallback(() => {
@@ -736,13 +681,10 @@ export function Search({ requestClose }: SearchProps) {
   }, []);
 
   const reinitializeDatabase = useCallback(async () => {
-    const userId = mx.getUserId();
-    if (!userId)
-      throw new Error('Cannot reinitialize search index database without a logged in user.');
     const client = getMessageIndexClient();
     await client.close();
     await client.init(userId);
-  }, [mx]);
+  }, [userId]);
 
   const handleDeleteDatabase = useCallback(async () => {
     const client = getMessageIndexClient();
@@ -775,20 +717,10 @@ export function Search({ requestClose }: SearchProps) {
       await client.deleteDatabase();
       await reinitializeDatabase();
 
+      // A room that cannot be turned back on now stays off; its switch says so.
       await Promise.all(
-        enabledRoomIds.map(async (roomId) => {
-          const latestEventId = await waitForLatestEventId(roomId, 5_000);
-          if (!latestEventId) return;
-          await client.setBackfetchEnabled(roomId, true, latestEventId);
-          requestRoomIndexReconcile(roomId);
-        })
+        enabledRoomIds.map((roomId) => enableRoomBackfetch(roomId).catch(() => undefined))
       );
-
-      if (enabledRoomIds.length > 0) {
-        const manager = getBackfillManager(mx);
-        manager.start();
-        manager.wake();
-      }
 
       setIndexedRooms([]);
       setIndexedRoomTotal(0);
@@ -798,7 +730,7 @@ export function Search({ requestClose }: SearchProps) {
     } finally {
       setDatabaseAction(null);
     }
-  }, [mx, reinitializeDatabase, refreshIndexedRooms, waitForLatestEventId]);
+  }, [reinitializeDatabase, refreshIndexedRooms]);
 
   const handleRebuildEventsFts = useCallback(async () => {
     const client = getMessageIndexClient();

@@ -122,10 +122,14 @@ const run = async () => {
   await groupOf(harbor).waitFor(PATIENCE);
   assert.equal(await groups.count(), 2);
 
-  // Encrypted rooms have a tab of their own, which says that they are not
-  // searched yet.
+  // Encrypted rooms have a tab of their own, searched from this device's
+  // index; `search-encrypted` covers it. Nothing in them matches here, or
+  // the browser has no place to keep an index and the tab says so.
   await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
-  await page.getByText('cannot be searched in this version yet').waitFor(PATIENCE);
+  await page
+    .getByText(/only includes messages this device has already indexed|storage is unavailable/)
+    .waitFor(PATIENCE);
+  assert.equal(await groups.count(), 0);
   await page.getByRole('tab', { name: 'Unencrypted Channels' }).click();
   await groupOf(harbor).waitFor(PATIENCE);
 

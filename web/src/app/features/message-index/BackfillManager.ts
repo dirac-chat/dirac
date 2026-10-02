@@ -1,17 +1,35 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
-import { Direction, MatrixClient, MatrixEvent } from 'matrix-js-sdk';
-import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { getMessageIndexClient } from './MessageIndexClient';
 import { extractIndexableEvent } from './eventExtractor';
-import type { BackfillJob } from './types';
+import type { SourceEvent } from './eventExtractor';
+import type { BackfillJob, IndexableEvent } from './types';
 import { perfSetContext } from '../../perf/perf';
 
 const SCHEDULER_TICK_MS = 2000;
 const BACKFILL_BATCH_SIZE = 50;
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_000, 21_600_000];
 
+/** A page of a room's history: the events newest first, and where to go on. */
+export type HistoryPage = { events: SourceEvent[]; end?: string };
+
+/** Where the history of the account's rooms comes from. */
+export type HistorySource = {
+  userId: string;
+  /** Whether the room is one of the account's. */
+  hasRoom: (roomId: string) => boolean;
+  /** A page going back from `from`, or from the room's newest event. */
+  history: (roomId: string, from: string | undefined, limit: number) => Promise<HistoryPage>;
+};
+
+const isSealed = (event: SourceEvent): boolean => event.type === 'm.room.encrypted';
+
+/**
+ * Fills the index with the history of the rooms that ask for it: page by
+ * page, in the background, one room at a time. The jobs and their progress
+ * live in the index, so the work goes on where it stopped after a restart.
+ */
 export class BackfillManager {
-  private mx: MatrixClient;
+  private source: HistorySource;
 
   private schedulerTimer: number | null = null;
 
@@ -21,8 +39,8 @@ export class BackfillManager {
 
   private activeRoomId: string | null = null;
 
-  constructor(mx: MatrixClient) {
-    this.mx = mx;
+  constructor(source: HistorySource) {
+    this.source = source;
   }
 
   start(): void {
@@ -92,13 +110,7 @@ export class BackfillManager {
 
   private async runJob(job: BackfillJob): Promise<void> {
     const client = getMessageIndexClient();
-    const crypto = this.mx.getCrypto();
-    const myUserId = this.mx.getUserId();
-    if (!myUserId) {
-      const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
-      await client.blockBackfillJobRetry(job.jobId, retryAt, 'Missing user id');
-      return;
-    }
+    const myUserId = this.source.userId;
 
     let gapTargetTs: number | null = null;
     if (job.kind === 'gap') {
@@ -121,55 +133,38 @@ export class BackfillManager {
       gapTargetTs = gapTarget.origin_server_ts;
     }
 
-    let token = job.resumeToken ?? undefined;
-    if (!token) {
-      if (job.kind === 'gap') {
-        await client.blockBackfillJobKeys(
-          job.jobId,
-          'Invalid gap job metadata (missing resume token). Toggle backfetch off/on to recreate.'
-        );
-        return;
-      }
-
-      const room = this.mx.getRoom(job.roomId);
-      if (!room) {
-        const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
-        await client.blockBackfillJobRetry(job.jobId, retryAt, 'Room not found in client');
-        return;
-      }
-
-      token = room.getLiveTimeline().getPaginationToken(Direction.Backward) ?? undefined;
-      if (!token) {
-        await client.completeBackfillJob(job.jobId);
-        return;
-      }
+    if (!this.source.hasRoom(job.roomId)) {
+      const retryAt = Date.now() + BackfillManager.getRetryDelayMs(job.failureCount);
+      await client.blockBackfillJobRetry(job.jobId, retryAt, 'Room not found in client');
+      return;
     }
 
-    while (token && this.enabled) {
+    // A job that has not started yet has no token: its first page goes back
+    // from the room's newest event.
+    let token = job.resumeToken ?? undefined;
+    let firstPage = true;
+
+    while ((token || firstPage) && this.enabled) {
+      firstPage = false;
       try {
         const roomStatus = await client.getRoomStatus(job.roomId);
         if (!roomStatus?.backfetchEnabled) {
           return;
         }
 
-        const response = (await this.mx.createMessagesRequest(
+        const { events: chunk, end } = await this.source.history(
           job.roomId,
           token,
-          BACKFILL_BATCH_SIZE,
-          Direction.Backward,
-          undefined
-        )) as { chunk?: unknown[]; end?: string };
+          BACKFILL_BATCH_SIZE
+        );
 
-        const { chunk, end } = response;
-
-        if (!chunk || chunk.length === 0) {
+        if (chunk.length === 0) {
           await client.completeBackfillJob(job.jobId);
           return;
         }
 
         if (job.kind === 'gap' && gapTargetTs !== null) {
-          const firstChunkTsRaw = (chunk[0] as { origin_server_ts?: unknown } | undefined)
-            ?.origin_server_ts;
+          const firstChunkTsRaw = chunk[0]?.origin_server_ts;
           const firstChunkTs =
             typeof firstChunkTsRaw === 'number' && Number.isFinite(firstChunkTsRaw)
               ? firstChunkTsRaw
@@ -183,24 +178,23 @@ export class BackfillManager {
           }
         }
 
-        let encryptedEvents = 0;
-        let decryptionFailures = 0;
+        let sealedEvents = 0;
+        let readableEvents = 0;
         let reachedStopEvent = false;
         let processedCount = 0;
         let indexedCount = 0;
         let indexedMessageCount = 0;
         let indexedReactionCount = 0;
-        const events = [];
+        const events: IndexableEvent[] = [];
 
-        for (const rawEvent of chunk) {
-          const mEvent = new MatrixEvent(rawEvent as any);
-          if (job.toEventId && mEvent.getId() === job.toEventId) {
+        for (const event of chunk) {
+          if (job.toEventId && event.event_id === job.toEventId) {
             reachedStopEvent = true;
             break;
           }
 
           if (job.kind === 'gap' && gapTargetTs !== null) {
-            const eventTs = mEvent.getTs();
+            const eventTs = event.origin_server_ts;
             if (typeof eventTs === 'number' && Number.isFinite(eventTs) && eventTs < gapTargetTs) {
               await client.blockBackfillJobKeys(
                 job.jobId,
@@ -212,24 +206,22 @@ export class BackfillManager {
 
           processedCount += 1;
 
-          if (mEvent.isEncrypted() && crypto) {
-            encryptedEvents += 1;
-            try {
-              await mEvent.attemptDecryption(crypto as CryptoBackend, { isRetry: true });
-            } catch {
-              decryptionFailures += 1;
+          // The backend hands over what this device can read as it reads it,
+          // and what it cannot as it was sent.
+          if (isSealed(event)) {
+            sealedEvents += 1;
+          } else {
+            const indexable = extractIndexableEvent(event, job.roomId, myUserId);
+            if (indexable) {
+              readableEvents += 1;
+              indexedCount += 1;
+              if (indexable.contentKind === 'reaction') {
+                indexedReactionCount += 1;
+              } else {
+                indexedMessageCount += 1;
+              }
+              events.push(indexable);
             }
-          }
-
-          const indexable = extractIndexableEvent(mEvent, myUserId);
-          if (indexable) {
-            indexedCount += 1;
-            if (indexable.contentKind === 'reaction') {
-              indexedReactionCount += 1;
-            } else {
-              indexedMessageCount += 1;
-            }
-            events.push(indexable);
           }
         }
 
@@ -237,7 +229,7 @@ export class BackfillManager {
           await client.indexEvents(events);
         }
 
-        if (encryptedEvents > 0 && decryptionFailures === encryptedEvents) {
+        if (sealedEvents > 0 && readableEvents === 0) {
           await client.updateBackfillJobProgress(
             job.jobId,
             token ?? null,
@@ -313,10 +305,16 @@ export class BackfillManager {
 }
 
 let instance: BackfillManager | null = null;
-export function getBackfillManager(mx: MatrixClient): BackfillManager {
-  if (!instance) {
-    instance = new BackfillManager(mx);
-  }
+
+/** Makes the account's backfill manager, replacing one of an account before. */
+export function createBackfillManager(source: HistorySource): BackfillManager {
+  instance?.destroy();
+  instance = new BackfillManager(source);
+  return instance;
+}
+
+/** The backfill manager while the indexer runs. */
+export function getBackfillManager(): BackfillManager | null {
   return instance;
 }
 

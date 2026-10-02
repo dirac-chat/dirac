@@ -30,10 +30,20 @@ export class MessageIndexClient {
 
   private persistentStorageAvailable: boolean | null = null;
 
-  async init(userId: string): Promise<void> {
-    if (this.initPromise) return this.initPromise;
+  // Whether the worker has answered the `init`: until then it cannot say
+  // what storage it has.
+  private ready = false;
 
-    this.initPromise = (async () => {
+  // The account whose index is open. Each account has an index of its own.
+  private userId: string | null = null;
+
+  async init(userId: string): Promise<void> {
+    if (this.initPromise && this.userId === userId) return this.initPromise;
+
+    // Another account was here before: its index is closed first.
+    const previous = this.initPromise ? this.close() : Promise.resolve();
+    this.userId = userId;
+    const opening = previous.then(async () => {
       this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
         const response = e.data;
@@ -54,9 +64,11 @@ export class MessageIndexClient {
       } else {
         this.persistentStorageAvailable = null;
       }
-    })();
+      this.ready = true;
+    });
+    this.initPromise = opening;
 
-    return this.initPromise;
+    return opening;
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -445,21 +457,32 @@ export class MessageIndexClient {
   }
 
   async close(): Promise<void> {
+    const closing = this.initPromise;
+    const { worker } = this;
+    this.ready = false;
     try {
       await this.request({ type: 'close' });
     } catch {
       // ignore errors on close
     }
-    this.worker?.terminate();
-    this.worker = null;
-    this.initPromise = null;
+    worker?.terminate();
+    if (this.worker === worker) this.worker = null;
+    // An `init` for another account may have been asked for meanwhile.
+    if (this.initPromise === closing) {
+      this.initPromise = null;
+      this.userId = null;
+    }
     this.persistentStorageAvailable = null;
     this.pending.forEach(({ reject }) => reject(new Error('Message index closed')));
     this.pending.clear();
   }
 
+  /**
+   * Whether `init` has finished. While it is under way the answer is no, and
+   * a caller that goes on to `init` waits for the one in progress.
+   */
   isInitialized(): boolean {
-    return this.worker !== null;
+    return this.ready;
   }
 
   isPersistentStorageAvailable(): boolean {

@@ -103,7 +103,7 @@ const run = async () => {
   await eventually(async () => {
     const version = await outside.get('/room_keys/version').catch(() => undefined);
     return version && version.count > 0;
-  });
+  }, PATIENCE);
 
   // A second device is told that it is not verified, and cannot read the
   // message.

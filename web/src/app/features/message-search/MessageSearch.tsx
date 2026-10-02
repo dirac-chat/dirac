@@ -43,7 +43,6 @@ import {
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
-  ENCRYPTED_SEARCH_PORTED,
   useEncryptedSearchAvailability,
 } from '../message-index/useEncryptedSearchAvailability';
 import { SearchResultGroup } from './SearchResultGroup';
@@ -404,11 +403,10 @@ export function MessageSearch({
   const beforeDateTime = useMemo(() => formatDateTimeLocal(beforeTs), [beforeTs]);
 
   const effectiveRooms = searchParamRooms ?? roomList;
-  const encryptedSearchDisabled =
-    ENCRYPTED_SEARCH_PORTED && searchMode === 'encrypted' && !encryptedSearchIndex;
+  const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
   const encryptedSearchUnavailable =
     searchMode === 'encrypted' &&
-    (!ENCRYPTED_SEARCH_PORTED || encryptedSearchIndex) &&
+    encryptedSearchIndex &&
     !encryptedSearchAvailabilityLoading &&
     !!encryptedSearchUnavailableReason;
   const noRoomsInScope = effectiveRooms.length === 0;
@@ -918,36 +916,34 @@ export function MessageSearch({
             <Icon size="200" src={Icons.Warning} />
             <Text size="T300">{encryptedSearchUnavailableReason}</Text>
           </Box>
-          {ENCRYPTED_SEARCH_PORTED && (
-            <Box gap="200" wrap="Wrap" justifyContent="Center">
+          <Box gap="200" wrap="Wrap" justifyContent="Center">
+            <Button
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              radii="300"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Text size="T200">Open Search Settings</Text>
+            </Button>
+            {singleEncryptedScopeRoomId && (
               <Button
                 size="300"
                 variant="Secondary"
                 fill="Soft"
                 radii="300"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() =>
+                  openRoomSettings(
+                    singleEncryptedScopeRoomId,
+                    undefined,
+                    RoomSettingsPage.SearchIndexPage
+                  )
+                }
               >
-                <Text size="T200">Open Search Settings</Text>
+                <Text size="T200">Open Room Index Settings</Text>
               </Button>
-              {singleEncryptedScopeRoomId && (
-                <Button
-                  size="300"
-                  variant="Secondary"
-                  fill="Soft"
-                  radii="300"
-                  onClick={() =>
-                    openRoomSettings(
-                      singleEncryptedScopeRoomId,
-                      undefined,
-                      RoomSettingsPage.SearchIndexPage
-                    )
-                  }
-                >
-                  <Text size="T200">Open Room Index Settings</Text>
-                </Button>
-              )}
-            </Box>
-          )}
+            )}
+          </Box>
         </Box>
       )}
 

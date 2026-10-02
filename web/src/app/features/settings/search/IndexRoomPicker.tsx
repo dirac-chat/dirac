@@ -1,10 +1,23 @@
-import React, { useCallback } from 'react';
-import { Box, config, Icon, Icons, Spinner, Text } from 'folds';
-import { Search as RoomSearch, SearchContent } from '../../search';
-import { FullScreenView } from '../../../components/FullScreenView';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import React, { useMemo, useState } from 'react';
+import {
+  Box,
+  Dialog,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Input,
+  MenuItem,
+  Scroll,
+  Spinner,
+  Text,
+  config,
+  toRem,
+} from 'folds';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { stopPropagation } from '../../../utils/keyboard';
+import { getRoomIconSrc } from '../../../utils/room';
+import { useAccount, useStreamItems } from '../../../../backend/hooks';
 
 const PLACEHOLDER = 'Search encrypted rooms and DMs…';
 
@@ -38,7 +51,7 @@ function PickerHeader({ pick }: { pick?: IndexRoomPick }) {
     );
   }
 
-  return <Box style={{ padding: config.space.S400 }}>{content}</Box>;
+  return <Box style={{ padding: `0 ${config.space.S400}` }}>{content}</Box>;
 }
 
 type IndexRoomPickerProps = {
@@ -50,63 +63,88 @@ type IndexRoomPickerProps = {
 };
 
 /**
- * Room picker for enabling backfetch from the Search settings page. Desktop
- * uses the quick-search modal; mobile uses a full-screen view closed by its
- * header button or the Android back button, like the share picker.
+ * Picks a room whose history is to be indexed, from the Search settings
+ * page: the account's encrypted rooms and direct chats, narrowed by name.
  */
 export function IndexRoomPicker({ pick, onPick, requestClose }: IndexRoomPickerProps) {
-  const mx = useMatrixClient();
-  const mobile = useScreenSizeContext() === ScreenSize.Mobile;
+  const rooms = useStreamItems('rooms', {}, useAccount());
+  const [query, setQuery] = useState('');
   const picking = !!pick && !pick.error;
 
-  useModalHistoryClose('index-room-picker', requestClose);
-
-  const filterRoom = useCallback(
-    (roomId: string) => {
-      const room = mx.getRoom(roomId);
-      return !!room && room.hasEncryptionStateEvent() && !room.isSpaceRoom();
-    },
-    [mx]
-  );
-
-  const handleSelectRoom = (roomId: string, isSpace: boolean) => {
-    if (isSpace || picking) return;
-    onPick(roomId);
-  };
-
-  const header = <PickerHeader pick={pick} />;
-
-  if (!mobile) {
-    return (
-      <RoomSearch
-        requestClose={requestClose}
-        onSelectRoom={handleSelectRoom}
-        placeholder={PLACEHOLDER}
-        header={header}
-        filterRoom={filterRoom}
-        footer={
-          <>
-            Type <b>#</b> for rooms and <b>@</b> for DMs.
-          </>
-        }
-      />
-    );
-  }
+  const matches = useMemo(() => {
+    const wanted = query.trim().toLowerCase();
+    return rooms
+      .filter((room) => room.encrypted && !room.isSpace && room.membership === 'joined')
+      .filter((room) => !wanted || room.name.toLowerCase().includes(wanted))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [rooms, query]);
 
   return (
-    <FullScreenView
-      title="Index a Room"
+    <DrawerOrModal
+      open
+      desktopContent
       scope="index-room-picker"
       requestClose={requestClose}
-      manageHistory={false}
+      focusTrapOptions={{
+        onDeactivate: requestClose,
+        clickOutsideDeactivates: true,
+        escapeDeactivates: stopPropagation,
+      }}
     >
-      <SearchContent
-        requestClose={requestClose}
-        onSelectRoom={handleSelectRoom}
-        placeholder={PLACEHOLDER}
-        header={header}
-        filterRoom={filterRoom}
-      />
-    </FullScreenView>
+      <Dialog variant="Surface" data-testid="index-room-picker">
+        <Header
+          style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
+          variant="Surface"
+          size="500"
+        >
+          <Box grow="Yes">
+            <Text size="H4">Index a Room</Text>
+          </Box>
+          <IconButton size="300" radii="300" onClick={requestClose} aria-label="Close">
+            <Icon src={Icons.Cross} />
+          </IconButton>
+        </Header>
+        <Box direction="Column" gap="300" style={{ paddingBottom: config.space.S300 }}>
+          <PickerHeader pick={pick} />
+          <Box style={{ padding: `0 ${config.space.S400}` }} direction="Column">
+            <Input
+              name="roomQueryInput"
+              variant="Background"
+              size="400"
+              placeholder={PLACEHOLDER}
+              value={query}
+              onChange={(evt) => setQuery(evt.currentTarget.value)}
+              autoFocus
+            />
+          </Box>
+          <Scroll size="300" hideTrack style={{ maxHeight: toRem(320) }}>
+            <Box direction="Column" style={{ padding: `0 ${config.space.S200}` }}>
+              {matches.length === 0 && (
+                <Text size="T300" priority="300" style={{ padding: config.space.S200 }}>
+                  No encrypted rooms match.
+                </Text>
+              )}
+              {matches.map((room) => (
+                <MenuItem
+                  key={room.roomId}
+                  size="300"
+                  radii="300"
+                  disabled={picking}
+                  data-room-id={room.roomId}
+                  before={
+                    <Icon size="100" src={getRoomIconSrc(Icons, room.roomType, room.joinRule)} />
+                  }
+                  onClick={() => onPick(room.roomId)}
+                >
+                  <Text size="T300" truncate>
+                    {room.name}
+                  </Text>
+                </MenuItem>
+              ))}
+            </Box>
+          </Scroll>
+        </Box>
+      </Dialog>
+    </DrawerOrModal>
   );
 }

@@ -1,9 +1,10 @@
 import { useCallback } from 'react';
-import { SearchOrderBy } from 'matrix-js-sdk';
 import { getMessageIndexClient } from './MessageIndexClient';
 import type { SearchResult, ResultItem, ResultGroup } from '../message-search/useMessageSearch';
 import type { StoredMessage } from './types';
 import { storedMessageToEventWithRoomId } from './storedEventMapper';
+
+const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
 
 function groupByRoom(results: StoredMessage[]): ResultGroup[] {
   const groups: ResultGroup[] = [];

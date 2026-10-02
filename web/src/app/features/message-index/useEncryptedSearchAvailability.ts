@@ -12,15 +12,6 @@ export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
 
 export const ENCRYPTED_SEARCH_SIGNED_OUT_REASON = 'You must be signed in to use encrypted search.';
 
-/**
- * Whether the local index for encrypted rooms is fed. It is not yet: the
- * indexer still reads the old client's events. Until it is fed from the
- * backend, the search page says so instead of offering an empty index.
- */
-export const ENCRYPTED_SEARCH_PORTED = false;
-
-export const ENCRYPTED_SEARCH_NOT_YET_REASON =
-  'Messages in encrypted rooms cannot be searched in this version yet.';
 
 type AvailabilityState = {
   loading: boolean;
@@ -48,7 +39,7 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   useEffect(() => {
     let cancelled = false;
 
-    if (!ENCRYPTED_SEARCH_PORTED || !encryptedSearchEnabled) {
+    if (!encryptedSearchEnabled) {
       setState({
         loading: false,
         persistentStorageAvailable: null,
@@ -113,9 +104,7 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   }, [encryptedSearchEnabled, userId]);
 
   let unavailableReason: string | undefined;
-  if (!ENCRYPTED_SEARCH_PORTED) {
-    unavailableReason = ENCRYPTED_SEARCH_NOT_YET_REASON;
-  } else if (encryptedSearchEnabled && !state.loading) {
+  if (encryptedSearchEnabled && !state.loading) {
     if (!userId) {
       unavailableReason = ENCRYPTED_SEARCH_SIGNED_OUT_REASON;
     } else if (state.error || state.persistentStorageAvailable === false) {

@@ -1,60 +1,31 @@
+/* eslint-disable no-await-in-loop, no-restricted-syntax */
 import { useEffect } from 'react';
-import {
-  Direction,
-  MatrixEvent,
-  MatrixEventEvent,
-  Room,
-  RoomEvent,
-  RoomEventHandlerMap,
-} from 'matrix-js-sdk';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { getBackfillManager } from './BackfillManager';
+import { useAccount, useBackend } from '../../../backend/hooks';
+import { useRooms } from '../../hooks/useRooms';
+import { createBackfillManager, destroyBackfillManager, HistoryPage } from './BackfillManager';
 import { getMessageIndexClient } from './MessageIndexClient';
-import { extractIndexableEvent, getEditContent, getEditedEventId } from './eventExtractor';
+import {
+  extractIndexableEvent,
+  getEditContent,
+  getEditedEventId,
+  getRedactedEventId,
+} from './eventExtractor';
+import type { SourceEvent } from './eventExtractor';
 import type { IndexableEvent } from './types';
 
 const RECONCILE_RETRY_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000, 60_000];
+// How much of a room's newest history a reconcile looks at.
+const RECONCILE_PAGE = 50;
 
 type ReconcileStatus = 'done' | 'pending';
 
 let requestRoomReconcileHandler: ((roomId: string) => void) | null = null;
+let enableRoomBackfetchHandler: ((roomId: string) => Promise<void>) | null = null;
 
 function isCoverageEvent(event: IndexableEvent): boolean {
   return event.contentKind !== 'reaction';
-}
-
-function getKnownEventOrdering(room: Room, leftEventId: string, rightEventId: string): number | null {
-  const liveEvents = room.getLiveTimeline().getEvents();
-  const leftIndex = liveEvents.findIndex((evt) => evt.getId() === leftEventId);
-  const rightIndex = liveEvents.findIndex((evt) => evt.getId() === rightEventId);
-  if (leftIndex >= 0 && rightIndex >= 0) {
-    if (leftIndex < rightIndex) return -1;
-    if (leftIndex > rightIndex) return 1;
-    return 0;
-  }
-
-  return room.compareEventOrdering(leftEventId, rightEventId);
-}
-
-function getKnownEventTimestamp(room: Room, eventId: string): number | null {
-  const event = room.findEventById(eventId);
-  if (!event) return null;
-  const ts = event.getTs();
-  return typeof ts === 'number' && Number.isFinite(ts) ? ts : null;
-}
-
-function getNewestLiveCoverageEvent(room: Room, myUserId: string): IndexableEvent | null {
-  const liveEvents = room.getLiveTimeline().getEvents();
-  for (let index = liveEvents.length - 1; index >= 0; index -= 1) {
-    const event = liveEvents[index];
-    const indexable = extractIndexableEvent(event, myUserId);
-    if (indexable && isCoverageEvent(indexable)) {
-      return indexable;
-    }
-  }
-  return null;
 }
 
 function logSyncHeadRegressionAttempt(
@@ -63,8 +34,7 @@ function logSyncHeadRegressionAttempt(
   syncHeadEventId: string,
   syncHeadTs: number | null,
   candidateEventId: string,
-  candidateTs: number,
-  ordering: number | null
+  candidateTs: number
 ): void {
   console.warn('[MessageIndex] Prevented sync_head regression', {
     reason,
@@ -73,25 +43,60 @@ function logSyncHeadRegressionAttempt(
     syncHeadTs,
     candidateEventId,
     candidateTs,
-    ordering,
   });
 }
 
+/** Asks the indexer to compare a room's index with the room, soon. */
 export function requestRoomIndexReconcile(roomId: string): void {
   requestRoomReconcileHandler?.(roomId);
 }
 
+/**
+ * Starts indexing a room's history. The index needs a message of the room
+ * to count from: the newest one this device can read.
+ */
+export async function enableRoomBackfetch(roomId: string): Promise<void> {
+  if (!enableRoomBackfetchHandler) {
+    throw new Error('Cannot enable continuous backfetching: the search index is not running.');
+  }
+  await enableRoomBackfetchHandler(roomId);
+}
+
+/**
+ * Keeps the search index of encrypted rooms up to date. The homeserver
+ * cannot search what it cannot read, so the messages of encrypted rooms are
+ * indexed on this device, as the backend hands them over decrypted.
+ *
+ * Every encrypted room's new messages are indexed as they arrive. A room
+ * whose history is to be searchable too ("backfetch") also has a record of
+ * how far the index reaches: its newest indexed message, the sync head. When
+ * messages arrive that do not follow on from the sync head, what lies in
+ * between is fetched in the background.
+ */
 export function EncryptedRoomIndexer() {
-  const mx = useMatrixClient();
+  const backend = useBackend();
+  const userId = useAccount();
+  const rooms = useRooms();
   const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
 
   useEffect(() => {
     if (!encryptedSearchIndex) return undefined;
 
     const client = getMessageIndexClient();
-    const backfillManager = getBackfillManager(mx);
-    const userId = mx.getUserId();
-    if (!userId) return undefined;
+    const history = async (
+      roomId: string,
+      from: string | undefined,
+      limit: number
+    ): Promise<HistoryPage> => {
+      const page = await backend.request('room.history', { roomId, from, limit }, userId);
+      return { events: page.events as SourceEvent[], end: page.end };
+    };
+    const isEncryptedRoom = (roomId: string) => rooms.get(roomId)?.encrypted === true;
+    const backfillManager = createBackfillManager({
+      userId,
+      hasRoom: (roomId) => rooms.get(roomId) !== undefined,
+      history,
+    });
 
     const roomQueue = new Map<string, Promise<void>>();
     const pendingReconciles = new Map<string, { attempt: number; dueAt: number }>();
@@ -119,9 +124,6 @@ export function EncryptedRoomIndexer() {
 
     let enqueueRoomReconcile: (roomId: string, attempt?: number) => void = () => {
       throw new Error('enqueueRoomReconcile used before initialization');
-    };
-    let reconcileRoom: (roomId: string) => Promise<ReconcileStatus> = async () => {
-      throw new Error('reconcileRoom used before initialization');
     };
 
     function clearReconcileWakeTimer() {
@@ -173,6 +175,99 @@ export function EncryptedRoomIndexer() {
       scheduleReconcileWake();
     }
 
+    /**
+     * Puts events into the index, oldest first: an edit changes the message
+     * it edits, a redaction removes its target, everything else is indexed.
+     * Returns what was indexed.
+     */
+    const ingest = async (roomId: string, events: SourceEvent[]): Promise<IndexableEvent[]> => {
+      const indexables: IndexableEvent[] = [];
+      for (const event of events) {
+        const redactedEventId = getRedactedEventId(event);
+        const editedEventId = getEditedEventId(event);
+        if (redactedEventId) {
+          await client.deleteEvent(roomId, redactedEventId);
+        } else if (editedEventId) {
+          const editContent = getEditContent(event);
+          if (editContent) await client.updateEventContent(editedEventId, editContent);
+        } else {
+          const indexable = extractIndexableEvent(event, roomId, userId);
+          if (indexable) indexables.push(indexable);
+        }
+      }
+      if (indexables.length > 0) await client.indexEvents(indexables);
+      return indexables;
+    };
+
+    const storedTimestamp = async (roomId: string, eventId: string): Promise<number | null> =>
+      (await client.getStoredMessage(roomId, eventId))?.origin_server_ts ?? null;
+
+    /**
+     * Compares the index of a room with the room's newest history and moves
+     * the sync head there, scheduling a fetch of whatever lies between the
+     * old head and that history.
+     */
+    const reconcileRoom = async (roomId: string): Promise<ReconcileStatus> => {
+      await initPromise.catch(() => undefined);
+      if (!client.isPersistentStorageAvailable()) return 'done';
+      if (!isEncryptedRoom(roomId)) return 'done';
+
+      const status = await client.getRoomStatus(roomId);
+      if (!status?.backfetchEnabled) return 'done';
+
+      let page: HistoryPage;
+      try {
+        page = await history(roomId, undefined, RECONCILE_PAGE);
+      } catch {
+        return 'pending';
+      }
+      // Oldest first, as the events happened.
+      const events = page.events.slice().reverse();
+      const coverageEvents = (await ingest(roomId, events)).filter(isCoverageEvent);
+      if (coverageEvents.length === 0) return 'done';
+
+      const oldest = coverageEvents[0];
+      const newest = coverageEvents[coverageEvents.length - 1];
+      const syncHead = status.syncHeadEventId;
+
+      if (!syncHead) {
+        await client.setBackfetchEnabled(roomId, true, newest.eventId);
+        backfillManager.wake();
+        return 'done';
+      }
+      if (syncHead === newest.eventId) return 'done';
+
+      // The head is on this page, or the room begins on it: nothing lies
+      // between the head and the newest message.
+      if (events.some((event) => event.event_id === syncHead) || !page.end) {
+        await client.setSyncHead(roomId, newest.eventId);
+        return 'done';
+      }
+
+      const syncHeadTs = await storedTimestamp(roomId, syncHead);
+      if (syncHeadTs !== null && newest.originServerTs <= syncHeadTs) {
+        logSyncHeadRegressionAttempt(
+          'reconcile_timestamp',
+          roomId,
+          syncHead,
+          syncHeadTs,
+          newest.eventId,
+          newest.originServerTs
+        );
+        return 'done';
+      }
+
+      await client.scheduleGapAndAdvanceSyncHead(roomId, oldest.eventId, newest.eventId, page.end);
+
+      const nextStatus = await client.getRoomStatus(roomId);
+      if (nextStatus?.syncHeadEventId !== newest.eventId) {
+        return 'pending';
+      }
+
+      backfillManager.wake();
+      return 'done';
+    };
+
     enqueueRoomReconcile = (roomId: string, attempt = 0) => {
       pendingReconciles.delete(roomId);
       enqueueRoomWork(roomId, async () => {
@@ -183,281 +278,135 @@ export function EncryptedRoomIndexer() {
       });
     };
 
-    const processEvent = async (mEvent: MatrixEvent, roomId: string, gapStartToken: string | null) => {
+    /** What a sync brought for a room. */
+    const processDelivery = async (
+      roomId: string,
+      events: SourceEvent[],
+      limited: boolean,
+      late: boolean
+    ) => {
       await initPromise.catch(() => undefined);
       if (!client.isPersistentStorageAvailable()) return;
 
-      const myUserId = mx.getUserId();
-      if (!myUserId) return;
-
-      const editedEventId = getEditedEventId(mEvent);
-      if (editedEventId) {
-        const editContent = getEditContent(mEvent);
-        if (editContent) {
-          client.updateEventContent(editedEventId, editContent).catch((err) => {
-            console.error('[MessageIndex] Failed to update edited event:', err);
-          });
-        }
-        return;
-      }
-
-      const indexable = extractIndexableEvent(mEvent, myUserId);
-      if (!indexable) return;
-
       try {
-        const alreadyIndexed = await client.hasEvent(roomId, indexable.eventId);
-        await client.indexEvents([indexable]);
-        if (alreadyIndexed) return;
-        if (!isCoverageEvent(indexable)) return;
+        // Edits and redactions change what is indexed; they are not messages
+        // of their own.
+        const coverageEvents = events.flatMap((event) => {
+          if (getRedactedEventId(event) || getEditedEventId(event)) return [];
+          const indexable = extractIndexableEvent(event, roomId, userId);
+          return indexable && isCoverageEvent(indexable) ? [indexable] : [];
+        });
+        // Whether any of them is new to the index decides if the head moves.
+        let hasNew = false;
+        for (const event of coverageEvents) {
+          if (!(await client.hasEvent(roomId, event.eventId))) {
+            hasNew = true;
+            break;
+          }
+        }
+        await ingest(roomId, events);
+
+        // Messages that became readable late sit where they were sent, not
+        // at the end of the room: the head stays.
+        if (late) return;
 
         const status = await client.getRoomStatus(roomId);
         if (!status?.backfetchEnabled) return;
 
+        // The sync skipped part of the room: the room's history tells what
+        // lies between the head and these.
+        if (limited) {
+          enqueueRoomReconcile(roomId, 0);
+          return;
+        }
+        if (!hasNew) return;
+
+        const newest = coverageEvents[coverageEvents.length - 1];
         if (!status.syncHeadEventId) {
-          const room = mx.getRoom(roomId);
-          const newestLiveCoverage =
-            room !== null ? getNewestLiveCoverageEvent(room, myUserId) : null;
-          if (newestLiveCoverage?.eventId === indexable.eventId) {
-            await client.setSyncHead(roomId, indexable.eventId);
-          }
+          await client.setSyncHead(roomId, newest.eventId);
           return;
         }
-
-        const room = mx.getRoom(roomId);
-        const newestLiveCoverage = room !== null ? getNewestLiveCoverageEvent(room, myUserId) : null;
-        if (newestLiveCoverage && newestLiveCoverage.eventId !== indexable.eventId) {
-          return;
-        }
-
-        const ordering =
-          room !== null ? getKnownEventOrdering(room, status.syncHeadEventId, indexable.eventId) : null;
-        if (ordering !== null) {
-          if (ordering < 0) {
-            await client.setSyncHead(roomId, indexable.eventId);
-          } else if (ordering > 0) {
-            const syncHeadTs =
-              room !== null ? getKnownEventTimestamp(room, status.syncHeadEventId) : null;
-            logSyncHeadRegressionAttempt(
-              'live_event_ordering',
-              roomId,
-              status.syncHeadEventId,
-              syncHeadTs,
-              indexable.eventId,
-              indexable.originServerTs,
-              ordering
-            );
-          }
-          return;
-        }
-
-        const syncHeadTs =
-          room !== null ? getKnownEventTimestamp(room, status.syncHeadEventId) : null;
-        if (syncHeadTs !== null && indexable.originServerTs <= syncHeadTs) {
+        const syncHeadTs = await storedTimestamp(roomId, status.syncHeadEventId);
+        if (syncHeadTs !== null && newest.originServerTs < syncHeadTs) {
           logSyncHeadRegressionAttempt(
             'live_event_timestamp',
             roomId,
             status.syncHeadEventId,
             syncHeadTs,
-            indexable.eventId,
-            indexable.originServerTs,
-            ordering
+            newest.eventId,
+            newest.originServerTs
           );
           return;
         }
-
-        await client.scheduleGapAndAdvanceSyncHead(
-          roomId,
-          indexable.eventId,
-          indexable.eventId,
-          gapStartToken
-        );
-
-        const nextStatus = await client.getRoomStatus(roomId);
-        if (nextStatus?.syncHeadEventId !== indexable.eventId) {
-          enqueueRoomReconcile(roomId, 0);
-        }
-
-        backfillManager.wake();
+        // These follow on from what was delivered before.
+        await client.setSyncHead(roomId, newest.eventId);
       } catch (err) {
-        console.error('[MessageIndex] Failed to index event:', err);
+        console.error('[MessageIndex] Failed to index events:', err);
       }
     };
 
-    reconcileRoom = async (roomId: string): Promise<ReconcileStatus> => {
-      await initPromise.catch(() => undefined);
-      if (!client.isPersistentStorageAvailable()) return 'done';
-
-      const room = mx.getRoom(roomId);
-      if (!room || !room.hasEncryptionStateEvent()) return 'done';
-
-      const status = await client.getRoomStatus(roomId);
-      if (!status?.backfetchEnabled) return 'done';
-
-      const myUserId = mx.getUserId();
-      if (!myUserId) return 'pending';
-
-      const liveTimeline = room.getLiveTimeline();
-      const liveEvents = liveTimeline.getEvents();
-      if (liveEvents.length === 0) return 'pending';
-
-      const editUpdates: Promise<void>[] = [];
-      const indexables = liveEvents.flatMap((mEvent) => {
-        const editedEventId = getEditedEventId(mEvent);
-        if (editedEventId) {
-          const editContent = getEditContent(mEvent);
-          if (editContent) {
-            editUpdates.push(client.updateEventContent(editedEventId, editContent));
-          }
-          return [];
-        }
-
-        const indexable = extractIndexableEvent(mEvent, myUserId);
-        return indexable ? [indexable] : [];
-      });
-
-      if (editUpdates.length > 0) {
-        await Promise.all(editUpdates);
-      }
-
-      if (indexables.length === 0) return 'done';
-
-      const coverageEvents = indexables.filter(isCoverageEvent);
-      if (coverageEvents.length === 0) {
-        await client.indexEvents(indexables);
-        return 'done';
-      }
-
-      const oldestLiveEventId = coverageEvents[0]?.eventId;
-      const newestLiveEventId = coverageEvents[coverageEvents.length - 1]?.eventId;
-      if (!oldestLiveEventId || !newestLiveEventId) return 'done';
-
-      await client.indexEvents(indexables);
-
-      if (!status.syncHeadEventId) {
-        await client.setBackfetchEnabled(roomId, true, newestLiveEventId);
-        backfillManager.wake();
-        return 'done';
-      }
-
-      const newestOrdering = getKnownEventOrdering(room, status.syncHeadEventId, newestLiveEventId);
-      if (newestOrdering !== null) {
-        if (newestOrdering < 0) {
-          await client.setSyncHead(roomId, newestLiveEventId);
-        } else if (newestOrdering > 0) {
-          const syncHeadTs = getKnownEventTimestamp(room, status.syncHeadEventId);
-          const newestLiveTs = coverageEvents[coverageEvents.length - 1]?.originServerTs ?? null;
-          logSyncHeadRegressionAttempt(
-            'reconcile_ordering',
-            roomId,
-            status.syncHeadEventId,
-            syncHeadTs,
-            newestLiveEventId,
-            newestLiveTs ?? Number.NaN,
-            newestOrdering
-          );
-        }
-        return 'done';
-      }
-
-      const syncHeadTs = getKnownEventTimestamp(room, status.syncHeadEventId);
-      const newestLiveTs = coverageEvents[coverageEvents.length - 1]?.originServerTs ?? null;
-      if (
-        syncHeadTs !== null &&
-        typeof newestLiveTs === 'number' &&
-        Number.isFinite(newestLiveTs) &&
-        newestLiveTs <= syncHeadTs
-      ) {
-        logSyncHeadRegressionAttempt(
-          'reconcile_timestamp',
-          roomId,
-          status.syncHeadEventId,
-          syncHeadTs,
-          newestLiveEventId,
-          newestLiveTs,
-          newestOrdering
-        );
-        return 'done';
-      }
-
-      const gapStartToken = liveTimeline.getPaginationToken(Direction.Backward) ?? null;
-      await client.scheduleGapAndAdvanceSyncHead(
-        roomId,
-        oldestLiveEventId,
-        newestLiveEventId,
-        gapStartToken
+    const reconcileEnabledRooms = async () => {
+      const statuses = await Promise.all(
+        rooms
+          .all()
+          .filter((room) => room.encrypted)
+          .map(async (room) => {
+            const roomStatus = await client.getRoomStatus(room.roomId);
+            return roomStatus?.backfetchEnabled ? room.roomId : null;
+          })
       );
-
-      const nextStatus = await client.getRoomStatus(roomId);
-      if (nextStatus?.syncHeadEventId !== newestLiveEventId) {
-        return 'pending';
-      }
-
-      backfillManager.wake();
-      return 'done';
+      statuses
+        .filter((roomId): roomId is string => roomId !== null)
+        .forEach((roomId) => enqueueRoomReconcile(roomId, 0));
     };
 
-    const handleTimelineEvent: RoomEventHandlerMap[RoomEvent.Timeline] = (
-      mEvent,
-      room,
-      _toStartOfTimeline,
-      _removed,
-      data
-    ) => {
-      if (!room || !data.liveEvent) return;
-      if (!room.hasEncryptionStateEvent()) return;
-      if (!client.isPersistentStorageAvailable()) return;
+    // Each snapshot of the stream is a delivery, so the stream is read as it
+    // comes instead of through the replica, which only keeps the latest.
+    let delivered = false;
+    const closeFeed = backend.subscribe('roomEvents', {}, userId, {
+      snapshot: (delivery) => {
+        if (disposed) return;
+        if (!delivery) {
+          // Nothing yet. Later on it means that deliveries were missed.
+          if (delivered) {
+            reconcileEnabledRooms().catch(() => undefined);
+          }
+          delivered = true;
+          return;
+        }
+        delivered = true;
+        const { roomId, limited, late } = delivery;
+        const events = delivery.events as SourceEvent[];
+        enqueueRoomWork(roomId, () => processDelivery(roomId, events, limited, late));
+      },
+      diff: () => undefined,
+      end: () => undefined,
+    });
 
-      const { roomId } = room;
-      const gapStartToken = data.timeline.getPaginationToken(Direction.Backward) ?? null;
-
-      if (mEvent.isEncrypted() && !mEvent.getContent()?.body) {
-        const handleDecrypted = () => {
-          mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
-          enqueueRoomWork(roomId, () => processEvent(mEvent, roomId, gapStartToken));
-        };
-        mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
-      } else {
-        enqueueRoomWork(roomId, () => processEvent(mEvent, roomId, gapStartToken));
-      }
-    };
-
-    const handleRedaction: RoomEventHandlerMap[RoomEvent.Redaction] = (mEvent, room) => {
-      if (!room) return;
-      if (!room.hasEncryptionStateEvent()) return;
-      if (!client.isPersistentStorageAvailable()) return;
-
-      const redactedEventId = mEvent.event.redacts;
-      if (redactedEventId) {
-        client.deleteEvent(room.roomId, redactedEventId).catch((err) => {
-          console.error('[MessageIndex] Failed to delete redacted event:', err);
-        });
-      }
-    };
-
-    const handleLocalEchoUpdated: RoomEventHandlerMap[RoomEvent.LocalEchoUpdated] = (
-      mEvent,
-      room,
-      oldEventId
-    ) => {
-      if (!room || typeof oldEventId !== 'string') return;
-      if (!room.hasEncryptionStateEvent()) return;
-      if (!client.isPersistentStorageAvailable()) return;
-
-      const newEventId = mEvent.getId();
-      if (!newEventId || newEventId === oldEventId) return;
-
-      enqueueRoomWork(room.roomId, async () => {
-        await initPromise.catch(() => undefined);
-        if (!client.isPersistentStorageAvailable()) return;
-        await client.replaceEventId(room.roomId, oldEventId, newEventId);
-      });
-    };
-
-    mx.on(RoomEvent.Timeline, handleTimelineEvent);
-    mx.on(RoomEvent.Redaction, handleRedaction);
-    mx.on(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
     requestRoomReconcileHandler = (roomId) => {
       if (disposed) return;
+      enqueueRoomReconcile(roomId, 0);
+    };
+    enableRoomBackfetchHandler = async (roomId) => {
+      await initPromise;
+      const status = await client.getRoomStatus(roomId);
+      if (status?.syncHeadEventId) {
+        await client.setBackfetchEnabled(roomId, true);
+      } else {
+        const page = await history(roomId, undefined, RECONCILE_PAGE);
+        const coverageEvents = (await ingest(roomId, page.events.slice().reverse())).filter(
+          isCoverageEvent
+        );
+        const newest = coverageEvents[coverageEvents.length - 1];
+        if (!newest) {
+          throw new Error(
+            'Cannot enable continuous backfetching yet: the room has no recent message that this device can read.'
+          );
+        }
+        await client.setBackfetchEnabled(roomId, true, newest.eventId);
+      }
+      backfillManager.start();
+      backfillManager.wake();
       enqueueRoomReconcile(roomId, 0);
     };
 
@@ -469,18 +418,9 @@ export function EncryptedRoomIndexer() {
         }
 
         backfillManager.start();
-
-        const enabledRoomIds = await Promise.all(
-          mx.getRooms()
-            .filter((room) => room.hasEncryptionStateEvent())
-            .map(async (room) => {
-              const roomStatus = await client.getRoomStatus(room.roomId);
-              return roomStatus?.backfetchEnabled ? room.roomId : null;
-            })
-        );
-        enabledRoomIds
-          .filter((roomId): roomId is string => roomId !== null)
-          .forEach((roomId) => enqueueRoomReconcile(roomId, 0));
+        // What happened while the app was closed is found in the rooms'
+        // history.
+        await reconcileEnabledRooms();
       })
       .catch((err) => {
         console.error('[MessageIndex] Failed to initialize:', err);
@@ -488,17 +428,14 @@ export function EncryptedRoomIndexer() {
 
     return () => {
       disposed = true;
-      backfillManager.stop();
+      closeFeed();
+      destroyBackfillManager();
       clearReconcileWakeTimer();
       pendingReconciles.clear();
-      if (requestRoomReconcileHandler) {
-        requestRoomReconcileHandler = null;
-      }
-      mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
-      mx.removeListener(RoomEvent.Redaction, handleRedaction);
-      mx.removeListener(RoomEvent.LocalEchoUpdated, handleLocalEchoUpdated);
+      requestRoomReconcileHandler = null;
+      enableRoomBackfetchHandler = null;
     };
-  }, [mx, encryptedSearchIndex]);
+  }, [backend, userId, rooms, encryptedSearchIndex]);
 
   return null;
 }

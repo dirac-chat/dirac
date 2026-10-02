@@ -121,7 +121,7 @@ const run = async () => {
   await eventually(async () => {
     const version = await outside.get('/room_keys/version').catch(() => undefined);
     return version && version.count > 0;
-  });
+  }, PATIENCE);
 
   // A second device cannot read the message. Instead of the recovery key it
   // asks the first device.

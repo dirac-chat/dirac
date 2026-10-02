@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Button,
@@ -14,13 +14,11 @@ import {
 } from 'folds';
 import { Page, PageContent } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRoom } from '../../../hooks/useRoom';
+import { useSettingsRoom } from '../../common-settings/settingsRoom';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { copyToClipboard } from '../../../utils/dom';
-import { getBackfillManager } from '../../message-index/BackfillManager';
-import { requestRoomIndexReconcile } from '../../message-index/EncryptedRoomIndexer';
+import { enableRoomBackfetch } from '../../message-index/EncryptedRoomIndexer';
 import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
 import type { BackfillJob, StoredMessage } from '../../message-index/types';
 import {
@@ -100,8 +98,8 @@ function getGapRangeText(job: BackfillJob, details: JobDebugMessages | undefined
 }
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const { roomId, summary } = useSettingsRoom();
+  const room = useMemo(() => ({ roomId, name: summary.name }), [roomId, summary.name]);
   const { encryptedSearchEnabled, unavailableReason: encryptedSearchUnavailableReason } =
     useEncryptedSearchAvailability();
   const { status, loading, refresh } = useRoomIndexStatus(room.roomId);
@@ -114,36 +112,6 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [copiedDebugDump, setCopiedDebugDump] = useState(false);
   const syncHeadEventId = status?.syncHeadEventId ?? null;
-
-  const waitForLatestEventId = useCallback(
-    (timeoutMs: number): Promise<string | undefined> => {
-      const getLatestEventId = () => {
-        const liveEvents = room.getLiveTimeline().getEvents();
-        return liveEvents[liveEvents.length - 1]?.getId();
-      };
-
-      const immediate = getLatestEventId();
-      if (immediate) return Promise.resolve(immediate);
-
-      return new Promise((resolve) => {
-        const startedAt = Date.now();
-        const timer = window.setInterval(() => {
-          const latestEventId = getLatestEventId();
-          if (latestEventId) {
-            window.clearInterval(timer);
-            resolve(latestEventId);
-            return;
-          }
-
-          if (Date.now() - startedAt >= timeoutMs) {
-            window.clearInterval(timer);
-            resolve(undefined);
-          }
-        }, 250);
-      });
-    },
-    [room]
-  );
 
   const refreshJobs = useCallback(() => {
     if (!developerTools) {
@@ -227,31 +195,15 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
       setToggleError(null);
 
       try {
-        let latestEventId: string | undefined;
-        if (enabled) {
-          latestEventId = await waitForLatestEventId(5_000);
-
-          if (!latestEventId) {
-            throw new Error(
-              'Cannot enable continuous backfetching yet: room timeline is not ready. Open the room and try again.'
-            );
-          }
-        }
-
-        await client.setBackfetchEnabled(room.roomId, enabled, latestEventId);
-        if (enabled) {
-          const manager = getBackfillManager(mx);
-          manager.start();
-          manager.wake();
-          requestRoomIndexReconcile(room.roomId);
-        }
+        if (enabled) await enableRoomBackfetch(room.roomId);
+        else await client.setBackfetchEnabled(room.roomId, false);
         refresh();
         refreshJobs();
       } catch (err) {
         setToggleError(err instanceof Error ? err.message : String(err));
       }
     },
-    [mx, waitForLatestEventId, room.roomId, refresh, refreshJobs]
+    [room.roomId, refresh, refreshJobs]
   );
 
   const handleDeleteIndex = useCallback(async () => {

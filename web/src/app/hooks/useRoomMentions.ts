@@ -84,7 +84,18 @@ const getMentionFromEvent = (
   myUserId: string,
   names: string[]
 ): RoomMentionItem | null => {
-  const indexable = extractIndexableEvent(event, myUserId);
+  const indexable = extractIndexableEvent(
+    {
+      event_id: event.getId(),
+      sender: event.getSender(),
+      origin_server_ts: event.getTs(),
+      type: event.getType(),
+      content: event.getContent() as Record<string, unknown>,
+      unsigned: event.isRedacted() ? { redacted_because: true } : undefined,
+    },
+    event.getRoomId() ?? '',
+    myUserId
+  );
   if (
     !indexable ||
     !matchesRecentMention(indexable.effectiveContent, myUserId, names) ||

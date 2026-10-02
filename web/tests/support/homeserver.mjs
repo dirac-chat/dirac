@@ -142,14 +142,19 @@ export const eventually = async (check, { timeout = 30_000, every = 250 } = {}) 
 export const say = async (page, text) => {
   const composer = page.locator('[data-editable-name="RoomInput"]');
   await composer.click();
+  let typed = '';
   await eventually(async () => {
     await page.keyboard.type(text);
-    const typed = (await composer.innerText()).trim();
+    typed = (await composer.innerText()).trim();
     if (typed === text) return true;
     // Part of it may have gone in: start over from an empty composer.
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.press('Backspace');
     return false;
+  }).catch(() => {
+    throw new Error(
+      `could not type ${JSON.stringify(text)}: the composer held ${JSON.stringify(typed)}`
+    );
   });
   await page.keyboard.press('Enter');
 };

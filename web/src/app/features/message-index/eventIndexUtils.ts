@@ -1,6 +1,3 @@
-import { MatrixEvent, MsgType } from 'matrix-js-sdk';
-import { M_POLL_KIND_UNDISCLOSED, M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
-import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import sanitizeHtml from 'sanitize-html';
 import { normalizeIndexText } from './searchText';
 import { includeMentionSearchText } from './mentionSearchText';
@@ -34,7 +31,28 @@ type IndexableInput = {
   myUserId: string;
 };
 
+// The names Matrix gives these, stable and from before they were.
+const M_POLL_START = { name: 'm.poll.start', altName: 'org.matrix.msc3381.poll.start' };
+const M_TEXT = { name: 'm.text', altName: 'org.matrix.msc1767.text' };
+const POLL_KINDS_UNDISCLOSED = ['m.poll.undisclosed', 'org.matrix.msc3381.poll.undisclosed'];
+const MsgType = { Image: 'm.image', Video: 'm.video', Audio: 'm.audio', File: 'm.file' };
+
 const POLL_START_TYPES = new Set([M_POLL_START.name, M_POLL_START.altName, StablePollStart]);
+
+/**
+ * An event as the homeserver or the backend hands it over: the full event,
+ * decrypted. This is what the index is built from.
+ */
+export type SourceEvent = {
+  event_id?: string;
+  sender?: string;
+  origin_server_ts?: number;
+  type?: string;
+  content?: Record<string, unknown>;
+  /** The event a redaction removes, where the room version keeps it here. */
+  redacts?: string;
+  unsigned?: { redacted_because?: unknown; [key: string]: unknown };
+};
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -248,7 +266,7 @@ function toPollRecord(effectiveContent: Record<string, unknown>): PollRecord | u
       typeof pollData.max_selections === 'number' ? pollData.max_selections : undefined,
     pollKind: asString(pollData.kind),
     isUndisclosed:
-      typeof pollData.kind === 'string' && M_POLL_KIND_UNDISCLOSED.matches(pollData.kind),
+      typeof pollData.kind === 'string' && POLL_KINDS_UNDISCLOSED.includes(pollData.kind),
   };
 }
 
@@ -419,22 +437,30 @@ export function buildIndexableEvent(input: IndexableInput): IndexableEvent | nul
   };
 }
 
-export function extractIndexableEvent(event: MatrixEvent, myUserId: string): IndexableEvent | null {
-  const eventId = event.getId();
-  const roomId = event.getRoomId();
-  const sender = event.getSender();
-  if (!eventId || !roomId || !sender) return null;
+export function extractIndexableEvent(
+  event: SourceEvent,
+  roomId: string,
+  myUserId: string
+): IndexableEvent | null {
+  const { event_id: eventId, sender, type } = event;
+  if (!eventId || !sender || !type) return null;
 
   return buildIndexableEvent({
     eventId,
     roomId,
     sender,
-    originServerTs: event.getTs(),
-    type: event.getType(),
-    content: event.getContent() as Record<string, unknown>,
-    isRedacted: event.isRedacted(),
+    originServerTs: typeof event.origin_server_ts === 'number' ? event.origin_server_ts : 0,
+    type,
+    content: asRecord(event.content) ?? {},
+    isRedacted: !!event.unsigned?.redacted_because,
     myUserId,
   });
+}
+
+/** The event a redaction removes: room versions keep it in different places. */
+export function getRedactedEventId(event: SourceEvent): string | undefined {
+  if (event.type !== 'm.room.redaction') return undefined;
+  return asString(event.redacts) ?? asString(asRecord(event.content)?.redacts);
 }
 
 export function reindexStoredEventContent(
@@ -503,15 +529,15 @@ export function reindexStoredEventContent(
   });
 }
 
-export function getEditedEventId(event: MatrixEvent): string | undefined {
-  const relation = asRecord(event.getContent()['m.relates_to']);
+export function getEditedEventId(event: SourceEvent): string | undefined {
+  const relation = asRecord(asRecord(event.content)?.['m.relates_to']);
   if (relation?.rel_type === 'm.replace') {
     return asString(relation.event_id);
   }
   return undefined;
 }
 
-export function getEditContent(event: MatrixEvent): Record<string, unknown> | null {
-  const content = asRecord(event.getContent()['m.new_content']);
+export function getEditContent(event: SourceEvent): Record<string, unknown> | null {
+  const content = asRecord(asRecord(event.content)?.['m.new_content']);
   return content ? sanitizeContentRecord(content) : null;
 }

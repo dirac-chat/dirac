@@ -1,6 +1,7 @@
 export { EncryptedRoomIndexer } from './EncryptedRoomIndexer';
 export { MessageIndexClient, getMessageIndexClient } from './MessageIndexClient';
 export { BackfillManager, getBackfillManager, destroyBackfillManager } from './BackfillManager';
+export { enableRoomBackfetch, requestRoomIndexReconcile } from './EncryptedRoomIndexer';
 export { useEncryptedSearch } from './useEncryptedSearch';
 export { useRoomIndexStatus } from './useRoomIndexStatus';
 export {

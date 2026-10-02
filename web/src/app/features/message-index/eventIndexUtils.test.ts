@@ -316,7 +316,7 @@ test('sanitizes non-cloneable content before indexing', () => {
 
 test('sanitizes edit content before sending it to the index worker', () => {
   const result = getEditContent({
-    getContent: () => ({
+    content: {
       'm.new_content': {
         body: 'Updated body',
         nested: {
@@ -324,8 +324,8 @@ test('sanitizes edit content before sending it to the index worker', () => {
           ok: 'value',
         },
       },
-    }),
-  } as never);
+    },
+  });
 
   assert.deepEqual(result, {
     body: 'Updated body',

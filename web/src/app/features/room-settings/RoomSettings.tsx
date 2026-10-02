@@ -10,6 +10,7 @@ import { useSettingsRoom } from '../common-settings/settingsRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { General } from './general';
 import { Permissions } from './permissions';
+import { SearchIndex } from './search-index/SearchIndex';
 import { RoomSettingsPage } from '../../state/roomSettings';
 
 type RoomSettingsMenuItem = {
@@ -18,12 +19,11 @@ type RoomSettingsMenuItem = {
   icon: IconSrc;
 };
 
-// The members, emoji, search index and developer pages come back as what
-// they show moves to the backend. The member list of the room covers the
-// first of them.
-const useRoomSettingsMenuItems = (): RoomSettingsMenuItem[] =>
-  useMemo(
-    () => [
+// The members, emoji and developer pages come back as what they show moves
+// to the backend. The member list of the room covers the first of them.
+const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
+  useMemo(() => {
+    const items: RoomSettingsMenuItem[] = [
       {
         page: RoomSettingsPage.GeneralPage,
         name: 'General',
@@ -34,9 +34,17 @@ const useRoomSettingsMenuItems = (): RoomSettingsMenuItem[] =>
         name: 'Permissions',
         icon: Icons.Lock,
       },
-    ],
-    []
-  );
+    ];
+    // The homeserver searches rooms that are not encrypted by itself.
+    if (encrypted) {
+      items.push({
+        page: RoomSettingsPage.SearchIndexPage,
+        name: 'Search Index',
+        icon: Icons.Search,
+      });
+    }
+    return items;
+  }, [encrypted]);
 
 type RoomSettingsProps = {
   initialPage?: RoomSettingsPage;
@@ -50,7 +58,7 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
   const roomName = summary.name;
 
   const screenSize = useScreenSizeContext();
-  const menuItems = useRoomSettingsMenuItems();
+  const menuItems = useRoomSettingsMenuItems(summary.encrypted);
   const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
     useSettingsNavigation<RoomSettingsPage>({
       initialPage:
@@ -133,6 +141,9 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       )}
       {activePage === RoomSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />
+      )}
+      {activePage === RoomSettingsPage.SearchIndexPage && (
+        <SearchIndex requestClose={handlePageRequestClose} />
       )}
     </SettingsPageRoot>
   );

@@ -341,7 +341,9 @@ async function initDatabase(userId: string): Promise<void> {
     });
     DbClass = poolUtil.OpfsSAHPoolDb;
     persistentStorageAvailable = true;
-  } catch {
+  } catch (error) {
+    // Said once, with the reason: without it "unavailable" is all anyone sees.
+    console.warn('[MessageIndex] No persistent storage for the search index:', error);
     DbClass = sqlite3.oo1.DB;
     persistentStorageAvailable = false;
   }
