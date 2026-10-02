@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. No suite contacts a homeserver or needs an account.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `backend` suite contacts a homeserver or needs an account.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -35,6 +35,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | --- | --- | --- | --- | --- |
 | animation-review | `npm run test:animation-review:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | avatar-media | `npm run test:avatar-media:browser` | 8087 | `AVATAR_TEST_URL` | `AVATAR_TEST_BROWSER` |
+| backend | `node tests/backend.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | |
 | editor | `npm run test:editor:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
 | emoji-usage | `npm run test:emoji-usage:browser` | 8089 | `EMOJI_TEST_URL` | `EMOJI_TEST_BROWSER` |
@@ -60,6 +61,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 
 - **animation-review**: animated emoji and reactions whose metadata does not say whether they animate. One size-limited request for the original settles both picture and playback, an oversized original falls back to the still thumbnail, animated AVIF plays, very large animations stay still until hovered, and reduced motion is respected.
 - **avatar-media**: avatar loading and caching. Covers shared requests, reuse of the memory and disk caches across reloads, remembered failures, no fallback to originals, the per-entry size limit, reduced motion, upload optimization with retry, profile updates, and cache clearing across tabs and at logout.
+- **backend**: the real backend, compiled to WebAssembly and running in shared workers, against a real homeserver. Two accounts log in from one tab, a second tab uses the same workers without logging in, messages cross between the tabs, the workers outlive the first tab, a reload restores both sessions, and a removed account disappears. It needs the backend package (`web/backend-pkg`, built from `backend/host-web`), a throwaway homeserver in `DIRAC_TEST_HOMESERVER` and two accounts in `DIRAC_TEST_ACCOUNTS`, and does nothing without them. `BACKEND_TEST_BROWSER` takes a channel, or `chromium`, `firefox` or `webkit` for Playwright's own builds.
 - **client-layout**: the mobile navigation between the room list and the timeline: keyboard, a tap on the visible strip of the timeline, swipes in both directions, and index routes.
 - **editor**: the composer, on desktop and on an emulated Android input path. Covers typing, mention autocomplete by pointer and by keyboard, key events owned by an input method, formatting shortcuts, mention and emoji tokens, the inline emoji board, autocorrect replacements and composition input.
 - **emoji-usage**: emoji ranking for messages and reactions, on desktop and mobile. An open surface keeps its order, and the history survives a reload.

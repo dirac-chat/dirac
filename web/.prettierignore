@@ -6,3 +6,5 @@ package.json
 package-lock.json
 LICENSE
 README.md
+src/backend/protocol.gen.ts
+backend-pkg

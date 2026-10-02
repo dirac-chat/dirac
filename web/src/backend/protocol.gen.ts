@@ -1,0 +1,622 @@
+// Generated from backend/protocol by `cargo run -p dirac-protocol --bin gen-ts`.
+// Do not edit: change the Rust definitions and generate again.
+/* eslint-disable */
+
+export const PROTOCOL_VERSION = 1;
+
+export type Up =
+  | { t: 'req'; id: number; account?: string; method: string; params: unknown }
+  | { t: 'sub'; id: number; account?: string; stream: string; params: unknown }
+  | { t: 'unsub'; id: number }
+  | { t: 'answer'; id: number; result: unknown };
+
+export type Down =
+  | { t: 'res'; id: number; ok: true; result: unknown }
+  | { t: 'res'; id: number; ok: false; error: BackendError }
+  | { t: 'snap'; sub: number; seq: number; data: unknown }
+  | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
+  | { t: 'end'; sub: number; error: BackendError }
+  | { t: 'ask'; id: number; kind: AskKind; data: unknown }
+  | { t: 'event'; account?: string; kind: string; data: unknown };
+
+export type AskKind = 'uia' | 'oauth_redirect' | 'sso_redirect' | 'confirm_identity_reset';
+
+/** Raw JSON, passed through untouched. */
+export type JsonValue = any;
+
+export type AccountDataParams = { 
+/**
+ * The event type.
+ */
+type: string, 
+/**
+ * Per-room account data when set, global otherwise.
+ */
+roomId?: string, };
+
+export type AccountParams = { account: string, };
+
+export type AccountPhase = "pending" | "restoring" | "ready" | "failed";
+
+/**
+ * One account as the switcher shows it. The `accounts` stream is keyed by
+ * `account`.
+ */
+export type AccountSummary = { 
+/**
+ * The key every stream and command names this account by: its MXID once
+ * logged in, `pending:<slot>` while it is still logging in.
+ */
+account: string, 
+/**
+ * Names the account's stores, and on the web its worker. Stable from
+ * before login, never reused after logout.
+ */
+slot: string, phase: AccountPhase, userId?: string, deviceId?: string, 
+/**
+ * The homeserver's base URL.
+ */
+homeserver?: string, displayName?: string, avatarUrl?: string, 
+/**
+ * A name the user gave this account on this device.
+ */
+label?: string, 
+/**
+ * Position in the switcher.
+ */
+order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
+
+/**
+ * App-level state that is not per account.
+ */
+export type AppState = { 
+/**
+ * The account that was open last on this device.
+ */
+lastActive?: string, };
+
+/**
+ * Why an account wants the user's attention.
+ */
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut";
+
+export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
+
+export type BeginLogin = { 
+/**
+ * The pending account key that the `auth.*` commands then use.
+ */
+account: string, };
+
+/**
+ * What this host can do. The UI branches on these, never on the platform.
+ */
+export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver";
+
+/**
+ * A value before and after a profile change.
+ */
+export type Change = { old?: string, new?: string, };
+
+export type CreateRoomParams = { 
+/**
+ * The body of `POST /createRoom`, passed through as it is.
+ */
+request: JsonValue, };
+
+export type Direction = "back" | "forward";
+
+export type DiscoverParams = { 
+/**
+ * What the user typed: a server name, a URL or an MXID.
+ */
+server: string, };
+
+export type EditParams = { roomId: string, focus: Focus, 
+/**
+ * The `id` of the timeline item to edit.
+ */
+itemId: string, 
+/**
+ * The new `m.room.message` content, without the relation.
+ */
+content: JsonValue, };
+
+/**
+ * An event shown inside another: the target of a reply, the latest reply of
+ * a thread.
+ */
+export type Embedded = { "t": "loading" } | { "t": "unavailable" } | { "t": "ready", event: EventSummary, };
+
+/**
+ * The parameters of a command or stream that takes none.
+ */
+export type Empty = Record<symbol, never>;
+
+export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "internal";
+
+/**
+ * What an event shows. Message-like events carry the raw JSON `content` of
+ * their latest edit, because the SDK's typed content drops fields it does
+ * not know.
+ */
+export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted" } | { "t": "utd", cause: string, } | { "t": "membership", userId: string, 
+/**
+ * What happened: `joined`, `left`, `banned`, `invited`, `kicked`...
+ */
+change: string, content: JsonValue, } | { "t": "profile", userId: string, displayName?: Change, avatarUrl?: Change, } | { "t": "state", eventType: string, stateKey: string, content: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", declinedBy: Array<string>, } | { "t": "other", eventType: string, content: JsonValue, } | { "t": "failedToParse", eventType: string, error: string, };
+
+export type EventIdResult = { eventId: string, };
+
+export type EventItem = { 
+/**
+ * Stable and unique within the timeline; survives a local echo becoming
+ * a remote event.
+ */
+id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean, 
+/**
+ * A push rule highlighted this event for the user.
+ */
+highlighted: boolean, 
+/**
+ * Present on local echoes.
+ */
+sendState?: SendState, body: EventBody, 
+/**
+ * In the order the first reaction of each key arrived.
+ */
+reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo, threadRoot?: string, threadSummary?: ThreadSummary, shield?: Shield, };
+
+export type EventParams = { roomId: string, eventId: string, };
+
+/**
+ * An event reduced to what a preview needs.
+ */
+export type EventSummary = { eventId?: string, sender: string, senderProfile?: UserRef, ts: number, body: EventBody, 
+/**
+ * A local echo that has not reached the server yet.
+ */
+local: boolean, 
+/**
+ * A local echo that could not be sent.
+ */
+failed: boolean, };
+
+/**
+ * Which timeline of a room. Every timeline command names the timeline it
+ * acts on the same way the stream was opened.
+ */
+export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
+
+export type GetStateParams = { roomId: string, type: string, 
+/**
+ * One event when set, every event of the type otherwise.
+ */
+stateKey?: string, };
+
+/**
+ * The result of `app.hello`, the first command a UI sends.
+ */
+export type Hello = { protocolVersion: number, host: HostKind, capabilities: Array<Capability>, };
+
+export type HelloParams = { 
+/**
+ * The protocol version the UI was built against.
+ */
+protocolVersion: number, };
+
+/**
+ * What kind of process the backend runs in.
+ */
+export type HostKind = "web" | "native" | "bouncer";
+
+export type InReplyTo = { eventId: string, event: Embedded, };
+
+export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
+
+export type JoinParams = { idOrAlias: string, via: Array<string>, };
+
+/**
+ * One change to a keyed stream. A value carries its own key, so `upsert`
+ * replaces the whole object stored under it.
+ */
+export type KeyedOp<T> = { "op": "upsert", value: T, } | { "op": "remove", key: string, };
+
+/**
+ * One change to a list stream. The operations are those of the SDK's
+ * `VectorDiff`, so list streams are forwarded almost unchanged.
+ */
+export type ListOp<T> = { "op": "append", values: Array<T>, } | { "op": "clear" } | { "op": "pushFront", value: T, } | { "op": "pushBack", value: T, } | { "op": "popFront" } | { "op": "popBack" } | { "op": "insert", index: number, value: T, } | { "op": "set", index: number, value: T, } | { "op": "remove", index: number, } | { "op": "truncate", length: number, } | { "op": "reset", values: Array<T>, };
+
+/**
+ * The result of a successful login: the account's permanent key.
+ */
+export type LoggedIn = { 
+/**
+ * The MXID, which replaces the pending key from here on.
+ */
+account: string, deviceId: string, };
+
+export type LoginPasswordParams = { 
+/**
+ * A localpart, an MXID, or an email address.
+ */
+user: string, password: string, 
+/**
+ * The device's display name.
+ */
+deviceName?: string, };
+
+export type LoginTokenParams = { token: string, deviceName?: string, };
+
+export type MarkReadParams = { roomId: string, focus: Focus, 
+/**
+ * Send a private read receipt instead of a public one.
+ */
+private: boolean, };
+
+export type MatrixErrorInfo = { errcode: string, status: number, retryAfterMs?: number, };
+
+/**
+ * One member of a room. The `members` stream is keyed by `userId`.
+ */
+export type Member = { userId: string, displayName?: string, avatarUrl?: string, membership: Membership, 
+/**
+ * Absent for a room creator with unlimited power.
+ */
+powerLevel?: number, 
+/**
+ * Another member has the same display name.
+ */
+nameAmbiguous: boolean, ignored: boolean, };
+
+export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
+
+export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
+
+export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
+
+export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
+
+export type Paginated = { 
+/**
+ * No more events exist in that direction.
+ */
+reachedEnd: boolean, };
+
+export type PollAnswer = { id: string, text: string, };
+
+export type PollState = { question: string, 
+/**
+ * `disclosed` or `undisclosed`.
+ */
+kind: string, maxSelections: number, answers: Array<PollAnswer>, 
+/**
+ * Answer ID to the users who chose it.
+ */
+votes: Array<PollVotes>, endTs?: number, hasBeenEdited: boolean, };
+
+export type PollVotes = { answerId: string, voters: Array<string>, };
+
+/**
+ * `raw.request`: any client-server API request, for the rare features that
+ * do not deserve a command of their own.
+ */
+export type RawRequestParams = { 
+/**
+ * `GET`, `POST`, `PUT` or `DELETE`.
+ */
+method: string, 
+/**
+ * The path from `/_matrix/` on, e.g. `/_matrix/client/v3/joined_rooms`.
+ */
+path: string, query?: Array<[string, string]>, body?: JsonValue, };
+
+export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: string, 
+/**
+ * The shortcode of a custom emoji, sent alongside the key.
+ */
+shortcode?: string, };
+
+export type ReactionGroup = { key: string, senders: Array<ReactionSender>, };
+
+export type ReactionSender = { userId: string, ts: number, 
+/**
+ * Still on its way to the server.
+ */
+pending: boolean, };
+
+export type Receipt = { userId: string, ts?: number, };
+
+export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
+
+export type RedactParams = { roomId: string, focus: Focus, itemId: string, reason?: string, };
+
+export type ReorderParams = { 
+/**
+ * Every account key, in the new order.
+ */
+accounts: Array<string>, };
+
+/**
+ * The `room` stream: what an open room needs beyond its summary.
+ */
+export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string, 
+/**
+ * The content of `m.room.power_levels`, with defaults filled in.
+ */
+powerLevels: JsonValue, 
+/**
+ * The account's own power level; absent for a room creator with
+ * unlimited power.
+ */
+ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string, membersLoaded: boolean, };
+
+export type RoomIdResult = { roomId: string, };
+
+export type RoomParams = { roomId: string, };
+
+/**
+ * One room as the room list shows it. The `rooms` stream is keyed by
+ * `roomId` and carries every room the account has not left, invites
+ * included. The UI filters, sorts and groups its replica itself.
+ */
+export type RoomSummary = { roomId: string, 
+/**
+ * The computed display name.
+ */
+name: string, avatarUrl?: string, topic?: string, canonicalAlias?: string, membership: Membership, 
+/**
+ * Listed in the account's `m.direct`.
+ */
+isDirect: boolean, 
+/**
+ * The users this room is a direct chat with.
+ */
+directTargets: Array<string>, isSpace: boolean, 
+/**
+ * The `type` of the create event, for room types other than spaces.
+ */
+roomType?: string, 
+/**
+ * Who invited the account, for invites.
+ */
+inviter?: UserRef, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean, 
+/**
+ * The room that replaces this one, when it has been upgraded.
+ */
+successor?: string, joinRule?: string, 
+/**
+ * When the room last had activity, in milliseconds since the epoch.
+ */
+recencyTs?: number, 
+/**
+ * The latest event worth previewing, local echoes included.
+ */
+latest?: EventSummary, unread: Unread, 
+/**
+ * The mode the user set for this room; absent means the default applies.
+ */
+notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, lowPriority: boolean, };
+
+export type SendParams = { roomId: string, focus: Focus, 
+/**
+ * The event content, sent as it is.
+ */
+content: JsonValue, 
+/**
+ * `m.room.message` when absent.
+ */
+eventType?: string, 
+/**
+ * The event this one replies to. The backend adds the relation.
+ */
+replyTo?: string, };
+
+export type SendState = { "t": "pending" } | { "t": "failed", recoverable: boolean, error: string, } | { "t": "sent" };
+
+export type Sent = { 
+/**
+ * The transaction ID of the local echo.
+ */
+txnId: string, };
+
+/**
+ * What a homeserver offers, gathered before login.
+ */
+export type ServerInfo = { 
+/**
+ * The client-server API base URL after discovery.
+ */
+baseUrl: string, versions: Array<string>, 
+/**
+ * Whether the server offers simplified sliding sync, which the backend
+ * requires.
+ */
+slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo, 
+/**
+ * Whether the server delegates authentication to an OAuth 2.0 server.
+ */
+oauth: boolean, };
+
+export type ServerUnread = { notifications: number, highlights: number, };
+
+export type Session = { userId: string, deviceId: string, 
+/**
+ * The homeserver's base URL.
+ */
+homeserver: string, sync: SyncState, 
+/**
+ * Set while `sync` is `error`.
+ */
+syncError?: string, 
+/**
+ * False until the first sync response has been applied. A room list
+ * rendered before that is a cached one, or empty on a first login.
+ */
+roomListLoaded: boolean, 
+/**
+ * How many rooms the server says the account has, once known.
+ */
+roomCount?: number, recovery: RecoveryState, 
+/**
+ * Whether this device is verified by the account's own identity.
+ */
+verified: boolean, };
+
+export type SetAccountDataParams = { type: string, content: JsonValue, roomId?: string, };
+
+export type SetLabelParams = { account: string, label?: string, };
+
+export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
+
+export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
+
+export type SsoInfo = { providers: Array<SsoProvider>, };
+
+export type SsoProvider = { id: string, name: string, icon?: string, brand?: string, };
+
+export type SsoUrl = { url: string, };
+
+export type SsoUrlParams = { 
+/**
+ * Where the homeserver sends the browser back to, with a `loginToken`.
+ */
+redirectUrl: string, idpId?: string, };
+
+export type SyncState = "idle" | "running" | "error" | "offline";
+
+export type ThreadSummary = { count: number, latest: Embedded, };
+
+export type TimelineItem = { "kind": "virtual", id: string, v: VirtualItem, } | { "kind": "event" } & EventItem;
+
+export type TimelineParams = { roomId: string, focus: Focus, 
+/**
+ * Also include events a room normally hides, such as custom types.
+ */
+showHidden: boolean, };
+
+export type TypingParams = { roomId: string, typing: boolean, };
+
+export type Unread = { 
+/**
+ * Counted by the backend from the events it holds.
+ */
+messages: number, notifications: number, mentions: number, 
+/**
+ * As the homeserver counted them. Blind to encrypted content.
+ */
+server: ServerUnread, 
+/**
+ * The user marked the room as unread.
+ */
+markedUnread: boolean, };
+
+export type UnreadTotals = { notifications: number, mentions: number, };
+
+/**
+ * A user as shown next to something they did.
+ */
+export type UserRef = { userId: string, displayName?: string, avatarUrl?: string, };
+
+export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
+
+/** Every command: its parameters and its result. */
+export interface Commands {
+  'app.hello': { params: HelloParams; result: Hello };
+  'app.state': { params: Empty; result: AppState };
+  'accounts.beginLogin': { params: Empty; result: BeginLogin };
+  'accounts.remove': { params: AccountParams; result: null };
+  'accounts.reorder': { params: ReorderParams; result: null };
+  'accounts.setLabel': { params: SetLabelParams; result: null };
+  'accounts.setActive': { params: AccountParams; result: null };
+  'auth.discover': { params: DiscoverParams; result: ServerInfo };
+  'auth.loginPassword': { params: LoginPasswordParams; result: LoggedIn };
+  'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
+  'auth.loginToken': { params: LoginTokenParams; result: LoggedIn };
+  'auth.logout': { params: Empty; result: null };
+  'timeline.paginate': { params: PaginateParams; result: Paginated };
+  'timeline.send': { params: SendParams; result: Sent };
+  'timeline.edit': { params: EditParams; result: null };
+  'timeline.redact': { params: RedactParams; result: null };
+  'timeline.react': { params: ReactParams; result: null };
+  'timeline.retry': { params: ItemParams; result: null };
+  'timeline.cancel': { params: ItemParams; result: null };
+  'timeline.markRead': { params: MarkReadParams; result: null };
+  'event.raw': { params: EventParams; result: JsonValue };
+  'room.create': { params: CreateRoomParams; result: RoomIdResult };
+  'room.join': { params: JoinParams; result: RoomIdResult };
+  'room.leave': { params: RoomParams; result: null };
+  'room.forget': { params: RoomParams; result: null };
+  'room.invite': { params: MemberActionParams; result: null };
+  'room.kick': { params: MemberActionParams; result: null };
+  'room.ban': { params: MemberActionParams; result: null };
+  'room.unban': { params: MemberActionParams; result: null };
+  'room.setState': { params: SetStateParams; result: EventIdResult };
+  'room.getState': { params: GetStateParams; result: Array<JsonValue> };
+  'room.setTyping': { params: TypingParams; result: null };
+  'account.setData': { params: SetAccountDataParams; result: null };
+  'raw.request': { params: RawRequestParams; result: JsonValue };
+}
+
+/** Every stream: its parameters and what it carries. */
+export interface Streams {
+  'accounts': { params: Empty; shape: 'keyed'; item: AccountSummary; snapshot: Array<AccountSummary>; op: KeyedOp<AccountSummary> };
+  'session': { params: Empty; shape: 'value'; item: Session; snapshot: Session; op: never };
+  'rooms': { params: Empty; shape: 'keyed'; item: RoomSummary; snapshot: Array<RoomSummary>; op: KeyedOp<RoomSummary> };
+  'room': { params: RoomParams; shape: 'value'; item: RoomDetails; snapshot: RoomDetails; op: never };
+  'timeline': { params: TimelineParams; shape: 'list'; item: TimelineItem; snapshot: Array<TimelineItem>; op: ListOp<TimelineItem> };
+  'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
+  'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+}
+
+/** What the transport needs to know about each command at run time. */
+export const COMMANDS = {
+  'app.hello': { scope: 'app' },
+  'app.state': { scope: 'app' },
+  'accounts.beginLogin': { scope: 'app' },
+  'accounts.remove': { scope: 'app' },
+  'accounts.reorder': { scope: 'app' },
+  'accounts.setLabel': { scope: 'app' },
+  'accounts.setActive': { scope: 'app' },
+  'auth.discover': { scope: 'account' },
+  'auth.loginPassword': { scope: 'account' },
+  'auth.ssoUrl': { scope: 'account' },
+  'auth.loginToken': { scope: 'account' },
+  'auth.logout': { scope: 'account' },
+  'timeline.paginate': { scope: 'account' },
+  'timeline.send': { scope: 'account' },
+  'timeline.edit': { scope: 'account' },
+  'timeline.redact': { scope: 'account' },
+  'timeline.react': { scope: 'account' },
+  'timeline.retry': { scope: 'account' },
+  'timeline.cancel': { scope: 'account' },
+  'timeline.markRead': { scope: 'account' },
+  'event.raw': { scope: 'account' },
+  'room.create': { scope: 'account' },
+  'room.join': { scope: 'account' },
+  'room.leave': { scope: 'account' },
+  'room.forget': { scope: 'account' },
+  'room.invite': { scope: 'account' },
+  'room.kick': { scope: 'account' },
+  'room.ban': { scope: 'account' },
+  'room.unban': { scope: 'account' },
+  'room.setState': { scope: 'account' },
+  'room.getState': { scope: 'account' },
+  'room.setTyping': { scope: 'account' },
+  'account.setData': { scope: 'account' },
+  'raw.request': { scope: 'account' },
+} as const;
+
+/** What the replica needs to know about each stream at run time. */
+export const STREAMS = {
+  'accounts': { scope: 'app', shape: 'keyed', key: 'account' },
+  'session': { scope: 'account', shape: 'value' },
+  'rooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
+  'room': { scope: 'account', shape: 'value' },
+  'timeline': { scope: 'account', shape: 'list' },
+  'members': { scope: 'account', shape: 'keyed', key: 'userId' },
+  'typing': { scope: 'account', shape: 'value' },
+  'accountData': { scope: 'account', shape: 'value' },
+} as const;

@@ -1,0 +1,446 @@
+//! The web host: the backend compiled to WebAssembly, running in workers.
+//!
+//! Two backends on one IndexedDB database are unsafe, so every tab shares
+//! the same workers. One *hub* worker owns the account registry and serves
+//! the app-level commands and the `accounts` stream. Each account runs in a
+//! worker of its own, named by the account's slot, so accounts sync on
+//! separate threads and a crash stays within one account. The tab routes
+//! each message to the right worker.
+//!
+//! Workers cannot reach each other directly; they talk over a
+//! `BroadcastChannel`: accounts report their summary to the hub, and the hub
+//! tells an account to wipe itself when it is removed.
+
+#![cfg(target_family = "wasm")]
+#![allow(clippy::arc_with_non_send_sync)]
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+
+use dirac_core::{AccountBackend, AppBackend, Connection, Emitter, Host, app::pending_key};
+use dirac_protocol::{
+    AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
+    AppGetState, AppHello, BackendError, Capability, Command, Down, HostKind, Request, Scope,
+    Subscribe, Up,
+    accounts::{AccountSummary, BeginLogin},
+};
+use futures_util::{
+    future::{Either, select},
+    pin_mut,
+};
+use matrix_sdk::{async_trait, executor::spawn, sleep::sleep};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::oneshot;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(module = "/src/glue.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = kvGet, catch)]
+    async fn kv_get(key: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = kvSet, catch)]
+    async fn kv_set(key: &str, value: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = kvRemove, catch)]
+    async fn kv_remove(key: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = deleteDatabases, catch)]
+    async fn delete_databases(prefix: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = openBus)]
+    fn open_bus(name: &str, on_message: &js_sys::Function) -> JsValue;
+    #[wasm_bindgen(js_name = postBus)]
+    fn post_bus(channel: &JsValue, message: JsValue);
+}
+
+const BUS: &str = "dirac-backend";
+/// The name of the hub worker. Account workers are named by `ACCOUNT_PREFIX`
+/// and their slot.
+const HUB: &str = "dirac-hub";
+const ACCOUNT_PREFIX: &str = "dirac-account-";
+/// How long the hub waits for an account's worker to wipe itself before it
+/// deletes the account's data directly.
+const WIPE_PATIENCE: Duration = Duration::from_secs(5);
+
+fn js_error(error: JsValue) -> String {
+    error
+        .as_string()
+        .or_else(|| {
+            js_sys::Reflect::get(&error, &"message".into())
+                .ok()
+                .and_then(|m| m.as_string())
+        })
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
+fn to_js<T: Serialize>(value: &T) -> JsValue {
+    // Plain objects and arrays, as `JSON.parse` would give.
+    let serializer = serde_wasm_bindgen::Serializer::json_compatible();
+    value.serialize(&serializer).unwrap_or(JsValue::NULL)
+}
+
+struct WebHost;
+
+impl WebHost {
+    fn store_prefix(slot: &str) -> String {
+        format!("dirac-{slot}")
+    }
+}
+
+#[async_trait(?Send)]
+impl Host for WebHost {
+    fn kind(&self) -> HostKind {
+        HostKind::Web
+    }
+
+    fn capabilities(&self) -> Vec<Capability> {
+        Vec::new()
+    }
+
+    fn device_name(&self) -> String {
+        "Dirac Web".to_owned()
+    }
+
+    fn store_location(&self, slot: &str) -> String {
+        Self::store_prefix(slot)
+    }
+
+    async fn delete_stores(&self, slot: &str) -> Result<(), String> {
+        // The SDK names its databases `<location>::<store>`.
+        delete_databases(&format!("{}::", Self::store_prefix(slot)))
+            .await
+            .map_err(js_error)
+    }
+
+    async fn load(&self, key: &str) -> Result<Option<String>, String> {
+        kv_get(key)
+            .await
+            .map(|value| value.as_string())
+            .map_err(js_error)
+    }
+
+    async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+        kv_set(key, value).await.map_err(js_error)
+    }
+
+    async fn remove(&self, key: &str) -> Result<(), String> {
+        kv_remove(key).await.map_err(js_error)
+    }
+}
+
+/// What the workers tell each other.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Bus {
+    /// The hub started: accounts announce themselves again.
+    Hello,
+    /// An account's current summary.
+    Summary {
+        summary: AccountSummary,
+    },
+    /// The hub removed an account; its worker wipes itself.
+    Wipe {
+        slot: String,
+    },
+    Wiped {
+        slot: String,
+    },
+}
+
+struct Channel {
+    channel: JsValue,
+    /// Keeps the message callback alive for as long as the worker runs.
+    _on_message: Closure<dyn FnMut(JsValue)>,
+}
+
+impl Channel {
+    fn open(mut on_message: impl FnMut(Bus) + 'static) -> Self {
+        let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
+            if let Ok(message) = serde_wasm_bindgen::from_value::<Bus>(data) {
+                on_message(message);
+            }
+        });
+        let channel = open_bus(BUS, callback.as_ref().unchecked_ref());
+        Self {
+            channel,
+            _on_message: callback,
+        }
+    }
+
+    fn post(&self, message: &Bus) {
+        post_bus(&self.channel, to_js(message));
+    }
+}
+
+struct Hub {
+    host: Arc<dyn Host>,
+    app: Arc<AppBackend>,
+    channel: RefCell<Option<Channel>>,
+    /// Accounts being removed, waiting for their worker to confirm.
+    wiping: RefCell<HashMap<String, oneshot::Sender<()>>>,
+}
+
+enum Role {
+    Hub(Rc<Hub>),
+    Account {
+        account: AccountBackend,
+        _channel: Rc<Channel>,
+    },
+}
+
+/// One worker's backend. The worker script creates it with the worker's
+/// name and hands it every port that connects.
+#[wasm_bindgen]
+pub struct Worker {
+    role: Role,
+    connections: RefCell<HashMap<u32, Arc<Connection>>>,
+}
+
+fn reply<C: Command>(result: C::Result) -> Result<Value, BackendError> {
+    serde_json::to_value(result).map_err(|e| BackendError::internal(e.to_string()))
+}
+
+#[wasm_bindgen]
+impl Worker {
+    /// Starts the backend this worker is for, decided by its name.
+    pub async fn start(name: String) -> Result<Worker, JsValue> {
+        console_error_panic_hook::set_once();
+        let host: Arc<dyn Host> = Arc::new(WebHost);
+        let role = if name == HUB {
+            Role::Hub(
+                Hub::start(host)
+                    .await
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?,
+            )
+        } else if let Some(slot) = name.strip_prefix(ACCOUNT_PREFIX) {
+            start_account(host, slot)
+        } else {
+            return Err(JsValue::from_str("not a backend worker name"));
+        };
+        Ok(Worker {
+            role,
+            connections: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// Attaches a tab. `send` delivers one message to it.
+    pub fn connect(&self, id: u32, send: js_sys::Function) {
+        let sink = Arc::new(move |down: Down| {
+            let _ = send.call1(&JsValue::NULL, &to_js(&down));
+        });
+        self.connections
+            .borrow_mut()
+            .insert(id, Connection::new(sink));
+    }
+
+    /// The tab went away: its streams close.
+    pub fn disconnect(&self, id: u32) {
+        if let Some(connection) = self.connections.borrow_mut().remove(&id) {
+            connection.close();
+        }
+    }
+
+    /// Takes in one message from a tab.
+    pub fn receive(&self, id: u32, message: JsValue) {
+        let Some(conn) = self.connections.borrow().get(&id).cloned() else {
+            return;
+        };
+        let Ok(up) = serde_wasm_bindgen::from_value::<Up>(message) else {
+            return;
+        };
+        match up {
+            Up::Req {
+                id, method, params, ..
+            } => {
+                let request = match Request::parse(&method, params) {
+                    Ok(request) => request,
+                    Err(error) => return conn.respond::<()>(id, Err(error.into())),
+                };
+                match (&self.role, request.scope()) {
+                    (Role::Hub(hub), Scope::App) => {
+                        let hub = hub.clone();
+                        spawn(async move {
+                            let result = hub.request(request).await;
+                            conn.respond(id, result);
+                        });
+                    }
+                    (Role::Account { account, .. }, Scope::Account) => {
+                        account.request(&conn, id, request)
+                    }
+                    _ => conn.respond::<()>(
+                        id,
+                        Err(BackendError::bad_request("sent to the wrong worker")),
+                    ),
+                }
+            }
+            Up::Sub {
+                id, stream, params, ..
+            } => {
+                let emitter = Emitter::new(conn.clone(), id);
+                let subscribe = match Subscribe::parse(&stream, params) {
+                    Ok(subscribe) => subscribe,
+                    Err(error) => return emitter.end(error.into()),
+                };
+                match (&self.role, subscribe.scope()) {
+                    (Role::Hub(hub), Scope::App) => {
+                        let app = hub.app.clone();
+                        let task = spawn(async move {
+                            if let Err(error) = app.accounts_stream(&emitter).await {
+                                emitter.end(error);
+                            }
+                        });
+                        conn.add_sub(id, task);
+                    }
+                    (Role::Account { account, .. }, Scope::Account) => {
+                        account.subscribe(&conn, id, subscribe)
+                    }
+                    _ => emitter.end(BackendError::bad_request("sent to the wrong worker")),
+                }
+            }
+            Up::Unsub { id } => conn.remove_sub(id),
+            Up::Answer { .. } => {}
+        }
+    }
+}
+
+fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
+    let account = AccountBackend::new(host, slot);
+
+    let channel = Rc::new_cyclic(|channel: &std::rc::Weak<Channel>| {
+        let channel = channel.clone();
+        let account = account.clone();
+        Channel::open(move |message| match message {
+            Bus::Hello => {
+                if let Some(channel) = channel.upgrade() {
+                    channel.post(&Bus::Summary {
+                        summary: account.current_summary(),
+                    });
+                }
+            }
+            Bus::Wipe { slot } if slot == account.slot() => {
+                let (channel, account) = (channel.clone(), account.clone());
+                spawn(async move {
+                    if let Err(error) = account.wipe().await {
+                        tracing::error!(%error, "could not wipe the account");
+                    }
+                    if let Some(channel) = channel.upgrade() {
+                        channel.post(&Bus::Wiped { slot });
+                    }
+                });
+            }
+            _ => {}
+        })
+    });
+
+    let mut summaries = account.summary();
+    let announce = channel.clone();
+    announce.post(&Bus::Summary {
+        summary: account.current_summary(),
+    });
+    spawn(async move {
+        while let Some(summary) = summaries.next().await {
+            announce.post(&Bus::Summary { summary });
+        }
+    });
+
+    Role::Account {
+        account,
+        _channel: channel,
+    }
+}
+
+impl Hub {
+    async fn start(host: Arc<dyn Host>) -> Result<Rc<Self>, BackendError> {
+        let (app, _slots, abandoned) = AppBackend::load(host.clone()).await?;
+        for slot in abandoned {
+            // A login that was never finished left at most empty stores.
+            let _ = host.remove(&format!("session/{slot}")).await;
+            let _ = host.delete_stores(&slot).await;
+        }
+        let hub = Rc::new(Hub {
+            host,
+            app,
+            channel: RefCell::new(None),
+            wiping: RefCell::new(HashMap::new()),
+        });
+
+        let listener = Rc::downgrade(&hub);
+        let channel = Channel::open(move |message| {
+            let Some(hub) = listener.upgrade() else {
+                return;
+            };
+            match message {
+                Bus::Summary { summary } => {
+                    spawn(async move {
+                        if let Err(error) = hub.app.update_summary(summary).await {
+                            tracing::error!(%error, "could not record an account");
+                        }
+                    });
+                }
+                Bus::Wiped { slot } => {
+                    if let Some(done) = hub.wiping.borrow_mut().remove(&slot) {
+                        let _ = done.send(());
+                    }
+                }
+                Bus::Hello | Bus::Wipe { .. } => {}
+            }
+        });
+        channel.post(&Bus::Hello);
+        *hub.channel.borrow_mut() = Some(channel);
+        Ok(hub)
+    }
+
+    fn post(&self, message: &Bus) {
+        if let Some(channel) = self.channel.borrow().as_ref() {
+            channel.post(message);
+        }
+    }
+
+    async fn remove(&self, slot: &str) -> Result<(), BackendError> {
+        let (done, wiped) = oneshot::channel();
+        self.wiping.borrow_mut().insert(slot.to_owned(), done);
+        self.post(&Bus::Wipe {
+            slot: slot.to_owned(),
+        });
+
+        let timeout = sleep(WIPE_PATIENCE);
+        pin_mut!(wiped, timeout);
+        if let Either::Right(_) = select(wiped, timeout).await {
+            // No worker runs this account, so nothing holds its data open.
+            self.wiping.borrow_mut().remove(slot);
+            let _ = self.host.remove(&format!("session/{slot}")).await;
+            let _ = self.host.delete_stores(slot).await;
+        }
+        self.app.remove(slot).await
+    }
+
+    async fn request(&self, request: Request) -> Result<Value, BackendError> {
+        match request {
+            Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
+            Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
+            Request::AccountsBeginLogin(_) => {
+                // The tab starts the account's worker by talking to it.
+                let slot = self.app.begin_login().await?;
+                reply::<AccountsBeginLogin>(BeginLogin {
+                    account: pending_key(&slot),
+                })
+            }
+            Request::AccountsRemove(p) => {
+                let slot = self
+                    .app
+                    .slot_of(&p.account)
+                    .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
+                reply::<AccountsRemove>(self.remove(&slot).await?)
+            }
+            Request::AccountsReorder(p) => {
+                reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)
+            }
+            Request::AccountsSetLabel(p) => {
+                reply::<AccountsSetLabel>(self.app.set_label(&p.account, p.label).await?)
+            }
+            Request::AccountsSetActive(p) => {
+                reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
+            }
+            other => Err(BackendError::bad_request(format!(
+                "{} is not an app command",
+                other.name()
+            ))),
+        }
+    }
+}

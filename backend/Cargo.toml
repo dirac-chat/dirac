@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "core"]
+members = ["protocol", "core", "host-web"]
 
 [workspace.package]
 version = "0.0.0"

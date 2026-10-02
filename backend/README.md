@@ -6,6 +6,7 @@ The Matrix side of Dirac: [matrix-rust-sdk](https://github.com/matrix-org/matrix
 | --- | --- |
 | `protocol` | The message envelope, every payload type, and the tables of commands and streams. Generates the TypeScript the UI imports. |
 | `core` | The backend itself: the account registry, and per account the SDK client, its sync and the handlers. No host dependencies; builds for native targets and for `wasm32`. |
+| `host-web` | The web host: `core` compiled to WebAssembly, running in workers that every tab shares. One hub worker holds the account registry; each account has a worker of its own. |
 
 Every account has a *slot*, a random name that is fixed before login. It names the account's stores and, on the web, its worker. The UI names accounts by MXID.
 
@@ -30,6 +31,8 @@ Run them in this directory: it has its own toolchain file, newer than the one th
 | `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least four accounts. |
 
 Use a throwaway homeserver and accounts made for the purpose. The tests create rooms and devices and never clean them up.
+
+The same two variables drive the browser suite `web/tests/backend.browser.mjs`, which runs the web host in real browsers; `web/tests/README.md` describes it.
 
 ## Changing the protocol
 

@@ -158,15 +158,18 @@ export default defineConfig(({ mode }) => ({
   appType: 'spa',
   // `vite build --mode profiling`: production build with the React profiling
   // bundle, so the perf probe's Profiler commits work at production speed.
-  resolve:
-    mode === 'profiling'
-      ? {
-          alias: [
+  resolve: {
+    alias: [
+      // The backend's web host, built from backend/host-web into backend-pkg.
+      { find: /^dirac-host-web$/, replacement: path.resolve('backend-pkg/dirac_host_web.js') },
+      ...(mode === 'profiling'
+        ? [
             { find: /^react-dom$/, replacement: 'react-dom/profiling' },
             { find: /^react-dom\/client$/, replacement: 'react-dom/profiling' },
-          ],
-        }
-      : undefined,
+          ]
+        : []),
+    ],
+  },
   publicDir: false,
   base: buildConfig.base,
   define: {

@@ -1,0 +1,18 @@
+// The shape of the generated web host module (`backend/host-web`, built into
+// `web/backend-pkg`). The type check resolves `dirac-host-web` to this file
+// when the module has not been built; keep it equal to what the build
+// generates.
+
+export class Worker {
+  static start(name: string): Promise<Worker>;
+
+  connect(id: number, send: (down: unknown) => void): void;
+
+  disconnect(id: number): void;
+
+  receive(id: number, message: unknown): void;
+
+  free(): void;
+}
+
+export default function init(input?: unknown): Promise<unknown>;

@@ -1,0 +1,149 @@
+import React, {
+  ReactNode,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+} from 'react';
+import { BackendClient, StreamName } from './client';
+import { Commands, Streams } from './protocol.gen';
+import {
+  ItemOf,
+  KeyedStore,
+  KeyedStream,
+  ListStore,
+  ListStream,
+  Replica,
+  StoreFor,
+  StreamStatus,
+  StreamStore,
+  ValueStore,
+  ValueStream,
+  stableKey,
+} from './replica';
+
+const ReplicaContext = createContext<Replica | null>(null);
+
+/** Makes the backend available to everything below it. */
+export function BackendProvider({ replica, children }: { replica: Replica; children: ReactNode }) {
+  return <ReplicaContext.Provider value={replica}>{children}</ReplicaContext.Provider>;
+}
+
+export const useReplica = (): Replica => {
+  const replica = useContext(ReplicaContext);
+  if (!replica) throw new Error('No backend provided');
+  return replica;
+};
+
+export const useBackend = (): BackendClient => useReplica().client;
+
+const AccountContext = createContext<string | null>(null);
+
+/** Sets the account that everything below it acts as. */
+export function AccountProvider({ account, children }: { account: string; children: ReactNode }) {
+  return <AccountContext.Provider value={account}>{children}</AccountContext.Provider>;
+}
+
+/** The account this part of the UI shows: an MXID. */
+export const useAccount = (): string => {
+  const account = useContext(AccountContext);
+  if (!account) throw new Error('No account provided');
+  return account;
+};
+
+/**
+ * Runs a command as the current account. The returned function keeps its
+ * identity for as long as the account stays the same.
+ */
+export const useCommand = () => {
+  const backend = useBackend();
+  const account = useAccount();
+  return useCallback(
+    <M extends keyof Commands>(
+      method: M,
+      params: Commands[M]['params']
+    ): Promise<Commands[M]['result']> => backend.request(method, params, account),
+    [backend, account]
+  );
+};
+
+/** Keeps a stream open while the component is mounted, and returns its store. */
+const useStore = <S extends StreamName>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): StoreFor<S> => {
+  const replica = useReplica();
+  const paramsKey = stableKey(params);
+  const store = useMemo(
+    () => replica.store(stream, params, account),
+    // The parameters are compared by content: callers build them inline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replica, stream, paramsKey, account]
+  );
+  useEffect(() => {
+    const retained: StreamStore = store;
+    replica.retain(retained);
+    return () => replica.release(retained);
+  }, [replica, store]);
+  return store;
+};
+
+/** The value of a value stream; `undefined` until its snapshot arrives. */
+export const useStreamValue = <S extends ValueStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): ItemOf<S> | undefined => {
+  const store = useStore(stream, params, account) as unknown as ValueStore<ItemOf<S>>;
+  return useSyncExternalStore(store.subscribe, store.get);
+};
+
+/** One item of a keyed stream. Re-renders only when that item changes. */
+export const useStreamItem = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined,
+  key: string
+): ItemOf<S> | undefined => {
+  const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribeKey(key, listener),
+    [store, key]
+  );
+  const get = useCallback(() => store.get(key), [store, key]);
+  return useSyncExternalStore(subscribe, get);
+};
+
+/** Every item of a keyed stream. Re-renders on every change to any of them. */
+export const useStreamItems = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): ReadonlyArray<ItemOf<S>> => {
+  const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
+  return useSyncExternalStore(store.subscribe, store.all);
+};
+
+/** The items of a list stream, in order. */
+export const useStreamList = <S extends ListStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): ReadonlyArray<ItemOf<S>> => {
+  const store = useStore(stream, params, account) as unknown as ListStore<ItemOf<S>>;
+  return useSyncExternalStore(store.subscribe, store.items);
+};
+
+/** Whether a stream has delivered its first snapshot, or has ended. */
+export const useStreamStatus = <S extends StreamName>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): StreamStatus => {
+  const store: StreamStore = useStore(stream, params, account);
+  const get = useCallback(() => store.status, [store]);
+  return useSyncExternalStore(store.subscribe, get);
+};

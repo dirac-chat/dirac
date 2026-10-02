@@ -1,0 +1,249 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BackendClient, BackendError, Transport } from './client';
+import type { Down, RoomSummary, TimelineItem, Up } from './protocol.gen';
+import { Replica, applyListOp, stableKey } from './replica';
+
+/** A transport that records what the UI sends and lets a test answer. */
+class FakeTransport implements Transport {
+  sent: Up[] = [];
+
+  onMessage: (down: Down) => void;
+
+  constructor() {
+    this.onMessage = () => undefined;
+  }
+
+  send(up: Up) {
+    this.sent.push(up);
+  }
+
+  last<T extends Up['t']>(t: T): Extract<Up, { t: T }> {
+    const found = [...this.sent].reverse().find((up) => up.t === t);
+    assert.ok(found, `nothing of type ${t} was sent`);
+    return found as Extract<Up, { t: T }>;
+  }
+}
+
+const setup = () => {
+  const transport = new FakeTransport();
+  const client = new BackendClient(transport);
+  // Changes are applied only when a test says so, as a frame would.
+  const replica = new Replica(client, { schedule: () => undefined, linger: 0 });
+  return { transport, client, replica };
+};
+
+const room = (roomId: string, name: string) => ({ roomId, name } as unknown as RoomSummary);
+const item = (id: string) => ({ kind: 'virtual', id } as unknown as TimelineItem);
+
+test('a command resolves with its result and rejects with the backend error', async () => {
+  const { transport, client } = setup();
+  const joined = client.request('room.join', { idOrAlias: '#lobby:example.org', via: [] }, '@a:b');
+  const request = transport.last('req');
+  assert.deepEqual(
+    { method: request.method, account: request.account, params: request.params },
+    { method: 'room.join', account: '@a:b', params: { idOrAlias: '#lobby:example.org', via: [] } }
+  );
+  transport.onMessage({ t: 'res', id: request.id, ok: true, result: { roomId: '!r:b' } });
+  assert.deepEqual(await joined, { roomId: '!r:b' });
+
+  const refused = client.request('room.leave', { roomId: '!r:b' }, '@a:b');
+  transport.onMessage({
+    t: 'res',
+    id: transport.last('req').id,
+    ok: false,
+    error: {
+      code: 'matrix',
+      message: 'You are not in the room',
+      matrix: { errcode: 'M_FORBIDDEN', status: 403 },
+    },
+  });
+  await assert.rejects(
+    refused,
+    (error: BackendError) => error.errcode === 'M_FORBIDDEN' && error.code === 'matrix'
+  );
+});
+
+test('a keyed stream applies its snapshot and diffs, and tells only the keys that changed', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('rooms', {}, '@a:b');
+  replica.retain(store);
+  const { id } = transport.last('sub');
+  assert.equal(store.status, 'loading');
+
+  let allChanges = 0;
+  let firstChanges = 0;
+  let secondChanges = 0;
+  store.subscribe(() => {
+    allChanges += 1;
+  });
+  store.subscribeKey('!1:b', () => {
+    firstChanges += 1;
+  });
+  store.subscribeKey('!2:b', () => {
+    secondChanges += 1;
+  });
+
+  transport.onMessage({
+    t: 'snap',
+    sub: id,
+    seq: 0,
+    data: [room('!1:b', 'One'), room('!2:b', 'Two')],
+  });
+  assert.equal(store.size, 0, 'nothing is applied before the frame');
+  replica.flush();
+  assert.equal(store.status, 'ready');
+  assert.deepEqual(
+    store.all().map((r) => r.name),
+    ['One', 'Two']
+  );
+  assert.deepEqual([allChanges, firstChanges, secondChanges], [1, 1, 1]);
+
+  const before = store.all();
+  transport.onMessage({
+    t: 'diff',
+    sub: id,
+    seq: 1,
+    ops: [{ op: 'upsert', value: room('!2:b', 'Two, renamed') }],
+  });
+  transport.onMessage({
+    t: 'diff',
+    sub: id,
+    seq: 2,
+    ops: [{ op: 'upsert', value: room('!3:b', 'Three') }],
+  });
+  replica.flush();
+  assert.equal(store.get('!2:b')?.name, 'Two, renamed');
+  assert.equal(store.size, 3);
+  assert.notEqual(store.all(), before, 'the array is new after a change');
+  assert.equal(store.all(), store.all(), 'and stays the same until the next one');
+  // Two messages in one frame are one notification.
+  assert.deepEqual([allChanges, firstChanges, secondChanges], [2, 1, 2]);
+
+  transport.onMessage({ t: 'diff', sub: id, seq: 3, ops: [{ op: 'remove', key: '!1:b' }] });
+  replica.flush();
+  assert.equal(store.has('!1:b'), false);
+  assert.deepEqual([allChanges, firstChanges, secondChanges], [3, 2, 2]);
+});
+
+test('a list stream follows every list operation', () => {
+  const list = ['a', 'b', 'c'];
+  applyListOp(list, { op: 'pushFront', value: 'z' });
+  applyListOp(list, { op: 'pushBack', value: 'd' });
+  assert.deepEqual(list, ['z', 'a', 'b', 'c', 'd']);
+  applyListOp(list, { op: 'insert', index: 1, value: 'y' });
+  applyListOp(list, { op: 'set', index: 0, value: 'Z' });
+  applyListOp(list, { op: 'remove', index: 2 });
+  assert.deepEqual(list, ['Z', 'y', 'b', 'c', 'd']);
+  applyListOp(list, { op: 'popFront' });
+  applyListOp(list, { op: 'popBack' });
+  applyListOp(list, { op: 'truncate', length: 2 });
+  assert.deepEqual(list, ['y', 'b']);
+  applyListOp(list, { op: 'append', values: ['e', 'f'] });
+  assert.deepEqual(list, ['y', 'b', 'e', 'f']);
+  applyListOp(list, { op: 'reset', values: ['r'] });
+  assert.deepEqual(list, ['r']);
+  applyListOp(list, { op: 'clear' });
+  assert.deepEqual(list, []);
+
+  const { transport, replica } = setup();
+  const store = replica.store(
+    'timeline',
+    { roomId: '!1:b', focus: { t: 'live' }, showHidden: false },
+    '@a:b'
+  );
+  replica.retain(store);
+  const { id } = transport.last('sub');
+  transport.onMessage({ t: 'snap', sub: id, seq: 0, data: [item('1'), item('2')] });
+  transport.onMessage({
+    t: 'diff',
+    sub: id,
+    seq: 1,
+    ops: [
+      { op: 'pushBack', value: item('3') },
+      { op: 'remove', index: 0 },
+    ],
+  });
+  replica.flush();
+  assert.deepEqual(
+    store.items().map((i) => (i as { id: string }).id),
+    ['2', '3']
+  );
+});
+
+test('a missing message makes the stream start over', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('rooms', {}, '@a:b');
+  replica.retain(store);
+  const first = transport.last('sub').id;
+  transport.onMessage({ t: 'snap', sub: first, seq: 0, data: [room('!1:b', 'One')] });
+  // seq 1 never arrives.
+  transport.onMessage({
+    t: 'diff',
+    sub: first,
+    seq: 2,
+    ops: [{ op: 'upsert', value: room('!2:b', 'Two') }],
+  });
+  assert.equal(transport.last('unsub').id, first);
+  const second = transport.last('sub').id;
+  assert.notEqual(second, first);
+
+  transport.onMessage({
+    t: 'snap',
+    sub: second,
+    seq: 0,
+    data: [room('!1:b', 'One'), room('!2:b', 'Two')],
+  });
+  replica.flush();
+  assert.equal(store.size, 2);
+
+  // Releasing closes the stream under the ID it has now.
+  replica.release(store);
+  assert.equal(transport.last('unsub').id, second);
+});
+
+test('stores are shared by equal parameters and closed with their last user', () => {
+  const { transport, replica } = setup();
+  const a = replica.store('room', { roomId: '!1:b' }, '@a:b');
+  const b = replica.store('room', { roomId: '!1:b' }, '@a:b');
+  const other = replica.store('room', { roomId: '!1:b' }, '@c:d');
+  assert.equal(a, b);
+  assert.notEqual(a, other);
+
+  replica.retain(a);
+  replica.retain(b);
+  assert.equal(transport.sent.filter((up) => up.t === 'sub').length, 1);
+  replica.release(a);
+  assert.equal(transport.sent.filter((up) => up.t === 'unsub').length, 0);
+  replica.release(b);
+  assert.equal(transport.sent.filter((up) => up.t === 'unsub').length, 1);
+  assert.notEqual(
+    replica.store('room', { roomId: '!1:b' }, '@a:b'),
+    a,
+    'a closed store is not reused'
+  );
+});
+
+test('an ended stream reports its error', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('session', {}, '@a:b');
+  replica.retain(store);
+  transport.onMessage({
+    t: 'end',
+    sub: transport.last('sub').id,
+    error: { code: 'cancelled', message: 'logged out' },
+  });
+  replica.flush();
+  assert.equal(store.status, 'ended');
+  assert.equal(store.error?.code, 'cancelled');
+  replica.release(store);
+});
+
+test('parameter keys ignore property order and undefined values', () => {
+  assert.equal(
+    stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }),
+    stableKey({ a: [1, { c: 3, d: 2 }], b: 1 })
+  );
+  assert.equal(stableKey({ a: 1, b: undefined }), stableKey({ a: 1 }));
+  assert.notEqual(stableKey({ a: 1 }), stableKey({ a: '1' }));
+});

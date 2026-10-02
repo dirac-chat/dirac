@@ -4,6 +4,8 @@ node_modules
 devAssets
 src-tauri/gen/android/
 src-tauri/gen/apple/
+# The backend's web host, built from backend/host-web
+web/backend-pkg/
 *.jks
 
 .DS_Store

@@ -1,0 +1,449 @@
+/* eslint-disable max-classes-per-file */
+import { BackendClient, BackendError, StreamName } from './client';
+import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
+
+/**
+ * The UI's copy of the backend state it has on screen. The backend owns the
+ * state; streams keep this copy current, components read it synchronously,
+ * and nothing in the UI writes to it.
+ */
+
+export type StreamStatus = 'loading' | 'ready' | 'ended';
+
+type ShapeOf<S extends StreamName> = Streams[S]['shape'];
+export type ValueStream = { [S in StreamName]: ShapeOf<S> extends 'value' ? S : never }[StreamName];
+export type KeyedStream = { [S in StreamName]: ShapeOf<S> extends 'keyed' ? S : never }[StreamName];
+export type ListStream = { [S in StreamName]: ShapeOf<S> extends 'list' ? S : never }[StreamName];
+export type ItemOf<S extends StreamName> = Streams[S]['item'];
+
+/** Runs a function soon: once per frame while the page is visible. */
+export type Schedule = (run: () => void) => void;
+
+const defaultSchedule: Schedule = (run) => {
+  if (typeof requestAnimationFrame === 'function' && document.visibilityState === 'visible') {
+    requestAnimationFrame(run);
+  } else {
+    // Hidden pages get no animation frames; their replica still has to
+    // follow, for badges and notifications.
+    setTimeout(run, 0);
+  }
+};
+
+/** A stable text form of stream parameters: equal parameters, equal text. */
+export const stableKey = (value: unknown): string => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(stableKey).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableKey(v)}`).join(',')}}`;
+};
+
+const EMPTY: readonly never[] = Object.freeze([]);
+
+/** Delays between attempts to reopen a stream the backend ended. */
+const RETRY_DELAYS = [500, 1000, 2000, 5000, 10000, 30000];
+
+/** One open stream's state. Subclasses hold it in the stream's shape. */
+export abstract class StreamStore {
+  status: StreamStatus = 'loading';
+
+  error: BackendError | undefined;
+
+  /** How many components use the store. */
+  refs = 0;
+
+  close: (() => void) | undefined;
+
+  lingering: ReturnType<typeof setTimeout> | undefined;
+
+  retry: ReturnType<typeof setTimeout> | undefined;
+
+  failures = 0;
+
+  private readonly listeners = new Set<() => void>();
+
+  private pending: Array<() => void> = [];
+
+  readonly key: string;
+
+  readonly stream: StreamName;
+
+  readonly params: unknown;
+
+  readonly account: string | undefined;
+
+  constructor(key: string, stream: StreamName, params: unknown, account: string | undefined) {
+    this.key = key;
+    this.stream = stream;
+    this.params = params;
+    this.account = account;
+  }
+
+  /** For `useSyncExternalStore`. */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  markReady() {
+    this.status = 'ready';
+    this.error = undefined;
+    this.failures = 0;
+  }
+
+  markEnded(error: BackendError) {
+    this.status = 'ended';
+    this.error = error;
+  }
+
+  setClose(close: (() => void) | undefined) {
+    this.close = close;
+  }
+
+  /** Runs `reopen` after a delay that grows with every failure in a row. */
+  retryAfter(reopen: () => void) {
+    const delay = RETRY_DELAYS[Math.min(this.failures, RETRY_DELAYS.length - 1)];
+    this.failures += 1;
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      reopen();
+    }, delay);
+  }
+
+  /** Stops everything the store has pending, when its last user left. */
+  dispose() {
+    if (this.lingering !== undefined) clearTimeout(this.lingering);
+    this.lingering = undefined;
+    this.close?.();
+    this.close = undefined;
+    if (this.retry !== undefined) clearTimeout(this.retry);
+    this.retry = undefined;
+  }
+
+  retain() {
+    this.refs += 1;
+    if (this.lingering !== undefined) {
+      clearTimeout(this.lingering);
+      this.lingering = undefined;
+    }
+  }
+
+  /** Returns true when nothing uses the store any more. */
+  release(): boolean {
+    this.refs -= 1;
+    return this.refs <= 0;
+  }
+
+  lingerFor(ms: number, done: () => void) {
+    this.lingering = setTimeout(() => {
+      this.lingering = undefined;
+      done();
+    }, ms);
+  }
+
+  /** Queues a change. Returns true when nothing was queued before. */
+  enqueue(change: () => void): boolean {
+    this.pending.push(change);
+    return this.pending.length === 1;
+  }
+
+  /** Applies what was queued, then tells the components once. */
+  flush() {
+    const { pending } = this;
+    if (pending.length === 0) return;
+    this.pending = [];
+    pending.forEach((change) => change());
+    this.changed();
+    this.listeners.forEach((listener) => listener());
+  }
+
+  /** Called after a batch of changes, before listeners run. */
+  protected abstract changed(): void;
+
+  abstract applySnapshot(data: unknown): void;
+
+  abstract applyOps(ops: unknown[]): void;
+}
+
+export class ValueStore<T> extends StreamStore {
+  private value: T | undefined;
+
+  get = (): T | undefined => this.value;
+
+  // eslint-disable-next-line class-methods-use-this
+  protected changed() {
+    // A value has nothing derived from it to refresh.
+  }
+
+  applySnapshot(data: unknown) {
+    this.value = data as T;
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  applyOps() {
+    throw new Error('a value stream sent a diff');
+  }
+}
+
+export class KeyedStore<T> extends StreamStore {
+  private readonly items = new Map<string, T>();
+
+  private readonly keyListeners = new Map<string, Set<() => void>>();
+
+  private touched = new Set<string>();
+
+  private everything = false;
+
+  private allCache: readonly T[] | undefined;
+
+  private readonly keyField: string;
+
+  constructor(
+    key: string,
+    stream: StreamName,
+    params: unknown,
+    account: string | undefined,
+    keyField: string
+  ) {
+    super(key, stream, params, account);
+    this.keyField = keyField;
+  }
+
+  get = (key: string): T | undefined => this.items.get(key);
+
+  has = (key: string): boolean => this.items.has(key);
+
+  get size(): number {
+    return this.items.size;
+  }
+
+  /** Every item, as an array that stays the same until something changes. */
+  all = (): readonly T[] => {
+    if (!this.allCache) this.allCache = Array.from(this.items.values());
+    return this.allCache;
+  };
+
+  /** Listens to one key only, so a change elsewhere costs this listener nothing. */
+  subscribeKey(key: string, listener: () => void): () => void {
+    let listeners = this.keyListeners.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      this.keyListeners.set(key, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners?.delete(listener);
+      if (listeners?.size === 0) this.keyListeners.delete(key);
+    };
+  }
+
+  private keyOf(item: T): string {
+    return (item as Record<string, unknown>)[this.keyField] as string;
+  }
+
+  protected changed() {
+    this.allCache = undefined;
+    if (this.everything) {
+      this.keyListeners.forEach((listeners) => listeners.forEach((listener) => listener()));
+    } else {
+      this.touched.forEach((key) => this.keyListeners.get(key)?.forEach((listener) => listener()));
+    }
+    this.touched = new Set();
+    this.everything = false;
+  }
+
+  applySnapshot(data: unknown) {
+    this.items.clear();
+    (data as T[]).forEach((item) => this.items.set(this.keyOf(item), item));
+    this.everything = true;
+  }
+
+  applyOps(ops: unknown[]) {
+    (ops as Array<KeyedOp<T>>).forEach((op) => {
+      if (op.op === 'upsert') {
+        const key = this.keyOf(op.value);
+        this.items.set(key, op.value);
+        this.touched.add(key);
+      } else {
+        this.items.delete(op.key);
+        this.touched.add(op.key);
+      }
+    });
+  }
+}
+
+/** Applies one list operation in place. */
+export const applyListOp = <T>(list: T[], op: ListOp<T>): void => {
+  switch (op.op) {
+    case 'append':
+      list.push(...op.values);
+      break;
+    case 'clear':
+      list.splice(0);
+      break;
+    case 'pushFront':
+      list.unshift(op.value);
+      break;
+    case 'pushBack':
+      list.push(op.value);
+      break;
+    case 'popFront':
+      list.shift();
+      break;
+    case 'popBack':
+      list.pop();
+      break;
+    case 'insert':
+      list.splice(op.index, 0, op.value);
+      break;
+    case 'set':
+      list.splice(op.index, 1, op.value);
+      break;
+    case 'remove':
+      list.splice(op.index, 1);
+      break;
+    case 'truncate':
+      list.splice(op.length);
+      break;
+    case 'reset':
+      list.splice(0, list.length, ...op.values);
+      break;
+    default:
+  }
+};
+
+export class ListStore<T> extends StreamStore {
+  private working: T[] = [];
+
+  private snapshot: readonly T[] = EMPTY;
+
+  /** The items, as an array that stays the same until something changes. */
+  items = (): readonly T[] => this.snapshot;
+
+  protected changed() {
+    this.snapshot = this.working.slice();
+  }
+
+  applySnapshot(data: unknown) {
+    this.working = (data as T[]).slice();
+  }
+
+  applyOps(ops: unknown[]) {
+    (ops as Array<ListOp<T>>).forEach((op) => applyListOp(this.working, op));
+  }
+}
+
+export type StoreFor<S extends StreamName> = S extends ValueStream
+  ? ValueStore<ItemOf<S>>
+  : S extends KeyedStream
+  ? KeyedStore<ItemOf<S>>
+  : ListStore<ItemOf<S>>;
+
+export type ReplicaOptions = {
+  schedule?: Schedule;
+  /** How long a stream stays open after its last user left, in milliseconds. */
+  linger?: number;
+};
+
+export class Replica {
+  private readonly stores = new Map<string, StreamStore>();
+
+  private readonly dirty = new Set<StreamStore>();
+
+  private flushScheduled = false;
+
+  private readonly schedule: Schedule;
+
+  private readonly linger: number;
+
+  readonly client: BackendClient;
+
+  constructor(client: BackendClient, options: ReplicaOptions = {}) {
+    this.client = client;
+    this.schedule = options.schedule ?? defaultSchedule;
+    this.linger = options.linger ?? 3000;
+  }
+
+  /**
+   * The store for a stream, created on first use. It carries nothing until
+   * something retains it.
+   */
+  store<S extends StreamName>(
+    stream: S,
+    params: Streams[S]['params'],
+    account: string | undefined
+  ): StoreFor<S> {
+    const key = `${account ?? ''}\n${stream}\n${stableKey(params)}`;
+    let store = this.stores.get(key);
+    if (!store) {
+      const meta = STREAMS[stream];
+      if (meta.shape === 'value') store = new ValueStore(key, stream, params, account);
+      else if (meta.shape === 'keyed')
+        store = new KeyedStore(key, stream, params, account, meta.key);
+      else store = new ListStore(key, stream, params, account);
+      this.stores.set(key, store);
+    }
+    return store as StoreFor<S>;
+  }
+
+  /** Opens the store's stream if it is not open, and keeps it open. */
+  retain(store: StreamStore): void {
+    store.retain();
+    if (!store.close && store.retry === undefined) this.open(store);
+  }
+
+  /** Lets the stream close once nothing has used it for a moment. */
+  release(store: StreamStore): void {
+    if (!store.release()) return;
+    const close = () => {
+      if (store.refs > 0) return;
+      store.dispose();
+      this.dirty.delete(store);
+      this.stores.delete(store.key);
+    };
+    if (this.linger > 0) store.lingerFor(this.linger, close);
+    else close();
+  }
+
+  /** Applies every queued change now. For tests. */
+  flush = (): void => {
+    this.flushScheduled = false;
+    const dirty = Array.from(this.dirty);
+    this.dirty.clear();
+    dirty.forEach((store) => store.flush());
+  };
+
+  private queue(store: StreamStore, change: () => void) {
+    store.enqueue(change);
+    this.dirty.add(store);
+    if (!this.flushScheduled) {
+      this.flushScheduled = true;
+      this.schedule(this.flush);
+    }
+  }
+
+  private open(store: StreamStore) {
+    const close = this.client.subscribe(store.stream, store.params as never, store.account, {
+      snapshot: (data) =>
+        this.queue(store, () => {
+          store.applySnapshot(data);
+          store.markReady();
+        }),
+      diff: (ops) => this.queue(store, () => store.applyOps(ops)),
+      end: (error) => {
+        store.setClose(undefined);
+        this.queue(store, () => store.markEnded(error));
+        // A request the backend rejects as malformed, or a logged-out
+        // account, will not get better by asking again.
+        if (error.code === 'bad_request' || error.code === 'cancelled') return;
+        store.retryAfter(() => {
+          if (store.refs > 0 || store.lingering !== undefined) this.open(store);
+        });
+      },
+    });
+    store.setClose(close);
+  }
+}

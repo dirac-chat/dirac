@@ -9,6 +9,9 @@
 //! [`AppBackend`] and each [`AccountBackend`] in workers of their own.
 
 #![recursion_limit = "256"]
+// Nothing is shared across threads on the web, where the SDK's types are
+// not `Send`; the same code is on native targets, where they are.
+#![cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
 
 pub mod account;
 pub mod app;
