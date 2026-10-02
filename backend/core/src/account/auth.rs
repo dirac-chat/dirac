@@ -268,39 +268,43 @@ impl Inner {
         };
         let info = LoginInfo::Password(Password::new(identifier.clone(), params.password.clone()));
         let logged_in = self.login(&params.server, info, params.device_name).await?;
-
-        // An account that has never used encryption gets its identity now,
-        // while the password that the homeserver wants for it is at hand.
-        if let Ok(active) = self.active().await {
-            let client = active.client.clone();
-            let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
-            spawn(async move {
-                client
-                    .encryption()
-                    .wait_for_e2ee_initialization_tasks()
-                    .await;
-                if let Err(error) = client
-                    .encryption()
-                    .bootstrap_cross_signing_if_needed(Some(auth))
-                    .await
-                {
-                    tracing::warn!(%error, "could not set up the account's identity");
-                }
-            });
-        }
+        // The homeserver may want the password again for this; it is at hand.
+        let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
+        self.set_up_identity(Some(auth)).await;
         Ok(logged_in)
+    }
+
+    /// Gives an account that has never used encryption its identity, in the
+    /// background. An account that has one is left alone.
+    async fn set_up_identity(&self, auth: Option<AuthData>) {
+        let Ok(active) = self.active().await else {
+            return;
+        };
+        let client = active.client.clone();
+        spawn(async move {
+            client
+                .encryption()
+                .wait_for_e2ee_initialization_tasks()
+                .await;
+            if let Err(error) = client
+                .encryption()
+                .bootstrap_cross_signing_if_needed(auth)
+                .await
+            {
+                tracing::warn!(%error, "could not set up the account's identity");
+            }
+        });
     }
 
     pub(super) async fn login_token(
         self: &Arc<Self>,
         params: LoginTokenParams,
     ) -> Result<LoggedIn> {
-        self.login(
-            &params.server,
-            LoginInfo::Token(Token::new(params.token)),
-            params.device_name,
-        )
-        .await
+        let info = LoginInfo::Token(Token::new(params.token));
+        let logged_in = self.login(&params.server, info, params.device_name).await?;
+        // Homeservers take a first identity without asking who is there.
+        self.set_up_identity(None).await;
+        Ok(logged_in)
     }
 
     async fn login(
