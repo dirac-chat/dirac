@@ -48,7 +48,7 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 - Consecutive image messages from one sender can be drawn as a single compact group, as wrapping rows or as a carousel. Each image keeps its own reactions and replies.
 - Captions on images and videos, editable after sending.
 - Thumbnails for images, including animated thumbnails for animated images. Received HEIC images are decoded for display.
-- Metadata embedded in an image can be inspected in the viewer.
+- Image metadata can be inspected in the viewer: generation parameters and character card data, with buttons to copy them.
 - Media Auto Load has three settings (always, Wi-Fi only, never) and can be set per room. With auto-load off, each item has a View button.
 - Videos shorter than 5 minutes loop, videos of 15 seconds or less play muted on their own when auto-load is on, and videos remember the volume and mute state you chose.
 - Avatars, custom emoji and stickers are cached on the device. Decrypted media is shared in memory between the timeline and the viewer.
