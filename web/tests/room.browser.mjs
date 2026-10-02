@@ -103,7 +103,9 @@ const run = async (page) => {
 
   // A reply names what it answers, here and on the wire.
   await message('did the build finish?').hover();
-  await message('did the build finish?').getByRole('button', { name: 'Reply' }).click();
+  await message('did the build finish?')
+    .getByRole('button', { name: 'Reply', exact: true })
+    .click();
   await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
   await page.keyboard.type('yes, all green');
   await page.keyboard.press('Enter');
@@ -227,8 +229,59 @@ const run = async (page) => {
   await friend.setTyping(talk, false);
   await page.getByText('is typing...').waitFor({ state: 'detached', ...PATIENCE });
 
-  // A link to a message from long ago opens the room around that message,
-  // without loading what lies between it and today.
+  // A thread is started from a message. It takes the place of the room's
+  // timeline, with the message it starts at on top.
+  const starter = timeline.locator(`[data-message-id="${question}"]`);
+  await starter.hover();
+  await starter.getByRole('button', { name: 'Reply in thread' }).click();
+  const threadHeader = page.getByTestId('thread-header');
+  await threadHeader.waitFor(PATIENCE);
+  await page.waitForURL(/thread=/);
+  await timeline.locator(`[data-message-id="${question}"]`).waitFor(PATIENCE);
+  // What is written there goes into the thread, for the homeserver too.
+  await composer.click();
+  await page.keyboard.type('only the tests are left');
+  await page.keyboard.press('Enter');
+  await message('only the tests are left').waitFor(PATIENCE);
+  await eventually(async () =>
+    (
+      await friend.latest(talk, 20)
+    ).some(
+      (event) =>
+        event.content?.body === 'only the tests are left' &&
+        event.content['m.relates_to']?.rel_type === 'm.thread' &&
+        event.content['m.relates_to'].event_id === question
+    )
+  );
+  // Someone else's reply arrives in the open thread.
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'then ship it',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: question,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: question },
+    },
+  });
+  await message('then ship it').waitFor(PATIENCE);
+  // Back in the room the replies are kept out of the timeline, and the
+  // message says that a thread hangs off it.
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  const threadChip = timeline.locator(`[data-thread-root="${question}"]`);
+  await threadChip.getByText('2 replies').waitFor(PATIENCE);
+  assert.equal(await message('only the tests are left').count(), 0);
+  // The summary opens the thread again.
+  await threadChip.click();
+  await message('only the tests are left').waitFor(PATIENCE);
+  await message('then ship it').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+
+  // A link to a message from long ago opens the room on that message. How
+  // much of what lies between it and today gets loaded is the homeserver's
+  // doing: some hand out more than a page when asked for one.
   const onScreen = (text) =>
     eventually(
       () =>
@@ -249,7 +302,6 @@ const run = async (page) => {
     `${base}/#/home/${encodeURIComponent(archive)}/${encodeURIComponent(eventId)}/`;
   await page.goto(linkTo(entryIds[9]));
   await onScreen('entry 10');
-  assert.equal(await timeline.getByText(`entry ${HISTORY}`, { exact: true }).count(), 0);
 
   // From there the way back to today is one click, and the address no longer
   // names the old message.
@@ -262,7 +314,6 @@ const run = async (page) => {
   // long ago it was written.
   await message('a look back').locator(`[data-event-id="${entryIds[2]}"]`).click();
   await onScreen('entry 3');
-  assert.equal(await timeline.getByText(`entry ${HISTORY}`, { exact: true }).count(), 0);
   // Writing something returns to today, where it shows.
   await composer.click();
   await page.keyboard.type('back in the present');
@@ -435,6 +486,7 @@ try {
       media: true,
       files: true,
       encrypted: true,
+      threads: true,
       jumps: true,
       pins: true,
       paging: true,

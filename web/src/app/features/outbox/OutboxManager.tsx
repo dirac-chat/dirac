@@ -309,7 +309,7 @@ export function OutboxManager() {
           // eslint-disable-next-line no-await-in-loop
           await command('timeline.send', {
             roomId,
-            focus: { t: 'live' },
+            focus: entry.threadId ? { t: 'thread', rootId: entry.threadId } : { t: 'live' },
             content: sends[index] as JsonValue,
           });
         } catch (error) {

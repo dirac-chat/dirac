@@ -9,6 +9,9 @@ import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useSelectedThread } from '../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
+import { ThreadRootHeader } from './ThreadRootHeader';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
@@ -93,23 +96,41 @@ export function RoomView({
   // that the newest messages do not reach back to.
   const { navigateRoom } = useRoomNavigate();
   const [aroundEventId, setAroundEventId] = useState<string>();
-  const focus = useMemo<Focus>(
-    () => (aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE),
-    [aroundEventId]
-  );
+  // A thread takes the place of the room's timeline while the address names
+  // one, with a composer that writes into it.
+  const threadRootId = useSelectedThread();
+  const { openThread, clearThread } = useRoomThreadNavigation();
+  const focus = useMemo<Focus>(() => {
+    if (threadRootId) return { t: 'thread', rootId: threadRootId };
+    return aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE;
+  }, [threadRootId, aroundEventId]);
   const handleJump = useCallback(
     (targetId?: string) => {
+      // Inside a thread there is nowhere else to go: what is not in it is
+      // reached from the room.
+      if (threadRootId) return;
       setEditItem(undefined);
       setAroundEventId(targetId);
       // Back at the newest messages, the address stops naming an event, or
       // the timeline would go looking for it again.
       if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true });
     },
-    [eventId, navigateRoom, roomId]
+    [threadRootId, eventId, navigateRoom, roomId]
   );
   const handleSent = useCallback(() => {
     if (aroundEventId) handleJump(undefined);
   }, [aroundEventId, handleJump]);
+  const handleOpenThread = useCallback(
+    (rootId: string) => {
+      setEditItem(undefined);
+      openThread(rootId);
+    },
+    [openThread]
+  );
+  const handleCloseThread = useCallback(() => {
+    setEditItem(undefined);
+    clearThread();
+  }, [clearThread]);
 
   useEffect(() => {
     setEditItem(undefined);
@@ -146,10 +167,11 @@ export function RoomView({
         />
       </PanelErrorBoundary>
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        <PanelErrorBoundary label="Timeline" resetKeys={[roomId]}>
+        {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
+        <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
           <PerfProfiler id="RoomTimeline">
             <RoomTimeline
-              key={`${roomId} ${aroundEventId ?? ''}`}
+              key={`${roomId} ${threadRootId ?? ''} ${aroundEventId ?? ''}`}
               room={room}
               details={details}
               permissions={permissions}
@@ -157,6 +179,7 @@ export function RoomView({
               focus={focus}
               eventId={eventId}
               onJump={handleJump}
+              onOpenThread={handleOpenThread}
               roomInputRef={roomInputRef}
               editor={editor}
               editId={editItem?.id}
@@ -185,6 +208,7 @@ export function RoomView({
                     direct={direct}
                     editItem={editItem}
                     editFocus={focus}
+                    sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
                     onSent={handleSent}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}

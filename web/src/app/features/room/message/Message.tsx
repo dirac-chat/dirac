@@ -651,8 +651,12 @@ export type MessageProps = {
   onEditId?: (itemId?: string) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
   onPinToggle?: (eventId: string) => void;
+  /** Opens the thread that starts at an event. Absent inside a thread. */
+  onOpenThread?: (eventId: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
+  /** What a thread that starts at this message holds. */
+  threadSummary?: ReactNode;
   hideReadReceipts?: boolean;
   showDeveloperTools?: boolean;
   legacyUsernameColor?: boolean;
@@ -681,8 +685,10 @@ export const Message = as<'div', MessageProps>(
       onReactionToggle,
       onEditId,
       onPinToggle,
+      onOpenThread,
       reply,
       reactions,
+      threadSummary,
       hideReadReceipts,
       showDeveloperTools,
       legacyUsernameColor,
@@ -707,6 +713,8 @@ export const Message = as<'div', MessageProps>(
     const echoCanSendReaction = canSendReaction && !localEcho && !redacted;
     const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
     const canReply = !localEcho && item.canReply;
+    // A thread starts at a message that is not itself in one.
+    const threadEventId = onOpenThread && canReply && !item.threadRoot ? item.eventId : undefined;
 
     // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
     // and (because portal events bubble through this subtree) is swallowed by
@@ -883,6 +891,7 @@ export const Message = as<'div', MessageProps>(
         </div>
         {failedToSend && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
         {reactions}
+        {threadSummary}
       </Box>
     );
 
@@ -1019,6 +1028,17 @@ export const Message = as<'div', MessageProps>(
                     <Icon src={Icons.ReplyArrow} size="100" />
                   </IconButton>
                 )}
+                {threadEventId && (
+                  <IconButton
+                    onClick={() => onOpenThread?.(threadEventId)}
+                    variant="SurfaceVariant"
+                    size="300"
+                    radii="300"
+                    aria-label="Reply in thread"
+                  >
+                    <Icon src={Icons.ThreadPlus} size="100" />
+                  </IconButton>
+                )}
                 {canEdit && (
                   <IconButton
                     onClick={() => onEditId?.(item.id)}
@@ -1112,6 +1132,26 @@ export const Message = as<'div', MessageProps>(
                                 truncate
                               >
                                 Reply
+                              </Text>
+                            </MenuItem>
+                          )}
+                          {threadEventId && (
+                            <MenuItem
+                              size="300"
+                              after={<Icon size="100" src={Icons.ThreadPlus} />}
+                              radii="300"
+                              onClick={() => {
+                                onOpenThread?.(threadEventId);
+                                closeMenu();
+                              }}
+                            >
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                Reply in Thread
                               </Text>
                             </MenuItem>
                           )}

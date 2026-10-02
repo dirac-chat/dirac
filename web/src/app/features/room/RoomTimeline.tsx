@@ -85,6 +85,7 @@ import {
   Focus,
   RoomDetails,
   RoomSummary,
+  ThreadSummary,
   TimelineItem,
 } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
@@ -129,6 +130,44 @@ const LOAD_MORE_DISTANCE = 600;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 
+type ThreadSummaryChipProps = {
+  eventId: string;
+  summary: ThreadSummary;
+  nameOf: (userId: string) => string;
+  onOpen: (eventId: string) => void;
+};
+/** Below a message that started a thread: how much was said, and the latest. */
+function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryChipProps) {
+  const latest = summary.latest.t === 'ready' ? summary.latest.event : undefined;
+  const content =
+    latest && 'content' in latest.body
+      ? (latest.body.content as Record<string, unknown> | null)
+      : undefined;
+  const preview =
+    latest && content && 'eventType' in latest.body
+      ? getEventDisplayBody(latest.body.eventType, content)
+      : undefined;
+  return (
+    <Chip
+      style={{ marginTop: config.space.S200, maxWidth: '100%' }}
+      variant="SurfaceVariant"
+      radii="300"
+      before={<Icon size="50" src={Icons.Thread} />}
+      onClick={() => onOpen(eventId)}
+      data-thread-root={eventId}
+    >
+      <Text size="B300" style={{ flexShrink: 0 }}>
+        {summary.count === 1 ? '1 reply' : `${summary.count} replies`}
+      </Text>
+      {latest && preview && (
+        <Text size="T200" priority="300" truncate>
+          {`${latest.senderProfile?.displayName || nameOf(latest.sender)}: ${preview}`}
+        </Text>
+      )}
+    </Chip>
+  );
+}
+
 /** How close to the bottom, in pixels, loading newer events starts. */
 const LOAD_NEWER_DISTANCE = 600;
 
@@ -159,6 +198,7 @@ type TimelineRowContext = {
   onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
   onEditId: (itemId?: string) => void;
   onPinToggle: (eventId: string) => void;
+  onOpenThread?: (eventId: string) => void;
   onOpenReply: MouseEventHandler;
 };
 
@@ -349,6 +389,19 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         onReactionToggle={ctx.onReactionToggle}
         onEditId={item.body.t === 'message' ? ctx.onEditId : undefined}
         onPinToggle={ctx.onPinToggle}
+        onOpenThread={ctx.onOpenThread}
+        threadSummary={
+          ctx.onOpenThread &&
+          item.threadSummary &&
+          item.eventId && (
+            <ThreadSummaryChip
+              eventId={item.eventId}
+              summary={item.threadSummary}
+              nameOf={ctx.nameOf}
+              onOpen={ctx.onOpenThread}
+            />
+          )
+        }
         reply={
           showReply &&
           item.inReplyTo && (
@@ -460,6 +513,8 @@ type RoomTimelineProps = {
    * ones, or, without an event, for the live timeline again.
    */
   onJump: (eventId?: string) => void;
+  /** Opens the thread that starts at an event. */
+  onOpenThread: (eventId: string) => void;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
   /** The `id` of the item being edited. */
@@ -475,6 +530,7 @@ export function RoomTimeline({
   focus,
   eventId,
   onJump,
+  onOpenThread,
   roomInputRef,
   editor,
   editId,
@@ -513,9 +569,11 @@ export function RoomTimeline({
 
   // ---- what the room holds
 
-  // Around an event the newest messages are not on screen: the view does
-  // not follow the room, and nothing in it counts as read.
-  const live = focus.t === 'live';
+  // The live timeline and a thread end at their newest message. Around an
+  // event the newest messages are not on screen: the view does not follow
+  // the room, and nothing in it counts as read.
+  const live = focus.t !== 'event';
+  const inThread = focus.t === 'thread';
   const focusedEventId = focus.t === 'event' ? focus.eventId : undefined;
   const params = useMemo(
     () => ({ roomId, focus, showHidden: showHiddenEvents }),
@@ -795,8 +853,14 @@ export function RoomTimeline({
   // more without waiting for a scroll.
   useEffect(() => {
     if (status !== 'ready') return;
+    if (rows.length === 0) {
+      // Nothing to show yet, as in a thread nobody has opened before: what
+      // there is has to be asked for.
+      loadOlder();
+      return;
+    }
     checkLoadOlder();
-  }, [status, rows.length, loadingBack, checkLoadOlder]);
+  }, [status, rows.length, loadingBack, checkLoadOlder, loadOlder]);
 
   const handleJumpToLatest = () => {
     if (!live) {
@@ -807,6 +871,8 @@ export function RoomTimeline({
     setFollowingState(true);
     setHighlightId(undefined);
     if (scroll) scrollToBottom(scroll, 'instant');
+    // The event the address named has been left behind.
+    if (eventId) onJump(undefined);
   };
 
   // ---- reading
@@ -1077,6 +1143,8 @@ export function RoomTimeline({
       onReactionToggle: handleReactionToggle,
       onEditId: handleEdit,
       onPinToggle: handlePinToggle,
+      // A thread has no threads of its own.
+      onOpenThread: inThread ? undefined : onOpenThread,
       onOpenReply: handleOpenReply,
     }),
     [
@@ -1107,6 +1175,8 @@ export function RoomTimeline({
       handleReactionToggle,
       handleEdit,
       handlePinToggle,
+      inThread,
+      onOpenThread,
       handleOpenReply,
     ]
   );
@@ -1177,7 +1247,7 @@ export function RoomTimeline({
           justifyContent="End"
           style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
         >
-          {!showPlaceholders && rows.length > 0 && (
+          {!showPlaceholders && rows.length > 0 && !inThread && (
             <div
               style={{
                 padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${

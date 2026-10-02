@@ -147,6 +147,8 @@ interface RoomInputProps {
   editItem?: EventItem;
   /** The timeline the message being edited was picked from; the live one when absent. */
   editFocus?: Focus;
+  /** The timeline what is written goes to: the live one, or a thread. */
+  sendFocus?: Focus;
   onEdit?: (item?: EventItem) => void;
   /** Called when something was handed over for sending. */
   onSent?: () => void;
@@ -168,6 +170,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       direct,
       editItem,
       editFocus = LIVE,
+      sendFocus = LIVE,
       onEdit,
       onSent,
       onInlineEmojiOpenChange,
@@ -176,7 +179,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
   ) => {
     const ownUserId = useAccount();
     const command = useCommand();
-    const focus = LIVE;
+    const focus = sendFocus;
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -643,6 +646,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (items.length === 0) return;
         const entry = createOutboxEntry({
           roomId,
+          threadId: focus.t === 'thread' ? focus.rootId : undefined,
           items,
           caption,
           replyTo: replyDraft,
