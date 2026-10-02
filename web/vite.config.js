@@ -31,10 +31,6 @@ const copyFiles = {
       dest: '',
     },
     {
-      src: 'netlify.toml',
-      dest: '',
-    },
-    {
       src: 'config.json',
       dest: '',
     },
