@@ -16,3 +16,4 @@ dist-*/
 
 # Claude Code local config (preview launch configs, personal settings)
 .claude/
+.wrangler

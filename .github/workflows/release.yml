@@ -1,0 +1,237 @@
+name: Release
+
+# Pushing a vX.Y.Z tag is the release: it builds every platform, publishes the GitHub
+# release with the installers, the signed updater payloads and latest.json (the feed the
+# in-app updater reads), and deploys the web client to production.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Version fields and changelog match the tag
+        run: node scripts/release.mjs check "$GITHUB_REF_NAME" --notes notes.md
+      - name: Every secret the release needs is present
+        # Fail here, before anything is built or published, not halfway through.
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=0
+          for name in TAURI_SIGNING_PRIVATE_KEY ANDROID_KEYSTORE ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD \
+            ANDROID_KEY_PASSWORD CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name}" ]; then echo "::error::the $name secret is not set"; missing=1; fi
+          done
+          exit "$missing"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 24.04 is the oldest base whose GLib (2.80) the bundled AppImage needs for
+          # the tray; building on a newer base would raise the minimum glibc for users.
+          - name: linux
+            os: ubuntu-24.04
+            args: ''
+          - name: windows
+            os: windows-2025
+            args: --bundles nsis
+          # Universal binary. tauri.conf.json asks for ad-hoc signing: there is no Developer ID
+          # certificate yet, so users have to allow the app in Gatekeeper on first launch.
+          - name: macos
+            os: macos-15
+            args: --target universal-apple-darwin --bundles app,dmg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install Linux build dependencies
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
+            file libfuse2t64 rpm
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ "${{ matrix.name }}" = macos ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - name: Build and sign
+        shell: bash
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- ${{ matrix.args }}
+      - name: Collect installers and updater payloads
+        shell: bash
+        run: |
+          mkdir -p out
+          find src-tauri/target -path '*/release/bundle/*' -type f \
+            \( -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' \
+               -o -name '*.deb' -o -name '*.deb.sig' -o -name '*.rpm' -o -name '*.rpm.sig' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) \
+            -exec cp -v {} out/ \;
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+  android:
+    name: Android
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 27.2.12479018
+      BUILD_TOOLS: 36.0.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install the Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - name: Generate and prepare the Android project
+        # The generated project is not committed. prepare-android.mjs applies every manifest,
+        # activity, icon and Gradle change; skipping it ships an app with broken keyboard handling.
+        run: |
+          npx tauri android init
+          bash scripts/prepare-android-manifest.sh src-tauri/gen/android
+          bash scripts/prepare-android-icons.sh
+      - name: Build the APK
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: npx tauri android build --apk --target aarch64 --target armv7
+      - name: Check the package id and sign
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          APK="$(find src-tauri/gen/android -type f -name '*.apk' -path '*/release/*' | head -n1)"
+          test -n "$APK" || { echo "::error::no release APK was built"; exit 1; }
+          # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
+          PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
+          test "$PACKAGE" = chat.dirac || { echo "::error::the APK is $PACKAGE, expected chat.dirac"; exit 1; }
+          KEYSTORE="$RUNNER_TEMP/release.jks"
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
+          mkdir -p out
+          "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out out/Dirac.apk "$APK"
+          rm -f "$KEYSTORE"
+          "$TOOLS/apksigner" verify --print-certs out/Dirac.apk | grep -E 'Signer #1 certificate (DN|SHA-256)'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: out/Dirac.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [desktop, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v8
+        with:
+          path: built
+      - name: Assemble the release files and the updater manifest
+        run: |
+          node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" built/notes/notes.md
+          ls -l release
+          cat release/latest.json
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "Dirac $GITHUB_REF_NAME" --notes-file built/notes/notes.md release/*
+
+  # A release created with the workflow token does not trigger other workflows,
+  # so the production deployment of the web client is called from here.
+  web:
+    name: Web client
+    needs: publish
+    uses: ./.github/workflows/web.yml
+    with:
+      target: production
+    secrets: inherit

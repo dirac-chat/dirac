@@ -40,22 +40,22 @@ cleanup() {
 trap cleanup EXIT
 
 install_root="${install_deps}"
-install_dirac="${install_deps}"
+install_web="${install_deps}"
 
 if [[ "${install_root}" -eq 0 ]] && ! deps_healthy "root" npm ls --depth=0; then
   install_root=1
 fi
 
-if [[ "${install_dirac}" -eq 0 ]] && ! deps_healthy "dirac" npm ls --prefix web --depth=0; then
-  install_dirac=1
+if [[ "${install_web}" -eq 0 ]] && ! deps_healthy "web" npm ls --prefix web --depth=0; then
+  install_web=1
 fi
 
 if [[ "${install_root}" -eq 1 ]]; then
   run_step "Installing root dependencies" npm ci
 fi
 
-if [[ "${install_dirac}" -eq 1 ]]; then
-  run_step "Installing dirac dependencies" npm --prefix web ci
+if [[ "${install_web}" -eq 1 ]]; then
+  run_step "Installing web client dependencies" npm --prefix web ci
 fi
 
 tauri_args=(build)

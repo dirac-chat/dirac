@@ -42,7 +42,7 @@ try {
   }
 
   if (-not $installDirac) {
-    Write-Host "==> Checking dirac dependencies"
+    Write-Host "==> Checking web client dependencies"
     npm ls --prefix web --depth=0 1>$null 2>$null
     $installDirac = $LASTEXITCODE -ne 0
   }
@@ -52,7 +52,7 @@ try {
   }
 
   if ($installDirac) {
-    Invoke-Step "Installing dirac dependencies" { npm --prefix web ci }
+    Invoke-Step "Installing web client dependencies" { npm --prefix web ci }
   }
 
   $tauriCliArgs = @("build")

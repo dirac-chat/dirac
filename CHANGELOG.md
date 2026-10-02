@@ -1,0 +1,509 @@
+# Changelog
+
+This file lists the user-visible changes in every Dirac release, with the newest release first. Versions up to v1.9.2 were made before the project was published and have no downloads.
+
+## [Unreleased]
+
+### Added
+
+- macOS builds, as a universal app.
+- The About screen names the publisher, links the privacy policy, and credits Cinny and the libraries Dirac includes.
+
+### Changed
+
+- The desktop app uses a local port of its own, so it runs side by side with Cinny.
+- Exported encryption keys are saved as `dirac-keys.txt`.
+
+## [v1.9.2] - 2026-09-29
+
+Stability release: the voter list of a poll opens without crashing, and a failure in one area of the app now stays in that area.
+
+### Added
+
+- A Copy details button on all error screens puts the technical details on the clipboard, ready to paste into a bug report.
+
+### Changed
+
+- A crash no longer swaps the entire client for an error page. It is confined to the area where it happened.
+- When a single message cannot be rendered, "Couldn't display this message" appears where it would have been and the rest of the room is unaffected.
+- If the room list, the member list, the room header, the composer, the timeline or a whole page crashes, only that area shows an error, with a Try again button. Everything else stays usable, and switching to another room or page retries on its own.
+- A dialog that crashes turns into an error dialog that can be closed.
+- When a background feature such as message sending crashes, Dirac now says that it has stopped. It remains off until the app is reloaded, where before it would fail without any notice.
+
+### Fixed
+
+- Clicking the vote count next to a poll option, to see who voted, brought down the whole client with the error "Your focus-trap must have at least one container with at least one tabbable node in it at all times". The voter list holds nothing but names, so the dialog had nothing to put keyboard focus on. Versions v1.6.0 to v1.9.1 were affected.
+- The same crash is fixed in the other places that could briefly have nothing focusable: the End poll confirmation while the poll is closing, the logout dialog during logout, the invite dialog while an invite is on its way, the menu of a message that is still sending, the Suggest/Remove menu in the lobby, the join rules menu, the lists of mutual rooms and of live call participants, the room version picker, and room mention suggestions.
+
+## [v1.9.1] - 2026-09-27
+
+Hotfix for a crash when editing a message.
+
+### Fixed
+
+- Starting to edit a message while the room's composer was empty crashed the whole client with "Unable to find the path for Slate node". The composer and the in-place message editor were sharing one empty-paragraph object, which the editor library has rejected since it was upgraded in v1.8.0. Each editor now has its own. Versions v1.8.0 and v1.9.0 were affected.
+
+## [v1.9.0] - 2026-09-27
+
+Calls, stickers and encryption: a newer Element Call with visible errors and automatic retries, stickers in replies and threads, support for the shared key backup preference, and several search and timeline improvements.
+
+### Added
+
+- Stickers can be sent as replies and into threads, and a sticker that is a reply is displayed as one.
+- Thread summaries show a thumbnail for stickers.
+- Call errors are no longer hidden. Element Call's own error page, with the message, technical details, Reconnect and Close, takes the place of the pre-call screen, and both the call view and the status bar mark the call as failed. Close always ends the call, even when Element Call itself is stuck.
+- A call that fails to start is retried automatically with a fresh call embed, up to 3 attempts with waits of 1 and 3 seconds. This works around homeservers whose call token service (LiveKit JWT) now and then rejects valid tokens. While retrying, the call view and the status bar say "Couldn't connect - retrying (attempt N of 3)..." next to a Cancel button. When the last attempt fails, the error page offers Retry and Close.
+- The key backup preference that Matrix clients share is supported: Dirac records it when you switch backup on, and respects it when another client has switched backup off.
+- A message decrypted with keys that were shared with you on invite names the person who shared them and notes that its authenticity cannot be verified. The room history visibility setting now spells out that people invited later can read messages sent under it.
+- Search settings have an Index a Room picker for indexing one chosen room on demand. The layout holds still while indexing is in progress.
+
+### Changed
+
+- Element Call is updated to 0.26.0, with the widget API at 1.19.0. The call widget answers transport discovery requests, falling back to the homeserver's well-known data, handles sticky events as well as the new delayed events, and hands Element Call 0.26 precisely the permissions it requests. Whether a server supports calls is also detected from the call transports it advertises.
+- A call ends cleanly when Element Call closes, passing through its own "leaving" state. Your microphone and camera choice is kept even if Element Call resets its devices, and a call started with the camera off begins as a voice call.
+- Stickers always include mention metadata.
+- matrix-js-sdk is updated to 42.4.0 (crypto-wasm 18.9.0). Unread detection follows the SDK's revised read rules.
+- Device management links use the account management actions from Matrix v1.18, and fall back to the earlier names on servers that still advertise those.
+- A reply you send in a thread shows up there at once, without waiting for the server to send it back, and is not counted twice in the thread's reply count.
+
+### Fixed
+
+- After jumping to an event that was already loaded, the timeline no longer drifts back to the newest messages.
+
+## [v1.8.0] - 2026-09-21
+
+Emoji, media and mentions: reorderable multi-file uploads, one consistent set of rules for hidden media, large emoji previews, suggestions based on real usage, smaller emoji, sticker and avatar uploads, cached avatars, a much faster Recent Mentions, and security updates.
+
+### Added
+
+- Uploads waiting to be sent keep their order and can be rearranged, either by dragging a card or by focusing it and using the arrow keys or its Move up and Move down buttons. Every card shows its place in the send order.
+- Once you reveal spoilered or filtered media, the reveal is remembered. A Re-hide action covers it again and leaves the underlying rule as strict as it was.
+- A large preview with the emoji's name appears when you hover over an emoji or a reaction on desktop, or hold a finger on it on a touch screen. The custom emoji used in a message can be opened in an Emojis drawer.
+- A new "Optimize emojis & stickers" switch shrinks emoji and sticker files before they are uploaded while keeping transparency and animation. Packs uploaded earlier can be processed with an "Optimize existing pack" action, which can be canceled while it runs.
+- Emoji and sticker packs can be deleted outright, and the personal pack can be reset. Both ask for confirmation in dialogs that keep keyboard focus inside them, and both are protected against edits made at the same time elsewhere.
+- A new "Optimize profile pictures" switch optimizes avatars before upload.
+- New controls in Recent Mentions: "Scan more", a toggle for automatic scanning, a line reporting how far into the past the scan has reached, and an "@mentions + names" switch for including mentions of your display name.
+- Settings > Notifications > Keywords has a matching mode: whole words, which is the default, or substring.
+- On mobile, settings pages can be swiped in both directions. The strip of the previous page that peeks in stays inside the screen's safe area.
+
+### Changed
+
+- Text typed alongside two or more attachments is sent as a separate message after the last file. Before, it became the caption of one of the files, which broke image compaction and put the text between the images in other clients. With a single attachment the text is still its caption.
+- On tall windows the upload board grows with the timeline; it used to have a fixed height.
+- All hidden media now follows one set of rules. A spoiler set by the poster (on the media itself, or a link placed inside spoiler text), your media filter for a sender, and hides of single items are resolved identically everywhere: in attachments, stickers and link previews, in the message menu, and in the gallery of the image viewer. These places can no longer contradict each other.
+- Hiding an item by hand is not offered when a rule already hides it.
+- Hidden and gated videos are removed from the page, not just paused, so hidden media can never autoplay. The gallery skips gated items, and reply previews cut out spoilered content.
+- In link previews, a link inside a spoiler puts the whole card behind a spoiler chip, while a sender filter holds back only the preview's images and video and still loads its text. After a reveal, Re-hide appears next to the View image chip, and a preview that is hidden again lets go of the image it had loaded.
+- Keeping track of hidden media costs less work per message row than before.
+- Emoji suggestions are ranked by the emoji you really send and react with, weighted with a 14-day half-life. Clicks in the picker no longer count. This applies to the recent emoji in the picker, the suggestions shown before you type anything, and the reaction shortcuts.
+- Emoji usage history syncs between your devices, encrypted with your existing recovery key. It is never stored unencrypted, a newly added device can read it only once its recovery key has been entered, and the older recent-emoji scores written by other clients are ignored.
+- Pack actions use the same compact controls as the rest of settings.
+- Emoji appear sooner. A custom emoji that is not yet known to be animated or still loads its original first, all pack media is kept in the on-disk cache, and previews in the drawer hold their position while you scroll.
+- User and room avatars are cached on the device and are no longer fetched again on every redraw or room switch. The cache is emptied at logout, refreshed when a profile changes, and can fall back between image formats.
+- Recent Mentions pages through verified, indexed mentions across the whole history by itself, and looks for name mentions in limited batches.
+- Display names set for a specific room are honored in mentions, timeline highlights and notifications, and this keeps working after the timeline resets.
+- Indexed search hands control back to the interface while it works, so the app stays responsive even with a very large encrypted history.
+- Local notifications, unread badges and mention highlights now reach the same verdict: they match against the text as displayed, check unread receipts in batches, and follow the current inbox notification policy.
+- Long-pressing a reaction on mobile opens the same drawer used elsewhere in the mobile interface.
+- The routing library is updated to close a protocol-relative open redirect and an open redirect that could lead to script injection. The redirect performed after login made these reachable in the web version.
+- The HTML sanitizer that every message passes through is updated for a published advisory, as is the build tool's development server.
+
+### Fixed
+
+- Editing a message immediately after sending it no longer discards your draft or competes with the send. Edits also update the message's mention metadata and notifications.
+- Rich X/Twitter embeds also work for links that go through redirect domains.
+- A still poster image no longer sits on top of animated stickers and emoji, and AVIF animations and oversized WebP animations load properly.
+- Emoji loads that are served from the cache alone, or interrupted by a redraw, are handled correctly.
+- In search, choosing the scope works again, mention progress is kept while older history is backfilled, and Unicode search behaves as before.
+- The Recent Mentions tab has its layout repaired, and keyboard focus stays contained when switching tabs.
+- When jumping to a linked event, an outdated jump no longer drags the timeline back, and retrying or scrolling no longer cancels the load.
+- A scroll gesture on a touch screen no longer activates the message under the finger, and the hover toolbar goes away after pointer focus.
+- In the composer, the caret holds its place around mentions, a selected mention survives a secondary click, focus stays in the composer after accepting an autocomplete suggestion, the mobile emoji board stays open when you tap a mention or emoji in the composer, and Android autocorrect no longer puts the cursor in the wrong spot.
+- Downloaded attachments keep long extensions and extensions containing several dots in their filenames.
+- Code blocks are treated as plain text both when displayed and when indexed for search.
+- Overlay stacking and navigation problems on mobile are fixed.
+- Android release builds were missing the adjustments that resize the view for the on-screen keyboard. They are included again.
+
+## [v1.7.0] - 2026-09-04
+
+Reliability and privacy: sending survives bad connections and restarts, media loading can be controlled per network and per room, single senders' media can be filtered out, notification settings for rooms travel with your account, the desktop app can route its traffic through a proxy, and the timeline and media loading are considerably faster.
+
+### Added
+
+- A message that could not be sent stays in the timeline marked as failed, with actions to retry or delete it. It used to vanish without a word.
+- Messages sent while offline wait in a "Waiting for connection..." state and go out by themselves when the connection is back.
+- Attachments are sent through an outbox. Queued uploads are listed in a tray along the room's bottom edge, each with its own progress, cancel and retry.
+- The outbox is saved, so pending sends survive a crash or a restart of the app. They come back paused for you to resume, and logging out erases them.
+- On Android, the Wi-Fi only option relies on what the system reports about metered networks, which keeps media from loading over mobile data and hotspots. A prompt offers the option once, on first run.
+- Media auto-load can be set for a single room from the room menu.
+- All media from a chosen sender can be hidden. Their images, videos, stickers and link previews appear blurred under a "Filtered" chip, and a tap reveals them.
+- A user's media can be hidden or unhidden from the message menu or from their profile.
+- Individual media gets a "Hide image" button on hover, and tapping anywhere on a hidden item reveals it. Stickers can be hidden as well.
+- A new tabbed "User lists" settings page lists filtered users next to ignored users.
+- The list of filtered users can optionally sync between your devices, with a toggle on each device.
+- The per-room notification menu (Regular Messages, @mentions & highlights, Suppress @room, Mute Room) is stored with your account and is therefore the same on all your devices. Keywords, sound and the global notification levels stay separate on each device.
+- Under Settings > Notifications > Per-Room Overrides, each device has a "Sync Across Devices" switch. With it off, the device keeps room settings of its own, for instance to mute a busy room on mobile only.
+- Desktop: an HTTP proxy setting under Desktop > Network routes the app's entire Matrix traffic via a proxy, either HTTP or SOCKS5. It takes effect after a restart, for which there is a Restart Now button, and it can also be set from the login screen.
+- Desktop: the proxy applies to the app's web view, to native downloads and to the update check, leaving no route around it.
+- Desktop: the tray menu has a "Disable proxy" entry for the case where a broken proxy keeps the interface itself from loading.
+- Desktop: a "Disable Calls" switch. Calls use WebRTC, which makes direct connections and may expose your IP address despite an active proxy.
+- macOS: proper template icons in the menu bar, with variants for unread messages and mentions. The app leaves the Dock when it is closed to the tray and comes back when reopened.
+- Videos in the timeline remember the volume and mute state you last chose on this device, so they no longer all start at full volume.
+- Every kind of room state event is described in plain words in the timeline. None are left as a raw or hidden entry.
+
+### Changed
+
+- Focusing the composer already prepares the room's encryption, which removes the delay on the first message sent to an encrypted room.
+- The "Disable media auto-load" toggle has become a "Media Auto Load" setting with three choices: always, Wi-Fi only, or never.
+- With auto-load off, attachments, stickers, preview images and videos, and hotlinked images each show a View button. The text of a link preview still loads so that you can judge the link.
+- Compacted image groups obey the auto-load setting.
+- Mute Room now uses the standard Matrix mute rule. Element and other clients show rooms muted in Dirac as muted, Dirac mutes rooms that were muted elsewhere, and the server no longer emails notifications for a muted room.
+- Switching notification sync on or off brings up a question: keep the settings stored with the account, or the ones on this device? The account is the default choice, and closing the prompt changes nothing.
+- On the first start after updating, a device with room settings that do not match the account's asks one time which of the two to keep, so no settings are dropped silently.
+- The sync switch for hidden media asks the same question when it is turned back on. It used to merge the two lists without asking.
+- Per-room notification overrides are stored per account and no longer in the settings shared by the whole device. Existing overrides are moved over automatically.
+- On desktop, attaching a file takes a single click and polls have a button of their own in the composer. On mobile these actions open in a bottom drawer.
+- Android share-to-chat: when several shares arrive, the newest one is used; pending shares that have gone stale expire; and links shared one after another are added to the same draft.
+- The back-swipe gesture gives way to content that scrolls sideways, such as image carousels.
+- The mobile navigation swipe works in both directions: swiping left on the open channel list slides the timeline back in, mirroring the right swipe that reveals the list. A swipe that Android claims as its own back gesture no longer toggles the navigation too.
+- While the channel list is open, a dimmed strip of the timeline remains visible at the right edge, as in Discord. Tap or swipe it to go back to the chat. The dimming tracks your finger during the drag.
+- Switching rooms is faster: the first 30 rows are drawn first, message rows and bodies are redrawn less often, and the message cache is saved in the background.
+- The hover toolbar, like the sender ID that the Modern layout reveals on hover, now appears without the row being redrawn. Moving the pointer over messages therefore no longer redraws each row or reloads custom emoji in reactions.
+- A shared in-memory cache now holds encrypted and authenticated media. When the gallery is opened on an image the timeline is already displaying, the decrypted copy is reused, with no second download or decryption. Message media is held in memory only and is cleared at logout.
+- Thumbnails, full-size images and emoji packs each get a pool of their own in that cache. A long scroll through a large emoji pack therefore cannot push the timeline's thumbnails out.
+- Custom emoji, stickers and pack icons are additionally cached on disk, so opening the emoji board no longer downloads every pack again. Items load as they come near the visible area and no longer flash a broken-image icon first.
+- Timeline images are decoded asynchronously, so large photos do not make scrolling stutter.
+- Key backup is restored once for each backup version. Before, every start restored it again, and large accounts re-imported thousands of keys they already had.
+- Console logging from the Matrix SDK is limited to warnings and above, and the per-key warnings about already having a better key version are dropped. Busy sessions are noticeably lighter as a result. The level can be changed with the `dirac_log_level` entry in the browser's local storage.
+
+### Fixed
+
+- Changing the auto-load setting while rooms were still syncing could leave some media only half held back.
+- The call embed leaked an event listener, and thread and member updates caused more redraws than needed.
+- Your access token is no longer sent to image hosts run by third parties when link previews load, and a preview that fails to load no longer breaks its card.
+- Zooming with the mouse wheel in the image viewer no longer produces a stream of browser warnings.
+
+### Removed
+
+- The menu that opened when hovering or long-pressing the composer's "+" button.
+
+## [v1.6.0] - 2026-08-03
+
+A feature release. Polls were rewritten, media can carry captions, HEIC photos are supported, the taskbar and the favicon show unread badges, and media can be hidden locally. Mobile sharing and the poll interface received fixes.
+
+### Added
+
+- Text typed together with an attached image or video is sent as a caption on that media message.
+- Captions of media that has already been sent can be edited.
+- The image viewer lists the filename as Name and shows the caption separately.
+- HEIC and HEIF uploads, the usual format of iPhone photos, are converted to JPEG when sent so that every recipient can open them.
+- Received HEIC media is decoded so that both the timeline and the viewer can show it.
+- Unread and mention indicators appear on the desktop taskbar, dock and tray badge, and as a dot on the favicon in the web version.
+- Images, videos, embedded images and link previews that you would rather not see can be hidden locally.
+- Link previews can be collapsed. The collapse button is smaller and no longer sits on top of text.
+- A YouTube embed starts at the time given by the link's `t=` or `start=` parameter.
+
+### Changed
+
+- Polls are rebuilt on the Matrix SDK's poll event model. Results update live as votes arrive, and a closed poll is shown as a clearly marked closed card.
+- Creating a poll has a new interface, which also corrects the dialog's size, the width of the option inputs, content spilling into the footer, and the padding of the fields.
+- On phones the share picker is a full-screen page in the style of the settings pages.
+
+### Fixed
+
+- Sharing to Dirac on Android was unreliable when the app was already running in the background.
+- The message editor no longer closes at the moment the local copy of a message is replaced by the real event.
+- Spoiler markup appeared as raw text in the composer's reply preview.
+- The button label on the HEIC upload card wrapped outside its chip.
+
+## [v1.5.5] - 2026-06-28
+
+Rebuild of v1.5.4 with no user-visible changes.
+
+## [v1.5.4] - 2026-06-28
+
+Rebuild of v1.5.3 with no user-visible changes.
+
+## [v1.5.3] - 2026-06-28
+
+Bug fixes and polish for media downloads, the composer and the mobile interface, plus a fix for the Linux AppImage crashing at launch.
+
+### Added
+
+- The image viewer can be navigated with the arrow keys.
+
+### Changed
+
+- The fallback scan that Recent Mentions uses where encrypted search indexing is unavailable became more thorough and dependable. It keeps scanning over a larger window until it finds something, scans contiguously and repairs gaps without a manual refresh, misses fewer recent encrypted mentions, and reports how deep it has scanned in a clearer readout that fits the mobile drawer.
+- The Avatar Following Indicator is switched on by default.
+- `/myroomavatar` without an address now sets your avatar in the room back to your account avatar, and the command reports its result in a toast.
+- On mobile, the unverified-device icon opens settings full-screen.
+- The React Query developer panel is hidden on phones and tablets.
+
+### Fixed
+
+- Media hosted on another origin downloads reliably on desktop and Android. These downloads now go through the app's native HTTP client, which is not subject to the web view's cross-origin restrictions.
+- In the web version, downloading a linked image from another origin no longer fails, and a download always saves a file where it would sometimes open the image in a new tab.
+- Downloading a preview made of several photos saves each photo. It used to fail because the combined mosaic image cannot be fetched.
+- Picking an emoji from the emoji board crashed the composer in the desktop web version.
+- Emoji and mention autocomplete stopped working on every line of the composer except the first.
+- On mobile, Delete Message opened behind the menu drawer.
+- On Android, the margin for the status bar disappeared whenever a drawer opened.
+- A two-finger tap on mobile slid the timeline closed.
+- Linux: the AppImage crashed at launch because of a GLib mismatch in the tray indicator library.
+
+## [v1.5.2] - 2026-06-21
+
+Rebuild of v1.5.1 with no user-visible changes.
+
+## [v1.5.1] - 2026-06-21
+
+Rebuild of v1.5.0 with no user-visible changes.
+
+## [v1.5.0] - 2026-06-21
+
+With this release the Android app is ready for daily use. Most of the work went into polishing the Android interface, and other apps can now share images and files to Dirac on Android. Dirac can also compress images before upload, show Recent Mentions even where encrypted search indexing is not supported, and handles downloads better on every platform.
+
+### Added
+
+- Android: Share to Dirac. Images and files can be shared from other apps directly into a room chosen in a room picker.
+- Android: settings open full-screen, with pages that slide in and back navigation.
+- Android: messages are edited inline in the main composer, as in Discord.
+- Android: an inline emoji board swaps places with the keyboard and does not close between picks.
+- Android: attachments open in fullscreen viewers.
+- Before uploading images, Dirac offers to compress them, which reduces upload size on slow or metered connections.
+- Recent Mentions is available on devices that cannot do encrypted search indexing. There it falls back to a live scan whose results are cached in memory.
+- Downloads on all platforms show progress and use predictable filenames. Desktop adds a picker for the save location, and Android downloads files natively.
+- In encrypted rooms, Dirac asks once before it fetches link previews.
+- Desktop: only one instance of the app can run at a time, which prevents duplicate background processes.
+
+### Changed
+
+- Android: context menus, reaction lists and read receipts open as native-style bottom-sheet drawers.
+- Android: a lone link preview is drawn as a fitted block. It used to be a carousel with a single item.
+- Android: the back gesture and the three-dot navigation consistently lead back to the room list.
+- Location metadata (EXIF GPS) is always removed from uploaded images, compressed or not.
+- On start, the app returns to the place you last visited. It used to open Home every time.
+- The Matrix device name is chosen per platform and ends in a random suffix that tells instances apart.
+
+### Fixed
+
+- Android: many touch and keyboard problems, among them the timeline losing its pinned position when the view resizes, scrolls being mistaken for taps, keyboard focus handling in drawers, and text selection.
+- An image could appear twice in a compacted message group at the moment its local copy was replaced by the sent message.
+
+## [v1.4.7] - 2026-06-19
+
+Adds Android support and richer X/Twitter link previews. It also carries the link handling changes listed under v1.4.6.
+
+### Added
+
+- Android: the first release that comes with an Android APK (arm64), offered as a direct download.
+- X link previews show the content and media of quoted tweets, as well as translations.
+- Tweet previews show the date and time of the post and its engagement figures.
+- Reply previews support spoilers.
+
+### Changed
+
+- fxTwitter is now the main source for X/Twitter link previews, which gives richer cards.
+
+### Fixed
+
+- Images downloaded from previews no longer get garbled filenames without an extension.
+
+## [v1.4.6] - 2026-04-17
+
+### Changed
+
+- `matrix.to` links are handled better, including links that point at messages inside threads.
+- A linked message is easier to keep in view while older history loads around it.
+
+### Fixed
+
+- Scrolling to a specific message behaves correctly again.
+
+## [v1.4.5] - 2026-04-17
+
+### Added
+
+- Desktop: a confirmation dialog appears before an external link is opened in the browser. It can be switched off.
+
+### Fixed
+
+- Desktop: clicking an @mention opened it as a `matrix.to` link.
+
+## [v1.4.4] - 2026-04-14
+
+Rebuild of v1.4.3 with no user-visible changes.
+
+## [v1.4.3] - 2026-04-14
+
+Rebuild of v1.4.2 that restores the Linux packages, which could not be produced after the external link opener brought in a new runtime dependency. No other user-visible changes.
+
+## [v1.4.2] - 2026-04-14
+
+External link handling in the desktop app, together with the latest fixes to the bundled web client.
+
+### Added
+
+- Call rooms show avatar badges for the users who are currently in the call.
+
+### Fixed
+
+- Desktop: external links open again. Safe external links are handed to the system browser, and the remaining edge cases in link opening are fixed.
+- The counter of users in a room's live call shows the right number.
+
+## [v1.4.1] - 2026-04-11
+
+Rebuild of v1.4.0 with no user-visible changes.
+
+## [v1.4.0] - 2026-04-11
+
+A desktop shell release: Dirac moves to Tauri 2 and gains real tray support, including minimize to tray.
+
+### Added
+
+- Desktop: a tray icon with a menu to show, hide and quit the app.
+- Desktop: a new Desktop page in settings, containing a `Close to Tray` toggle.
+
+### Changed
+
+- The desktop app is migrated from Tauri 1 to Tauri 2.
+- Branding is consistent between the desktop app and the web client's metadata.
+
+### Fixed
+
+- `Scroll to latest` in room timelines is more dependable.
+- A call embed that stalls or fails while starting is reset automatically, so the interface is no longer left stuck.
+
+## [v1.3.0] - 2026-03-30
+
+Two major features: animated thumbnails for GIFs and other animated images, and call rooms with voice calls, video calls and screen sharing through Element Call.
+
+### Added
+
+- Matrix call rooms, with Element Call integrated for calls inside them.
+- Voice rooms can be added to spaces. Creating a room now includes selectors for room type and room access, which is how call rooms are created.
+- User avatars are shown inside the call interface. Element Call normally leaves them out when it runs as an embedded widget, so Dirac patches it.
+- Animated thumbnails are generated for animated images in a background worker, using a WebAssembly build of `libwebp`.
+- A default power-level override for message permissions at the space level, and permissions for managing emoji and stickers in room and space settings.
+- One more public room directory server in the list offered when exploring rooms.
+- A `YYYY-MM-DD` option among the date formats.
+- Code blocks display their filename.
+
+### Changed
+
+- The rules for when a thumbnail is used and when the original image is shown in its place were refined. For example, an original animated image now serves as the fallback only if it is low resolution.
+- Clickable images show a pointer cursor.
+- SSO origins are validated more strictly.
+- The link detection library was updated.
+- Apart from its version number, the desktop shell is the same as in the previous release.
+
+### Fixed
+
+- Automatic scrolling in encrypted rooms keeps up as images finish loading.
+- Unread and read-receipt handling is hardened, giving fewer wrong unread markers. Unread dots that would not go away are fixed, as are needless jumps to the unread position when returning to a room.
+- Room aliases in `matrix.to` links resolve correctly.
+- A malformed location URI no longer crashes the app.
+- Dirac no longer alters the Matrix SDK's own data in place when saving state.
+
+## [v1.2.3] - 2026-03-29
+
+Rebuild of v1.2.2 with one visible change.
+
+### Changed
+
+- The configured app name is used on the welcome screen and for email notifications, and the sign-in page footer shows the app's own version number in place of links inherited from upstream.
+
+## [v1.2.2] - 2026-03-28
+
+Emergency desktop hotfix for the broken automatic update to v1.2.1. Features are otherwise the same as in v1.2.1.
+
+### Fixed
+
+- Desktop: the service worker is started again. Running without it was not an option, because the desktop app depends on it to load authenticated Matrix media.
+- Desktop: the app registers the service worker file that the build really produces. It had been pointing at a file that did not exist.
+- The service worker once more intercepts only Matrix media requests and leaves the desktop app's own locally served pages alone.
+
+## [v1.2.1] - 2026-03-28
+
+Rebuild of v1.2.0 with no user-visible changes.
+
+## [v1.2.0] - 2026-03-28
+
+A large release built around encrypted message search, a much more capable image viewer, pinned rooms, reworked notifications and encryption recovery.
+
+### Added
+
+- Encrypted message search. Messages in encrypted rooms are indexed locally and reliably, with continuous backfill of older history, handling of gaps in what has been fetched, reconciliation of the index with the room, and a check that the browser provides the storage (OPFS) the index needs.
+- Searching many encrypted rooms at once is efficient and pages through results with a cursor. Encrypted and unencrypted rooms are searched by clearly separate paths.
+- More search filters: audio and other media, before and after dates, rooms, link domains, reactions and mentioned users. More message types are covered as well.
+- Search results show reaction summaries, placeholders for files and result counters, have redesigned buttons and icons, and open the matching message or thread more dependably.
+- Search has its own section in settings, a per-room screen for managing the search index, a shortcut to search indexing in the room header, and clearer controls for resetting or deleting an index.
+- The image viewer gains a gallery for each message, a horizontal strip of thumbnails, redesigned previous and next controls and better centering. Replies can target one specific image, and the viewer stays open more reliably.
+- Image metadata can be inspected: generation metadata with improved parsing for ComfyUI and A1111, character card metadata, buttons that copy the text, and a more readable layout.
+- Thumbnails are generated for images, and by default the timeline uses a thumbnail when one is available.
+- New image display options: whether images are shrunk or cropped to fit by default, an optional switch of fit while hovering, and a choice between wrapping rows and a carousel for compacted image groups. Loading spinners show up less often.
+- Tweet and X previews have better text, counters for replies, views, reposts and comments, GIF support, and a control to collapse long text again.
+- Rooms can be pinned and reordered by drag and drop. Pinned rooms and muted rooms behave independently of the main room section.
+- Recent Mentions for rooms, with entry points in the room interface and scans for plain-text mentions that run in limited batches.
+- Recovery flows for encryption.
+- The member list groups members by presence, shows a count for each group and presence icons, and dims offline members.
+- An option for round avatars, including a round-avatar view of who is following the conversation.
+- Message settings have a settings tab of their own.
+
+### Changed
+
+- The policy that decides room notifications, and their delivery, was reworked. A change to a room's notification setting takes effect immediately.
+- Notification preferences and the notification menu have improved controls and layout. Fetching of highlights, the first load of notifications, and the visuals when notifications update are better too.
+- In the room list the whole room button is clickable, mention-only channels handle unread state better, and the navigation structure is tidier.
+- Device verification is handled better, and decryption failures and other encryption states show the actual error.
+- Twitter-style emoji are the default.
+- In the search reaction filter, several emoji can be selected at once, custom emoji show their media ID and how often they are used, and Unicode emoji are displayed more clearly.
+- Wording was clarified across several settings and actions. Where the old flow only gave instructions, there is now a button that performs the action directly.
+- matrix-js-sdk is updated from 40.2.0 to 41.2.0.
+
+### Fixed
+
+- Search: redundant indexing, the full-text index drifting out of step, hidden text being indexed, wrong URL extraction, empty results after a refresh, `DataCloneError` failures in the index worker, and WebAssembly asset path problems.
+- Image viewer and media: trouble reopening the viewer, clicks passing through when switching images quickly, scrollbar styling, sticker animation and thumbnails, and the handling of richer metadata in the timeline and the viewer.
+- Notifications: server-side notifications that got stuck, false unread markers that would not clear, mention notifications arriving late, and notification sounds playing more than once.
+- The service worker keeps its session state, which makes emoji and profile pictures load reliably.
+- Temporary safeguards were added for web crypto and WebAssembly startup problems seen in real sessions. Recovery, for example, now explains when the browser context is not secure.
+- The splash screen shows a custom configured app name correctly.
+
+## [v1.1.4] - 2026-02-25
+
+### Fixed
+
+- Windows: update information for the built-in updater now includes Windows builds. It could previously be published with Linux builds only. Windows continues to be distributed solely as the NSIS (EXE) installer.
+- The About page shows the app's own version number.
+
+## [v1.1.3] - 2026-02-25
+
+### Added
+
+- A built-in updater in the desktop app.
+- First-class support for threads.
+- Image message compaction, experimental and switchable in settings. Consecutive messages from one user that contain image attachments and no text are drawn as a single compact message. Each one can still be handled separately, for example for reactions and replies.
+- A message menu item that copies the text of the message.
+- A message menu item that downloads the message's image attachment.
+- A message menu item that shows or hides deleted and edited text in that message, and a global setting for whether such text is visible by default.
+- Videos shorter than 5 minutes loop automatically.
+- Videos of 15 seconds or less play automatically, muted, when automatic media fetching is on.
+- The display name of the web app can be configured.
+
+### Changed
+
+- Link previews received numerous improvements.
+- Zooming in the image viewer by scrolling, dragging and clicking is far easier to use.
+- Polls have a minimum width.
+- The Matrix SDK is updated to the latest stable version.
+- Windows: the app is distributed only as an NSIS (EXE) installer. Anyone who installed from the MSI can switch by running the EXE installer once, and user data is kept.
+
+### Removed
+
+- The MSI installer for Windows.
+
+## [v1.1.0] - 2026-02-24
+
+First tagged release. The features it shipped are described under v1.1.3.

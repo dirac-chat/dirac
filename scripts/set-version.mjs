@@ -1,18 +1,13 @@
 #!/usr/bin/env node
-// One command to set the version everywhere, across BOTH repos.
+// Sets the version in every file that carries it.
 //
 //   npm run set-version <x.y.z>
 //
-// Updates every file that carries the version so a release is consistent and
-// you never hunt them down by hand:
-//   desktop: package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml,
-//            src-tauri/Cargo.lock, package-lock.json
-//   dirac:   web/package.json, web/package-lock.json  (the web client /
-//            displayed __APP_VERSION__; lives in the submodule)
+//   package.json, package-lock.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml,
+//   src-tauri/Cargo.lock, web/package.json, web/package-lock.json
 //
-// CI preflight enforces tauri.conf.json == package.json == Cargo.toml == tag.
-// The dirac/* edits land in the submodule working tree and must be committed in
-// the dirac repo (then the desktop submodule pointer bumped) -- see AGENTS.md.
+// `npm run release:prepare` calls this; `npm run release:check` (and the release
+// workflow) refuses a tag unless all seven agree with it.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -47,7 +42,7 @@ const bumpTopVersion = (s) => s.replace(/("version"\s*:\s*")[^"]+(")/, `$1${vers
 const bumpDiracLock = (s) =>
   s.replace(/("name"\s*:\s*"dirac",\s*\n\s*"version"\s*:\s*")[^"]+(")/g, `$1${version}$2`);
 
-// --- desktop / native release files ---
+// --- app shell ---
 edit('package.json', bumpTopVersion);
 edit('src-tauri/tauri.conf.json', bumpTopVersion);
 edit('src-tauri/Cargo.toml', (s) =>
@@ -59,8 +54,8 @@ edit('src-tauri/Cargo.lock', (s) =>
 );
 edit('package-lock.json', bumpDiracLock);
 
-// --- dirac web client (submodule): the displayed __APP_VERSION__ + lock sync ---
+// --- web client: the displayed __APP_VERSION__ + lock sync ---
 edit('web/package.json', bumpTopVersion);
 edit('web/package-lock.json', bumpDiracLock);
 
-console.log(`\nVersion set to ${version} (desktop + dirac). Review with: git diff && git -C web diff`);
+console.log(`\nVersion set to ${version} in all seven files. Review with: git diff`);

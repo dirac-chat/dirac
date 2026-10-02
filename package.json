@@ -1,7 +1,7 @@
 {
   "name": "dirac",
   "version": "1.9.2",
-  "description": "A Matrix chat client",
+  "description": "A Matrix chat client for desktop, Android and the web",
   "main": "index.js",
   "engines": {
     "node": ">=24.0.0"
@@ -13,7 +13,11 @@
     "android:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Dev",
     "android:check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Check",
     "android:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-android.ps1",
-    "set-version": "node scripts/set-version.mjs"
+    "set-version": "node scripts/set-version.mjs",
+    "changelog": "node scripts/changelog.mjs",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "release:check": "node scripts/release.mjs check",
+    "test": "node --test \"scripts/*.test.mjs\""
   },
   "keywords": [],
   "author": "Dirac contributors",
