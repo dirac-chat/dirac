@@ -31,9 +31,9 @@ import FocusTrap from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
-import { MatrixClient, Method, RoomType } from 'matrix-js-sdk';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../../backend/hooks';
+import { JsonValue } from '../../../../backend/protocol.gen';
 import { RoomTopicViewer } from '../../../components/room-topic-viewer';
 import { RoomCard, RoomCardBase, RoomCardGrid } from '../../../components/room-card';
 import { ExploreServerPathSearchParams } from '../../paths';
@@ -46,6 +46,28 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { PopOut } from '../../../components/popout';
+
+const SPACE_ROOM_TYPE = 'm.space';
+
+type PublicRoom = {
+  room_id: string;
+  canonical_alias?: string;
+  avatar_url?: string;
+  name?: string;
+  topic?: string;
+  num_joined_members: number;
+  room_type?: string;
+};
+type PublicRoomsResponse = {
+  chunk: PublicRoom[];
+  next_batch?: string;
+  prev_batch?: string;
+  total_room_count_estimate?: number;
+};
+type ThirdPartyProtocols = Record<
+  string,
+  { instances: { instance_id?: string; network_id: string; desc: string }[] }
+>;
 
 const useServerSearchParams = (searchParams: URLSearchParams): ExploreServerPathSearchParams =>
   useMemo(
@@ -72,7 +94,7 @@ const useRoomTypeFilters = (): RoomTypeFilter[] =>
       },
       {
         title: 'Spaces',
-        value: RoomType.Space,
+        value: SPACE_ROOM_TYPE,
       },
       {
         title: 'Rooms',
@@ -154,12 +176,17 @@ function ThirdPartyProtocolsSelector({
   instanceId?: string;
   onChange: (instanceId?: string) => void;
 }) {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const command = useCommand();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const { data } = useQuery({
-    queryKey: ['thirdparty', 'protocols'],
-    queryFn: () => mx.getThirdpartyProtocols(),
+    queryKey: [account, 'thirdparty', 'protocols'],
+    queryFn: async () =>
+      (await command('raw.request', {
+        method: 'GET',
+        path: '/_matrix/client/v3/thirdparty/protocols',
+      })) as ThirdPartyProtocols | null,
   });
 
   const handleInstanceSelect: MouseEventHandler<HTMLButtonElement> = (evt): void => {
@@ -345,9 +372,9 @@ function LimitButton({ limit, onLimitChange }: LimitButtonProps) {
 
 export function PublicRooms() {
   const { server } = useParams();
-  const mx = useMatrixClient();
-  const userId = mx.getUserId();
-  const userServer = userId && getMxIdServer(userId);
+  const userId = useAccount();
+  const command = useCommand();
+  const userServer = getMxIdServer(userId);
   const allRooms = useAtomValue(allRoomsAtom);
   const { navigateSpace, navigateRoom } = useRoomNavigate();
   const screenSize = useScreenSizeContext();
@@ -380,26 +407,25 @@ export function PublicRooms() {
     const roomType: string | null | undefined =
       serverSearchParams.type === 'null' ? null : serverSearchParams.type;
 
-    return mx.http.authedRequest<Awaited<ReturnType<MatrixClient['publicRooms']>>>(
-      Method.Post,
-      '/publicRooms',
-      {
-        server,
-      },
-      {
-        limit,
-        since: serverSearchParams.since,
-        filter: {
-          generic_search_term: serverSearchParams.term,
-          room_types: roomType !== undefined ? [roomType] : undefined,
-        },
-        third_party_instance_id: serverSearchParams.instance,
-      }
-    );
-  }, [mx, server, serverSearchParams]);
+    // What is not set is left out: a homeserver reads `null` as a value.
+    const filter: Record<string, JsonValue> = {};
+    if (serverSearchParams.term) filter.generic_search_term = serverSearchParams.term;
+    if (roomType !== undefined) filter.room_types = [roomType];
+    const body: Record<string, JsonValue> = { limit, filter };
+    if (serverSearchParams.since) body.since = serverSearchParams.since;
+    if (serverSearchParams.instance) body.third_party_instance_id = serverSearchParams.instance;
+
+    return command('raw.request', {
+      method: 'POST',
+      path: '/_matrix/client/v3/publicRooms',
+      query: server ? [['server', server]] : undefined,
+      body,
+    }) as Promise<PublicRoomsResponse>;
+  }, [command, server, serverSearchParams]);
 
   const { data, isLoading, error } = useQuery({
     queryKey: [
+      userId,
       server,
       'publicRooms',
       serverSearchParams.limit,
@@ -600,7 +626,7 @@ export function PublicRooms() {
                               memberCount={chunkRoom.num_joined_members}
                               roomType={chunkRoom.room_type}
                               onView={
-                                chunkRoom.room_type === RoomType.Space
+                                chunkRoom.room_type === SPACE_ROOM_TYPE
                                   ? navigateSpace
                                   : navigateRoom
                               }

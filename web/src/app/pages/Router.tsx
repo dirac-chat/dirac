@@ -13,6 +13,7 @@ import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
   CREATE_PATH,
   DIRECT_PATH,
+  EXPLORE_PATH,
   HOME_PATH,
   INBOX_PATH,
   LOGIN_PATH,
@@ -20,11 +21,14 @@ import {
   RESET_PASSWORD_PATH,
   SPACE_PATH,
   _CREATE_PATH,
+  _FEATURED_PATH,
   _INVITES_PATH,
   _ROOM_PATH,
+  _SERVER_PATH,
 } from './paths';
 import {
   getAppPathFromHref,
+  getExploreFeaturedPath,
   getHomePath,
   getInboxInvitesPath,
   getLoginPath,
@@ -36,6 +40,7 @@ import { HomeCreateRoom } from './client/home/CreateRoom';
 import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
+import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -258,8 +263,32 @@ export const createRouter = (
           )}
           <Route path={_INVITES_PATH} element={<Invites />} />
         </Route>
-        {/* Explore, the notifications inbox, the lobby and search return here
-            as they move to the backend. */}
+        <Route
+          path={EXPLORE_PATH}
+          element={
+            <PageRoot
+              nav={
+                <MobileFriendlyPageNav path={EXPLORE_PATH}>
+                  <Explore />
+                </MobileFriendlyPageNav>
+              }
+            >
+              <Outlet />
+            </PageRoot>
+          }
+        >
+          {mobile ? null : (
+            <Route
+              index
+              loader={() => redirect(getExploreFeaturedPath())}
+              element={<WelcomePage />}
+            />
+          )}
+          <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
+          <Route path={_SERVER_PATH} element={<PublicRooms />} />
+        </Route>
+        {/* The notifications inbox, the lobby and search return here as they
+            move to the backend. */}
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>

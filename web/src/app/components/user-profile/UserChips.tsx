@@ -1,4 +1,5 @@
 import React, { MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import FocusTrap from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -23,6 +24,7 @@ import { getMxIdServer } from '../../utils/matrix';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { stopPropagation } from '../../utils/keyboard';
 import { copyToClipboard } from '../../utils/dom';
+import { getExploreServerPath } from '../../pages/pathUtils';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { RoomAvatar, RoomIcon } from '../room-avatar';
@@ -47,6 +49,8 @@ import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMed
 
 export function ServerChip({ server }: { server: string }) {
   const myServer = getMxIdServer(useAccount());
+  const navigate = useNavigate();
+  const closeProfile = useCloseUserRoomProfile();
   const [copied, setCopied] = useTimeoutToggle();
 
   const [cords, setCords] = useState<RectCords>();
@@ -88,6 +92,18 @@ export function ServerChip({ server }: { server: string }) {
                 }}
               >
                 <Text size="B300">Copy Server</Text>
+              </MenuItem>
+              <MenuItem
+                variant="Surface"
+                fill="None"
+                size="300"
+                radii="300"
+                onClick={() => {
+                  navigate(getExploreServerPath(server));
+                  closeProfile();
+                }}
+              >
+                <Text size="B300">Explore Community</Text>
               </MenuItem>
             </div>
             <Line size="300" />

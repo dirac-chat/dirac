@@ -11,13 +11,13 @@ import {
   joinPathComponent,
 } from '../../pathUtils';
 import { useClientConfig } from '../../../hooks/useClientConfig';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useAccount } from '../../../../backend/hooks';
 import { getMxIdServer } from '../../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 
 export function ExploreTab() {
-  const mx = useMatrixClient();
+  const userId = useAccount();
   const screenSize = useScreenSizeContext();
   const clientConfig = useClientConfig();
   const navigate = useNavigate();
@@ -41,7 +41,6 @@ export function ExploreTab() {
       navigate(getExploreFeaturedPath());
       return;
     }
-    const userId = mx.getUserId();
     const userServer = userId ? getMxIdServer(userId) : undefined;
     if (userServer) {
       navigate(getExploreServerPath(userServer));
@@ -54,7 +53,7 @@ export function ExploreTab() {
     <SidebarItem active={exploreSelected} as="button" type="button" onClick={handleExploreClick}>
       <SidebarItemTooltip tooltip="Explore Community">
         {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef} outlined>
+          <SidebarAvatar ref={triggerRef} outlined data-testid="explore-tab">
             <Icon src={Icons.Explore} filled={exploreSelected} />
           </SidebarAvatar>
         )}

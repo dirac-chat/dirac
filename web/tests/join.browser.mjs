@@ -112,7 +112,42 @@ const run = async (page) => {
   await page.waitForURL(/#\/!/, PATIENCE);
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
 
+  // The directory of the account's homeserver lists its public rooms. One
+  // is found by a search, joined from its card, and opened. A homeserver set
+  // up to keep its directory closed does not list the room; the page is then
+  // only checked to open.
+  const marker = `square-${Date.now()}`;
+  const square = await friend.createRoom({
+    name: `Town ${marker}`,
+    topic: 'Everyone welcome',
+    preset: 'public_chat',
+    visibility: 'public',
+  });
+  await friend.send(square, 'come on in');
+  const listed =
+    (await friend.get(`/directory/list/room/${encodeURIComponent(square)}`)).visibility ===
+    'public';
+  await page.getByTestId('explore-tab').click();
+  await page.waitForURL(/#\/explore\//, PATIENCE);
+  const search = page.locator('input[name="searchInput"]');
+  await search.waitFor(PATIENCE);
+  if (listed) {
+    await search.fill(marker);
+    await page.keyboard.press('Enter');
+    await page.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
+    await page.getByText('Everyone welcome').first().waitFor(PATIENCE);
+    await page.getByRole('button', { name: 'Join', exact: true }).click();
+    await page.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+    await title.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
+    await page.getByTestId('timeline').getByText('come on in').waitFor(PATIENCE);
+  } else {
+    await search.fill(marker);
+    await page.keyboard.press('Enter');
+    await page.getByText('No communities found!').waitFor(PATIENCE);
+  }
+
   assert.deepEqual(errors, []);
+  return { explore: listed ? true : 'directory closed' };
 };
 
 try {
@@ -130,10 +165,11 @@ try {
     })
   );
   const page = await context.newPage();
+  let outcome;
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   try {
-    await run(page);
+    outcome = await run(page);
   } catch (error) {
     // What the page showed when a step failed says more than the failure.
     const text = await page.evaluate(() => document.body.innerText).catch(() => '');
@@ -148,7 +184,14 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, create: true, join: true, invites: true, direct: true })
+    JSON.stringify({
+      browser: browserName,
+      create: true,
+      join: true,
+      invites: true,
+      direct: true,
+      ...outcome,
+    })
   );
   await context.close();
 } finally {
