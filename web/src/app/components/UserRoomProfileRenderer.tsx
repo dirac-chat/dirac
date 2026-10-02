@@ -7,20 +7,16 @@ import {
 } from './drawer/focusTrap';
 import { useCloseUserRoomProfile, useUserRoomProfileState } from '../state/hooks/userRoomProfile';
 import { UserRoomProfile } from './user-profile';
+import { ProfileRoomProvider } from './user-profile/context';
 import { UserRoomProfileState } from '../state/userRoomProfile';
-import { useAllJoinedRoomsSet, useGetRoom } from '../hooks/useGetRoom';
+import { useRoomSummary } from '../hooks/useRooms';
 import { stopPropagation } from '../utils/keyboard';
-import { SpaceProvider } from '../hooks/useSpace';
-import { RoomProvider } from '../hooks/useRoom';
 import { PopOut } from './popout';
 import { DialogErrorBoundary } from './error-boundary';
 
 function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) {
-  const { roomId, spaceId, userId, cords, position } = state;
-  const allJoinedRooms = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allJoinedRooms);
-  const room = getRoom(roomId);
-  const space = spaceId ? getRoom(spaceId) : undefined;
+  const { roomId, userId, cords, position } = state;
+  const room = useRoomSummary(roomId);
 
   const close = useCloseUserRoomProfile();
 
@@ -42,11 +38,9 @@ function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) 
           }}
         >
           <Menu style={{ width: toRem(340) }}>
-            <SpaceProvider value={space ?? null}>
-              <RoomProvider value={room}>
-                <UserRoomProfile userId={userId} />
-              </RoomProvider>
-            </SpaceProvider>
+            <ProfileRoomProvider value={roomId}>
+              <UserRoomProfile userId={userId} />
+            </ProfileRoomProvider>
           </Menu>
         </FocusTrap>
       }
@@ -54,6 +48,7 @@ function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) 
   );
 }
 
+/** Shows the profile a click on a user asked for, next to what was clicked. */
 export function UserRoomProfileRenderer() {
   const state = useUserRoomProfileState();
   const close = useCloseUserRoomProfile();

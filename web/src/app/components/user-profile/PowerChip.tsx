@@ -8,7 +8,6 @@ import {
   Icon,
   IconButton,
   Icons,
-  Line,
   Menu,
   MenuItem,
   RectCords,
@@ -24,25 +23,19 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../drawer/focusTrap';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { PowerColorBadge, PowerIcon } from '../power';
-import { useGetMemberPowerLevel, usePowerLevels } from '../../hooks/usePowerLevels';
-import { getPowers, usePowerLevelTags } from '../../hooks/usePowerLevelTags';
+import { IPowerLevels, useGetMemberPowerLevel } from '../../hooks/usePowerLevels';
+import { getPowers } from '../../hooks/usePowerLevelTags';
 import { stopPropagation } from '../../utils/keyboard';
 import { StateEvent } from '../../../types/matrix/room';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { RoomSettingsPage } from '../../state/roomSettings';
-import { useRoom } from '../../hooks/useRoom';
-import { useSpaceOptionally } from '../../hooks/useSpace';
 import { CutoutCard } from '../cutout-card';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { BreakWord } from '../../styles/Text.css';
-import { getPowerTagIconSrc, useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { powerTagIconSrc, useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { useProfileRoom } from './context';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { PopOut } from '../popout';
 
@@ -148,31 +141,40 @@ function SharedPowerAlert({ power, onCancel, onChange }: SharedPowerAlertProps) 
   );
 }
 
-export function PowerChip({ userId }: { userId: string }) {
-  const mx = useMatrixClient();
-  const room = useRoom();
-  const space = useSpaceOptionally();
-  const useAuthentication = useMediaAuthentication();
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
+/**
+ * The stored power levels with one user's level changed. A user set to the
+ * room's default level is taken off the list, as the default says the same.
+ */
+export const withUserPower = (
+  powerLevels: IPowerLevels,
+  userId: string,
+  power: number
+): IPowerLevels => {
+  const users = { ...powerLevels.users };
+  if (power === (powerLevels.users_default ?? 0)) delete users[userId];
+  else users[userId] = power;
+  return { ...powerLevels, users };
+};
 
-  const powerLevels = usePowerLevels(room);
-  const creators = useRoomCreators(room);
+export function PowerChip({ userId }: { userId: string }) {
+  const command = useCommand();
+  const mediaUrl = useMediaUrl();
+  const { roomId, powerLevels, creators } = useProfileRoom();
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const getMemberPowerLevel = useGetMemberPowerLevel(powerLevels);
   const { hasMorePower } = useMemberPowerCompare(creators, powerLevels);
 
-  const powerLevelTags = usePowerLevelTags(room, powerLevels);
-  const getMemberPowerTag = useGetMemberPowerTag(room, creators, powerLevels);
+  const powerLevelTags = usePowerTags(roomId, powerLevels);
+  const getMemberPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
-  const myUserId = mx.getSafeUserId();
+  const myUserId = useAccount();
   const canChangePowers =
     permissions.stateEvent(StateEvent.RoomPowerLevels, myUserId) &&
     (myUserId === userId ? true : hasMorePower(myUserId, userId));
 
   const tag = getMemberPowerTag(userId);
-  const tagIconSrc = tag.icon && getPowerTagIconSrc(mx, useAuthentication, tag.icon);
+  const tagIconSrc = tag.icon && powerTagIconSrc(mediaUrl, tag.icon);
 
   const [cords, setCords] = useState<RectCords>();
 
@@ -185,9 +187,19 @@ export function PowerChip({ userId }: { userId: string }) {
   const [powerState, changePower] = useAsyncCallback<undefined, Error, [number]>(
     useCallback(
       async (power: number) => {
-        await mx.setPowerLevel(room.roomId, userId, power);
+        // The change is made to the event as the room has it, not to the copy
+        // the room details carry, which has the defaults written out.
+        const type = StateEvent.RoomPowerLevels;
+        const [stored] = await command('room.getState', { roomId, type, stateKey: '' });
+        const content = (stored as { content?: IPowerLevels } | undefined)?.content ?? {};
+        await command('room.setState', {
+          roomId,
+          type,
+          stateKey: '',
+          content: withUserPower(content, userId, power),
+        });
       },
-      [mx, userId, room]
+      [command, userId, roomId]
     )
   );
   const changing = powerState.status === AsyncStatus.Loading;
@@ -200,7 +212,7 @@ export function PowerChip({ userId }: { userId: string }) {
     if (!canChangePowers) return;
     if (power === getMemberPowerLevel(userId)) return;
 
-    if (userId === mx.getSafeUserId()) {
+    if (userId === myUserId) {
       setTimeout(() => setSelfDemote(power), 100);
       return;
     }
@@ -209,16 +221,16 @@ export function PowerChip({ userId }: { userId: string }) {
       return;
     }
 
-    changePower(power);
+    changePower(power).catch(() => undefined);
   };
 
   const handleSelfDemote = (power: number) => {
     setSelfDemote(undefined);
-    changePower(power);
+    changePower(power).catch(() => undefined);
   };
   const handleSharedPower = (power: number) => {
     setSharedPower(undefined);
-    changePower(power);
+    changePower(power).catch(() => undefined);
   };
 
   return (
@@ -256,8 +268,7 @@ export function PowerChip({ userId }: { userId: string }) {
                 )}
                 {getPowers(powerLevelTags).map((power) => {
                   const powerTag = powerLevelTags[power];
-                  const powerTagIconSrc =
-                    powerTag.icon && getPowerTagIconSrc(mx, useAuthentication, powerTag.icon);
+                  const iconSrc = powerTag.icon && powerTagIconSrc(mediaUrl, powerTag.icon);
 
                   const selected = getMemberPowerLevel(userId) === power;
                   const canAssignPower = creators.has(myUserId)
@@ -274,11 +285,7 @@ export function PowerChip({ userId }: { userId: string }) {
                       aria-disabled={changing || !canChangePowers || !canAssignPower}
                       aria-pressed={selected}
                       before={<PowerColorBadge color={powerTag.color} />}
-                      after={
-                        powerTagIconSrc ? (
-                          <PowerIcon size="50" iconSrc={powerTagIconSrc} />
-                        ) : undefined
-                      }
+                      after={iconSrc ? <PowerIcon size="50" iconSrc={iconSrc} /> : undefined}
                       onClick={
                         canChangePowers && canAssignPower
                           ? () => handlePowerSelect(power)
@@ -290,33 +297,6 @@ export function PowerChip({ userId }: { userId: string }) {
                   );
                 })}
               </Box>
-              <Line size="300" />
-              <div style={{ padding: config.space.S100 }}>
-                <MenuItem
-                  variant="Surface"
-                  fill="None"
-                  size="300"
-                  radii="300"
-                  onClick={() => {
-                    if (room.isSpaceRoom()) {
-                      openSpaceSettings(
-                        room.roomId,
-                        space?.roomId,
-                        SpaceSettingsPage.PermissionsPage
-                      );
-                    } else {
-                      openRoomSettings(
-                        room.roomId,
-                        space?.roomId,
-                        RoomSettingsPage.PermissionsPage
-                      );
-                    }
-                    close();
-                  }}
-                >
-                  <Text size="B300">Manage Powers</Text>
-                </MenuItem>
-              </div>
             </Menu>
           </FocusTrap>
         }

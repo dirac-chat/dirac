@@ -38,6 +38,7 @@ import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { CreateRoomModalRenderer } from '../features/create-room';
+import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { OutboxManager } from '../features/outbox';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
@@ -169,6 +170,7 @@ export const createRouter = (
                       <FeatureErrorBoundary label="Create space">
                         <CreateSpaceModalRenderer />
                       </FeatureErrorBoundary>
+                      <UserRoomProfileRenderer />
                     </ClientCapabilities>
                   </ClientRoomsNotificationPreferences>
                 </ClientBindAtoms>

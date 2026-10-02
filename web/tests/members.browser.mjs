@@ -1,0 +1,214 @@
+// Drives the member list and user profiles of the real app against a real
+// homeserver: the list under its power tags, search, a profile opened from
+// the list and from a message, a power change, kicking, inviting, banning and
+// their undoing. It needs what the `app` suite needs, and three accounts.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+
+const errors = [];
+const consoleLines = [];
+
+const run = async (page) => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const stranger = await device(homeserver, accounts[2]);
+  const localpart = (userId) => userId.slice(1).split(':')[0];
+
+  // A room with a moderator in it, who has said something.
+  const hall = await me.createRoom({
+    name: 'Guild hall',
+    preset: 'private_chat',
+    invite: [friend.userId],
+    // The room's creator is left out: newer room versions give creators
+    // their power without listing them, and refuse a list that names one.
+    power_level_content_override: { users: { [friend.userId]: 50 } },
+  });
+  await friend.join(hall);
+  await friend.send(hall, 'reporting for duty');
+  // A second room both are in, for the mutual rooms of the profile.
+  const annex = await me.createRoom({
+    name: 'Annex',
+    preset: 'private_chat',
+    invite: [friend.userId],
+  });
+  await friend.join(annex);
+
+  const memberEvent = (userId) =>
+    me
+      .get(`/rooms/${encodeURIComponent(hall)}/state/m.room.member/${encodeURIComponent(userId)}`)
+      .catch(() => ({}));
+  const membershipIs = (userId, membership) =>
+    eventually(async () => (await memberEvent(userId)).membership === membership, PATIENCE);
+  const powerLevels = () => me.get(`/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels/`);
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.locator(`[data-room-id="${hall}"]`).getByText('Guild hall').click(PATIENCE);
+  const timeline = page.getByTestId('timeline');
+  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+
+  // The member list opens from the header, with everyone under their power.
+  const membersButton = page.getByRole('button', { name: 'Members', exact: true });
+  const drawer = page.getByTestId('members-drawer');
+  if ((await drawer.count()) === 0) await membersButton.click();
+  await drawer.getByText('2 Members').waitFor(PATIENCE);
+  const row = (userId) => drawer.locator(`[data-user-id="${userId}"]`);
+  await row(me.userId).waitFor(PATIENCE);
+  await row(friend.userId).waitFor(PATIENCE);
+  await drawer.getByText(/^(Founder|Admin) — 1$/).waitFor(PATIENCE);
+  await drawer.getByText('Moderator — 1').waitFor(PATIENCE);
+  const order = await drawer
+    .locator('[data-user-id]')
+    .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-user-id')));
+  assert.deepEqual(order, [me.userId, friend.userId]);
+
+  // It closes and opens again, and a wide window remembers which.
+  await drawer.getByRole('button', { name: 'Close members' }).click();
+  await drawer.waitFor({ state: 'detached' });
+  await membersButton.click();
+  await drawer.waitFor();
+
+  // A search narrows it down.
+  const search = drawer.locator('#members-drawer-search');
+  await search.fill(localpart(friend.userId));
+  await drawer.getByText('1 Result').waitFor(PATIENCE);
+  assert.equal(await row(me.userId).count(), 0);
+  await search.fill('');
+  await row(me.userId).waitFor(PATIENCE);
+
+  // A member's profile opens beside the list: who they are, their power, and
+  // the rooms shared with them.
+  const profile = page.getByTestId('user-profile');
+  await row(friend.userId).click();
+  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await profile.getByText('2 Mutual Rooms').waitFor(PATIENCE);
+
+  // Their power is changed from the profile.
+  await profile.getByRole('button', { name: 'Moderator' }).click();
+  await page.getByRole('button', { name: 'Member', exact: true }).click();
+  await eventually(async () => !(await powerLevels()).users?.[friend.userId], PATIENCE);
+  await profile.getByRole('button', { name: 'Member', exact: true }).waitFor(PATIENCE);
+  await drawer.getByText('Member — 1').waitFor(PATIENCE);
+
+  // They are kicked, with a reason the profile then shows.
+  await profile.getByPlaceholder('Reason').fill('left the gate open');
+  await profile.getByRole('button', { name: 'Kick', exact: true }).click();
+  await membershipIs(friend.userId, 'leave');
+  assert.equal((await memberEvent(friend.userId)).reason, 'left the gate open');
+  await profile.getByText('Kicked User').waitFor(PATIENCE);
+  await profile.getByText('left the gate open').waitFor(PATIENCE);
+  await drawer.getByText('1 Members').waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await profile.waitFor({ state: 'detached' });
+
+  // The list has them under those who left. From there they are banned, and
+  // unbanned again.
+  const pickFilter = async (from, to) => {
+    await drawer.getByRole('button', { name: from, exact: true }).click();
+    await page.getByRole('button', { name: to, exact: true }).click();
+  };
+  await pickFilter('Joined', 'Left');
+  await row(friend.userId).click();
+  await profile.getByRole('button', { name: 'Ban', exact: true }).click();
+  await membershipIs(friend.userId, 'ban');
+  await profile.getByText('Banned User').waitFor(PATIENCE);
+  await profile.getByRole('button', { name: 'Unban', exact: true }).click();
+  await membershipIs(friend.userId, 'leave');
+  await page.keyboard.press('Escape');
+  await profile.waitFor({ state: 'detached' });
+
+  // Someone is invited from the room's menu, and the invitation is taken
+  // back from their profile.
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
+  await page.locator('textarea[name="reasonInput"]').fill('come and see');
+  await page.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await membershipIs(stranger.userId, 'invite');
+  await page.keyboard.press('Escape');
+  await pickFilter('Left', 'Invited');
+  await row(stranger.userId).click(PATIENCE);
+  await profile.getByText('Invited User').waitFor(PATIENCE);
+  await profile.getByText('come and see').waitFor(PATIENCE);
+  await profile.getByRole('button', { name: 'Cancel Invite' }).click();
+  await membershipIs(stranger.userId, 'leave');
+  await page.keyboard.press('Escape');
+  await profile.waitFor({ state: 'detached' });
+
+  // A click on who wrote a message opens the same profile, and from there a
+  // conversation with them.
+  await timeline
+    .locator(`button[data-user-id="${friend.userId}"]`)
+    .filter({ has: page.locator('svg, img') })
+    .first()
+    .click();
+  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await profile.getByRole('button', { name: 'Message', exact: true }).click();
+  await page.waitForURL(/#\/direct\/create/, PATIENCE);
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  try {
+    await run(page);
+  } catch (error) {
+    // What the page showed when a step failed says more than the failure.
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['URL', page.url()].join(': '));
+    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    if (process.env.ROOM_TEST_SCREENSHOT) {
+      await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+    }
+    throw error;
+  }
+  if (process.env.ROOM_TEST_SCREENSHOT) {
+    await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+  }
+  console.log(
+    JSON.stringify({ browser: browserName, list: true, profile: true, moderation: true })
+  );
+  await context.close();
+} finally {
+  await browser.close();
+}

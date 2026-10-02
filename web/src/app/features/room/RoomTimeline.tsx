@@ -69,6 +69,8 @@ import { createMentionElement, isEmptyEditor, moveCursor } from '../../component
 import { roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
+import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { MessageContent } from '../../components/RenderMessageContent';
@@ -466,6 +468,8 @@ export function RoomTimeline({
   onEdit,
 }: RoomTimelineProps) {
   const { roomId } = room;
+  const openUserRoomProfile = useOpenUserRoomProfile();
+  const spaceId = useSpaceIdOptionally();
   const account = useAccount();
   const command = useCommand();
   const media = useMediaClient();
@@ -845,11 +849,21 @@ export function RoomTimeline({
     [findItem, setFollowingState]
   );
 
-  const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback((evt) => {
-    // The user profile has not moved to the backend yet.
-    evt.preventDefault();
-    evt.stopPropagation();
-  }, []);
+  const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback(
+    (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      const userId = evt.currentTarget.getAttribute('data-user-id');
+      if (!userId) return;
+      openUserRoomProfile(
+        roomId,
+        spaceId ?? undefined,
+        userId,
+        evt.currentTarget.getBoundingClientRect()
+      );
+    },
+    [roomId, spaceId, openUserRoomProfile]
+  );
 
   const handleUsernameClick: MouseEventHandler<HTMLButtonElement> = useCallback(
     (evt) => {

@@ -1,10 +1,10 @@
 import { Box, Button, color, config, Icon, Icons, Spinner, Text, Input } from 'folds';
 import React, { useCallback, useRef } from 'react';
-import { useRoom } from '../../hooks/useRoom';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useCommand } from '../../../backend/hooks';
+import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -64,8 +64,8 @@ type UserBanAlertProps = {
   ts?: number;
 };
 export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBanAlertProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const command = useCommand();
+  const roomId = useProfileRoomId();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
@@ -74,8 +74,8 @@ export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBan
 
   const [unbanState, unban] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await mx.unban(room.roomId, userId);
-    }, [mx, room, userId])
+      await command('room.unban', { roomId, userId });
+    }, [command, roomId, userId])
   );
   const banning = unbanState.status === AsyncStatus.Loading;
   const error = unbanState.status === AsyncStatus.Error;
@@ -118,7 +118,7 @@ export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBan
               size="300"
               variant="Critical"
               radii="300"
-              onClick={unban}
+              onClick={() => unban().catch(() => undefined)}
               before={banning && <Spinner size="100" variant="Critical" fill="Solid" />}
               disabled={banning}
             >
@@ -139,8 +139,8 @@ type UserInviteAlertProps = {
   ts?: number;
 };
 export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: UserInviteAlertProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const command = useCommand();
+  const roomId = useProfileRoomId();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
@@ -149,8 +149,8 @@ export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: User
 
   const [kickState, kick] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await mx.kick(room.roomId, userId);
-    }, [mx, room, userId])
+      await command('room.kick', { roomId, userId });
+    }, [command, roomId, userId])
   );
   const kicking = kickState.status === AsyncStatus.Loading;
   const error = kickState.status === AsyncStatus.Error;
@@ -195,7 +195,7 @@ export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: User
               fill="Soft"
               outlined
               radii="300"
-              onClick={kick}
+              onClick={() => kick().catch(() => undefined)}
               before={kicking && <Spinner size="100" variant="Success" fill="Soft" />}
               disabled={kicking}
             >
@@ -215,8 +215,8 @@ type UserModerationProps = {
   canInvite: boolean;
 };
 export function UserModeration({ userId, canKick, canBan, canInvite }: UserModerationProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const command = useCommand();
+  const roomId = useProfileRoomId();
   const reasonInputRef = useRef<HTMLInputElement>(null);
 
   const getReason = useCallback((): string | undefined => {
@@ -229,20 +229,20 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
 
   const [kickState, kick] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await mx.kick(room.roomId, userId, getReason());
-    }, [mx, room, userId, getReason])
+      await command('room.kick', { roomId, userId, reason: getReason() });
+    }, [command, roomId, userId, getReason])
   );
 
   const [banState, ban] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await mx.ban(room.roomId, userId, getReason());
-    }, [mx, room, userId, getReason])
+      await command('room.ban', { roomId, userId, reason: getReason() });
+    }, [command, roomId, userId, getReason])
   );
 
   const [inviteState, invite] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await mx.invite(room.roomId, userId, getReason());
-    }, [mx, room, userId, getReason])
+      await command('room.invite', { roomId, userId, reason: getReason() });
+    }, [command, roomId, userId, getReason])
   );
 
   const disabled =
@@ -296,7 +296,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.ArrowRight} />
                 )
               }
-              onClick={invite}
+              onClick={() => invite().catch(() => undefined)}
               disabled={disabled}
             >
               <Text size="B300">Invite</Text>
@@ -316,7 +316,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.ArrowLeft} />
                 )
               }
-              onClick={kick}
+              onClick={() => kick().catch(() => undefined)}
               disabled={disabled}
             >
               <Text size="B300">Kick</Text>
@@ -336,7 +336,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.Prohibited} />
                 )
               }
-              onClick={ban}
+              onClick={() => ban().catch(() => undefined)}
               disabled={disabled}
             >
               <Text size="B300">Ban</Text>

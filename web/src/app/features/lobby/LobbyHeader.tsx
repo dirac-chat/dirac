@@ -68,7 +68,7 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
         {invitePrompt && (
-          <InviteUserPrompt room={space} requestClose={() => setInvitePrompt(false)} />
+          <InviteUserPrompt roomId={space.roomId} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem

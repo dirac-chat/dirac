@@ -6,11 +6,14 @@ import { useMemberSortMenu } from '../hooks/useMemberSort';
 
 type MemberSortMenuProps = {
   requestClose: () => void;
+  /** The entries to offer; the old member list's own when absent. */
+  names?: string[];
   selected: number;
   onSelect: (index: number) => void;
 };
-export function MemberSortMenu({ selected, onSelect, requestClose }: MemberSortMenuProps) {
-  const memberSortMenu = useMemberSortMenu();
+export function MemberSortMenu({ names, selected, onSelect, requestClose }: MemberSortMenuProps) {
+  const defaults = useMemberSortMenu();
+  const memberSortMenu = names ? names.map((name) => ({ name })) : defaults;
 
   return (
     <FocusTrap

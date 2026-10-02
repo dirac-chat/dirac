@@ -1,9 +1,13 @@
-import React, { useCallback } from 'react';
-import { Box, Icon, Icons, Spinner, Text, config } from 'folds';
+import React, { useCallback, useState } from 'react';
+import { Box, Icon, Icons, Line, Spinner, Text, config } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useParams } from 'react-router-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { RoomView } from './RoomView';
+import { MembersDrawer } from './MembersDrawer';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { Page, PageHeader } from '../../components/page';
@@ -59,6 +63,17 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const direct = useAtomValue(mDirectAtom).has(roomId);
   const markAsRead = useMarkAsRead();
 
+  // A wide window has room for the member list beside the room, and keeps
+  // it there from room to room. Elsewhere it opens over the room.
+  const desktop = useScreenSizeContext() === ScreenSize.Desktop;
+  const [membersBeside, setMembersBeside] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const [membersOver, setMembersOver] = useState(false);
+  const membersOpen = desktop ? membersBeside : membersOver;
+  const toggleMembers = () => {
+    if (desktop) setMembersBeside(!membersBeside);
+    else setMembersOver(!membersOver);
+  };
+
   useKeyDown(
     window,
     useCallback(
@@ -79,7 +94,33 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
 
   return (
     <Box grow="Yes">
-      <RoomView room={room} details={details} direct={direct} eventId={eventId} />
+      <RoomView
+        room={room}
+        details={details}
+        direct={direct}
+        eventId={eventId}
+        membersOpen={membersOpen}
+        onMembersToggle={toggleMembers}
+      />
+      {desktop && membersBeside && (
+        <>
+          <Line variant="Background" direction="Vertical" size="300" />
+          <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
+            <MembersDrawer roomId={roomId} onClose={() => setMembersBeside(false)} />
+          </PanelErrorBoundary>
+        </>
+      )}
+      {!desktop && (
+        <DrawerOrModal
+          open={membersOver}
+          scope="room-members"
+          label="Members"
+          mobilePresentation="fullscreen"
+          requestClose={() => setMembersOver(false)}
+        >
+          <MembersDrawer roomId={roomId} onClose={() => setMembersOver(false)} fill />
+        </DrawerOrModal>
+      )}
     </Box>
   );
 }

@@ -1,104 +1,29 @@
-import { Chip, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
-import React, { MouseEventHandler, useState } from 'react';
-import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
-import { isKeyHotkey } from 'is-hotkey';
+import { Chip, Text } from 'folds';
+import React from 'react';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { PowerColorBadge, PowerIcon } from '../power';
-import { getPowerTagIconSrc } from '../../hooks/useMemberPowerTag';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { stopPropagation } from '../../utils/keyboard';
-import { useRoom } from '../../hooks/useRoom';
-import { useSpaceOptionally } from '../../hooks/useSpace';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { SpaceSettingsPage } from '../../state/spaceSettings';
-import { RoomSettingsPage } from '../../state/roomSettings';
-import { PopOut } from '../popout';
+import { powerTagIconSrc } from '../../hooks/usePowerTags';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 
+// The menu this chip opened led to the room's permission settings; it comes
+// back with them.
 export function CreatorChip() {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const room = useRoom();
-  const space = useSpaceOptionally();
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
-
-  const [cords, setCords] = useState<RectCords>();
+  const mediaUrl = useMediaUrl();
   const tag = useRoomCreatorsTag();
-  const tagIconSrc = tag.icon && getPowerTagIconSrc(mx, useAuthentication, tag.icon);
-
-  const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setCords(evt.currentTarget.getBoundingClientRect());
-  };
-
-  const close = () => setCords(undefined);
+  const tagIconSrc = tag.icon && powerTagIconSrc(mediaUrl, tag.icon);
 
   return (
-    <PopOut
-      anchor={cords}
-      position="Bottom"
-      align="Start"
-      offset={4}
-      content={
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: close,
-            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-            allowOutsideClick: drawerAwareAllowOutsideClick,
-            escapeDeactivates: stopPropagation,
-            isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
-            isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
-          }}
-        >
-          <Menu>
-            <div style={{ padding: config.space.S100 }}>
-              <MenuItem
-                variant="Surface"
-                fill="None"
-                size="300"
-                radii="300"
-                onClick={() => {
-                  if (room.isSpaceRoom()) {
-                    openSpaceSettings(
-                      room.roomId,
-                      space?.roomId,
-                      SpaceSettingsPage.PermissionsPage
-                    );
-                  } else {
-                    openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.PermissionsPage);
-                  }
-                  close();
-                }}
-              >
-                <Text size="B300">Manage Powers</Text>
-              </MenuItem>
-            </div>
-          </Menu>
-        </FocusTrap>
-      }
+    <Chip
+      as="span"
+      variant="Success"
+      outlined
+      radii="Pill"
+      before={<PowerColorBadge color={tag.color} />}
+      after={tagIconSrc ? <PowerIcon size="50" iconSrc={tagIconSrc} /> : undefined}
     >
-      <Chip
-        variant="Success"
-        outlined
-        radii="Pill"
-        before={
-          cords ? (
-            <Icon size="50" src={Icons.ChevronBottom} />
-          ) : (
-            <PowerColorBadge color={tag.color} />
-          )
-        }
-        after={tagIconSrc ? <PowerIcon size="50" iconSrc={tagIconSrc} /> : undefined}
-        onClick={open}
-        aria-pressed={!!cords}
-      >
-        <Text size="B300" truncate>
-          {tag.name}
-        </Text>
-      </Chip>
-    </PopOut>
+      <Text size="B300" truncate>
+        {tag.name}
+      </Text>
+    </Chip>
   );
 }

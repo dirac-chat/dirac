@@ -6,15 +6,19 @@ import { useMembershipFilterMenu } from '../hooks/useMemberFilter';
 
 type MembershipFilterMenuProps = {
   requestClose: () => void;
+  /** The entries to offer; the old member list's own when absent. */
+  names?: string[];
   selected: number;
   onSelect: (index: number) => void;
 };
 export function MembershipFilterMenu({
+  names,
   selected,
   onSelect,
   requestClose,
 }: MembershipFilterMenuProps) {
-  const membershipFilterMenu = useMembershipFilterMenu();
+  const defaults = useMembershipFilterMenu();
+  const membershipFilterMenu = names ? names.map((name) => ({ name })) : defaults;
 
   return (
     <FocusTrap

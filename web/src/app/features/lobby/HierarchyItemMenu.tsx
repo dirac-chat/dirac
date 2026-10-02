@@ -149,7 +149,7 @@ function InviteMenuItem({
         </Text>
       </MenuItem>
       {invitePrompt && room && (
-        <InviteUserPrompt room={room} requestClose={() => setInvitePrompt(false)} />
+        <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
       )}
     </>
   );

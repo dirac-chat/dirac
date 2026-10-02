@@ -1,8 +1,6 @@
-import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
-import { Room } from 'matrix-js-sdk';
 import {
   PopOut,
   Menu,
@@ -20,22 +18,20 @@ import {
   Scroll,
   Avatar,
 } from 'folds';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAtomValue } from 'jotai';
 import { getMxIdServer } from '../../utils/matrix';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { stopPropagation } from '../../utils/keyboard';
 import { copyToClipboard } from '../../utils/dom';
-import { getExploreServerPath } from '../../pages/pathUtils';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { factoryRoomIdByAtoZ } from '../../utils/sort';
-import { useMutualRooms, useMutualRoomsSupport } from '../../hooks/useMutualRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useDirectRooms } from '../../pages/client/direct/useDirectRooms';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { RoomAvatar, RoomIcon } from '../room-avatar';
-import { getDirectRoomAvatarUrl, getRoomAvatarUrl } from '../../utils/room';
 import { nameInitials } from '../../utils/common';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { RoomSummary } from '../../../backend/protocol.gen';
+import { useRooms } from '../../hooks/useRooms';
+import { mDirectAtom } from '../../state/mDirectList';
+import { roomAvatarMxc } from '../../state/rooms';
 import { getMatrixToUser } from '../../plugins/matrix-to';
 import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -50,10 +46,7 @@ import {
 import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 
 export function ServerChip({ server }: { server: string }) {
-  const mx = useMatrixClient();
-  const myServer = getMxIdServer(mx.getSafeUserId());
-  const navigate = useNavigate();
-  const closeProfile = useCloseUserRoomProfile();
+  const myServer = getMxIdServer(useAccount());
   const [copied, setCopied] = useTimeoutToggle();
 
   const [cords, setCords] = useState<RectCords>();
@@ -95,18 +88,6 @@ export function ServerChip({ server }: { server: string }) {
                 }}
               >
                 <Text size="B300">Copy Server</Text>
-              </MenuItem>
-              <MenuItem
-                variant="Surface"
-                fill="None"
-                size="300"
-                radii="300"
-                onClick={() => {
-                  navigate(getExploreServerPath(server));
-                  closeProfile();
-                }}
-              >
-                <Text size="B300">Explore Community</Text>
               </MenuItem>
             </div>
             <Line size="300" />
@@ -232,22 +213,30 @@ export function ShareChip({ userId }: { userId: string }) {
 }
 
 type MutualRoomsData = {
-  rooms: Room[];
-  spaces: Room[];
-  directs: Room[];
+  rooms: RoomSummary[];
+  spaces: RoomSummary[];
+  directs: RoomSummary[];
 };
 
+const byRoomName = (a: RoomSummary, b: RoomSummary) =>
+  a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
+
 export function MutualRoomsChip({ userId }: { userId: string }) {
-  const mx = useMatrixClient();
-  const mutualRoomSupported = useMutualRoomsSupport();
-  const mutualRoomsState = useMutualRooms(userId);
+  const command = useCommand();
+  const myUserId = useAccount();
+  const rooms = useRooms();
+  const directs = useAtomValue(mDirectAtom);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const closeUserRoomProfile = useCloseUserRoomProfile();
-  const directs = useDirectRooms();
-  const useAuthentication = useMediaAuthentication();
 
-  const allJoinedRooms = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allJoinedRooms);
+  // The rooms this device knows the user to be in. They are asked for once
+  // per profile: the answer does not change while it is open.
+  const [mutualRoomsState, loadMutualRooms] = useAsyncCallback<string[], unknown, []>(
+    useCallback(async () => (await command('user.rooms', { userId })).shared, [command, userId])
+  );
+  useEffect(() => {
+    loadMutualRooms().catch(() => undefined);
+  }, [loadMutualRooms]);
 
   const [cords, setCords] = useState<RectCords>();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -266,36 +255,34 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
     };
 
     if (mutualRoomsState.status === AsyncStatus.Success) {
-      const mutualRooms = mutualRoomsState.data
-        .sort(factoryRoomIdByAtoZ(mx))
-        .map(getRoom)
-        .filter((room) => !!room);
-      mutualRooms.forEach((room) => {
-        if (room.isSpaceRoom()) {
-          data.spaces.push(room);
-          return;
-        }
-        if (directs.includes(room.roomId)) {
-          data.directs.push(room);
-          return;
-        }
-        data.rooms.push(room);
-      });
+      mutualRoomsState.data
+        .map((roomId) => rooms.get(roomId))
+        .filter((room): room is RoomSummary => !!room)
+        .sort(byRoomName)
+        .forEach((room) => {
+          if (room.isSpace) {
+            data.spaces.push(room);
+            return;
+          }
+          if (directs.has(room.roomId)) {
+            data.directs.push(room);
+            return;
+          }
+          data.rooms.push(room);
+        });
     }
     return data;
-  }, [mutualRoomsState, getRoom, directs, mx]);
+  }, [mutualRoomsState, rooms, directs]);
 
-  if (
-    userId === mx.getSafeUserId() ||
-    !mutualRoomSupported ||
-    mutualRoomsState.status === AsyncStatus.Error
-  ) {
+  if (userId === myUserId || mutualRoomsState.status === AsyncStatus.Error) {
     return null;
   }
 
-  const renderItem = (room: Room) => {
+  const mutualCount = mutual.rooms.length + mutual.spaces.length + mutual.directs.length;
+
+  const renderItem = (room: RoomSummary) => {
     const { roomId } = room;
-    const dm = directs.includes(roomId);
+    const dm = directs.has(roomId);
 
     return (
       <MenuItem
@@ -306,7 +293,7 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
         radii="300"
         style={{ paddingLeft: config.space.S100 }}
         onClick={() => {
-          if (room.isSpaceRoom()) {
+          if (room.isSpace) {
             navigateSpace(roomId);
           } else {
             navigateRoom(roomId);
@@ -315,14 +302,10 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
         }}
         before={
           <Avatar size="200" radii={dm ? '400' : '300'}>
-            {dm || room.isSpaceRoom() ? (
+            {dm || room.isSpace ? (
               <RoomAvatar
-                roomId={room.roomId}
-                src={
-                  dm
-                    ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-                    : getRoomAvatarUrl(mx, room, 96, useAuthentication)
-                }
+                roomId={roomId}
+                src={roomAvatarMxc(room, dm)}
                 alt={room.name}
                 renderFallback={() => (
                   <Text as="span" size="H6">
@@ -331,7 +314,7 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
                 )}
               />
             ) : (
-              <RoomIcon size="100" joinRule={room.getJoinRule()} roomType={room.getType()} />
+              <RoomIcon size="100" joinRule={room.joinRule} roomType={room.roomType} />
             )}
           </Avatar>
         }
@@ -415,15 +398,13 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
         variant="SurfaceVariant"
         radii="Pill"
         before={mutualRoomsState.status === AsyncStatus.Loading && <Spinner size="50" />}
-        disabled={
-          mutualRoomsState.status !== AsyncStatus.Success || mutualRoomsState.data.length === 0
-        }
+        disabled={mutualRoomsState.status !== AsyncStatus.Success || mutualCount === 0}
         onClick={open}
         aria-pressed={!!cords}
       >
         <Text size="B300">
           {mutualRoomsState.status === AsyncStatus.Success &&
-            `${mutualRoomsState.data.length} Mutual Rooms`}
+            `${mutualCount} Mutual ${mutualCount === 1 ? 'Room' : 'Rooms'}`}
           {mutualRoomsState.status === AsyncStatus.Loading && 'Mutual Rooms'}
         </Text>
       </Chip>
@@ -449,7 +430,7 @@ export function IgnoredUserAlert() {
 }
 
 export function OptionsChip({ userId }: { userId: string }) {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const [cords, setCords] = useState<RectCords>();
 
   const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -463,10 +444,8 @@ export function OptionsChip({ userId }: { userId: string }) {
 
   const [ignoreState, toggleIgnore] = useAsyncCallback(
     useCallback(async () => {
-      const users = ignoredUsers.filter((u) => u !== userId);
-      if (!ignored) users.push(userId);
-      await mx.setIgnoredUsers(users);
-    }, [mx, ignoredUsers, userId, ignored])
+      await command(ignored ? 'user.unignore' : 'user.ignore', { userIds: [userId] });
+    }, [command, userId, ignored])
   );
   const ignoring = ignoreState.status === AsyncStatus.Loading;
 
@@ -512,7 +491,7 @@ export function OptionsChip({ userId }: { userId: string }) {
                 size="300"
                 radii="300"
                 onClick={() => {
-                  toggleIgnore();
+                  toggleIgnore().catch(() => undefined);
                   close();
                 }}
                 before={

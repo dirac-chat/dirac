@@ -60,11 +60,15 @@ export function RoomView({
   details,
   direct,
   eventId,
+  membersOpen,
+  onMembersToggle,
 }: {
   room: RoomSummary;
   details: RoomDetails;
   direct: boolean;
   eventId?: string;
+  membersOpen: boolean;
+  onMembersToggle: () => void;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
@@ -108,7 +112,13 @@ export function RoomView({
   return (
     <Page ref={roomViewRef}>
       <PanelErrorBoundary label="Room header" variant="inline">
-        <RoomViewHeader room={room} direct={direct} />
+        <RoomViewHeader
+          room={room}
+          direct={direct}
+          canInvite={permissions.action('invite')}
+          membersOpen={membersOpen}
+          onMembersToggle={onMembersToggle}
+        />
       </PanelErrorBoundary>
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId]}>

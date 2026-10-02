@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `recovery`, `room` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `members`, `recovery`, `room` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -43,6 +43,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | |
 | indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
 | join | `node tests/join.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| members | `node tests/members.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | message-edit | `npm run test:message-edit:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
 | message-index | `node tests/message-index.browser.mjs` | 8083 | `FTS_BENCH_URL` | |
 | mobile-surfaces | `node tests/mobile-surfaces.browser.mjs` | 8085 | `MOBILE_SURFACES_TEST_URL` | `MOBILE_SURFACES_SCREENSHOT` |
@@ -74,6 +75,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 - **error-boundaries**: a crash in a panel, an inline area, a background feature, a dialog, a timeline event or a route stays contained and can be retried. Dialogs with nothing focusable open and close without errors.
 - **indexed-mentions**: Recent Mentions on the real index worker, on desktop and mobile. Covers paging, cancellation, edits, formatted-body parsing in the worker, agreement between the rendered text and the matcher, and the scan controls shown for names that have no searchable token.
 - **join**: the ways into a room, in the real app against a real homeserver. An account without rooms creates one, joins a public room by its address after seeing what it is, accepts an invite from someone it shares a room with, declines one from a stranger, starts a direct chat by user ID, and creates a space from the sidebar. It needs what `app` needs, and three accounts.
+- **members**: the member list and user profiles of the real app against a real homeserver. The list opens from the room header with its members under their power tags, closes, and narrows down by search and by membership. A profile opens from the list and from a message, shows the rooms shared with the user, and changes their power. A member is kicked with a reason, banned and unbanned; someone is invited from the room's menu with a reason, and the invitation is taken back. It needs what `app` needs, and three accounts.
 - **message-edit**: editing a message in place: beside an empty composer, saving, a failed save that keeps the draft, retry, cancel, and formatting applied while a save is pending.
 - **message-index**: the message index client on OPFS storage: cursor paging, a count that finishes after the first page, count cancellation, ranked search, and a mention scan that resets after an edit.
 - **mobile-surfaces**: full-screen pages and drawers on a 390 px viewport, Back handling with the browser and hash routers, nested surfaces, and the desktop presentation of the same components.

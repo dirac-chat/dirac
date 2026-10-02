@@ -29,17 +29,16 @@ import {
   Scroll,
   MenuItem,
 } from 'folds';
-import { Room } from 'matrix-js-sdk';
 import { isKeyHotkey } from 'is-hotkey';
 import FocusTrap from 'focus-trap-react';
 import { stopPropagation } from '../../utils/keyboard';
 import { useDirectUsers } from '../../hooks/useDirectUsers';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';
-import { Membership } from '../../../types/matrix/room';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useCommand } from '../../../backend/hooks';
+import { useMembers } from '../../hooks/useMembers';
 import { BreakWord } from '../../styles/Text.css';
 import { useAlive } from '../../hooks/useAlive';
 import { Drawer } from '../drawer/Drawer';
@@ -55,11 +54,12 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 const getUserIdString = (userId: string) => getMxIdLocalPart(userId) ?? userId;
 
 type InviteUserProps = {
-  room: Room;
+  roomId: string;
   requestClose: () => void;
 };
-export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
-  const mx = useMatrixClient();
+export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
+  const command = useCommand();
+  const members = useMembers(roomId);
   const alive = useAlive();
 
   const screenSize = useScreenSizeContext();
@@ -70,14 +70,13 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const directUsers = useDirectUsers();
   const [validUserId, setValidUserId] = useState<string>();
 
-  const filteredUsers = useMemo(
-    () =>
-      directUsers.filter((userId) => {
-        const membership = room.getMember(userId)?.membership;
-        return membership !== Membership.Join;
-      }),
-    [directUsers, room]
-  );
+  // The people the account talks to who are not in the room yet.
+  const filteredUsers = useMemo(() => {
+    const joined = new Set(
+      members.filter((member) => member.membership === 'joined').map((member) => member.userId)
+    );
+    return directUsers.filter((userId) => !joined.has(userId));
+  }, [directUsers, members]);
   const [result, search, resetSearch] = useAsyncSearch(
     filteredUsers,
     getUserIdString,
@@ -90,9 +89,9 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
-        await mx.invite(room.roomId, userId, reason);
+        await command('room.invite', { roomId, userId, reason });
       },
-      [mx, room]
+      [command, roomId]
     )
   );
 
@@ -113,12 +112,16 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
     const reasonInput = target?.reasonInput as HTMLTextAreaElement | undefined;
     const reason = reasonInput?.value.trim();
 
-    invite(validUserId, reason || undefined).then(() => {
-      if (alive()) {
-        handleReset();
-        if (reasonInput) reasonInput.value = '';
-      }
-    });
+    invite(validUserId, reason || undefined).then(
+      () => {
+        if (alive()) {
+          handleReset();
+          if (reasonInput) reasonInput.value = '';
+        }
+      },
+      // The failure shows from the state.
+      () => undefined
+    );
   };
 
   const handleSearchChange: ChangeEventHandler<HTMLInputElement> = (evt) => {

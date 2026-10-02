@@ -25,57 +25,55 @@ import {
   TooltipProvider,
   config,
 } from 'folds';
-import { MatrixClient, Room, RoomMember } from 'matrix-js-sdk';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import classNames from 'classnames';
 
 import * as css from './MembersDrawer.css';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useRoomMembers } from '../../hooks/useRoomMembers';
 import { UseStateProvider } from '../../components/UseStateProvider';
-import {
-  SearchItemStrGetter,
-  UseAsyncSearchOptions,
-  useAsyncSearch,
-} from '../../hooks/useAsyncSearch';
+import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { TypingIndicator } from '../../components/typing-indicator';
-import { getMemberDisplayName, getMemberSearchStr } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
-import { useSetSetting, useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
-import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useMembershipFilter, useMembershipFilterMenu } from '../../hooks/useMemberFilter';
-import { useMemberPowerSort, useMemberSort, useMemberSortMenu } from '../../hooks/useMemberSort';
-import { useGetMemberPowerLevel, usePowerLevelsContext } from '../../hooks/usePowerLevels';
+import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
-import { useSpaceOptionally } from '../../hooks/useSpace';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { useGetMemberPowerTag } from '../../hooks/useMemberPowerTag';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useMemberListItems } from '../../hooks/useMemberListItems';
-import { AvatarPresence, PresenceBadge } from '../../components/presence';
-import { Presence } from '../../hooks/useUserPresence';
 import { PopOut } from '../../components/popout';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { Member } from '../../../backend/protocol.gen';
+import { memberName, useMembers } from '../../hooks/useMembers';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { useGetPowerTag } from '../../hooks/usePowerTags';
+import {
+  MEMBER_FILTERS,
+  MEMBER_ORDERS,
+  isMemberListHeader,
+  memberListItems,
+  memberSearchStrings,
+} from './memberList';
+
+const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
+const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
+const NO_POWER_LEVELS: IPowerLevels = {};
+const NOBODY: string[] = [];
 
 type MemberDrawerHeaderProps = {
-  room: Room;
+  joinedCount: number;
+  onClose: () => void;
 };
-function MemberDrawerHeader({ room }: MemberDrawerHeaderProps) {
-  const setPeopleDrawer = useSetSetting(settingsAtom, 'isPeopleDrawer');
-
+function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
   return (
     <Header className={css.MembersDrawerHeader} variant="Background" size="600">
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Text title={`${room.getJoinedMemberCount()} Members`} size="H5" truncate>
-            {`${millify(room.getJoinedMemberCount())} Members`}
+          <Text title={`${joinedCount} Members`} size="H5" truncate>
+            {`${millify(joinedCount)} Members`}
           </Text>
         </Box>
         <Box shrink="No" alignItems="Center">
@@ -93,7 +91,8 @@ function MemberDrawerHeader({ room }: MemberDrawerHeaderProps) {
               <IconButton
                 ref={triggerRef}
                 variant="Background"
-                onClick={() => setPeopleDrawer(false)}
+                onClick={onClose}
+                aria-label="Close members"
               >
                 <Icon src={Icons.Cross} />
               </IconButton>
@@ -106,59 +105,31 @@ function MemberDrawerHeader({ room }: MemberDrawerHeaderProps) {
 }
 
 type MemberItemProps = {
-  mx: MatrixClient;
-  useAuthentication: boolean;
-  room: Room;
-  member: RoomMember;
+  member: Member;
   onClick: MouseEventHandler<HTMLButtonElement>;
   pressed?: boolean;
   typing?: boolean;
 };
-function MemberItem({
-  mx,
-  useAuthentication,
-  room,
-  member,
-  onClick,
-  pressed,
-  typing,
-}: MemberItemProps) {
-  const name =
-    getMemberDisplayName(room, member.userId) ?? getMxIdLocalPart(member.userId) ?? member.userId;
-  const avatarMxcUrl = member.getMxcAvatarUrl();
-  const avatarUrl = avatarMxcUrl
-    ? mx.mxcUrlToHttp(avatarMxcUrl, 100, 100, 'crop', undefined, false, useAuthentication)
-    : undefined;
-  const presence = mx.getUser(member.userId)?.presence as Presence | undefined;
-  const isOffline = !presence || presence === Presence.Offline;
-  const showPresence = presence && presence !== Presence.Offline;
+function MemberItem({ member, onClick, pressed, typing }: MemberItemProps) {
+  const name = memberName(member, member.userId);
 
   return (
     <MenuItem
-      style={{ padding: `0 ${config.space.S200}`, opacity: isOffline ? 0.62 : undefined }}
+      style={{ padding: `0 ${config.space.S200}` }}
       aria-pressed={pressed}
       data-user-id={member.userId}
       variant="Background"
       radii="400"
       onClick={onClick}
       before={
-        <AvatarPresence
-          variant="Background"
-          badge={
-            showPresence ? (
-              <PresenceBadge presence={presence} size="200" status={undefined} />
-            ) : null
-          }
-        >
-          <Avatar size="200">
-            <UserAvatar
-              userId={member.userId}
-              src={avatarUrl ?? undefined}
-              alt={name}
-              renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-            />
-          </Avatar>
-        </AvatarPresence>
+        <Avatar size="200">
+          <UserAvatar
+            userId={member.userId}
+            src={member.avatarUrl}
+            alt={name}
+            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+          />
+        </Avatar>
       }
       after={
         typing && (
@@ -184,67 +155,61 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   },
 };
 
-const mxIdToName = (mxId: string) => getMxIdLocalPart(mxId) ?? mxId;
-const getRoomMemberStr: SearchItemStrGetter<RoomMember> = (m, query) =>
-  getMemberSearchStr(m, query, mxIdToName);
-
 type MembersDrawerProps = {
-  room: Room;
+  roomId: string;
+  onClose: () => void;
+  /** Takes the width it is given instead of the width of a side panel. */
+  fill?: boolean;
 };
-export function MembersDrawer({ room }: MembersDrawerProps) {
-  const mx = useMatrixClient();
-  // Subscribed here rather than in the parent view so membership/power-level
-  // churn re-renders only the drawer, not the whole room timeline and input.
-  const members = useRoomMembers(mx, room.roomId);
-  const useAuthentication = useMediaAuthentication();
+/**
+ * The members of a room under their power tags. It opens its own streams,
+ * so membership and power level changes re-render the list and not the
+ * room beside it.
+ */
+export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
+  const account = useAccount();
+  const details = useRoomDetails(roomId);
+  const members = useMembers(roomId);
+  const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
-  const powerLevels = usePowerLevelsContext();
-  const creators = useRoomCreators(room);
-  const getPowerTag = useGetMemberPowerTag(room, creators, powerLevels);
-  const getPowerLevel = useGetMemberPowerLevel(powerLevels);
 
-  const fetchingMembers = members.length < room.getJoinedMemberCount();
+  const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
+  const creators = useMemo(() => new Set(details?.creators ?? []), [details?.creators]);
+  const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
+
+  const joinedCount = details?.summary.joinedCount ?? 0;
+  const fetchingMembers = !details?.membersLoaded;
   const openUserRoomProfile = useOpenUserRoomProfile();
-  const space = useSpaceOptionally();
+  const spaceId = useSpaceIdOptionally();
   const openProfileUserId = useUserRoomProfileState()?.userId;
 
-  const membershipFilterMenu = useMembershipFilterMenu();
-  const sortFilterMenu = useMemberSortMenu();
-  const [sortFilterIndex, setSortFilterIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
-  const [membershipFilterIndex, setMembershipFilterIndex] = useState(0);
-
-  const membershipFilter = useMembershipFilter(membershipFilterIndex, membershipFilterMenu);
-  const memberSort = useMemberSort(sortFilterIndex, sortFilterMenu);
-  const memberPowerSort = useMemberPowerSort(creators, getPowerLevel);
-
-  const typingMembers = useRoomTypingMember(room.roomId);
+  const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
+  const [filterIndex, setFilterIndex] = useState(0);
+  const filter = MEMBER_FILTERS[filterIndex] ?? MEMBER_FILTERS[0];
+  const order = MEMBER_ORDERS[orderIndex] ?? MEMBER_ORDERS[0];
 
   const sortedMembers = useMemo(
-    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn),
-    [members, membershipFilter, memberSort]
+    () => members.filter(filter.matches).sort(order.compare),
+    [members, filter, order]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(
     sortedMembers,
-    getRoomMemberStr,
+    memberSearchStrings,
     SEARCH_OPTIONS
   );
   if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
-  const processMembers = result ? result.items : sortedMembers;
-  const memberListItems = useMemberListItems(
-    mx,
-    processMembers,
-    membershipFilter,
-    memberSort,
-    memberPowerSort,
-    getPowerTag
+  const shownMembers = result ? result.items : sortedMembers;
+  const listItems = useMemo(
+    () => memberListItems(shownMembers, creators, getPowerTag),
+    [shownMembers, creators, getPowerTag]
   );
 
   const virtualizer = useVirtualizer({
-    count: memberListItems.length,
+    count: listItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 40,
     overscan: 10,
@@ -265,16 +230,21 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
     if (!userId) return;
-    openUserRoomProfile(room.roomId, space?.roomId, userId, btn.getBoundingClientRect(), 'Left');
+    openUserRoomProfile(roomId, spaceId ?? undefined, userId, btn.getBoundingClientRect(), 'Left');
   };
 
   return (
     <Box
-      className={classNames(css.MembersDrawer, ContainerColor({ variant: 'Background' }))}
+      className={classNames(
+        { [css.MembersDrawer]: !fill },
+        ContainerColor({ variant: 'Background' })
+      )}
       shrink="No"
+      grow={fill ? 'Yes' : undefined}
       direction="Column"
+      data-testid="members-drawer"
     >
-      <MemberDrawerHeader room={room} />
+      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
       <Box className={css.MemberDrawerContentBase} grow="Yes">
         <Scroll ref={scrollRef} variant="Background" size="300" visibility="Hover" hideTrack>
           <Box className={css.MemberDrawerContent} direction="Column" gap="200">
@@ -289,8 +259,9 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                       offset={4}
                       content={
                         <MembershipFilterMenu
-                          selected={membershipFilterIndex}
-                          onSelect={setMembershipFilterIndex}
+                          names={FILTER_NAMES}
+                          selected={filterIndex}
+                          onSelect={setFilterIndex}
                           requestClose={() => setAnchor(undefined)}
                         />
                       }
@@ -307,7 +278,7 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                         radii="300"
                         before={<Icon src={Icons.Filter} size="50" />}
                       >
-                        <Text size="T200">{membershipFilter.name}</Text>
+                        <Text size="T200">{filter.name}</Text>
                       </Chip>
                     </PopOut>
                   )}
@@ -321,8 +292,9 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                       offset={4}
                       content={
                         <MemberSortMenu
-                          selected={sortFilterIndex}
-                          onSelect={setSortFilterIndex}
+                          names={ORDER_NAMES}
+                          selected={orderIndex}
+                          onSelect={setOrderIndex}
                           requestClose={() => setAnchor(undefined)}
                         />
                       }
@@ -339,7 +311,7 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                         radii="300"
                         after={<Icon src={Icons.Sort} size="50" />}
                       >
-                        <Text size="T200">{memberSort.name}</Text>
+                        <Text size="T200">{order.name}</Text>
                       </Chip>
                     </PopOut>
                   )}
@@ -396,9 +368,9 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
               </IconButton>
             </ScrollTopContainer>
 
-            {!fetchingMembers && !result && memberListItems.length === 0 && (
+            {!fetchingMembers && !result && listItems.length === 0 && (
               <Text style={{ padding: config.space.S300 }} align="Center">
-                {`No "${membershipFilter.name}" Members`}
+                {`No "${filter.name}" Members`}
               </Text>
             )}
 
@@ -410,8 +382,8 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                 }}
               >
                 {virtualizer.getVirtualItems().map((vItem) => {
-                  const tagOrMember = memberListItems[vItem.index];
-                  if (!('userId' in tagOrMember)) {
+                  const item = listItems[vItem.index];
+                  if (isMemberListHeader(item)) {
                     return (
                       <Text
                         style={{
@@ -419,11 +391,11 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                         }}
                         data-index={vItem.index}
                         ref={virtualizer.measureElement}
-                        key={`${room.roomId}-${vItem.index}`}
+                        key={`${roomId}-${vItem.index}`}
                         className={classNames(css.MembersGroupLabel, css.DrawerVirtualItem)}
                         size="L400"
                       >
-                        {`${tagOrMember.name} — ${tagOrMember.count}`}
+                        {`${item.name} — ${item.count}`}
                       </Text>
                     );
                   }
@@ -435,19 +407,14 @@ export function MembersDrawer({ room }: MembersDrawerProps) {
                       }}
                       className={css.DrawerVirtualItem}
                       data-index={vItem.index}
-                      key={`${room.roomId}-${tagOrMember.userId}`}
+                      key={`${roomId}-${item.userId}`}
                       ref={virtualizer.measureElement}
                     >
                       <MemberItem
-                        mx={mx}
-                        useAuthentication={useAuthentication}
-                        room={room}
-                        member={tagOrMember}
+                        member={item}
                         onClick={handleMemberClick}
-                        pressed={openProfileUserId === tagOrMember.userId}
-                        typing={typingMembers.some(
-                          (receipt) => receipt.userId === tagOrMember.userId
-                        )}
+                        pressed={openProfileUserId === item.userId}
+                        typing={typing.includes(item.userId)}
                       />
                     </div>
                   );
