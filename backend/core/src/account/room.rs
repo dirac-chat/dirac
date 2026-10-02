@@ -5,8 +5,8 @@ use dirac_protocol::{
     BackendError, Json, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventIdResult, GetStateParams, JoinParams, Member,
-        MemberActionParams, RoomDetails, RoomIdResult, RoomParams, SetAccountDataParams,
-        SetStateParams, TypingParams,
+        MemberActionParams, RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams,
+        SetAccountDataParams, SetStateParams, TypingParams,
     },
 };
 use matrix_sdk::{
@@ -70,6 +70,24 @@ fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
         RawAnySyncOrStrippedState::Sync(raw) => raw_value(raw),
         RawAnySyncOrStrippedState::Stripped(raw) => raw_value(raw),
     }
+}
+
+fn state_event(event: &RawAnySyncOrStrippedState) -> Option<RoomStateEvent> {
+    let event = state_json(event)?;
+    Some(RoomStateEvent {
+        state_key: event.get("state_key")?.as_str()?.to_owned(),
+        event_id: event
+            .get("event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        sender: event
+            .get("sender")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        ts: event.get("origin_server_ts").and_then(Value::as_u64),
+        content: event.get("content").cloned().unwrap_or(Value::Null),
+    })
 }
 
 async fn details(room: &Room) -> RoomDetails {
@@ -162,6 +180,47 @@ impl Active {
             match updates.recv().await {
                 Ok(_) | Err(RecvError::Lagged(_)) => {
                     emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            }
+        }
+    }
+
+    pub(super) async fn room_state_stream(
+        &self,
+        params: RoomStateParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        let room = self.room(&params.room_id)?;
+        let mut updates = room.subscribe_to_updates();
+        let mut differ = KeyedDiffer::new();
+        let event_type = StateEventType::from(params.event_type.as_str());
+
+        let load = |room: Room, event_type: StateEventType| async move {
+            let events = room
+                .get_state_events(event_type)
+                .await
+                .context("reading room state")?;
+            Ok::<_, BackendError>(events.iter().filter_map(state_event).collect::<Vec<_>>())
+        };
+        let keyed = |events: &[RoomStateEvent]| {
+            events
+                .iter()
+                .map(|e| (e.state_key.clone(), e.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        let events = load(room.clone(), event_type.clone()).await?;
+        differ.reset(keyed(&events));
+        emitter.snap(&events);
+
+        loop {
+            match updates.recv().await {
+                Ok(_) | Err(RecvError::Lagged(_)) => {
+                    let ops = differ.update(keyed(&load(room.clone(), event_type.clone()).await?));
+                    if !ops.is_empty() {
+                        emitter.diff(&ops);
+                    }
                 }
                 Err(RecvError::Closed) => return Ok(()),
             }

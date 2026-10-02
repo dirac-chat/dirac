@@ -120,7 +120,13 @@ itemId: string,
 /**
  * The new `m.room.message` content, without the relation.
  */
-content: JsonValue, };
+content: JsonValue, 
+/**
+ * The `m.mentions` of the edit itself: whoever the edit should notify,
+ * which is usually only who was not mentioned before. The mentions of
+ * the content when absent.
+ */
+mentions?: JsonValue, };
 
 /**
  * An event shown inside another: the target of a reply, the latest reply of
@@ -140,11 +146,23 @@ export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsu
  * their latest edit, because the SDK's typed content drops fields it does
  * not know.
  */
-export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted" } | { "t": "utd", cause: string, } | { "t": "membership", userId: string, 
+export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted", 
+/**
+ * The reason given by whoever removed the event.
+ */
+reason?: string, } | { "t": "utd", cause: string, } | { "t": "membership", userId: string, 
 /**
  * What happened: `joined`, `left`, `banned`, `invited`, `kicked`...
  */
-change: string, content: JsonValue, } | { "t": "profile", userId: string, displayName?: Change, avatarUrl?: Change, } | { "t": "state", eventType: string, stateKey: string, content: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", declinedBy: Array<string>, } | { "t": "other", eventType: string, content: JsonValue, } | { "t": "failedToParse", eventType: string, error: string, };
+change: string, content: JsonValue, 
+/**
+ * The member's state before this event, when the server sent it.
+ */
+prevContent?: JsonValue, } | { "t": "profile", userId: string, displayName?: Change, avatarUrl?: Change, } | { "t": "state", eventType: string, stateKey: string, content: JsonValue, 
+/**
+ * The state before this event, when the server sent it.
+ */
+prevContent?: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", declinedBy: Array<string>, } | { "t": "other", eventType: string, content: JsonValue, } | { "t": "failedToParse", eventType: string, error: string, };
 
 export type EventIdResult = { eventId: string, };
 
@@ -369,6 +387,22 @@ ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string
 export type RoomIdResult = { roomId: string, };
 
 export type RoomParams = { roomId: string, };
+
+/**
+ * One state event of a room. The `roomState` stream carries every event of
+ * one type and is keyed by `stateKey`.
+ */
+export type RoomStateEvent = { stateKey: string, 
+/**
+ * Absent for the stripped state of a room the account is invited to.
+ */
+eventId?: string, sender: string, ts?: number, content: JsonValue, };
+
+export type RoomStateParams = { roomId: string, 
+/**
+ * The event type.
+ */
+type: string, };
 
 /**
  * One room as the room list shows it. The `rooms` stream is keyed by
@@ -609,6 +643,7 @@ export interface Streams {
   'room': { params: RoomParams; shape: 'value'; item: RoomDetails; snapshot: RoomDetails; op: never };
   'timeline': { params: TimelineParams; shape: 'list'; item: TimelineItem; snapshot: Array<TimelineItem>; op: ListOp<TimelineItem> };
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
+  'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -662,6 +697,7 @@ export const STREAMS = {
   'room': { scope: 'account', shape: 'value' },
   'timeline': { scope: 'account', shape: 'list' },
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
+  'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;

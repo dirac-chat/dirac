@@ -128,7 +128,12 @@ pub enum EventBody {
         content: Json,
         poll: PollState,
     },
-    Redacted,
+    Redacted {
+        /// The reason given by whoever removed the event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reason: Option<String>,
+    },
     /// Unable to decrypt.
     Utd {
         cause: String,
@@ -139,6 +144,10 @@ pub enum EventBody {
         /// What happened: `joined`, `left`, `banned`, `invited`, `kicked`...
         change: String,
         content: Json,
+        /// The member's state before this event, when the server sent it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        prev_content: Option<Json>,
     },
     #[serde(rename_all = "camelCase")]
     Profile {
@@ -155,6 +164,10 @@ pub enum EventBody {
         event_type: String,
         state_key: String,
         content: Json,
+        /// The state before this event, when the server sent it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        prev_content: Option<Json>,
     },
     CallInvite,
     #[serde(rename_all = "camelCase")]
@@ -360,6 +373,12 @@ pub struct EditParams {
     pub item_id: String,
     /// The new `m.room.message` content, without the relation.
     pub content: Json,
+    /// The `m.mentions` of the edit itself: whoever the edit should notify,
+    /// which is usually only who was not mentioned before. The mentions of
+    /// the content when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mentions: Option<Json>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

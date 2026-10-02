@@ -275,6 +275,8 @@ streams! {
     "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
     "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
+    /// Every state event of one type in a room.
+    "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
     /// The content of one account data event; `null` while it does not exist.

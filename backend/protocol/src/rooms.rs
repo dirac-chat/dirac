@@ -163,6 +163,32 @@ pub struct Member {
     pub ignored: bool,
 }
 
+/// One state event of a room. The `roomState` stream carries every event of
+/// one type and is keyed by `stateKey`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomStateEvent {
+    pub state_key: String,
+    /// Absent for the stripped state of a room the account is invited to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
+    pub sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub ts: Option<u64>,
+    pub content: Json,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomStateParams {
+    pub room_id: String,
+    /// The event type.
+    #[serde(rename = "type")]
+    pub event_type: String,
+}
+
 /// A joined space and the rooms it lists. The `spaces` stream is keyed by
 /// `roomId`. The UI derives the tree, parents and orphans from these.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

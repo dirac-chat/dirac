@@ -56,8 +56,14 @@ pub(crate) fn body_from_raw(event: &Value) -> EventBody {
     let content = event.get("content").cloned().unwrap_or(Value::Null);
     let state_key = event.get("state_key").and_then(Value::as_str);
     let redacted = event.pointer("/unsigned/redacted_because").is_some();
+    let prev_content = event.pointer("/unsigned/prev_content").cloned();
     match (event_type.as_str(), state_key) {
-        (_, None) if redacted => EventBody::Redacted,
+        (_, None) if redacted => EventBody::Redacted {
+            reason: event
+                .pointer("/unsigned/redacted_because/content/reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
         ("m.room.message", None) => EventBody::Message {
             event_type,
             content,
@@ -79,12 +85,14 @@ pub(crate) fn body_from_raw(event: &Value) -> EventBody {
                 user_id: user_id.to_owned(),
                 change,
                 content,
+                prev_content,
             }
         }
         (_, Some(state_key)) => EventBody::State {
             event_type,
             state_key: state_key.to_owned(),
             content,
+            prev_content,
         },
         (_, None) => EventBody::Other {
             event_type,
@@ -131,6 +139,7 @@ fn latest(room: &Room) -> Option<EventSummary> {
                 user_id: room.own_user_id().to_string(),
                 change: "invite".to_owned(),
                 content: Value::Null,
+                prev_content: None,
             },
             local: false,
             failed: false,

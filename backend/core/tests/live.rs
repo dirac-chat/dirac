@@ -12,7 +12,7 @@ use dirac_core::protocol::{
     auth::{DiscoverParams, LoginPasswordParams},
     rooms::{
         CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
-        SetStateParams,
+        RoomStateParams, SetStateParams,
     },
     timeline::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
@@ -357,6 +357,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             focus: Focus::Live,
             item_id: first_item_id.clone(),
             content: json!({ "msgtype": "m.text", "body": "first, edited", "chat.dirac.test": { "kept": true } }),
+            mentions: None,
         },
     )
     .await;
@@ -582,6 +583,18 @@ async fn spaces_list_their_children() {
     })
     .await;
 
+    // The state of a room, one type at a time. Nothing lists a child yet.
+    let children = ui
+        .subscribe::<p::RoomState>(
+            Some(&carol),
+            RoomStateParams {
+                room_id: space_id.clone(),
+                event_type: "m.space.child".to_owned(),
+            },
+        )
+        .await;
+    assert!(ui.replica(children).keyed.is_empty());
+
     // The room is added to the space, with an order.
     let server = carol.split_once(':').unwrap().1.to_owned();
     ui.request::<p::RoomSetState>(
@@ -605,6 +618,14 @@ async fn spaces_list_their_children() {
     assert_eq!(child["order"], "a");
     assert_eq!(child["suggested"], true);
     assert_eq!(child["via"][0], server.as_str());
+    let event = ui
+        .wait(children, "the child event in the space's state", |r| {
+            r.keyed.get(&room_id).cloned()
+        })
+        .await;
+    assert_eq!(event["content"]["order"], "a");
+    assert_eq!(event["sender"], carol.as_str());
+    assert!(event["eventId"].is_string());
 
     // An empty child event removes it again.
     ui.request::<p::RoomSetState>(
@@ -621,6 +642,14 @@ async fn spaces_list_their_children() {
         r.keyed
             .get(&space_id)
             .filter(|s| s["children"].as_array().is_some_and(Vec::is_empty))
+            .map(|_| ())
+    })
+    .await;
+    // The state event itself stays, with nothing in it.
+    ui.wait(children, "the emptied child event", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|e| e["content"].as_object().is_some_and(|c| c.is_empty()))
             .map(|_| ())
     })
     .await;

@@ -304,6 +304,7 @@ impl Inner {
                 Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,
                 Subscribe::Timeline(p) => active.timeline_stream(p, emitter).await,
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
+                Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(

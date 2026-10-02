@@ -150,9 +150,29 @@ fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
     }
 }
 
+/// What the server's copy of an event says beside its content.
+#[derive(Default)]
+struct Unsigned {
+    prev_content: Option<Value>,
+    redaction_reason: Option<String>,
+}
+
+fn unsigned(item: &EventTimelineItem) -> Unsigned {
+    let Some(event) = item.original_json().and_then(raw_value) else {
+        return Unsigned::default();
+    };
+    Unsigned {
+        prev_content: event.pointer("/unsigned/prev_content").cloned(),
+        redaction_reason: event
+            .pointer("/unsigned/redacted_because/content/reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
 /// What an event shows. `raw` is its content as JSON when the SDK kept it;
 /// without it the typed content is serialized, which loses unknown fields.
-fn body(content: &TimelineItemContent, raw: Option<Value>) -> EventBody {
+fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -> EventBody {
     let event_type = content.event_type_str().unwrap_or_default();
     let raw_or = |typed: Option<Value>| raw.clone().or(typed).unwrap_or(Value::Null);
     match content {
@@ -173,7 +193,9 @@ fn body(content: &TimelineItemContent, raw: Option<Value>) -> EventBody {
                 content: raw_or(None),
                 poll: poll(state),
             },
-            MsgLikeKind::Redacted => EventBody::Redacted,
+            MsgLikeKind::Redacted => EventBody::Redacted {
+                reason: unsigned.redaction_reason,
+            },
             MsgLikeKind::UnableToDecrypt(_) => EventBody::Utd {
                 cause: content
                     .as_unable_to_decrypt()
@@ -197,6 +219,7 @@ fn body(content: &TimelineItemContent, raw: Option<Value>) -> EventBody {
                 .map(|c| lower_first(&format!("{c:?}")))
                 .unwrap_or_else(|| "none".to_owned()),
             content: raw_or(None),
+            prev_content: unsigned.prev_content,
         },
         TimelineItemContent::ProfileChange(change) => EventBody::Profile {
             user_id: change.user_id().to_string(),
@@ -213,6 +236,7 @@ fn body(content: &TimelineItemContent, raw: Option<Value>) -> EventBody {
             event_type,
             state_key: state.state_key().to_owned(),
             content: raw_or(None),
+            prev_content: unsigned.prev_content,
         },
         TimelineItemContent::FailedToParseMessageLike { error, .. }
         | TimelineItemContent::FailedToParseState { error, .. } => EventBody::FailedToParse {
@@ -237,7 +261,7 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
                 sender: event.sender.to_string(),
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
-                body: body(&event.content, None),
+                body: body(&event.content, None, Unsigned::default()),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
             }),
@@ -300,7 +324,7 @@ impl Active {
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
             send_state,
-            body: body(content, raw),
+            body: body(content, raw, unsigned(item)),
             reactions: item
                 .reactions()
                 .iter()
@@ -616,6 +640,9 @@ impl Active {
             if let Some(Value::String(text)) = object.get_mut(key) {
                 *text = format!("* {text}");
             }
+        }
+        if let Some(mentions) = params.mentions {
+            object.insert("m.mentions".to_owned(), mentions);
         }
         object.insert("m.new_content".to_owned(), params.content);
         object.insert(
