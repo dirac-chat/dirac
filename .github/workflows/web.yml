@@ -1,12 +1,12 @@
 name: Web
 
 # Two deployments of the web client:
-#   staging     follows main, at staging.dirac.chat
+#   staging     follows master, at staging.dirac.chat
 #   production  is the latest release, at app.dirac.chat (called by release.yml)
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - web/**
       - .github/workflows/web.yml

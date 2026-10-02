@@ -9,7 +9,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 - `web/`: the web client (React, TypeScript, Vite), derived from [Cinny](https://github.com/cinnyapp/cinny). The desktop and Android apps display this same client.
 - `src-tauri/`: the Tauri shell for desktop and Android, with two local plugins in `src-tauri/plugins/`.
 - `scripts/`: build, Android and release tooling. Each `*.test.mjs` tests the script beside it.
-- `.github/workflows/`: `checks.yml` (pushes to `main` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `cla.yml` (contributor agreement on pull requests).
+- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `cla.yml` (contributor agreement on pull requests).
 
 ## Commands
 
@@ -36,17 +36,17 @@ The browser suites in `web/tests/` need a running dev server and do not run in C
 
 Pushing a `vX.Y.Z` tag **is** the release. CI builds Windows, Linux, macOS and Android, publishes the GitHub release (which the in-app updater reads) and deploys the web client to production. It is public at once and cannot be taken back, so the tag is pushed only after the maintainer has explicitly said so.
 
-1. Everything for the release is on `main`, and the Checks workflow is green there.
+1. Everything for the release is on `master`, and the Checks workflow is green there.
 2. `[Unreleased]` in `CHANGELOG.md` covers every user-visible change since the last release.
 3. Run the browser suites for the areas this release touches.
 4. `npm run release:prepare X.Y.Z`
 5. `npm run release:check vX.Y.Z`, then read `git diff`: the seven version files and the changelog, nothing else.
-6. Commit as `release: prepare vX.Y.Z` and push `main`. Wait for Checks and the staging deployment to pass.
+6. Commit as `release: prepare vX.Y.Z` and push `master`. Wait for Checks and the staging deployment to pass.
 7. **Stop and ask the maintainer for explicit confirmation.**
 8. `git tag vX.Y.Z` on that commit, then `git push origin vX.Y.Z`.
 9. Watch the Release run to the end.
 10. Verify: the release has eight files, `releases/latest/download/latest.json` reports the new version, and the About page on the production web client shows it.
 
-If the run fails before the "Publish the release" job, nothing is public yet: re-run the failed job if it was a flake, or fix `main`, move the tag to the fixed commit and push it again. If it fails after publishing, re-run only the failed job.
+If the run fails before the "Publish the release" job, nothing is public yet: re-run the failed job if it was a flake, or fix `master`, move the tag to the fixed commit and push it again. If it fails after publishing, re-run only the failed job.
 
 The Release run needs these repository secrets, and its first job fails if one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
