@@ -1,11 +1,12 @@
 import React from 'react';
 import { Avatar, AvatarFallback, AvatarImage, Box, Button, Icon, Icons, Text } from 'folds';
-import { useUserImagePack } from '../../../hooks/useImagePacks';
+import { useUserPack } from '../../../hooks/usePacks';
+import { useMediaClient } from '../../../hooks/useMediaClient';
+import { useAccount } from '../../../../backend/hooks';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { ImagePack, ImageUsage } from '../../../plugins/custom-emoji';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 
@@ -13,10 +14,11 @@ type UserPackProps = {
   onViewPack: (imagePack: ImagePack) => void;
 };
 export function UserPack({ onViewPack }: UserPackProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
+  const userId = useAccount();
   const useAuthentication = useMediaAuthentication();
 
-  const userPack = useUserImagePack();
+  const userPack = useUserPack();
   const avatarMxc = userPack?.getAvatarUrl(ImageUsage.Emoticon);
   const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
 
@@ -24,7 +26,7 @@ export function UserPack({ onViewPack }: UserPackProps) {
     if (userPack) {
       onViewPack(userPack);
     } else {
-      const defaultPack = new ImagePack(mx.getUserId() ?? '', {}, undefined);
+      const defaultPack = new ImagePack(userId, {}, undefined);
       onViewPack(defaultPack);
     }
   };

@@ -25,6 +25,7 @@ import { Messages } from './messages';
 import { Notifications } from './notifications';
 import { Devices } from './devices/Devices';
 import { Search } from './search/Search';
+import { EmojisStickers } from './emojis-stickers/EmojisStickers';
 import { MediaUploads } from './media-uploads';
 import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { UseStateProvider } from '../../components/UseStateProvider';
@@ -33,14 +34,14 @@ import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 
-// The emoji and developer pages come back as what they show moves to the
-// backend.
+// The developer page comes back as what it shows moves to the backend.
 export enum SettingsPages {
   GeneralPage,
   DesktopPage,
   MessagesPage,
   MediaUploadsPage,
   SearchPage,
+  EmojisStickersPage,
   AccountPage,
   NotificationPage,
   DevicesPage,
@@ -93,6 +94,11 @@ const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
           page: SettingsPages.NotificationPage,
           name: 'Notifications',
           icon: Icons.Bell,
+        },
+        {
+          page: SettingsPages.EmojisStickersPage,
+          name: 'Emojis & Stickers',
+          icon: Icons.Smile,
         },
         {
           page: SettingsPages.DevicesPage,
@@ -242,6 +248,9 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
         <Notifications requestClose={handlePageRequestClose} />
       )}
       {activePage === SettingsPages.SearchPage && <Search requestClose={handlePageRequestClose} />}
+      {activePage === SettingsPages.EmojisStickersPage && (
+        <EmojisStickers requestClose={handlePageRequestClose} />
+      )}
       {activePage === SettingsPages.DevicesPage && (
         <Devices requestClose={handlePageRequestClose} />
       )}

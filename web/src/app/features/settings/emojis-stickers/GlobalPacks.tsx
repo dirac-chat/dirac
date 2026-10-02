@@ -23,19 +23,20 @@ import {
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
 import { useAtomValue } from 'jotai';
-import { Room } from 'matrix-js-sdk';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { PackMedia } from '../../../components/PackMedia';
-import { useGlobalImagePacks, useRoomsImagePacks } from '../../../hooks/useImagePacks';
+import { useGlobalPacks, useRoomsPacksOnce } from '../../../hooks/usePacks';
+import { usePackClient } from '../../../hooks/usePackClient';
+import { useMediaClient } from '../../../hooks/useMediaClient';
+import { useRooms } from '../../../hooks/useRooms';
 import { SequenceCardStyle } from '../styles.css';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import {
   ImagePack,
   ImageUsage,
@@ -58,7 +59,8 @@ function GlobalPackSelector({
   useAuthentication: boolean;
   onSelect: (addresses: PackAddress[]) => void;
 }) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
+  const roomStore = useRooms();
   const roomToPacks = useMemo(() => {
     const rToP = new Map<string, ImagePack[]>();
     packs
@@ -140,7 +142,7 @@ function GlobalPackSelector({
             }}
           >
             {Array.from(roomToPacks.entries()).map(([roomId, roomPacks]) => {
-              const room = mx.getRoom(roomId);
+              const room = roomStore.get(roomId);
               if (!room) return null;
               const roomPackAddresses = roomPacks
                 .map((pack) => pack.address)
@@ -262,21 +264,15 @@ type GlobalPacksProps = {
   onViewPack: (imagePack: ImagePack) => void;
 };
 export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
-  const mx = useMatrixClient();
+  const mx = useMediaClient();
+  const packClient = usePackClient();
+  const roomStore = useRooms();
   const useAuthentication = useMediaAuthentication();
-  const globalPacks = useGlobalImagePacks();
+  const globalPacks = useGlobalPacks();
   const [menuCords, setMenuCords] = useState<RectCords>();
 
   const roomIds = useAtomValue(allRoomsAtom);
-  const rooms = useMemo(() => {
-    const rs: Room[] = [];
-    roomIds.forEach((rId) => {
-      const r = mx.getRoom(rId);
-      if (r) rs.push(r);
-    });
-    return rs;
-  }, [mx, roomIds]);
-  const roomsImagePack = useRoomsImagePacks(rooms);
+  const roomsImagePack = useRoomsPacksOnce(roomIds);
   const nonGlobalPacks = useMemo(
     () =>
       roomsImagePack.filter(
@@ -313,8 +309,8 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
 
   const [applyState, applyChanges] = useAsyncCallback(
     useCallback(async () => {
-      await updateFavoritePacks(mx, selectedPacks, removedPacks);
-    }, [mx, selectedPacks, removedPacks])
+      await updateFavoritePacks(packClient, selectedPacks, removedPacks);
+    }, [packClient, selectedPacks, removedPacks])
   );
 
   const resetChanges = useCallback(() => {
@@ -360,7 +356,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
             <span className={LineClamp2}>
               {pack.deleted
                 ? `The source pack in ${
-                    mx.getRoom(address.roomId)?.name ?? address.roomId
+                    roomStore.get(address.roomId)?.name ?? address.roomId
                   } was deleted.`
                 : pack.meta.attribution}
             </span>

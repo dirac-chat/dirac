@@ -14,7 +14,6 @@ import {
   color,
   Menu,
 } from 'folds';
-import { MatrixError } from 'matrix-js-sdk';
 import { PackMedia } from '../../../components/PackMedia';
 import { SequenceCard } from '../../../components/sequence-card';
 import {
@@ -24,21 +23,19 @@ import {
   packAddressEqual,
   PackContent,
 } from '../../../plugins/custom-emoji';
-import { useRoom } from '../../../hooks/useRoom';
-import { useRoomImagePacks } from '../../../hooks/useImagePacks';
+import { useRoomPacks } from '../../../hooks/usePacks';
+import { usePackClient } from '../../../hooks/usePackClient';
+import { useMediaClient } from '../../../hooks/useMediaClient';
+import { useSettingsPermissions, useSettingsRoom } from '../settingsRoom';
 import { LineClamp2 } from '../../../styles/Text.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { SequenceCardStyle } from '../styles.css';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { usePowerLevels } from '../../../hooks/usePowerLevels';
 import { StateEvent } from '../../../../types/matrix/room';
 import { suffixRename } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
-import { useRoomCreators } from '../../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../../hooks/useRoomPermissions';
 import { deleteRoomPack } from '../../../plugins/custom-emoji/managePack';
 
 type CreatePackTileProps = {
@@ -46,10 +43,10 @@ type CreatePackTileProps = {
   roomId: string;
 };
 function CreatePackTile({ packs, roomId }: CreatePackTileProps) {
-  const mx = useMatrixClient();
+  const mx = usePackClient();
   const alive = useAlive();
 
-  const [addState, addPack] = useAsyncCallback<void, MatrixError, [string, string]>(
+  const [addState, addPack] = useAsyncCallback<void, Error, [string, string]>(
     useCallback(
       async (stateKey, name) => {
         const content: PackContent = {
@@ -57,7 +54,7 @@ function CreatePackTile({ packs, roomId }: CreatePackTileProps) {
             display_name: name,
           },
         };
-        await mx.sendStateEvent(roomId, StateEvent.PoniesRoomEmotes as any, content, stateKey);
+        await mx.sendStateEvent(roomId, StateEvent.PoniesRoomEmotes, content, stateKey);
       },
       [mx, roomId]
     )
@@ -144,21 +141,19 @@ type RoomPacksProps = {
   onViewPack: (imagePack: ImagePack) => void;
 };
 export function RoomPacks({ onViewPack }: RoomPacksProps) {
-  const mx = useMatrixClient();
+  const mx = usePackClient();
+  const media = useMediaClient();
   const useAuthentication = useMediaAuthentication();
-  const room = useRoom();
+  const room = useSettingsRoom();
   const alive = useAlive();
 
-  const powerLevels = usePowerLevels(room);
-  const creators = useRoomCreators(room);
-
-  const permissions = useRoomPermissions(creators, powerLevels);
+  const permissions = useSettingsPermissions();
   const canEdit = permissions.stateEvent(StateEvent.PoniesRoomEmotes, mx.getSafeUserId());
   const permissionRef = useRef(canEdit);
   permissionRef.current = canEdit;
   const running = useRef(false);
 
-  const unfilteredPacks = useRoomImagePacks(room);
+  const unfilteredPacks = useRoomPacks(room.roomId);
   const packs = useMemo(() => unfilteredPacks.filter((pack) => !pack.deleted), [unfilteredPacks]);
 
   const [removedPacks, setRemovedPacks] = useState<ImagePack[]>([]);
@@ -218,7 +213,7 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
 
   const renderPack = (pack: ImagePack) => {
     const avatarMxc = pack.getAvatarUrl(ImageUsage.Emoticon);
-    const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
+    const avatarUrl = avatarMxc ? mxcUrlToHttp(media, avatarMxc, useAuthentication) : undefined;
     const { address } = pack;
     if (!address) return null;
     const removed = !!removedPacks.find((p) => packAddressEqual(p.address, address));

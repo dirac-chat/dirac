@@ -3,7 +3,7 @@ import { Box, Button, Switch, Text } from 'folds';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { SettingTile } from '../setting-tile';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { usePackUploadClient } from '../../hooks/usePackClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import {
@@ -58,7 +58,7 @@ export function PackUpload({
   onComplete: (id: string, image: PackImage, media: PreparedPackMedia) => void;
   onRemove: (id: string) => void;
 }) {
-  const mx = useMatrixClient();
+  const uploadClient = usePackUploadClient();
   const authentication = useMediaAuthentication();
   const config = useMediaConfig();
   const maxBytes = config['m.upload.size'] || Infinity;
@@ -79,7 +79,7 @@ export function PackUpload({
       controller.signal.throwIfAborted();
       preparation.current = media;
       setStatus('Uploading…');
-      const image = await session.upload(mx, media, {
+      const image = await session.upload(uploadClient, media, {
         controller,
         authentication,
         maxBytes,
@@ -95,7 +95,7 @@ export function PackUpload({
         setError(err instanceof Error ? err.message : 'Upload failed');
     });
     return () => controller.abort();
-  }, [item, mx, session, authentication, maxBytes, attempt]);
+  }, [item, uploadClient, session, authentication, maxBytes, attempt]);
   return (
     <Box direction="Column" gap="200">
       <Text size="T300">{item.file.name}</Text>

@@ -1,31 +1,40 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import { Text } from 'folds';
-import { Room } from 'matrix-js-sdk';
 import { mergePackChanges, assertPackEventSize } from '../../utils/media/mergePackChanges';
-import { usePowerLevels } from '../../hooks/usePowerLevels';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { IPowerLevels } from '../../hooks/usePowerLevels';
+import { usePackClient } from '../../hooks/usePackClient';
+import { useRoomPack } from '../../hooks/usePacks';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { ImagePackContent } from './ImagePackContent';
 import { ImagePack, PackContent } from '../../plugins/custom-emoji';
 import { StateEvent } from '../../../types/matrix/room';
-import { useRoomImagePack } from '../../hooks/useImagePacks';
 import { randomStr } from '../../utils/common';
-import { useRoomPermissions } from '../../hooks/useRoomPermissions';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
+import { getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { deleteRoomPack } from '../../plugins/custom-emoji/managePack';
 
 type RoomImagePackProps = {
-  room: Room;
+  roomId: string;
+  roomName: string;
   stateKey: string;
   onDeleted?: () => void;
 };
 
-export function RoomImagePack({ room, stateKey, onDeleted }: RoomImagePackProps) {
-  const mx = useMatrixClient();
-  const userId = mx.getUserId()!;
-  const powerLevels = usePowerLevels(room);
-  const creators = useRoomCreators(room);
+const NO_POWER_LEVELS: IPowerLevels = {};
 
-  const permissions = useRoomPermissions(creators, powerLevels);
+export function RoomImagePack({ roomId, roomName, stateKey, onDeleted }: RoomImagePackProps) {
+  const mx = usePackClient();
+  const userId = useAccount();
+  // The room's settings may not be what opened this pack: the pack of a
+  // room is also reached from the user's own settings.
+  const details = useStreamValue('room', { roomId }, userId);
+  const permissions = useMemo(
+    () =>
+      getRoomPermissionsAPI(
+        new Set(details?.creators ?? []),
+        (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS
+      ),
+    [details]
+  );
   const canEditImagePack = permissions.stateEvent(StateEvent.PoniesRoomEmotes, userId);
   const permissionRef = useRef(canEditImagePack);
   permissionRef.current = canEditImagePack;
@@ -36,12 +45,12 @@ export function RoomImagePack({ room, stateKey, onDeleted }: RoomImagePackProps)
       fakePackId,
       {},
       {
-        roomId: room.roomId,
+        roomId,
         stateKey,
       }
     );
-  }, [room.roomId, stateKey]);
-  const imagePack = useRoomImagePack(room, stateKey) ?? fallbackPack;
+  }, [roomId, stateKey]);
+  const imagePack = useRoomPack(roomId, stateKey) ?? fallbackPack;
 
   const handleUpdate = useCallback(
     async (packContent: PackContent, base: PackContent) => {
@@ -62,12 +71,7 @@ export function RoomImagePack({ room, stateKey, onDeleted }: RoomImagePackProps)
       }
       const merged = mergePackChanges(base, packContent, current);
       assertPackEventSize(merged);
-      await mx.sendStateEvent(
-        address.roomId,
-        StateEvent.PoniesRoomEmotes as any,
-        merged as any,
-        address.stateKey
-      );
+      await mx.sendStateEvent(address.roomId, StateEvent.PoniesRoomEmotes, merged, address.stateKey);
     },
     [mx, imagePack, permissions, userId]
   );
@@ -85,14 +89,9 @@ export function RoomImagePack({ room, stateKey, onDeleted }: RoomImagePackProps)
       imagePack={imagePack}
       canEdit={canEditImagePack}
       onUpdate={handleUpdate}
-      sourceName={room.name}
+      sourceName={roomName}
       onDelete={async (reviewed) => {
-        await deleteRoomPack(
-          mx,
-          { roomId: room.roomId, stateKey },
-          reviewed,
-          () => permissionRef.current
-        );
+        await deleteRoomPack(mx, { roomId, stateKey }, reviewed, () => permissionRef.current);
         onDeleted?.();
       }}
     />

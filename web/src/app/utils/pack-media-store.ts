@@ -231,9 +231,18 @@ const transact = async <T>(
     const tx = db.transaction([STORE_NAME, META, TOTAL], mode);
     transactions.add(tx);
     let value: T;
+    // A transaction that has just finished can no longer be aborted, and a
+    // browser may say so before it says that the transaction is complete.
+    const abort = () => {
+      try {
+        tx.abort();
+      } catch {
+        /* Already finished. */
+      }
+    };
     const timer = setTimeout(() => {
       bypassUntil = Date.now() + 30_000;
-      tx.abort();
+      abort();
     }, STORAGE_TIMEOUT);
     const finish = () => {
       clearTimeout(timer);
@@ -255,7 +264,7 @@ const transact = async <T>(
         value = next;
       });
     } catch (error) {
-      tx.abort();
+      abort();
     }
   });
 };

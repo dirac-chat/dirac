@@ -1,7 +1,7 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 import { useEffect, useRef, useState } from 'react';
 import { ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { usePackUploadClient } from '../../hooks/usePackClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { getPackMedia, putPackMedia } from '../../utils/pack-media-store';
@@ -17,7 +17,7 @@ export function useOptimizePack(
   session: PackUploadSession,
   onResult: (shortcode: string, image: PackImageReader, label: string) => void
 ) {
-  const mx = useMatrixClient();
+  const uploadClient = usePackUploadClient();
   const authentication = useMediaAuthentication();
   const mediaConfig = useMediaConfig();
   const mounted = useRef(true);
@@ -57,16 +57,13 @@ export function useOptimizePack(
           const key = JSON.stringify([image.url, effectiveUsage.slice().sort()]);
           let result = completed.current.get(key);
           if (!result) {
-            const url = mxcUrlToHttp(mx, image.url, authentication);
+            const url = mxcUrlToHttp(uploadClient.media, image.url, authentication);
             if (!url) throw new Error('Invalid media URL');
             const blob =
               getCachedMedia('pack', buildMediaCacheKey({ url })) ??
               (await getPackMedia(image.url)) ??
-              (await downloadMedia(
-                url,
-                authentication ? mx.getAccessToken() : undefined,
-                controller.signal
-              ));
+              // The service worker adds the account's token to the request.
+              (await downloadMedia(url, undefined, controller.signal));
             controller.signal.throwIfAborted();
             await putPackMedia(image.url, blob);
             const file = new File([blob], image.shortcode, {
@@ -77,7 +74,7 @@ export function useOptimizePack(
               optimize: true,
               signal: controller.signal,
             });
-            const uploaded = await session.upload(mx, prepared, {
+            const uploaded = await session.upload(uploadClient, prepared, {
               controller,
               authentication,
               maxBytes: mediaConfig['m.upload.size'] || Infinity,

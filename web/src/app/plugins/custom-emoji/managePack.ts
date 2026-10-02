@@ -1,9 +1,24 @@
-import { MatrixClient, Method } from 'matrix-js-sdk';
 import { StateEvent } from '../../../types/matrix/room';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { isPackDeleted, packContentEqual } from '../../utils/media/mergePackChanges';
 import type { PackAddress } from './PackAddress';
 import type { EmoteRoomsContent, PackContent } from './types';
+
+/**
+ * What managing packs asks of the account: reading the homeserver's current
+ * copy of a pack before changing it, and writing the change.
+ */
+export type PackClient = {
+  getSafeUserId(): string;
+  /** The content of a state event as the homeserver has it now. */
+  getStateEvent(roomId: string, type: string, stateKey: string): Promise<PackContent>;
+  sendStateEvent(roomId: string, type: string, content: object, stateKey: string): Promise<unknown>;
+  setAccountData(type: string, content: object): Promise<unknown>;
+  http: {
+    /** A request to the client-server API; `path` starts below `/_matrix/client/v3`. */
+    authedRequest<T>(method: string, path: string): Promise<T>;
+  };
+};
 
 export class PackChangedError extends Error {
   constructor() {
@@ -20,14 +35,14 @@ const assertReviewed = (reviewed: PackContent, current: PackContent) => {
 // getAccountDataFromServer uses the sync cache after initial sync, so explicitly
 // read the server before destructive operations and account-data merges.
 export async function readCurrentAccountData<T>(
-  mx: Pick<MatrixClient, 'http' | 'getSafeUserId'>,
+  mx: Pick<PackClient, 'http' | 'getSafeUserId'>,
   eventType: AccountDataEvent
 ): Promise<T | undefined> {
   const path = `/user/${encodeURIComponent(mx.getSafeUserId())}/account_data/${encodeURIComponent(
     eventType
   )}`;
   try {
-    return await mx.http.authedRequest<T>(Method.Get, path);
+    return await mx.http.authedRequest<T>('GET', path);
   } catch (error) {
     if ((error as { errcode?: string }).errcode === 'M_NOT_FOUND') return undefined;
     throw error;
@@ -35,7 +50,7 @@ export async function readCurrentAccountData<T>(
 }
 
 export async function deleteRoomPack(
-  mx: Pick<MatrixClient, 'getStateEvent' | 'sendStateEvent'>,
+  mx: Pick<PackClient, 'getStateEvent' | 'sendStateEvent'>,
   address: PackAddress,
   reviewed: PackContent,
   canEdit: () => boolean
@@ -54,23 +69,23 @@ export async function deleteRoomPack(
   if (isPackDeleted(current)) return;
   assertReviewed(reviewed, current);
   checkPermission();
-  await mx.sendStateEvent(address.roomId, StateEvent.PoniesRoomEmotes as any, {}, address.stateKey);
+  await mx.sendStateEvent(address.roomId, StateEvent.PoniesRoomEmotes, {}, address.stateKey);
 }
 
 export async function resetPersonalPack(
-  mx: Pick<MatrixClient, 'http' | 'getSafeUserId' | 'setAccountData'>,
+  mx: Pick<PackClient, 'http' | 'getSafeUserId' | 'setAccountData'>,
   reviewed: PackContent
 ): Promise<void> {
   const current =
     (await readCurrentAccountData<PackContent>(mx, AccountDataEvent.PoniesUserEmotes)) ?? {};
   if (isPackDeleted(current)) return;
   assertReviewed(reviewed, current);
-  await mx.setAccountData(AccountDataEvent.PoniesUserEmotes as any, {});
+  await mx.setAccountData(AccountDataEvent.PoniesUserEmotes, {});
 }
 
 // Merge only the user's selection changes into the latest account data.
 export async function updateFavoritePacks(
-  mx: Pick<MatrixClient, 'http' | 'getSafeUserId' | 'setAccountData'>,
+  mx: Pick<PackClient, 'http' | 'getSafeUserId' | 'setAccountData'>,
   added: PackAddress[],
   removed: PackAddress[]
 ): Promise<void> {
@@ -92,5 +107,5 @@ export async function updateFavoritePacks(
   removed.forEach(({ roomId, stateKey }) => {
     if (Object.prototype.hasOwnProperty.call(rooms, roomId)) delete rooms[roomId][stateKey];
   });
-  await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms as any, { ...content, rooms } as any);
+  await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms, { ...content, rooms });
 }

@@ -11,6 +11,7 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { General } from './general';
 import { Permissions } from './permissions';
 import { SearchIndex } from './search-index/SearchIndex';
+import { EmojisStickers } from '../common-settings/emojis-stickers';
 import { RoomSettingsPage } from '../../state/roomSettings';
 
 type RoomSettingsMenuItem = {
@@ -19,8 +20,8 @@ type RoomSettingsMenuItem = {
   icon: IconSrc;
 };
 
-// The members, emoji and developer pages come back as what they show moves
-// to the backend. The member list of the room covers the first of them.
+// The members and developer pages come back as what they show moves to the
+// backend. The member list of the room covers the first of them.
 const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
   useMemo(() => {
     const items: RoomSettingsMenuItem[] = [
@@ -33,6 +34,11 @@ const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
         page: RoomSettingsPage.PermissionsPage,
         name: 'Permissions',
         icon: Icons.Lock,
+      },
+      {
+        page: RoomSettingsPage.EmojisStickersPage,
+        name: 'Emojis & Stickers',
+        icon: Icons.Smile,
       },
     ];
     // The homeserver searches rooms that are not encrypted by itself.
@@ -141,6 +147,9 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       )}
       {activePage === RoomSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />
+      )}
+      {activePage === RoomSettingsPage.EmojisStickersPage && (
+        <EmojisStickers requestClose={handlePageRequestClose} />
       )}
       {activePage === RoomSettingsPage.SearchIndexPage && (
         <SearchIndex requestClose={handlePageRequestClose} />

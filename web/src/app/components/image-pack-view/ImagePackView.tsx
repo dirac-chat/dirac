@@ -2,7 +2,7 @@ import React from 'react';
 import { Box, IconButton, Text, Icon, Icons, Scroll, Chip } from 'folds';
 import { PackAddress } from '../../plugins/custom-emoji';
 import { Page, PageHeader, PageContent } from '../page';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { RoomImagePack } from './RoomImagePack';
 import { UserImagePack } from './UserImagePack';
 
@@ -11,14 +11,14 @@ type ImagePackViewProps = {
   requestClose: () => void;
 };
 export function ImagePackView({ address, requestClose }: ImagePackViewProps) {
-  const mx = useMatrixClient();
-  const room = address && mx.getRoom(address.roomId);
+  const room = useRoomSummary(address?.roomId ?? '');
   let content = <UserImagePack onDeleted={requestClose} />;
   if (address) {
     content = room ? (
       <RoomImagePack
         key={`${address.roomId}/${address.stateKey}`}
-        room={room}
+        roomId={room.roomId}
+        roomName={room.name}
         stateKey={address.stateKey}
         onDeleted={requestClose}
       />

@@ -1,10 +1,17 @@
-import { MatrixClient } from 'matrix-js-sdk';
+import type { MediaClient } from './mediaClient';
+import type { Uploader } from '../upload';
 import { registerPackMedia } from './packMediaRegistry';
 import { PackImage } from '../../plugins/custom-emoji/types';
 import { PreparedPackMedia } from './preparePackMedia';
 import { putPackMedia } from '../pack-media-store';
 import { buildMediaCacheKey, loadCachedMedia } from '../media-cache';
 import { mxcUrlToHttp } from '../matrix';
+
+/** What uploading pack images needs: the upload, and where media loads from. */
+export type PackUploadClient = {
+  media: Pick<MediaClient, 'mxcUrlToHttp'>;
+  upload: Uploader;
+};
 
 // Scoped to a pack editing session. Only completed uploads are reused, so
 // cancelling one item never aborts another item's shared upload.
@@ -14,7 +21,7 @@ export class PackUploadSession {
   private tail: Promise<unknown> = Promise.resolve();
 
   upload(
-    mx: MatrixClient,
+    client: PackUploadClient,
     media: PreparedPackMedia,
     options: {
       controller: AbortController;
@@ -38,20 +45,25 @@ export class PackUploadSession {
         signal.throwIfAborted();
         const cached = this.uploaded.get(key);
         if (cached) return cached;
-        const response = await mx.uploadContent(file, {
-          type: file === media.file ? media.info.mimetype : file.type,
-          abortController: controller,
-          progressHandler: (progress) =>
-            options.onProgress?.(
-              Math.round((100 * progress.loaded) / (progress.total || file.size || 1))
-            ),
+        // The upload reports no progress on its way; it is there or not.
+        const task = client.upload(file, {
+          mimeType: file === media.file ? media.info.mimetype : file.type,
         });
+        const giveUp = () => task.cancel();
+        signal.addEventListener('abort', giveUp, { once: true });
+        let contentUri: string;
+        try {
+          contentUri = await task.promise;
+        } finally {
+          signal.removeEventListener('abort', giveUp);
+        }
         signal.throwIfAborted();
-        this.uploaded.set(key, response.content_uri);
-        await putPackMedia(response.content_uri, file);
-        const url = mxcUrlToHttp(mx, response.content_uri, authentication);
+        options.onProgress?.(100);
+        this.uploaded.set(key, contentUri);
+        await putPackMedia(contentUri, file);
+        const url = mxcUrlToHttp(client.media, contentUri, authentication);
         if (url) await loadCachedMedia('pack', buildMediaCacheKey({ url }), async () => file);
-        return response.content_uri;
+        return contentUri;
       };
       const url = options.existingMxc ?? (await uploadFile(media.file));
       const info = { ...media.info };
