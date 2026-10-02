@@ -422,6 +422,7 @@ impl Inner {
             user_id: user_id.clone(),
             timelines: Timelines::default(),
             notifications,
+            devices_changed: tokio::sync::broadcast::channel(8).0,
             tasks: Default::default(),
         });
 

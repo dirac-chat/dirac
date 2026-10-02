@@ -11,6 +11,7 @@ use dirac_core::protocol::{
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams},
     crypto::{EnableRecoveryParams, RecoverParams},
+    devices::{DeleteDevicesParams, RenameDeviceParams},
     media::{FileRef, UploadParams},
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
@@ -973,6 +974,62 @@ async fn a_new_device_recovers_the_encrypted_history() {
                 .iter()
                 .any(|(_, body)| *body == "dear diary")
                 .then_some(())
+        })
+        .await;
+
+    // The account's devices are listed: this one and the other, both
+    // vouched for by the account now.
+    let devices = second.subscribe::<p::Devices>(Some(&erin), Empty {}).await;
+    let (this_device, other_device) = second
+        .wait(devices, "both devices, verified", |r| {
+            if r.keyed.len() != 2 || !r.keyed.values().all(|d| d["verified"] == true) {
+                return None;
+            }
+            let id_of = |current: bool| {
+                r.keyed
+                    .values()
+                    .find(|d| d["current"] == current)
+                    .and_then(|d| d["deviceId"].as_str().map(str::to_owned))
+            };
+            Some((id_of(true)?, id_of(false)?))
+        })
+        .await;
+
+    // A device is renamed.
+    second
+        .request::<p::DevicesRename>(
+            Some(&erin),
+            RenameDeviceParams {
+                device_id: this_device.clone(),
+                display_name: "Spare laptop".to_owned(),
+            },
+        )
+        .await;
+    second
+        .wait(devices, "the new name", |r| {
+            (r.keyed.get(&this_device)?["displayName"] == "Spare laptop").then_some(())
+        })
+        .await;
+
+    // The other device is signed out. A homeserver that asks who is there
+    // is told the password; without it the command says what is missing.
+    let sign_out = |password: Option<String>| DeleteDevicesParams {
+        device_ids: vec![other_device.clone()],
+        password,
+    };
+    if let Err(refused) = second
+        .try_request::<p::DevicesDelete>(Some(&erin), sign_out(None))
+        .await
+    {
+        let errcode = refused.matrix.as_ref().map(|m| m.errcode.as_str());
+        assert_eq!(errcode, Some("M_FORBIDDEN"), "{refused:?}");
+        second
+            .request::<p::DevicesDelete>(Some(&erin), sign_out(Some(account.password.clone())))
+            .await;
+    }
+    second
+        .wait(devices, "one device left", |r| {
+            (r.keyed.len() == 1 && r.keyed.contains_key(&this_device)).then_some(())
         })
         .await;
 

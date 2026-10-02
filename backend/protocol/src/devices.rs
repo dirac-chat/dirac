@@ -1,0 +1,43 @@
+//! The devices the account is logged in on.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// One device of the account. The `devices` stream is keyed by `deviceId`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    /// When the homeserver last heard from the device, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen_ts: Option<u64>,
+    /// Where from, as the homeserver recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen_ip: Option<String>,
+    /// The device this backend runs on.
+    pub current: bool,
+    /// Signed by the account's own identity: the account vouches for it.
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameDeviceParams {
+    pub device_id: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteDevicesParams {
+    pub device_ids: Vec<String>,
+    /// The account's password, when the homeserver asks who is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub password: Option<String>,
+}

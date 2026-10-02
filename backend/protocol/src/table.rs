@@ -6,8 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, media::*, notifications::Notification, profile::*,
-    rooms::*, session::Session, timeline::*, typescript::Collector,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::Notification,
+    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -266,6 +266,12 @@ commands! {
     "crypto.recover" => CryptoRecover(RecoverParams) -> (), Account;
     /// Sets recovery up for an account that has none, and returns the key.
     "crypto.enableRecovery" => CryptoEnableRecovery(EnableRecoveryParams) -> RecoveryKey, Account;
+    /// Changes the name a device shows in the list of the account's devices.
+    "devices.rename" => DevicesRename(RenameDeviceParams) -> (), Account;
+    /// Signs devices of the account out. A homeserver that asks who is there
+    /// is answered with the password; without one the command fails with
+    /// `M_FORBIDDEN`, and the UI asks for it.
+    "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.
     "media.upload" => MediaUpload(UploadParams) -> Uploaded, Account;
@@ -299,6 +305,8 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// The devices the account is logged in on.
+    "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;

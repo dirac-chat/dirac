@@ -104,6 +104,33 @@ export type CreateRoomParams = {
  */
 request: JsonValue, };
 
+export type DeleteDevicesParams = { deviceIds: Array<string>, 
+/**
+ * The account's password, when the homeserver asks who is there.
+ */
+password?: string, };
+
+/**
+ * One device of the account. The `devices` stream is keyed by `deviceId`.
+ */
+export type Device = { deviceId: string, displayName?: string, 
+/**
+ * When the homeserver last heard from the device, in milliseconds.
+ */
+lastSeenTs?: number, 
+/**
+ * Where from, as the homeserver recorded it.
+ */
+lastSeenIp?: string, 
+/**
+ * The device this backend runs on.
+ */
+current: boolean, 
+/**
+ * Signed by the account's own identity: the account vouches for it.
+ */
+verified: boolean, };
+
 export type Direction = "back" | "forward";
 
 export type DiscoverParams = { 
@@ -426,6 +453,8 @@ export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
 
 export type RedactParams = { roomId: string, focus: Focus, itemId: string, reason?: string, };
 
+export type RenameDeviceParams = { deviceId: string, displayName: string, };
+
 export type ReorderParams = { 
 /**
  * Every account key, in the new order.
@@ -738,6 +767,8 @@ export interface Commands {
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
+  'devices.rename': { params: RenameDeviceParams; result: null };
+  'devices.delete': { params: DeleteDevicesParams; result: null };
   'media.upload': { params: UploadParams; result: Uploaded };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
@@ -758,6 +789,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -801,6 +833,8 @@ export const COMMANDS = {
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
+  'devices.rename': { scope: 'account' },
+  'devices.delete': { scope: 'account' },
   'media.upload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
@@ -821,6 +855,7 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;
