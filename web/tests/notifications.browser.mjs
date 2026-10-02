@@ -85,7 +85,7 @@ const run = async (context, page) => {
   );
 
   // The tab's icon says that something waits.
-  const icon = () => page.evaluate(() => document.querySelector('#favicon').href);
+  const icon = () => page.evaluate(() => document.querySelector('#favicon').dataset.state ?? '');
   await eventually(async () => /unread|highlight/.test(await icon()), PATIENCE);
 
   // With the chat on screen, the next message is not announced.

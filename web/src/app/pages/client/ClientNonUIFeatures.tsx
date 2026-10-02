@@ -98,9 +98,9 @@ function FaviconUpdater() {
     // unread, plain logo when caught up. Muted rooms are already excluded from
     // roomToUnread, so this follows the user's notification settings.
     if (ping > 0) {
-      setFavicon(LogoHighlightSVG);
+      setFavicon(LogoHighlightSVG, 'highlight');
     } else if (hasUnread) {
-      setFavicon(LogoUnreadSVG);
+      setFavicon(LogoUnreadSVG, 'unread');
     } else {
       setFavicon(LogoSVG);
     }

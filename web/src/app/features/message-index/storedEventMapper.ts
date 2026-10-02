@@ -1,5 +1,19 @@
-import type { IEventWithRoomId } from 'matrix-js-sdk';
 import type { StoredMessage } from './types';
+
+/** An event as a search returns it: the raw event with the room it is in. */
+export type SearchEvent = {
+  event_id: string;
+  room_id: string;
+  sender: string;
+  origin_server_ts: number;
+  type: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  content: Record<string, any>;
+  unsigned?: {
+    redacted_because?: { content?: { reason?: string } };
+    [key: string]: unknown;
+  };
+};
 
 function parseJsonRecord(json: string): Record<string, unknown> {
   try {
@@ -13,7 +27,7 @@ function parseJsonRecord(json: string): Record<string, unknown> {
   return {};
 }
 
-export function storedMessageToEventWithRoomId(msg: StoredMessage): IEventWithRoomId {
+export function storedMessageToEventWithRoomId(msg: StoredMessage): SearchEvent {
   const content = parseJsonRecord(msg.effective_content_json);
 
   if (msg.thread_root_id || msg.reply_to_event_id || msg.relation_type) {

@@ -1,23 +1,39 @@
-import {
-  IEventWithRoomId,
-  IResultContext,
-  ISearchRequestBody,
-  ISearchResponse,
-  ISearchResult,
-  SearchOrderBy,
-} from 'matrix-js-sdk';
 import { useCallback } from 'react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { JsonValue } from '../../../backend/protocol.gen';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
-import { storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
+import { SearchEvent, storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
 import type { ReactionSearchFilter, StoredMessage } from '../message-index/types';
+
+/** The orders a search can be asked for. */
+export const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
+
+export type SearchProfile = { displayname?: string; avatar_url?: string };
+export type SearchContext = {
+  events_before: SearchEvent[];
+  events_after: SearchEvent[];
+  /** The senders of the result and its context, as the homeserver knows them. */
+  profile_info: Record<string, SearchProfile>;
+};
+
+type ServerResult = { rank: number; result: SearchEvent; context?: Partial<SearchContext> };
+type ServerResponse = {
+  search_categories?: {
+    room_events?: {
+      count?: number;
+      next_batch?: string;
+      highlights?: string[];
+      results?: ServerResult[];
+    };
+  };
+};
 
 export type ResultItem = {
   rank: number;
-  event: IEventWithRoomId;
-  context: IResultContext;
+  event: SearchEvent;
+  context: SearchContext;
   storedMessage?: StoredMessage;
 };
 
@@ -33,12 +49,12 @@ export type SearchResult = {
   totalCount?: number;
 };
 
-const parseSearchCount = (result: ISearchResponse): number | undefined => {
-  const roomEvents = result.search_categories.room_events as { count?: number } | undefined;
+const parseSearchCount = (result: ServerResponse): number | undefined => {
+  const roomEvents = result.search_categories?.room_events;
   return typeof roomEvents?.count === 'number' ? roomEvents.count : undefined;
 };
 
-const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
+const groupSearchResult = (results: ServerResult[]): ResultGroup[] => {
   const groups: ResultGroup[] = [];
 
   results.forEach((item) => {
@@ -46,7 +62,11 @@ const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
     const resultItem: ResultItem = {
       rank: item.rank,
       event: item.result,
-      context: item.context,
+      context: {
+        events_before: item.context?.events_before ?? [],
+        events_after: item.context?.events_after ?? [],
+        profile_info: item.context?.profile_info ?? {},
+      },
     };
 
     const lastAddedGroup: ResultGroup | undefined = groups[groups.length - 1];
@@ -63,8 +83,8 @@ const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
   return groups;
 };
 
-const parseSearchResult = (result: ISearchResponse): SearchResult => {
-  const roomEvents = result.search_categories.room_events;
+export const parseSearchResult = (result: ServerResponse): SearchResult => {
+  const roomEvents = result.search_categories?.room_events;
 
   const searchResult: SearchResult = {
     nextToken: roomEvents?.next_batch,
@@ -123,7 +143,8 @@ export type MessageSearchParams = {
 
 export const SearchOrderOldest = 'oldest';
 export const useMessageSearch = (params: MessageSearchParams) => {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const command = useCommand();
   const {
     kind,
     term,
@@ -165,31 +186,34 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       const limit = 20;
 
       if (kind === 'unencrypted') {
-        const requestBody: ISearchRequestBody = {
+        const requestBody = {
           search_categories: {
             room_events: {
               event_context: {
                 before_limit: 0,
                 after_limit: 0,
-                include_profile: false,
+                // The names and avatars the results are shown with.
+                include_profile: true,
               },
               filter: {
                 limit,
                 rooms,
-                senders,
+                ...(senders ? { senders } : {}),
               },
               include_state: false,
-              order_by: order as SearchOrderBy.Recent,
+              order_by: order ?? SearchOrderBy.Recent,
               search_term: term ?? '',
             },
           },
         };
 
-        const r = await mx.search({
-          body: requestBody,
-          next_batch: nextBatch === '' ? undefined : nextBatch,
+        const response = await command('raw.request', {
+          method: 'POST',
+          path: '/_matrix/client/v3/search',
+          query: nextBatch ? [['next_batch', nextBatch]] : undefined,
+          body: requestBody as JsonValue,
         });
-        return parseSearchResult(r);
+        return parseSearchResult((response ?? {}) as ServerResponse);
       }
 
       if (!encryptedSearchIndex) {
@@ -200,13 +224,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       }
 
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
-      if (!userId) {
-        return {
-          highlights: [],
-          groups: [],
-        };
-      }
+      const userId = account;
       if (!client.isInitialized()) {
         try {
           await client.init(userId);
@@ -285,7 +303,8 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     },
     [
       kind,
-      mx,
+      account,
+      command,
       term,
       order,
       rooms,
@@ -307,7 +326,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 };
 
 export const useMessageSearchCount = (params: MessageSearchParams) => {
-  const mx = useMatrixClient();
+  const account = useAccount();
   const {
     kind,
     term,
@@ -351,10 +370,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       }
 
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
-      if (!userId) {
-        return null;
-      }
+      const userId = account;
       if (!client.isInitialized()) {
         try {
           await client.init(userId);
@@ -395,7 +411,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     },
     [
       rooms,
-      mx,
+      account,
       kind,
       term,
       hasEncryptedFilters,

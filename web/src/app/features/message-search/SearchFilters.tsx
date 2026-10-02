@@ -26,14 +26,15 @@ import {
   Button,
   Spinner,
 } from 'folds';
-import { SearchOrderBy } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import { useAccount } from '../../../backend/hooks';
+import { useRooms } from '../../hooks/useRooms';
+import { useMediaClient } from '../../hooks/useMediaClient';
+import { byName } from '../../state/rooms';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import { getRoomIconSrc } from '../../utils/room';
-import { factoryRoomIdByAtoZ } from '../../utils/sort';
 import {
   orderSearchItems,
   SearchItemStrGetter,
@@ -45,7 +46,6 @@ import { VirtualTile } from '../../components/virtualizer';
 import { stopPropagation } from '../../utils/keyboard';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import { emojis, IEmoji } from '../../plugins/emoji';
-import { mxcUrlToHttp } from '../../utils/matrix';
 import { matchQuery, normalize } from '../../utils/AsyncSearch';
 import type {
   CustomEmojiAlias,
@@ -53,7 +53,7 @@ import type {
   ReactionSearchPredicate,
 } from '../message-index/types';
 
-import { SearchOrderOldest } from './useMessageSearch';
+import { SearchOrderBy, SearchOrderOldest } from './useMessageSearch';
 import { PopOut } from '../../components/popout';
 
 type OrderButtonProps = {
@@ -234,12 +234,12 @@ function ReactionGlyph({
     shortcode?: string;
   };
 }) {
-  const mx = useMatrixClient();
+  const media = useMediaClient();
 
   if (reaction.reactionKind === 'custom' && reaction.reactionMxcUrl) {
     return (
       <img
-        src={mxcUrlToHttp(mx, reaction.reactionMxcUrl, true) ?? reaction.reactionMxcUrl}
+        src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? reaction.reactionMxcUrl}
         alt={reaction.shortcode ?? reaction.reactionMxcUrl}
         style={{ width: toRem(16), height: toRem(16), objectFit: 'contain' }}
       />
@@ -266,13 +266,13 @@ type SelectRoomButtonProps = {
   onChange: (rooms?: string[]) => void;
 };
 function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButtonProps) {
-  const mx = useMatrixClient();
+  const roomStore = useRooms();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
-    (rId) => mx.getRoom(rId)?.name ?? rId,
-    [mx]
+    (rId) => roomStore.get(rId)?.name ?? rId,
+    [roomStore]
   );
 
   const [searchResult, _searchRoom, resetSearch] = useAsyncSearch(
@@ -280,7 +280,7 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
     getRoomNameStr,
     SEARCH_OPTS
   );
-  const rooms = Array.from(searchResult?.items ?? roomList).sort(factoryRoomIdByAtoZ(mx));
+  const rooms = Array.from(searchResult?.items ?? roomList).sort(byName(roomStore));
 
   const virtualizer = useVirtualizer({
     count: rooms.length,
@@ -380,7 +380,7 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                   >
                     {vItems.map((vItem) => {
                       const roomId = rooms[vItem.index];
-                      const room = mx.getRoom(roomId);
+                      const room = roomStore.get(roomId);
                       if (!room) return null;
                       const selected = selectedRooms?.includes(roomId);
 
@@ -401,7 +401,7 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
                             before={
                               <Icon
                                 size="50"
-                                src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())}
+                                src={getRoomIconSrc(Icons, room.roomType, room.joinRule)}
                               />
                             }
                           >
@@ -776,7 +776,7 @@ type SelectDomainButtonProps = {
   onChange: (domains?: string[]) => void;
 };
 function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDomainButtonProps) {
-  const mx = useMatrixClient();
+  const userId = useAccount();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
@@ -788,7 +788,6 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
       if (!userId || roomScope.length === 0) {
         if (!cancelled) setDomains([]);
         return;
@@ -815,7 +814,7 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, mx, query, roomScope]);
+  }, [menuAnchor, userId, query, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -944,7 +943,8 @@ type ReactionFilterButtonProps = {
   onChange: (reactions?: ReactionSearchFilter) => void;
 };
 function ReactionFilterButton({ roomScope, reactionFilters, onChange }: ReactionFilterButtonProps) {
-  const mx = useMatrixClient();
+  const userId = useAccount();
+  const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [reactionQuery, setReactionQuery] = useState('');
@@ -962,7 +962,6 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
       if (!userId || roomScope.length === 0) {
         if (!cancelled) setCustomReactionOptions([]);
         return;
@@ -1004,7 +1003,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, mx, reactionQuery, roomScope]);
+  }, [menuAnchor, userId, reactionQuery, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
@@ -1012,7 +1011,6 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
       if (!userId || roomScope.length === 0) {
         if (!cancelled) setReactorOptions([]);
         return;
@@ -1047,7 +1045,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, mx, reactorQuery, roomScope]);
+  }, [menuAnchor, userId, reactorQuery, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -1264,7 +1262,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
                             option.reactionKind === 'custom' && option.reactionMxcUrl ? (
                               <img
                                 src={
-                                  mxcUrlToHttp(mx, option.reactionMxcUrl, true) ??
+                                  media.mxcUrlToHttp(option.reactionMxcUrl) ??
                                   option.reactionMxcUrl
                                 }
                                 alt={option.shortcode}
@@ -1663,7 +1661,7 @@ export function SearchFilters({
   beforeDateTime,
   onBeforeDateTimeChange,
 }: SearchFiltersProps) {
-  const mx = useMatrixClient();
+  const roomStore = useRooms();
   const authorScope = selectedRooms ?? roomList;
 
   return (
@@ -1711,7 +1709,7 @@ export function SearchFilters({
             size="300"
           />
           {selectedRooms?.map((roomId) => {
-            const room = mx.getRoom(roomId);
+            const room = roomStore.get(roomId);
             if (!room) return null;
 
             return (
@@ -1721,7 +1719,7 @@ export function SearchFilters({
                 onClick={() => onSelectedRoomsChange(selectedRooms.filter((rId) => rId !== roomId))}
                 radii="Pill"
                 before={
-                  <Icon size="50" src={getRoomIconSrc(Icons, room.getType(), room.getJoinRule())} />
+                  <Icon size="50" src={getRoomIconSrc(Icons, room.roomType, room.joinRule)} />
                 }
                 after={<Icon size="50" src={Icons.Cross} />}
               >

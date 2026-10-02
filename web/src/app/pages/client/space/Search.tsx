@@ -3,19 +3,20 @@ import { Box, Icon, Icons, Text, Scroll, IconButton } from 'folds';
 import { useAtomValue } from 'jotai';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { MessageSearch } from '../../../features/message-search';
-import { useSpace } from '../../../hooks/useSpace';
-import { useRecursiveChildRoomScopeFactory, useSpaceChildren } from '../../../state/hooks/roomList';
+import { useSpaceId } from '../../../hooks/useSpaceRooms';
+import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { useRecursiveChildRoomScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 
 export function SpaceSearch() {
-  const mx = useMatrixClient();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const space = useSpace();
+  const spaceId = useSpaceId();
+  const space = useRoomSummary(spaceId);
+  const roomStore = useRooms();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
@@ -23,8 +24,8 @@ export function SpaceSearch() {
   const roomToParents = useAtomValue(roomToParentsAtom);
   const rooms = useSpaceChildren(
     allRoomsAtom,
-    space.roomId,
-    useRecursiveChildRoomScopeFactory(mx, mDirects, roomToParents)
+    spaceId,
+    useRecursiveChildRoomScope(roomStore, mDirects, roomToParents)
   );
 
   return (
@@ -52,7 +53,7 @@ export function SpaceSearch() {
           <PageContent>
             <PageContentCenter>
               <MessageSearch
-                defaultRoomsFilterName={space.name}
+                defaultRoomsFilterName={space?.name ?? 'Space'}
                 allowGlobal
                 rooms={rooms}
                 scrollRef={scrollRef}

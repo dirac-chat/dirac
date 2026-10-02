@@ -38,10 +38,13 @@ import {
   NavItemContent,
   NavLink,
 } from '../../../components/nav';
-import { getSpaceLobbyPath, getSpaceRoomPath } from '../../pathUtils';
+import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
 import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
-import { useSpaceLobbySelected } from '../../../hooks/router/useSelectedSpace';
+import {
+  useSpaceLobbySelected,
+  useSpaceSearchSelected,
+} from '../../../hooks/router/useSelectedSpace';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
@@ -335,6 +338,7 @@ export function Space() {
 
   const selectedRoomId = useSelectedRoom();
   const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
+  const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
 
@@ -460,6 +464,22 @@ export function Space() {
                     <Box as="span" grow="Yes">
                       <Text as="span" size="Inherit" truncate>
                         Lobby
+                      </Text>
+                    </Box>
+                  </Box>
+                </NavItemContent>
+              </NavLink>
+            </NavItem>
+            <NavItem variant="Background" radii="400" aria-selected={searchSelected}>
+              <NavLink to={getSpaceSearchPath(spaceIdOrAlias)}>
+                <NavItemContent>
+                  <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                    <Avatar size="200" radii="400">
+                      <Icon src={Icons.Search} size="100" filled={searchSelected} />
+                    </Avatar>
+                    <Box as="span" grow="Yes">
+                      <Text as="span" size="Inherit" truncate>
+                        Message Search
                       </Text>
                     </Box>
                   </Box>

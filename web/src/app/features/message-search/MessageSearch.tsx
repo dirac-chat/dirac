@@ -11,16 +11,16 @@ import {
   toRem,
   Button,
   Switch,
+  color,
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { SearchOrderBy } from 'matrix-js-sdk';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useSyncState } from '../../hooks/useSyncState';
+import { useRooms } from '../../hooks/useRooms';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -29,7 +29,6 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../pages/pathUtils';
-import { useRooms } from '../../state/hooks/roomList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
@@ -37,12 +36,14 @@ import { RoomSettingsPage } from '../../state/roomSettings';
 import { Settings, SettingsPages } from '../settings';
 import {
   MessageSearchParams,
+  SearchOrderBy,
   SearchOrderOldest,
   useMessageSearch,
   useMessageSearchCount,
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
+  ENCRYPTED_SEARCH_PORTED,
   useEncryptedSearchAvailability,
 } from '../message-index/useEncryptedSearchAvailability';
 import { SearchResultGroup } from './SearchResultGroup';
@@ -213,7 +214,7 @@ function SearchModeTabs({
       aria-label="Message search mode"
       alignItems="End"
       style={{
-        borderBottom: `${config.borderWidth.B300} solid rgba(255, 255, 255, 0.12)`,
+        borderBottom: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
       }}
     >
       {(
@@ -242,7 +243,10 @@ function SearchModeTabs({
               padding: `${config.space.S200} ${config.space.S300}`,
               cursor: 'pointer',
               font: 'inherit',
-              color: selected ? 'inherit' : 'rgba(255, 255, 255, 0.7)',
+              // The colors follow the theme: a fixed light gray is unreadable
+              // on a light background.
+              color: 'inherit',
+              opacity: selected ? 1 : config.opacity.P300,
               fontWeight: selected ? config.fontWeight.W600 : config.fontWeight.W500,
             }}
           >
@@ -273,9 +277,19 @@ export function MessageSearch({
   senders,
   scrollRef,
 }: MessageSearchProps) {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const roomStore = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
-  const allRooms = useRooms(mx, allRoomsAtom, mDirects);
+  const joinedRooms = useAtomValue(allRoomsAtom);
+  // Everything that is a room and not a direct chat.
+  const allRooms = useMemo(
+    () =>
+      joinedRooms.filter((roomId) => {
+        const room = roomStore.get(roomId);
+        return !!room && !room.isSpace && !mDirects.has(roomId);
+      }),
+    [joinedRooms, roomStore, mDirects]
+  );
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -298,36 +312,20 @@ export function MessageSearch({
   }, [showResultCount]);
 
   const encryptedRoomsInScope = useMemo(
-    () =>
-      rooms.filter((roomId) => {
-        const room = mx.getRoom(roomId);
-        return room?.hasEncryptionStateEvent();
-      }),
-    [mx, rooms]
+    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
+    [roomStore, rooms]
   );
   const unencryptedRoomsInScope = useMemo(
-    () =>
-      rooms.filter((roomId) => {
-        const room = mx.getRoom(roomId);
-        return !room?.hasEncryptionStateEvent();
-      }),
-    [mx, rooms]
+    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
+    [roomStore, rooms]
   );
   const allEncryptedRooms = useMemo(
-    () =>
-      allRooms.filter((roomId) => {
-        const room = mx.getRoom(roomId);
-        return room?.hasEncryptionStateEvent();
-      }),
-    [mx, allRooms]
+    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
+    [roomStore, allRooms]
   );
   const allUnencryptedRooms = useMemo(
-    () =>
-      allRooms.filter((roomId) => {
-        const room = mx.getRoom(roomId);
-        return !room?.hasEncryptionStateEvent();
-      }),
-    [mx, allRooms]
+    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
+    [roomStore, allRooms]
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -406,10 +404,11 @@ export function MessageSearch({
   const beforeDateTime = useMemo(() => formatDateTimeLocal(beforeTs), [beforeTs]);
 
   const effectiveRooms = searchParamRooms ?? roomList;
-  const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
+  const encryptedSearchDisabled =
+    ENCRYPTED_SEARCH_PORTED && searchMode === 'encrypted' && !encryptedSearchIndex;
   const encryptedSearchUnavailable =
     searchMode === 'encrypted' &&
-    encryptedSearchIndex &&
+    (!ENCRYPTED_SEARCH_PORTED || encryptedSearchIndex) &&
     !encryptedSearchAvailabilityLoading &&
     !!encryptedSearchUnavailableReason;
   const noRoomsInScope = effectiveRooms.length === 0;
@@ -757,37 +756,39 @@ export function MessageSearch({
     encryptedRefreshRetryKeyRef.current = undefined;
   }, [encryptedSearchRetryKey]);
 
-  const handleSyncStateChange = useCallback(
-    (state: string, prevState?: string | null) => {
-      const searchActive = !!msgSearchParams.term || hasEncryptedFilters;
-      const shouldRetry =
-        searchMode === 'encrypted' &&
-        searchActive &&
-        status === 'success' &&
-        groups.length === 0 &&
-        error == null &&
-        encryptedRefreshRetryKeyRef.current !== encryptedSearchRetryKey &&
-        (state === 'PREPARED' || state === 'SYNCING') &&
-        state !== prevState;
+  // An encrypted search that found nothing is tried once more when the sync
+  // comes up: the index may have been filled in the meantime.
+  const syncing = useStreamValue('session', {}, account)?.sync === 'running';
+  const wasSyncing = useRef(syncing);
+  const retryWhenSynced = useCallback(() => {
+    const searchActive = !!msgSearchParams.term || hasEncryptedFilters;
+    const shouldRetry =
+      searchMode === 'encrypted' &&
+      searchActive &&
+      status === 'success' &&
+      groups.length === 0 &&
+      error == null &&
+      encryptedRefreshRetryKeyRef.current !== encryptedSearchRetryKey;
 
-      if (!shouldRetry) return;
+    if (!shouldRetry) return;
 
-      encryptedRefreshRetryKeyRef.current = encryptedSearchRetryKey;
-      refetch();
-    },
-    [
-      encryptedSearchRetryKey,
-      error,
-      groups.length,
-      hasEncryptedFilters,
-      msgSearchParams.term,
-      refetch,
-      searchMode,
-      status,
-    ]
-  );
-
-  useSyncState(mx, handleSyncStateChange);
+    encryptedRefreshRetryKeyRef.current = encryptedSearchRetryKey;
+    refetch();
+  }, [
+    encryptedSearchRetryKey,
+    error,
+    groups.length,
+    hasEncryptedFilters,
+    msgSearchParams.term,
+    refetch,
+    searchMode,
+    status,
+  ]);
+  useEffect(() => {
+    const before = wasSyncing.current;
+    wasSyncing.current = syncing;
+    if (syncing && !before) retryWhenSynced();
+  }, [syncing, retryWhenSynced]);
 
   return (
     <Box direction="Column" gap="700">
@@ -917,34 +918,36 @@ export function MessageSearch({
             <Icon size="200" src={Icons.Warning} />
             <Text size="T300">{encryptedSearchUnavailableReason}</Text>
           </Box>
-          <Box gap="200" wrap="Wrap" justifyContent="Center">
-            <Button
-              size="300"
-              variant="Secondary"
-              fill="Soft"
-              radii="300"
-              onClick={() => setSettingsOpen(true)}
-            >
-              <Text size="T200">Open Search Settings</Text>
-            </Button>
-            {singleEncryptedScopeRoomId && (
+          {ENCRYPTED_SEARCH_PORTED && (
+            <Box gap="200" wrap="Wrap" justifyContent="Center">
               <Button
                 size="300"
                 variant="Secondary"
                 fill="Soft"
                 radii="300"
-                onClick={() =>
-                  openRoomSettings(
-                    singleEncryptedScopeRoomId,
-                    undefined,
-                    RoomSettingsPage.SearchIndexPage
-                  )
-                }
+                onClick={() => setSettingsOpen(true)}
               >
-                <Text size="T200">Open Room Index Settings</Text>
+                <Text size="T200">Open Search Settings</Text>
               </Button>
-            )}
-          </Box>
+              {singleEncryptedScopeRoomId && (
+                <Button
+                  size="300"
+                  variant="Secondary"
+                  fill="Soft"
+                  radii="300"
+                  onClick={() =>
+                    openRoomSettings(
+                      singleEncryptedScopeRoomId,
+                      undefined,
+                      RoomSettingsPage.SearchIndexPage
+                    )
+                  }
+                >
+                  <Text size="T200">Open Room Index Settings</Text>
+                </Button>
+              )}
+            </Box>
+          )}
         </Box>
       )}
 
@@ -1107,7 +1110,7 @@ export function MessageSearch({
             {vItems.map((vItem) => {
               const group = groups[vItem.index];
               if (!group) return null;
-              const groupRoom = mx.getRoom(group.roomId);
+              const groupRoom = roomStore.get(group.roomId);
               if (!groupRoom) return null;
               const firstEventId = group.items[0]?.event.event_id ?? 'empty';
               const lastEventId = group.items[group.items.length - 1]?.event.event_id ?? 'empty';
@@ -1122,6 +1125,7 @@ export function MessageSearch({
                 >
                   <SearchResultGroup
                     room={groupRoom}
+                    direct={mDirects.has(groupRoom.roomId)}
                     highlights={highlights}
                     searchTerm={msgSearchParams.term}
                     items={group.items}

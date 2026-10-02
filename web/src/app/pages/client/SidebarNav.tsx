@@ -17,6 +17,7 @@ import {
   UnverifiedTab,
 } from './sidebar';
 import { CreateTab } from './sidebar/CreateTab';
+import { MessageSearchTab } from './sidebar/MessageSearchTab';
 
 // The search tabs come back as the pages behind them move to the backend.
 export function SidebarNav() {
@@ -43,6 +44,7 @@ export function SidebarNav() {
           <>
             <SidebarStackSeparator />
             <SidebarStack>
+              <MessageSearchTab />
               <UnverifiedTab />
               <InboxTab />
               <SettingsTab />

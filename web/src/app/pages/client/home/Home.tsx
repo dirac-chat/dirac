@@ -26,8 +26,11 @@ import {
   NavEmptyCenter,
   NavEmptyLayout,
 } from '../../../components/nav';
-import { getHomeCreatePath, getHomeRoomPath } from '../../pathUtils';
-import { useHomeCreateSelected } from '../../../hooks/router/useHomeSelected';
+import { getHomeCreatePath, getHomeRoomPath, getHomeSearchPath } from '../../pathUtils';
+import {
+  useHomeCreateSelected,
+  useHomeSearchSelected,
+} from '../../../hooks/router/useHomeSelected';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useHomeRooms } from './useHomeRooms';
 import { useRooms } from '../../../hooks/useRooms';
@@ -190,6 +193,7 @@ export function Home() {
   const roomLookup = useRooms();
   const navigate = useNavigate();
   const createRoomSelected = useHomeCreateSelected();
+  const searchSelected = useHomeSearchSelected();
   useNavToActivePathMapper('home');
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
@@ -297,6 +301,12 @@ export function Home() {
                 onClick={() => navigate(getHomeCreatePath())}
               />
               <JoinAddressNavItem getPath={getHomeRoomPath} />
+              <ActionNavItem
+                label="Message Search"
+                icon={Icons.Search}
+                selected={searchSelected}
+                onClick={() => navigate(getHomeSearchPath())}
+              />
             </NavCategory>
             <PinnedRoomsCategory
               allPinnedRoomIds={pinnedRoomIds}

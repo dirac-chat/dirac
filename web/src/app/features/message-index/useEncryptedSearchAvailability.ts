@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount } from '../../../backend/hooks';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMessageIndexClient } from './MessageIndexClient';
@@ -8,9 +8,19 @@ export const ENCRYPTED_SEARCH_DISABLED_REASON =
   'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
 
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
-  'Persistent local storage is unavailable in this runtime, so encrypted search cannot work here. In a browser, close other dirac tabs and reload. In desktop, this usually means the webview could not initialize the local search database.';
+  'Persistent local storage is unavailable in this runtime, so encrypted search cannot work here. In a browser, close other Dirac tabs and reload. In desktop, this usually means the webview could not initialize the local search database.';
 
 export const ENCRYPTED_SEARCH_SIGNED_OUT_REASON = 'You must be signed in to use encrypted search.';
+
+/**
+ * Whether the local index for encrypted rooms is fed. It is not yet: the
+ * indexer still reads the old client's events. Until it is fed from the
+ * backend, the search page says so instead of offering an empty index.
+ */
+export const ENCRYPTED_SEARCH_PORTED = false;
+
+export const ENCRYPTED_SEARCH_NOT_YET_REASON =
+  'Messages in encrypted rooms cannot be searched in this version yet.';
 
 type AvailabilityState = {
   loading: boolean;
@@ -27,7 +37,7 @@ export type EncryptedSearchAvailability = {
 };
 
 export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
-  const mx = useMatrixClient();
+  const userId = useAccount();
   const [encryptedSearchEnabled] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const [state, setState] = useState<AvailabilityState>({
     loading: false,
@@ -38,7 +48,7 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   useEffect(() => {
     let cancelled = false;
 
-    if (!encryptedSearchEnabled) {
+    if (!ENCRYPTED_SEARCH_PORTED || !encryptedSearchEnabled) {
       setState({
         loading: false,
         persistentStorageAvailable: null,
@@ -49,7 +59,6 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
       };
     }
 
-    const userId = mx.getUserId();
     if (!userId) {
       setState({
         loading: false,
@@ -101,11 +110,13 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
     return () => {
       cancelled = true;
     };
-  }, [encryptedSearchEnabled, mx]);
+  }, [encryptedSearchEnabled, userId]);
 
   let unavailableReason: string | undefined;
-  if (encryptedSearchEnabled && !state.loading) {
-    if (!mx.getUserId()) {
+  if (!ENCRYPTED_SEARCH_PORTED) {
+    unavailableReason = ENCRYPTED_SEARCH_NOT_YET_REASON;
+  } else if (encryptedSearchEnabled && !state.loading) {
+    if (!userId) {
       unavailableReason = ENCRYPTED_SEARCH_SIGNED_OUT_REASON;
     } else if (state.error || state.persistentStorageAvailable === false) {
       unavailableReason = ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON;

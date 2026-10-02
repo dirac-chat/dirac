@@ -1,8 +1,5 @@
-/* eslint-disable react/destructuring-assignment */
-import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
 import FocusTrap from 'focus-trap-react';
-import { IEventWithRoomId, JoinRule, MsgType, RelationType, Room } from 'matrix-js-sdk';
-import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import {
   Avatar,
@@ -18,62 +15,48 @@ import {
   config,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import {
   factoryRenderLinkifyWithMention,
-  getReactCustomHtmlParser,
+  getHtmlParser,
   LINKIFY_OPTS,
   makeHighlightRegex,
   makeMentionCustomProps,
-  renderMatrixMention,
+  MessageRenderContext,
+  renderMention,
 } from '../../plugins/react-custom-html-parser';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
-import { useMatrixEventRenderer } from '../../hooks/useMatrixEventRenderer';
-import {
-  GetContentCallback,
-  MessageEvent,
-  StablePollStart,
-  StateEvent,
-} from '../../../types/matrix/room';
+import { getMxIdLocalPart, isRoomAlias } from '../../utils/matrix';
 import {
   AvatarBase,
   ImageContent,
   MSticker,
   ModernLayout,
   RedactedContent,
-  Reply,
   Time,
   Username,
   UsernameBold,
 } from '../../components/message';
-import { RenderMessageContent } from '../../components/RenderMessageContent';
+import { MessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import { getMemberAvatarMxc, getMemberDisplayName, getRoomAvatarUrl } from '../../utils/room';
-import { ResultItem } from './useMessageSearch';
+import { ResultItem, SearchProfile } from './useMessageSearch';
 import { SequenceCard } from '../../components/sequence-card';
 import { UserAvatar } from '../../components/user-avatar';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { usePowerLevels } from '../../hooks/usePowerLevels';
-import { usePowerLevelTags } from '../../hooks/usePowerLevelTags';
-import { useTheme } from '../../hooks/useTheme';
-import { PowerIcon } from '../../components/power';
+import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
+import { useRooms } from '../../hooks/useRooms';
+import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
 import colorMXID from '../../../util/colorMXID';
-import {
-  getPowerTagIconSrc,
-  useAccessiblePowerTagColors,
-  useGetMemberPowerTag,
-} from '../../hooks/useMemberPowerTag';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
+import { SearchEvent } from '../message-index/storedEventMapper';
 import type {
   StoredMessage,
   StoredMessageDebug,
@@ -83,9 +66,15 @@ import { useSetting } from '../../state/hooks/settings';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
+import { IImageContent } from '../../../types/matrix/common';
+import { useAccount } from '../../../backend/hooks';
+import { RoomSummary } from '../../../backend/protocol.gen';
+
+const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
 type SearchResultGroupProps = {
-  room: Room;
+  room: RoomSummary;
+  direct: boolean;
   highlights: string[];
   searchTerm?: string;
   items: ResultItem[];
@@ -99,20 +88,14 @@ type SearchResultGroupProps = {
 type DebugSelection = {
   roomId: string;
   roomName: string;
-  event: IEventWithRoomId;
+  event: SearchEvent;
   item: ResultItem;
   mainEventId: string;
   openThreadRootId?: string;
 };
 
-function SearchResultReactions({
-  reactions,
-  useAuthentication,
-}: {
-  reactions: StoredReactionSummary[];
-  useAuthentication?: boolean;
-}) {
-  const mx = useMatrixClient();
+function SearchResultReactions({ reactions }: { reactions: StoredReactionSummary[] }) {
+  const media = useMediaClient();
 
   return (
     <Box gap="100" wrap="Wrap" style={{ marginTop: config.space.S100 }}>
@@ -121,10 +104,7 @@ function SearchResultReactions({
           <Box alignItems="Center" gap="100">
             {reaction.reactionKind === 'custom' && reaction.reactionMxcUrl ? (
               <img
-                src={
-                  mxcUrlToHttp(mx, reaction.reactionMxcUrl, useAuthentication) ??
-                  reaction.reactionMxcUrl
-                }
+                src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? reaction.reactionMxcUrl}
                 alt={reaction.shortcode ?? reaction.reactionMxcUrl}
                 style={{ width: 16, height: 16, objectFit: 'contain' }}
               />
@@ -142,89 +122,70 @@ function SearchResultReactions({
   );
 }
 
-function getAttachmentPlaceholder(
-  event: IEventWithRoomId
-): { label: string; name?: string } | null {
-  const { content, type } = event;
-  const msgType = content.msgtype;
-  const hasMediaSource = typeof content.url === 'string' || typeof content.file === 'object';
+const ATTACHMENT_LABELS: Record<string, string> = {
+  'm.image': 'Image attachment',
+  'm.video': 'Video attachment',
+  'm.file': 'File attachment',
+  'm.audio': 'Audio attachment',
+  'm.location': 'Location',
+};
 
+/**
+ * What stands in for an attachment whose file the result does not carry: the
+ * index keeps the text of a message, not its media.
+ */
+function getAttachmentPlaceholder(event: SearchEvent): { label: string; name?: string } | null {
+  const { content, type } = event;
+  const hasMediaSource = typeof content.url === 'string' || typeof content.file === 'object';
   if (hasMediaSource) return null;
 
-  if (type === 'm.sticker') {
-    return {
-      label: 'Sticker',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  if (msgType === MsgType.Image) {
-    return {
-      label: 'Image attachment',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  if (msgType === MsgType.Video) {
-    return {
-      label: 'Video attachment',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  if (msgType === MsgType.File) {
-    return {
-      label: 'File attachment',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  if (msgType === MsgType.Audio) {
-    return {
-      label: 'Audio attachment',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  if (msgType === MsgType.Location) {
-    return {
-      label: 'Location',
-      name: typeof content.body === 'string' ? content.body : undefined,
-    };
-  }
-
-  return null;
+  const name = typeof content.body === 'string' ? content.body : undefined;
+  if (type === 'm.sticker') return { label: 'Sticker', name };
+  const label =
+    typeof content.msgtype === 'string' ? ATTACHMENT_LABELS[content.msgtype] : undefined;
+  return label ? { label, name } : null;
 }
 
-function getPollPreview(event: IEventWithRoomId): { question: string; answers: string[] } | null {
-  const pollData =
-    (event.content[M_POLL_START.name] as Record<string, unknown> | undefined) ||
-    (event.content[M_POLL_START.altName] as Record<string, unknown> | undefined);
+const textOf = (value: unknown): string | undefined => {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  const text = record['m.text'] ?? record['org.matrix.msc1767.text'] ?? record.body;
+  return typeof text === 'string' ? text : undefined;
+};
+
+function getPollPreview(event: SearchEvent): { question: string; answers: string[] } | null {
+  const pollData = POLL_START_TYPES.map((type) => event.content[type]).find(
+    (data) => data && typeof data === 'object'
+  ) as Record<string, unknown> | undefined;
   if (!pollData) return null;
 
-  const questionContent = pollData.question as Record<string, unknown> | undefined;
-  const question =
-    (questionContent?.['m.text'] as string | undefined) ||
-    (questionContent?.['org.matrix.msc1767.text'] as string | undefined) ||
-    (questionContent?.body as string | undefined) ||
-    '';
+  const question = textOf(pollData.question) ?? '';
   const answers = Array.isArray(pollData.answers)
-    ? pollData.answers.flatMap((answer) => {
-        if (!answer || typeof answer !== 'object') return [];
-        const answerRecord = answer as Record<string, unknown>;
-        const text =
-          (answerRecord['m.text'] as string | undefined) ||
-          (answerRecord['org.matrix.msc1767.text'] as string | undefined) ||
-          (answerRecord.body as string | undefined);
-        return text ? [text] : [];
-      })
+    ? pollData.answers.flatMap((answer) => textOf(answer) ?? [])
     : [];
 
   return question ? { question, answers } : null;
 }
 
+function AttachmentPlaceholder({ label, name }: { label: string; name?: string }) {
+  return (
+    <Box grow="Yes" gap="200" alignItems="Center">
+      <Icon size="200" src={Icons.File} />
+      <Box direction="Column">
+        <Text size="T400">{label}</Text>
+        {name && (
+          <Text size="T300" priority="300">
+            {name}
+          </Text>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
 export function SearchResultGroup({
   room,
+  direct,
   highlights,
   searchTerm,
   items,
@@ -234,202 +195,152 @@ export function SearchResultGroup({
   hour24Clock,
   dateFormatString,
 }: SearchResultGroupProps) {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const rooms = useRooms();
+  const media = useMediaClient();
+  const mediaUrl = useMediaUrl();
   const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
-  const useAuthentication = useMediaAuthentication();
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);
 
-  const powerLevels = usePowerLevels(room);
-  const creators = useRoomCreators(room);
-
-  const creatorsTag = useRoomCreatorsTag();
-  const powerLevelTags = usePowerLevelTags(room, powerLevels);
-  const getMemberPowerTag = useGetMemberPowerTag(room, creators, powerLevels);
-
-  const theme = useTheme();
-  const accessibleTagColors = useAccessiblePowerTagColors(theme.kind, creatorsTag, powerLevelTags);
+  // The senders as the homeserver named them with the results. The local
+  // index keeps no names: its results fall back to the user ID.
+  const profiles = useMemo(() => {
+    const known = new Map<string, SearchProfile>();
+    items.forEach((item) => {
+      Object.entries(item.context.profile_info).forEach(([userId, profile]) => {
+        known.set(userId, profile);
+      });
+    });
+    return known;
+  }, [items]);
 
   const mentionClickHandler = useMentionClickHandler(room.roomId);
   const spoilerClickHandler = useSpoilerClickHandler();
 
+  const renderContext = useMemo<MessageRenderContext>(
+    () => ({
+      userId: account,
+      room: (roomIdOrAlias) => {
+        const id = isRoomAlias(roomIdOrAlias)
+          ? roomIdForAlias(rooms, roomIdOrAlias)
+          : roomIdOrAlias;
+        const found = id ? rooms.get(id) : undefined;
+        return found ? { roomId: found.roomId, name: found.name } : undefined;
+      },
+      memberName: (userId) => profiles.get(userId)?.displayname,
+      mediaUrl: (mxcUrl) => media.mxcUrlToHttp(mxcUrl),
+    }),
+    [account, rooms, profiles, media]
+  );
   const linkifyOpts = useMemo<LinkifyOpts>(
     () => ({
       ...LINKIFY_OPTS,
       render: factoryRenderLinkifyWithMention((href) =>
-        renderMatrixMention(mx, room.roomId, href, makeMentionCustomProps(mentionClickHandler))
+        renderMention(renderContext, room.roomId, href, makeMentionCustomProps(mentionClickHandler))
       ),
     }),
-    [mx, room, mentionClickHandler]
+    [renderContext, room.roomId, mentionClickHandler]
   );
   const htmlReactParserOptions = useMemo<HTMLReactParserOptions>(
     () =>
-      getReactCustomHtmlParser(mx, room.roomId, {
+      getHtmlParser(renderContext, room.roomId, {
         linkifyOpts,
         highlightRegex,
-        useAuthentication,
         handleSpoilerClick: spoilerClickHandler,
         handleMentionClick: mentionClickHandler,
       }),
     [
-      mx,
-      room,
+      renderContext,
+      room.roomId,
       linkifyOpts,
       highlightRegex,
       mentionClickHandler,
       spoilerClickHandler,
-      useAuthentication,
     ]
   );
 
-  const renderMatrixEvent = useMatrixEventRenderer<[IEventWithRoomId, string, GetContentCallback]>(
-    {
-      [MessageEvent.RoomMessage]: (event, displayName, getContent) => {
-        if (event.unsigned?.redacted_because) {
-          return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
-        }
+  const renderBody = (event: SearchEvent, displayName: string): ReactNode => {
+    const redaction = event.unsigned?.redacted_because;
+    if (redaction) return <RedactedContent reason={redaction.content?.reason} />;
 
-        const attachmentPlaceholder = getAttachmentPlaceholder(event);
-        if (attachmentPlaceholder) {
-          return (
-            <Box grow="Yes" gap="200" alignItems="Center">
-              <Icon size="200" src={Icons.File} />
-              <Box direction="Column">
-                <Text size="T400">{attachmentPlaceholder.label}</Text>
-                {attachmentPlaceholder.name && (
-                  <Text size="T300" priority="300">
-                    {attachmentPlaceholder.name}
-                  </Text>
-                )}
-              </Box>
-            </Box>
-          );
-        }
+    if (event.type === 'm.room.message' || event.type === 'm.sticker') {
+      const placeholder = getAttachmentPlaceholder(event);
+      if (placeholder) return <AttachmentPlaceholder {...placeholder} />;
+    }
 
+    if (event.type === 'm.room.message') {
+      const content = event.content['m.new_content'] ?? event.content;
+      const getContent = <T,>() => content as T;
+      return (
+        <MessageContent
+          roomId={room.roomId}
+          displayName={displayName}
+          senderId={event.sender}
+          msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
+          ts={event.origin_server_ts}
+          getContent={getContent}
+          mediaAutoLoad={mediaAutoLoad}
+          urlPreview={urlPreview}
+          htmlReactParserOptions={htmlReactParserOptions}
+          linkifyOpts={linkifyOpts}
+          highlightRegex={highlightRegex}
+          outlineAttachment
+        />
+      );
+    }
+
+    if (event.type === 'm.sticker') {
+      return (
+        <MSticker
+          content={event.content as IImageContent}
+          renderImageContent={(props) => (
+            <ImageContent
+              {...props}
+              autoPlay={mediaAutoLoad}
+              senderId={event.sender}
+              renderImage={(p) => <Image {...p} />}
+              renderViewer={(p) => <ImageViewer {...p} />}
+            />
+          )}
+        />
+      );
+    }
+
+    if (POLL_START_TYPES.includes(event.type)) {
+      const poll = getPollPreview(event);
+      if (!poll) {
         return (
-          <RenderMessageContent
-            roomId={room.roomId}
-            displayName={displayName}
-            senderId={event.sender}
-            msgType={event.content.msgtype ?? ''}
-            ts={event.origin_server_ts}
-            getContent={getContent}
-            mediaAutoLoad={mediaAutoLoad}
-            urlPreview={urlPreview}
-            htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={linkifyOpts}
-            highlightRegex={highlightRegex}
-            outlineAttachment
-          />
+          <Text size="T300" priority="300">
+            Poll
+          </Text>
         );
-      },
-      [MessageEvent.Sticker]: (event, displayName, getContent) => {
-        if (event.unsigned?.redacted_because) {
-          return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
-        }
-        const attachmentPlaceholder = getAttachmentPlaceholder(event);
-        if (attachmentPlaceholder) {
-          return (
-            <Box grow="Yes" gap="200" alignItems="Center">
-              <Icon size="200" src={Icons.File} />
-              <Box direction="Column">
-                <Text size="T400">{attachmentPlaceholder.label}</Text>
-                {attachmentPlaceholder.name && (
-                  <Text size="T300" priority="300">
-                    {attachmentPlaceholder.name}
-                  </Text>
-                )}
-              </Box>
-            </Box>
-          );
-        }
-        return (
-          <MSticker
-            content={getContent()}
-            renderImageContent={(props) => (
-              <ImageContent
-                {...props}
-                autoPlay={mediaAutoLoad}
-                senderId={event.sender}
-                renderImage={(p) => <Image {...p} />}
-                renderViewer={(p) => <ImageViewer {...p} />}
-              />
-            )}
-          />
-        );
-      },
-      [MessageEvent.PollStart]: (event) => {
-        const poll = getPollPreview(event);
-        if (!poll) {
-          return (
-            <Text size="T300" priority="300">
-              Poll
-            </Text>
-          );
-        }
-        return (
-          <Box grow="Yes" direction="Column" gap="100">
-            <Text size="T400">
-              <b>{poll.question}</b>
-            </Text>
-            {poll.answers.slice(0, 5).map((answer) => (
-              <Text key={answer} size="T300" priority="300">
-                {answer}
-              </Text>
-            ))}
-          </Box>
-        );
-      },
-      [StablePollStart]: (event) => {
-        const poll = getPollPreview(event);
-        if (!poll) {
-          return (
-            <Text size="T300" priority="300">
-              Poll
-            </Text>
-          );
-        }
-        return (
-          <Box grow="Yes" direction="Column" gap="100">
-            <Text size="T400">
-              <b>{poll.question}</b>
-            </Text>
-            {poll.answers.slice(0, 5).map((answer) => (
-              <Text key={answer} size="T300" priority="300">
-                {answer}
-              </Text>
-            ))}
-          </Box>
-        );
-      },
-      [StateEvent.RoomTombstone]: (event) => {
-        const { content } = event;
-        return (
-          <Box grow="Yes" direction="Column">
-            <Text size="T400" priority="300">
-              Room Tombstone. {content.body}
-            </Text>
-          </Box>
-        );
-      },
-    },
-    undefined,
-    (event) => {
-      if (event.unsigned?.redacted_because) {
-        return <RedactedContent reason={event.unsigned?.redacted_because.content.reason} />;
       }
       return (
-        <Box grow="Yes" direction="Column">
-          <Text size="T400" priority="300">
-            <code className={customHtmlCss.Code}>{event.type}</code>
-            {' event'}
+        <Box grow="Yes" direction="Column" gap="100">
+          <Text size="T400">
+            <b>{poll.question}</b>
           </Text>
+          {poll.answers.slice(0, 5).map((answer) => (
+            <Text key={answer} size="T300" priority="300">
+              {answer}
+            </Text>
+          ))}
         </Box>
       );
     }
-  );
+
+    return (
+      <Box grow="Yes" direction="Column">
+        <Text size="T400" priority="300">
+          <code className={customHtmlCss.Code}>{event.type}</code>
+          {' event'}
+        </Text>
+      </Box>
+    );
+  };
 
   const handleOpenClick: MouseEventHandler = (evt) => {
     const eventId = evt.currentTarget.getAttribute('data-event-id');
@@ -458,9 +369,8 @@ export function SearchResultGroup({
       | undefined;
     try {
       const client = getMessageIndexClient();
-      const userId = mx.getUserId();
-      if (userId && !client.isInitialized()) {
-        await client.init(userId);
+      if (!client.isInitialized()) {
+        await client.init(account);
       }
       if (client.isInitialized() && client.isPersistentStorageAvailable()) {
         storedMessageDebug = await client.getStoredMessageDebug(roomId, event.event_id);
@@ -516,22 +426,22 @@ export function SearchResultGroup({
       )
     );
     closeDebugMenu();
-  }, [closeDebugMenu, debugSelection, highlights, mx, searchTerm]);
+  }, [account, closeDebugMenu, debugSelection, highlights, searchTerm]);
 
   return (
-    <Box direction="Column" gap="200">
+    <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
       <Header size="300">
         <Box gap="200" grow="Yes">
           <Avatar size="200" radii="300">
             <RoomAvatar
               roomId={room.roomId}
-              src={getRoomAvatarUrl(mx, room, 96, useAuthentication)}
+              src={mediaUrl(roomAvatarMxc(room, direct), 96)}
               alt={room.name}
               renderFallback={() => (
                 <RoomIcon
                   size="50"
-                  joinRule={room.getJoinRule() ?? JoinRule.Restricted}
-                  roomType={room.getType()}
+                  joinRule={room.joinRule ?? 'restricted'}
+                  roomType={room.roomType}
                   filled
                 />
               )}
@@ -546,45 +456,25 @@ export function SearchResultGroup({
         {items.map((item) => {
           const { event } = item;
 
+          const profile = profiles.get(event.sender);
           const displayName =
-            getMemberDisplayName(room, event.sender) ??
-            getMxIdLocalPart(event.sender) ??
-            event.sender;
-          const senderAvatarMxc = getMemberAvatarMxc(room, event.sender);
+            profile?.displayname ?? getMxIdLocalPart(event.sender) ?? event.sender;
 
           const relation = event.content['m.relates_to'];
           const mainEventId =
-            (relation?.rel_type === RelationType.Replace ? relation.event_id : event.event_id) ??
-            '';
-          const openThreadRootId =
-            (relation?.rel_type === RelationType.Thread ? relation.event_id : undefined) ??
-            room.findEventById(mainEventId)?.threadRootId ??
-            (room.getThread(mainEventId) ? mainEventId : undefined);
+            (relation?.rel_type === 'm.replace' ? relation.event_id : event.event_id) ?? '';
+          const openThreadRootId: string | undefined =
+            relation?.rel_type === 'm.thread' ? relation.event_id : undefined;
 
-          const getContent = (() =>
-            event.content['m.new_content'] ?? event.content) as GetContentCallback;
-
-          const replyEventId = relation?.['m.in_reply_to']?.event_id;
-          const threadRootId =
-            relation?.rel_type === RelationType.Thread ? relation.event_id : undefined;
-          const isThreadFallback = !!threadRootId && relation?.is_falling_back === true;
-          const showReply = !!replyEventId && !isThreadFallback;
-
-          const memberPowerTag = getMemberPowerTag(event.sender);
-          const tagColor = memberPowerTag?.color
-            ? accessibleTagColors?.get(memberPowerTag.color)
-            : undefined;
-          const tagIconSrc = memberPowerTag?.icon
-            ? getPowerTagIconSrc(mx, useAuthentication, memberPowerTag.icon)
-            : undefined;
-
-          const usernameColor = legacyUsernameColor ? colorMXID(event.sender) : tagColor;
+          const usernameColor = legacyUsernameColor ? colorMXID(event.sender) : undefined;
           return (
             <SequenceCard
               key={event.event_id}
               style={{ padding: config.space.S400 }}
               variant="SurfaceVariant"
               direction="Column"
+              data-testid="search-result"
+              data-event-id={event.event_id}
             >
               <ModernLayout
                 before={
@@ -592,18 +482,7 @@ export function SearchResultGroup({
                     <Avatar size="300">
                       <UserAvatar
                         userId={event.sender}
-                        src={
-                          senderAvatarMxc
-                            ? mxcUrlToHttp(
-                                mx,
-                                senderAvatarMxc,
-                                useAuthentication,
-                                48,
-                                48,
-                                'crop'
-                              ) ?? undefined
-                            : undefined
-                        }
+                        src={mediaUrl(profile?.avatar_url, 48)}
                         alt={displayName}
                         renderFallback={() => <Icon size="200" src={Icons.User} filled />}
                       />
@@ -613,14 +492,11 @@ export function SearchResultGroup({
               >
                 <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
                   <Box gap="200" alignItems="Baseline">
-                    <Box alignItems="Center" gap="200">
-                      <Username style={{ color: usernameColor }}>
-                        <Text as="span" truncate>
-                          <UsernameBold>{displayName}</UsernameBold>
-                        </Text>
-                      </Username>
-                      {tagIconSrc && <PowerIcon size="100" iconSrc={tagIconSrc} />}
-                    </Box>
+                    <Username style={{ color: usernameColor }}>
+                      <Text as="span" truncate>
+                        <UsernameBold>{displayName}</UsernameBold>
+                      </Text>
+                    </Username>
                     <Time
                       ts={event.origin_server_ts}
                       hour24Clock={hour24Clock}
@@ -661,24 +537,10 @@ export function SearchResultGroup({
                     </Chip>
                   </Box>
                 </Box>
-                {showReply && (
-                  <Reply
-                    room={room}
-                    replyEventId={replyEventId}
-                    threadRootId={threadRootId}
-                    onClick={handleOpenClick}
-                    getMemberPowerTag={getMemberPowerTag}
-                    accessibleTagColors={accessibleTagColors}
-                    legacyUsernameColor={legacyUsernameColor}
-                  />
-                )}
-                {renderMatrixEvent(event.type, false, event, displayName, getContent)}
+                {renderBody(event, displayName)}
                 {item.storedMessage?.reaction_summaries &&
                   item.storedMessage.reaction_summaries.length > 0 && (
-                    <SearchResultReactions
-                      reactions={item.storedMessage.reaction_summaries}
-                      useAuthentication={useAuthentication}
-                    />
+                    <SearchResultReactions reactions={item.storedMessage.reaction_summaries} />
                   )}
               </ModernLayout>
             </SequenceCard>

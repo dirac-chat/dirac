@@ -25,6 +25,7 @@ import {
   _INVITES_PATH,
   _LOBBY_PATH,
   _ROOM_PATH,
+  _SEARCH_PATH,
   _SERVER_PATH,
 } from './paths';
 import {
@@ -39,6 +40,8 @@ import {
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { HomeCreateRoom } from './client/home/CreateRoom';
+import { HomeSearch } from './client/home/Search';
+import { SpaceSearch } from './client/space/Search';
 import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
@@ -219,6 +222,7 @@ export const createRouter = (
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
+          <Route path={_SEARCH_PATH} element={<HomeSearch />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route
@@ -269,6 +273,7 @@ export const createRouter = (
             />
           )}
           <Route path={_LOBBY_PATH} element={<SpaceLobby />} />
+          <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
         <Route path={CREATE_PATH} element={<Create />} />

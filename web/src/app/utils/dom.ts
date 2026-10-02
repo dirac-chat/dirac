@@ -205,10 +205,15 @@ export const copyToClipboard = (text: string) => {
   }
 };
 
-export const setFavicon = (url: string): void => {
+/**
+ * Changes the tab's icon. `state` names what the icon says: a build inlines
+ * the icons, so their addresses do not tell them apart.
+ */
+export const setFavicon = (url: string, state: 'none' | 'unread' | 'highlight' = 'none'): void => {
   const favicon = document.querySelector('#favicon');
   if (!favicon) return;
   favicon.setAttribute('href', url);
+  favicon.setAttribute('data-state', state);
 };
 
 export const tryDecodeURIComponent = (encodedURIComponent: string): string => {

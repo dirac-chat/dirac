@@ -1,0 +1,173 @@
+// Drives the message search in the real app against a real homeserver: the
+// homeserver's search over rooms that are not encrypted, from the home list,
+// from a space and across everything, and opening a result in its room. It
+// needs what the `app` suite needs; see the README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+
+const errors = [];
+const consoleLines = [];
+let page;
+
+const run = async () => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+
+  // A room in the home list and one inside a space, both saying something
+  // about a lantern, and an encrypted room that the homeserver cannot search.
+  await me.setAccountData('m.direct', {});
+  const harbor = await me.createRoom({ name: 'Harbor log', preset: 'public_chat' });
+  await friend.join(harbor);
+  await me.send(harbor, 'The ferry leaves at seven');
+  const mine = await me.send(harbor, 'Bring the lantern to the ferry');
+  await friend.send(harbor, 'The lantern is in the shed');
+  const pier = await me.createRoom({
+    name: 'Pier',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  const quay = await me.createRoom({ name: 'Quay', preset: 'public_chat' });
+  await me.setState(pier, 'm.space.child', quay, { via: [me.server] });
+  await me.setState(quay, 'm.space.parent', pier, { via: [me.server], canonical: true });
+  await me.send(quay, 'No lantern on the quay either');
+  const vault = await me.createRoom({
+    name: 'Vault',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+
+  const context = await browser.newContext();
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.locator(`[data-room-id="${harbor}"]`).waitFor(PATIENCE);
+  await page.locator(`[data-room-id="${vault}"]`).waitFor(PATIENCE);
+
+  const groups = page.getByTestId('search-result-group');
+  const groupOf = (roomId) =>
+    page.locator(`[data-testid="search-result-group"][data-room-id="${roomId}"]`);
+  // A homeserver takes a moment to index what was just sent: the search is
+  // asked again until it finds something.
+  const search = async (term, roomId) => {
+    const input = page.locator('input[name="searchInput"]');
+    await input.fill(term);
+    await eventually(async () => {
+      await input.press('Enter');
+      return groupOf(roomId)
+        .waitFor({ timeout: 4_000 })
+        .then(
+          () => true,
+          () => false
+        );
+    }, PATIENCE);
+  };
+
+  // From the sidebar the search covers the rooms of the home list: the room
+  // inside the space is not among them.
+  await page.getByTestId('search-tab').click();
+  await page.getByText('Message Search', { exact: true }).first().waitFor(PATIENCE);
+  await search('lantern', harbor);
+  const results = groupOf(harbor).getByTestId('search-result');
+  await eventually(async () => (await results.count()) === 2);
+  assert.equal(await groups.count(), 1);
+  await groupOf(harbor).getByText('Harbor log', { exact: true }).waitFor();
+  // Each result names its sender and marks what matched.
+  const own = groupOf(harbor).locator(`[data-testid="search-result"][data-event-id="${mine}"]`);
+  await own.getByText(accounts[0].user, { exact: false }).first().waitFor();
+  assert.match(await own.innerText(), /Bring the lantern to the ferry/);
+  // The match stands in an element of its own.
+  await own.getByText('lantern', { exact: true }).waitFor();
+
+  // Across everything, the room in the space is found too.
+  await page.getByText('Global', { exact: true }).click();
+  await groupOf(quay).waitFor(PATIENCE);
+  await groupOf(harbor).waitFor(PATIENCE);
+  assert.equal(await groups.count(), 2);
+
+  // Encrypted rooms have a tab of their own, which says that they are not
+  // searched yet.
+  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+  await page.getByText('cannot be searched in this version yet').waitFor(PATIENCE);
+  await page.getByRole('tab', { name: 'Unencrypted Channels' }).click();
+  await groupOf(harbor).waitFor(PATIENCE);
+
+  // A result opens its room at the message.
+  await own.getByText('Open', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Harbor log', { exact: true }).waitFor(PATIENCE);
+  await page
+    .getByTestId('timeline')
+    .getByText('Bring the lantern to the ferry', { exact: true })
+    .waitFor(PATIENCE);
+  assert.ok(page.url().includes(encodeURIComponent(mine)) || page.url().includes(mine));
+
+  // The home list has an entry for the search as well.
+  await page.getByRole('button', { name: 'Message Search' }).click();
+  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
+
+  // Inside the space, the search covers the space's rooms.
+  await page.locator(`button[data-id="${pier}"]`).click(PATIENCE);
+  await page.getByRole('link', { name: 'Message Search' }).click();
+  await search('lantern', quay);
+  assert.equal(await groups.count(), 1);
+  await groupOf(quay).getByText('No lantern on the quay either').waitFor();
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  try {
+    await run();
+  } catch (error) {
+    // What the page showed when a step failed says more than the failure.
+    const text = page ? await page.evaluate(() => document.body.innerText).catch(() => '') : '';
+    if (page) console.error(['URL', page.url()].join(': '));
+    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    throw error;
+  }
+  console.log(
+    JSON.stringify({ browser: browserName, home: true, global: true, space: true, open: true })
+  );
+} finally {
+  await browser.close();
+}
