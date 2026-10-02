@@ -16,26 +16,19 @@ updates:
         patterns:
           - "*"
 
-  # Tooling and the Tauri CLI.
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    labels: []
-    groups:
-      minor-and-patch:
-        update-types:
-          - minor
-          - patch
-
   # The web client. The vendored copy of folds in web/folds is left alone.
+  # The Tauri packages are left out here, and the root package.json (which holds
+  # only the Tauri API and CLI) is not listed: `tauri build` refuses to run when
+  # the npm packages and the Rust crates differ in their minor version, so they
+  # are updated by hand, together.
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
     labels: []
+    ignore:
+      - dependency-name: "@tauri-apps/*"
     groups:
       minor-and-patch:
         update-types:
