@@ -3,6 +3,7 @@
 // see the README.
 
 import assert from 'node:assert/strict';
+import { crc32, deflateSync } from 'node:zlib';
 import { chromium, firefox, webkit } from 'playwright-core';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -73,7 +74,43 @@ const device = async ({ user, password }) => {
     },
     setAccountData: (type, content) =>
       call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
+    /** Uploads an image and returns its `mxc://` address. */
+    upload: async (bytes) => {
+      const response = await fetch(`${homeserver}/_matrix/media/v3/upload?filename=avatar.png`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` },
+        body: bytes,
+      });
+      const json = await response.json();
+      if (!response.ok) throw new Error(`upload: ${JSON.stringify(json)}`);
+      return json.content_uri;
+    },
   };
+};
+
+/** A plain square PNG, as an avatar to upload. */
+const png = (size, [red, green, blue]) => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const frame = Buffer.alloc(8 + body.length);
+    frame.writeUInt32BE(data.length, 0);
+    body.copy(frame, 4);
+    frame.writeUInt32BE(crc32(body), 4 + body.length);
+    return frame;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3)]);
+  for (let x = 0; x < size; x += 1) line.set([red, green, blue], 1 + x * 3);
+  const pixels = Buffer.concat(Array.from({ length: size }, () => line));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 };
 
 const fillLogin = async (page, user, password) => {
@@ -127,6 +164,15 @@ const run = async (context, page) => {
   await spaceTab.waitFor(PATIENCE);
   // A room that belongs to a space is not in the home list.
   await row(page, bench).waitFor({ state: 'detached', ...PATIENCE });
+
+  // The space gets a picture, and the sidebar loads it. Media needs the
+  // account's token, which the page never has: the request goes out plain
+  // and the service worker authorizes it.
+  const picture = await me.upload(png(96, [40, 120, 200]));
+  await me.setState(space, 'm.room.avatar', '', { url: picture });
+  const loaded = spaceTab.locator('img[data-image-loaded="true"]');
+  await loaded.waitFor(PATIENCE);
+  assert.ok(await loaded.evaluate((img) => img.naturalWidth > 0));
 
   const chat = await me.createRoom({ is_direct: true, invite: [friend.userId] });
   await friend.join(chat);
