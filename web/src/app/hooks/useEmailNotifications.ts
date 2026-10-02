@@ -1,8 +1,11 @@
 import { useCallback } from 'react';
 import { AsyncStatus, useAsyncCallbackValue } from './useAsyncCallback';
-import { useMatrixClient } from './useMatrixClient';
+import { useCommand } from '../../backend/hooks';
 
 type RefreshHandler = () => void;
+
+type ThreePids = { threepids?: { medium: string; address: string }[] };
+type Pushers = { pushers?: { app_id: string; pushkey: string }[] };
 
 type EmailNotificationResult = {
   enabled: boolean;
@@ -13,18 +16,20 @@ export const useEmailNotifications = (): [
   EmailNotificationResult | undefined | null,
   RefreshHandler
 ] => {
-  const mx = useMatrixClient();
+  const command = useCommand();
 
   const [emailState, refresh] = useAsyncCallbackValue<EmailNotificationResult, Error>(
     useCallback(async () => {
-      const tpIDs = (await mx.getThreePids())?.threepids;
+      const get = (path: string) => command('raw.request', { method: 'GET', path });
+      const tpIDs =
+        ((await get('/_matrix/client/v3/account/3pid')) as ThreePids | null)?.threepids ?? [];
       const emailAddresses = tpIDs.filter((id) => id.medium === 'email').map((id) => id.address);
       if (emailAddresses.length === 0)
         return {
           enabled: false,
         };
 
-      const pushers = (await mx.getPushers())?.pushers;
+      const pushers = ((await get('/_matrix/client/v3/pushers')) as Pushers | null)?.pushers ?? [];
       const emailPusher = pushers.find(
         (pusher) => pusher.app_id === 'm.email' && emailAddresses.includes(pusher.pushkey)
       );
@@ -40,7 +45,7 @@ export const useEmailNotifications = (): [
         enabled: false,
         email: emailAddresses[0],
       };
-    }, [mx])
+    }, [command])
   );
 
   if (emailState.status === AsyncStatus.Success) {

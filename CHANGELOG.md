@@ -9,6 +9,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac talks to Matrix through a new engine built on the Matrix Rust SDK. On the web it runs once for all open tabs, so a second tab opens at once and stays in step with the first.
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.
 - Sessions from earlier versions are not carried over: sign in again after updating.
+- With Dirac open in several tabs, a message is announced once, by the tab in front, instead of once per tab.
 
 ## [v1.9.3] - 2026-10-02
 

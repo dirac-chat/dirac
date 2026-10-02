@@ -37,6 +37,7 @@ import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
 import { ClientCapabilities } from './client/ClientCapabilities';
+import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { OutboxManager } from '../features/outbox';
@@ -161,6 +162,9 @@ export const createRouter = (
                       </ClientLayout>
                       {/* Each client feature gets its own boundary, so one that
                           crashes can't take the rest of the client down with it. */}
+                      <FeatureErrorBoundary label="Notifications">
+                        <ClientNonUIFeatures />
+                      </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
                       </FeatureErrorBoundary>

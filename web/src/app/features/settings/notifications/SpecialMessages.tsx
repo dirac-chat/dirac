@@ -3,7 +3,6 @@ import { Box, Text, Badge } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useUserProfile } from '../../../hooks/useUserProfile';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import {
@@ -12,7 +11,7 @@ import {
   useSetNotificationSettings,
 } from '../../../hooks/useNotificationSettings';
 import { SpecialNotificationKind, SpecialNotificationLevel } from '../../../notifications/types';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useAccount, useStreamItem } from '../../../../backend/hooks';
 
 const SPECIAL_OPTIONS = [
   { label: 'Notify Loud', value: 'notify_loud' },
@@ -48,9 +47,8 @@ function SpecialTile({ title, kind }: SpecialTileProps) {
 }
 
 export function SpecialMessagesNotifications() {
-  const mx = useMatrixClient();
-  const userId = mx.getSafeUserId();
-  const { displayName } = useUserProfile(userId);
+  const userId = useAccount();
+  const displayName = useStreamItem('accounts', {}, undefined, userId)?.displayName;
 
   return (
     <Box direction="Column" gap="100">

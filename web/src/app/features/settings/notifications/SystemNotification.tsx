@@ -1,6 +1,5 @@
 import React, { useCallback } from 'react';
 import { Box, Text, Switch, Button, color, Spinner } from 'folds';
-import { IPusherRequest } from 'matrix-js-sdk';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -9,11 +8,11 @@ import { settingsAtom } from '../../../state/settings';
 import { getNotificationState, usePermissionState } from '../../../hooks/usePermission';
 import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useCommand } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 
 function EmailNotification() {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
   const [result, refreshResult] = useEmailNotifications();
@@ -21,8 +20,14 @@ function EmailNotification() {
   const [setState, setEnable] = useAsyncCallback(
     useCallback(
       async (email: string, enable: boolean) => {
+        const setPusher = (body: Record<string, unknown>) =>
+          command('raw.request', {
+            method: 'POST',
+            path: '/_matrix/client/v3/pushers/set',
+            body: body as never,
+          });
         if (enable) {
-          await mx.setPusher({
+          await setPusher({
             kind: 'email',
             app_id: 'm.email',
             pushkey: email,
@@ -36,21 +41,24 @@ function EmailNotification() {
           });
           return;
         }
-        await mx.setPusher({
+        await setPusher({
           pushkey: email,
           app_id: 'm.email',
           kind: null,
-        } as unknown as IPusherRequest);
+        });
       },
-      [mx, displayName]
+      [command, displayName]
     )
   );
 
   const handleChange = (value: boolean) => {
     if (result && result.email) {
-      setEnable(result.email, value).then(() => {
-        refreshResult();
-      });
+      setEnable(result.email, value).then(
+        () => {
+          refreshResult();
+        },
+        () => undefined
+      );
     }
   };
 

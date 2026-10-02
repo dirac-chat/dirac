@@ -1,7 +1,6 @@
 import { useAtomValue } from 'jotai';
-import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MatrixEventEvent, Room, RoomEvent, RoomEventHandlerMap } from 'matrix-js-sdk';
 import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
@@ -14,21 +13,20 @@ import { setUnreadBadge } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
-import { usePreviousValue } from '../../hooks/usePreviousValue';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { getInboxInvitesPath, getInboxNotificationsPath } from '../pathUtils';
-import { getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
+import { getInboxInvitesPath } from '../pathUtils';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
-import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { EncryptedRoomIndexer } from '../../features/message-index/EncryptedRoomIndexer';
-import { PerfProbe } from '../../perf/PerfProbe';
 import { mDirectAtom } from '../../state/mDirectList';
 import { useNotificationSettings } from '../../hooks/useNotificationSettings';
-import { classifyMatrixNotification } from '../../notifications/local';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
-import { shouldTrackNotificationEvent } from '../../notifications/matrix';
+import { claimNotification, classifyBackendNotification } from '../../notifications/backend';
+import { useRoomsNotificationPreferencesContext } from '../../hooks/useRoomsNotificationPreferences';
+import { useAccount, useStreamItem, useStreamValue } from '../../../backend/hooks';
+import { Notification as BackendNotification } from '../../../backend/protocol.gen';
+import { useRooms } from '../../hooks/useRooms';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useMediaClient } from '../../hooks/useMediaClient';
+import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
+import { userIdName } from '../../hooks/useMembers';
 
 function SystemEmojiFeature() {
   const [twitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
@@ -72,7 +70,7 @@ function ImageHoverFitFeature() {
 }
 
 function FaviconUpdater() {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   // Last applied (hasUnread, ping) pair. roomToUnread changes identity on every
   // count update, but the favicon and OS badge only care about the aggregate,
@@ -87,7 +85,7 @@ function FaviconUpdater() {
       // single unread room is not counted once per ancestor space. Any remaining
       // (non-space) entry means a genuinely unread room — including "mentions
       // only" rooms whose notification count is 0 but still hold unread messages.
-      if (mx.getRoom(roomId)?.isSpaceRoom()) return;
+      if (isSpaceRoom(rooms.get(roomId))) return;
       hasUnread = true;
       ping += unread.highlight;
     });
@@ -109,7 +107,7 @@ function FaviconUpdater() {
 
     // Desktop shell: drive the OS taskbar/dock/tray badge with the same state.
     setUnreadBadge(hasUnread, ping);
-  }, [mx, roomToUnread]);
+  }, [rooms, roomToUnread]);
 
   // Clear both indicators on unmount (logout / client swap) so a stale dot does
   // not linger on the tab or the taskbar.
@@ -127,9 +125,12 @@ function FaviconUpdater() {
 
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const account = useAccount();
   const invites = useAtomValue(allInvitesAtom);
-  const perviousInviteLen = usePreviousValue(invites.length, 0);
-  const mx = useMatrixClient();
+  const session = useStreamValue('session', {}, account);
+  // The invitations that were there when the account came up are not news.
+  const live = session?.roomListLoaded === true;
+  const knownCountRef = useRef<number>();
 
   const navigate = useNavigate();
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
@@ -142,14 +143,19 @@ function InviteNotifications() {
         badge: LogoSVG,
         body: `You have ${count} new invitation request.`,
         silent: true,
+        // One tab's notification replaces another tab's for the same news.
+        tag: `dirac-invites:${account}`,
       });
 
       noti.onclick = () => {
-        if (!window.closed) navigate(getInboxInvitesPath());
+        if (!window.closed) {
+          window.focus();
+          navigate(getInboxInvitesPath());
+        }
         noti.close();
       };
     },
-    [navigate]
+    [navigate, account]
   );
 
   const playSound = useCallback(() => {
@@ -160,16 +166,21 @@ function InviteNotifications() {
   }, []);
 
   useEffect(() => {
-    if (invites.length > perviousInviteLen && mx.getSyncState() === 'SYNCING') {
-      if (showNotifications && notificationPermission('granted')) {
-        notify(invites.length - perviousInviteLen);
-      }
-
-      if (notificationSound) {
-        playSound();
-      }
+    if (!live) {
+      knownCountRef.current = undefined;
+      return;
     }
-  }, [mx, invites, perviousInviteLen, showNotifications, notificationSound, notify, playSound]);
+    const known = knownCountRef.current;
+    knownCountRef.current = invites.length;
+    if (known === undefined || invites.length <= known) return;
+
+    const count = invites.length - known;
+    claimNotification(`invites:${account}:${invites.length}`).then((mine) => {
+      if (!mine) return;
+      if (showNotifications && notificationPermission('granted')) notify(count);
+      if (notificationSound) playSound();
+    });
+  }, [account, live, invites, showNotifications, notificationSound, notify, playSound]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -191,54 +202,64 @@ function MessageNotifications() {
     []
   );
   const deliveryLedgerRef = useRef(new NotificationDeliveryLedger());
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const account = useAccount();
+  const mediaClient = useMediaClient();
+  const rooms = useRooms();
+  const summary = useStreamItem('accounts', {}, undefined, account);
+  const latest = useStreamValue('notifications', {}, account);
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
   const notificationSettings = useNotificationSettings();
+  const { roomTargets } = useRoomsNotificationPreferencesContext();
   const directRooms = useAtomValue(mDirectAtom);
-  const notificationSettingsRef = useRef(notificationSettings);
-  const directRoomsRef = useRef(directRooms);
-  const showNotificationsRef = useRef(showNotifications);
-  const notificationSoundRef = useRef(notificationSound);
-
-  const navigate = useNavigate();
-  const notificationSelected = useInboxNotificationsSelected();
   const selectedRoomId = useSelectedRoom();
-  const notificationSelectedRef = useRef(notificationSelected);
-  const selectedRoomIdRef = useRef(selectedRoomId);
+  const { navigateRoom } = useRoomNavigate();
 
-  notificationSettingsRef.current = notificationSettings;
-  directRoomsRef.current = directRooms;
-  showNotificationsRef.current = showNotifications;
-  notificationSoundRef.current = notificationSound;
-  notificationSelectedRef.current = notificationSelected;
-  selectedRoomIdRef.current = selectedRoomId;
+  // The effect below runs once per notification; everything else it reads
+  // is whatever is current when the notification arrives.
+  const stateRef = useRef({
+    rooms,
+    displayName: summary?.displayName,
+    showNotifications,
+    notificationSound,
+    notificationSettings,
+    roomTargets,
+    directRooms,
+    selectedRoomId,
+    navigateRoom,
+  });
+  stateRef.current = {
+    rooms,
+    displayName: summary?.displayName,
+    showNotifications,
+    notificationSound,
+    notificationSettings,
+    roomTargets,
+    directRooms,
+    selectedRoomId,
+    navigateRoom,
+  };
 
   const notify = useCallback(
-    ({
-      roomName,
-      roomAvatar,
-      username,
-    }: {
-      roomName: string;
-      roomAvatar?: string;
-      username: string;
-      roomId: string;
-      eventId: string;
-    }) => {
-      const icon = avatarNotificationIcon(mx, roomAvatar, useAuthentication);
+    (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
+      const { roomId, eventId, sender, senderName } = notification;
+      const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
       const noti = new window.Notification(roomName, {
         icon: icon?.src,
         badge: icon?.src,
-        body: `New inbox notification from ${username}`,
+        body: `New message from ${senderName || userIdName(sender)}`,
         silent: true,
+        // Two tabs that announce the same event show one notification.
+        tag: eventId,
       });
 
       noti.onclose = () => icon?.release();
       noti.onerror = () => icon?.release();
       noti.onclick = () => {
-        if (!window.closed) navigate(getInboxNotificationsPath());
+        if (!window.closed) {
+          window.focus();
+          stateRef.current.navigateRoom(roomId);
+        }
         noti.close();
         notifRef.current = undefined;
       };
@@ -248,7 +269,7 @@ function MessageNotifications() {
       releaseIconRef.current = icon?.release;
       notifRef.current = noti;
     },
-    [navigate, mx, useAuthentication]
+    [mediaClient]
   );
 
   const playSound = useCallback(() => {
@@ -259,99 +280,45 @@ function MessageNotifications() {
   }, []);
 
   useEffect(() => {
-    const myUserId = mx.getUserId();
+    if (!latest) return;
+    const { roomId, eventId } = latest;
+    const state = stateRef.current;
+    const room = state.rooms.get(roomId);
+    if (!room || isSpaceRoom(room)) return;
 
-    const deliverForEvent = (
-      event: Parameters<RoomEventHandlerMap[typeof RoomEvent.Timeline]>[0],
-      room: Room
-    ) => {
-      if (!shouldTrackNotificationEvent(event, myUserId)) return;
-      const eventId = event.getId();
-      const sender = event.getSender();
-      if (!eventId || !sender) return;
+    const outcome = classifyBackendNotification(latest, {
+      myUserId: account,
+      displayName: state.displayName,
+      settings: state.notificationSettings,
+      target: state.roomTargets.get(roomId) ?? 'room',
+    });
+    if (!outcome || (!outcome.desktopNotification && !outcome.sound)) return;
 
-      const isWindowFocused = document.hasFocus();
-      const isFocusedInRoom =
-        isWindowFocused &&
-        (selectedRoomIdRef.current === room.roomId || notificationSelectedRef.current);
-      if (isFocusedInRoom) return;
-
-      const outcome = classifyMatrixNotification(
-        mx,
-        room,
-        event,
-        notificationSettingsRef.current,
-        directRoomsRef.current
-      );
-      if (!outcome) return;
-
-      const avatarMxc = room.getAvatarFallbackMember()?.getMxcAvatarUrl() ?? room.getMxcAvatarUrl();
-      const roomAvatar = avatarMxc
-        ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
-        : undefined;
+    // Of the tabs the app is open in, one deals with the event: the one in
+    // front, if there is one. It stays quiet when it already shows the room.
+    claimNotification(eventId).then((mine) => {
+      if (!mine) return;
+      const now = stateRef.current;
+      if (document.hasFocus() && now.selectedRoomId === roomId) return;
 
       if (
         outcome.desktopNotification &&
-        showNotificationsRef.current &&
+        now.showNotifications &&
         notificationPermission('granted') &&
         deliveryLedgerRef.current.markDesktopDelivered(eventId)
       ) {
-        notify({
-          roomName: room.name ?? 'Unknown',
-          roomAvatar,
-          username: getMemberDisplayName(room, sender) ?? getMxIdLocalPart(sender) ?? sender,
-          roomId: room.roomId,
-          eventId,
-        });
+        notify(latest, room.name, roomAvatarMxc(room, now.directRooms.has(roomId)));
       }
 
       if (
         outcome.sound &&
-        notificationSoundRef.current &&
+        now.notificationSound &&
         deliveryLedgerRef.current.markSoundDelivered(eventId)
       ) {
         playSound();
       }
-    };
-
-    const handleTimelineEvent: RoomEventHandlerMap[RoomEvent.Timeline] = (
-      mEvent,
-      room,
-      toStartOfTimeline,
-      removed,
-      data
-    ) => {
-      if (mx.getSyncState() !== 'SYNCING') return;
-      if (
-        !room ||
-        !data.liveEvent ||
-        room.isSpaceRoom() ||
-        !shouldTrackNotificationEvent(mEvent, myUserId)
-      ) {
-        return;
-      }
-
-      if (mEvent.isEncrypted() && !mEvent.isDecryptionFailure()) {
-        const handleDecrypted = () => {
-          mEvent.removeListener(MatrixEventEvent.Decrypted, handleDecrypted);
-          deliverForEvent(mEvent, room);
-        };
-        const currentContent = mEvent.getContent<Record<string, unknown>>();
-        if (currentContent?.body || currentContent?.['m.mentions']) {
-          deliverForEvent(mEvent, room);
-        } else {
-          mEvent.on(MatrixEventEvent.Decrypted, handleDecrypted);
-        }
-      } else {
-        deliverForEvent(mEvent, room);
-      }
-    };
-
-    mx.on(RoomEvent.Timeline, handleTimelineEvent);
-    return () => {
-      mx.removeListener(RoomEvent.Timeline, handleTimelineEvent);
-    };
-  }, [mx, notify, playSound, useAuthentication]);
+    });
+  }, [latest, account, notify, playSound]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -361,11 +328,12 @@ function MessageNotifications() {
   );
 }
 
-type ClientNonUIFeaturesProps = {
-  children: ReactNode;
-};
-
-export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
+/**
+ * What the client does besides showing pages: the settings that reach the
+ * whole document, the unread mark on the tab and the taskbar, and telling
+ * the user about invitations and messages.
+ */
+export function ClientNonUIFeatures() {
   return (
     <>
       <SystemEmojiFeature />
@@ -374,9 +342,6 @@ export function ClientNonUIFeatures({ children }: ClientNonUIFeaturesProps) {
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
-      <EncryptedRoomIndexer />
-      <PerfProbe />
-      {children}
     </>
   );
 }

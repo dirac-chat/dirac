@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `members`, `recovery`, `room` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `members`, `notifications`, `recovery`, `room` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -48,6 +48,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | message-index | `node tests/message-index.browser.mjs` | 8083 | `FTS_BENCH_URL` | |
 | mobile-surfaces | `node tests/mobile-surfaces.browser.mjs` | 8085 | `MOBILE_SURFACES_TEST_URL` | `MOBILE_SURFACES_SCREENSHOT` |
 | notification-highlights | `node tests/notification-highlights.browser.mjs` | 8082 | `NOTIFICATION_TEST_URL` | `NOTIFICATION_TEST_BROWSER`, `NOTIFICATION_TEST_SCREENSHOT` |
+| notifications | `node tests/notifications.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | pack-management | `npm run test:pack-management:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | pack-media | `npm run test:pack-media:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | pack-media-latency | `npm run test:pack-media:latency` | 8089 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
@@ -80,6 +81,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 - **message-index**: the message index client on OPFS storage: cursor paging, a count that finishes after the first page, count cancellation, ranked search, and a mention scan that resets after an edit.
 - **mobile-surfaces**: full-screen pages and drawers on a 390 px viewport, Back handling with the browser and hash routers, nested surfaces, and the desktop presentation of the same components.
 - **notification-highlights**: keyword and mention highlighting in rendered messages: links, formatting that splits a word, mention pills, spoilers, code blocks, attributes, reply fallbacks and search highlights.
+- **notifications**: notifications in the real app against a real homeserver, with the browser's notifications and sounds replaced by recorders. Nothing is announced for what was there before the app started. A direct message is announced with a sound and without its text, and not while its chat is on screen. An ordinary room announces only a message that names the user. An invitation is announced. Two tabs announce an event once. The tab's icon follows the unread state, and the settings show the notification page. It needs what `app` needs, and three accounts.
 - **pack-management**: deleting packs and resetting the personal pack: permissions, confirmation, failures, state that changed elsewhere, bulk deletion with retry, keyboard focus in the confirmation, and the mobile layout.
 - **pack-media**: emoji and sticker uploads (optimization, codecs, GIF timing, EXIF orientation, retry, cancel, optimizing an existing pack) and pack media loading (request sharing, cache use, thumbnail fallback, the auto-load setting, reduced motion).
 - **pack-media-latency**: pack media loading against real IndexedDB: shared disk reads, persistence, request deadlines, cancellation, scrolling a 400-item drawer at 1000 px and at 390 px with a device scale factor of 2, blocked storage, recovery after failed requests, and cleanup at logout. It prints its timings.
