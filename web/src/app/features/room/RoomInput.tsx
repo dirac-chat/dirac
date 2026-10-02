@@ -145,7 +145,11 @@ interface RoomInputProps {
   direct: boolean;
   /** The message being edited, as it was when editing began. */
   editItem?: EventItem;
+  /** The timeline the message being edited was picked from; the live one when absent. */
+  editFocus?: Focus;
   onEdit?: (item?: EventItem) => void;
+  /** Called when something was handed over for sending. */
+  onSent?: () => void;
   /**
    * Notifies when the mobile inline emoji board opens/closes, so the room view
    * can hide the read-receipt bar that would otherwise sit below the board and
@@ -163,7 +167,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       encrypted,
       direct,
       editItem,
+      editFocus = LIVE,
       onEdit,
+      onSent,
       onInlineEmojiOpenChange,
     },
     ref
@@ -574,7 +580,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         setEditSaving(true);
         command('timeline.edit', {
           roomId,
-          focus,
+          focus: editFocus,
           itemId: editItem.id,
           content: edit.content as JsonValue,
           mentions: edit.mentions as JsonValue,
@@ -650,6 +656,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         selectedFilesRef.current = [];
         setSelectedFiles({ type: 'DELETE', item: items });
         items.forEach((item) => initializedAnimatedUploadsRef.current.delete(item.id));
+        onSent?.();
       };
 
       // A slash command is text-shaped and never folds into an attachment: send
@@ -741,6 +748,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content,
         replyTo: replyDraft?.eventId,
       }).catch(logSendError);
+      onSent?.();
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);
@@ -750,6 +758,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ownUserId,
       roomId,
       focus,
+      editFocus,
+      onSent,
       editor,
       replyDraft,
       sendTypingStatus,
@@ -836,6 +846,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content: content as JsonValue,
         eventType: 'm.sticker',
       }).catch(logSendError);
+      onSent?.();
       setReplyDraft(undefined);
     };
 

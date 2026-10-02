@@ -41,10 +41,17 @@ const run = async (page) => {
 
   // And a long one, to page through.
   const archive = await me.createRoom({ name: 'Archive', preset: 'public_chat' });
+  const entryIds = [];
   for (let index = 1; index <= HISTORY; index += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await me.send(archive, `entry ${index}`);
+    entryIds.push(await me.send(archive, `entry ${index}`));
   }
+  // The last message answers one from long before.
+  await me.sendEvent(archive, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'a look back',
+    'm.relates_to': { 'm.in_reply_to': { event_id: entryIds[2] } },
+  });
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -220,7 +227,51 @@ const run = async (page) => {
   await friend.setTyping(talk, false);
   await page.getByText('is typing...').waitFor({ state: 'detached', ...PATIENCE });
 
+  // A link to a message from long ago opens the room around that message,
+  // without loading what lies between it and today.
+  const onScreen = (text) =>
+    eventually(
+      () =>
+        timeline.evaluate((scroll, wanted) => {
+          const view = scroll.getBoundingClientRect();
+          return Array.from(scroll.querySelectorAll('[data-item-id]')).some((row) => {
+            const box = row.getBoundingClientRect();
+            return (
+              row.innerText.split('\n').includes(wanted) &&
+              box.bottom > view.top &&
+              box.top < view.bottom
+            );
+          });
+        }, text),
+      PATIENCE
+    );
+  const linkTo = (eventId) =>
+    `${base}/#/home/${encodeURIComponent(archive)}/${encodeURIComponent(eventId)}/`;
+  await page.goto(linkTo(entryIds[9]));
+  await onScreen('entry 10');
+  assert.equal(await timeline.getByText(`entry ${HISTORY}`, { exact: true }).count(), 0);
+
+  // From there the way back to today is one click, and the address no longer
+  // names the old message.
+  await page.getByText('Jump to Latest').click();
+  await message('a look back').waitFor(PATIENCE);
+  await onScreen(`entry ${HISTORY}`);
+  await eventually(() => !page.url().includes(encodeURIComponent(entryIds[9])));
+
+  // The message that an answer quotes is one click away as well, however
+  // long ago it was written.
+  await message('a look back').locator(`[data-event-id="${entryIds[2]}"]`).click();
+  await onScreen('entry 3');
+  assert.equal(await timeline.getByText(`entry ${HISTORY}`, { exact: true }).count(), 0);
+  // Writing something returns to today, where it shows.
+  await composer.click();
+  await page.keyboard.type('back in the present');
+  await page.keyboard.press('Enter');
+  await message('back in the present').waitFor(PATIENCE);
+  await onScreen(`entry ${HISTORY}`);
+
   // A long room opens at its newest message and pages back to its first.
+  await page.goto(`${base}/#/home/`);
   await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();
   await message(`entry ${HISTORY}`).first().waitFor(PATIENCE);
   assert.equal(
@@ -246,6 +297,8 @@ const run = async (page) => {
   );
   // Every entry is there once, in order.
   const entries = (await timeline.locator('[data-item-id]').allInnerTexts())
+    // The answer quotes an entry; it is not one.
+    .filter((row) => !row.includes('a look back'))
     .map((row) => /entry (\d+)/.exec(row)?.[1])
     .filter(Boolean)
     .map(Number);
@@ -337,6 +390,7 @@ try {
       media: true,
       files: true,
       encrypted: true,
+      jumps: true,
       paging: true,
     })
   );

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -8,6 +8,7 @@ import { RoomTimeline } from './RoomTimeline';
 import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
@@ -88,6 +89,28 @@ export function RoomView({
   const permissions = useOwnPermissions(details);
   const canMessage = permissions.event('m.room.message');
 
+  // The timeline shows the newest messages, or the surroundings of an event
+  // that the newest messages do not reach back to.
+  const { navigateRoom } = useRoomNavigate();
+  const [aroundEventId, setAroundEventId] = useState<string>();
+  const focus = useMemo<Focus>(
+    () => (aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE),
+    [aroundEventId]
+  );
+  const handleJump = useCallback(
+    (targetId?: string) => {
+      setEditItem(undefined);
+      setAroundEventId(targetId);
+      // Back at the newest messages, the address stops naming an event, or
+      // the timeline would go looking for it again.
+      if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true });
+    },
+    [eventId, navigateRoom, roomId]
+  );
+  const handleSent = useCallback(() => {
+    if (aroundEventId) handleJump(undefined);
+  }, [aroundEventId, handleJump]);
+
   useEffect(() => {
     setEditItem(undefined);
   }, [roomId]);
@@ -124,12 +147,14 @@ export function RoomView({
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId]}>
           <PerfProfiler id="RoomTimeline">
             <RoomTimeline
-              key={roomId}
+              key={`${roomId} ${aroundEventId ?? ''}`}
               room={room}
               details={details}
               permissions={permissions}
               direct={direct}
+              focus={focus}
               eventId={eventId}
+              onJump={handleJump}
               roomInputRef={roomInputRef}
               editor={editor}
               editId={editItem?.id}
@@ -157,7 +182,9 @@ export function RoomView({
                     encrypted={room.encrypted}
                     direct={direct}
                     editItem={editItem}
+                    editFocus={focus}
                     onEdit={setEditItem}
+                    onSent={handleSent}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}
                     ref={roomInputRef}
                   />
@@ -180,7 +207,7 @@ export function RoomView({
             <RoomViewFollowingPlaceholder />
           ) : (
             <PanelErrorBoundary label="Read receipts" variant="inline">
-              <RoomViewFollowing roomId={roomId} focus={LIVE} />
+              <RoomViewFollowing roomId={roomId} focus={focus} />
             </PanelErrorBoundary>
           )}
         </div>

@@ -129,7 +129,8 @@ const LOAD_MORE_DISTANCE = 600;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 
-const LIVE: Focus = { t: 'live' };
+/** How close to the bottom, in pixels, loading newer events starts. */
+const LOAD_NEWER_DISTANCE = 600;
 
 type TimelineRowContext = {
   roomId: string;
@@ -447,8 +448,18 @@ type RoomTimelineProps = {
   details: RoomDetails;
   permissions: OwnPermissions;
   direct: boolean;
+  /**
+   * Which timeline of the room: the live one, or the events around one
+   * event that the live one has not loaded.
+   */
+  focus: Focus;
   /** The event the address of the page names. */
   eventId?: string;
+  /**
+   * Asks for the timeline around an event that is not among the loaded
+   * ones, or, without an event, for the live timeline again.
+   */
+  onJump: (eventId?: string) => void;
   roomInputRef: RefObject<HTMLElement>;
   editor: Editor;
   /** The `id` of the item being edited. */
@@ -461,7 +472,9 @@ export function RoomTimeline({
   details,
   permissions,
   direct,
+  focus,
   eventId,
+  onJump,
   roomInputRef,
   editor,
   editId,
@@ -500,7 +513,10 @@ export function RoomTimeline({
 
   // ---- what the room holds
 
-  const focus = LIVE;
+  // Around an event the newest messages are not on screen: the view does
+  // not follow the room, and nothing in it counts as read.
+  const live = focus.t === 'live';
+  const focusedEventId = focus.t === 'event' ? focus.eventId : undefined;
   const params = useMemo(
     () => ({ roomId, focus, showHidden: showHiddenEvents }),
     [roomId, focus, showHiddenEvents]
@@ -521,7 +537,8 @@ export function RoomTimeline({
 
   // Only the newest rows are rendered; scrolling up reveals more of what is
   // loaded, and then loads more.
-  const [limit, setLimit] = useState(INITIAL_ROWS);
+  // Around an event everything loaded is rendered: the event may be anywhere.
+  const [limit, setLimit] = useState(live ? INITIAL_ROWS : Number.MAX_SAFE_INTEGER);
   const hiddenRows = Math.max(0, allRows.length - limit);
   const rows = useMemo(
     () => (hiddenRows > 0 ? allRows.slice(hiddenRows) : allRows),
@@ -584,8 +601,8 @@ export function RoomTimeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // Following: the view stays at the newest message as the room grows.
-  const [following, setFollowing] = useState(true);
-  const followingRef = useRef(true);
+  const [following, setFollowing] = useState(live);
+  const followingRef = useRef(live);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
   const anchorRef = useRef<{ id: string; top: number }>();
@@ -674,21 +691,47 @@ export function RoomTimeline({
       });
   }, [command, roomId, focus]);
 
+  // Newer events, which only a timeline around an event lacks.
+  const [atEnd, setAtEnd] = useState(live);
+  const atEndRef = useRef(live);
+  const loadingForwardRef = useRef(false);
+
+  const loadNewer = useCallback(() => {
+    if (atEndRef.current || loadingForwardRef.current) return;
+    loadingForwardRef.current = true;
+    command('timeline.paginate', { roomId, focus, dir: 'forward', count: PAGE_ROWS })
+      .then(({ reachedEnd }) => {
+        if (!reachedEnd) return;
+        atEndRef.current = true;
+        setAtEnd(true);
+      })
+      .catch((error) => {
+        console.error('[RoomTimeline] Failed to load newer events:', error);
+      })
+      .finally(() => {
+        loadingForwardRef.current = false;
+      });
+  }, [command, roomId, focus]);
+
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
     if (scroll.scrollTop < LOAD_MORE_DISTANCE) loadOlder();
-  }, [loadOlder]);
+    const below = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+    if (below < LOAD_NEWER_DISTANCE) loadNewer();
+  }, [loadOlder, loadNewer]);
 
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
-    const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-    const atBottom = distance < BOTTOM_SLACK;
-    if (atBottom !== followingRef.current) setFollowingState(atBottom);
+    if (live) {
+      const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+      const atBottom = distance < BOTTOM_SLACK;
+      if (atBottom !== followingRef.current) setFollowingState(atBottom);
+    }
     recordAnchor();
     checkLoadOlder();
-  }, [recordAnchor, checkLoadOlder, setFollowingState]);
+  }, [live, recordAnchor, checkLoadOlder, setFollowingState]);
 
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
@@ -697,6 +740,23 @@ export function RoomTimeline({
     if (!positionedRef.current) {
       if (status !== 'ready' || rows.length === 0) return;
       positionedRef.current = true;
+      if (focusedEventId) {
+        // Open on the event the timeline was asked for.
+        const target = rows.find((row) => row.item.eventId === focusedEventId)?.item;
+        const element =
+          target &&
+          contentRef.current?.querySelector<HTMLElement>(
+            `[data-item-id="${CSS.escape(target.id)}"]`
+          );
+        if (element) {
+          element.scrollIntoView({ block: 'center' });
+          setHighlightId(target.id);
+        } else {
+          scrollToBottom(scroll, 'instant');
+        }
+        recordAnchor();
+        return;
+      }
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
       scrollToBottom(scroll, 'instant');
       if (divider) {
@@ -712,7 +772,7 @@ export function RoomTimeline({
     }
     restorePosition();
     recordAnchor();
-  }, [rows, status, restorePosition, recordAnchor, setFollowingState]);
+  }, [rows, status, focusedEventId, restorePosition, recordAnchor, setFollowingState]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -739,6 +799,10 @@ export function RoomTimeline({
   }, [status, rows.length, loadingBack, checkLoadOlder]);
 
   const handleJumpToLatest = () => {
+    if (!live) {
+      onJump(undefined);
+      return;
+    }
     const scroll = scrollRef.current;
     setFollowingState(true);
     setHighlightId(undefined);
@@ -764,7 +828,7 @@ export function RoomTimeline({
   hasUnreadRef.current = hasUnread;
 
   const tryMarkAsRead = useCallback(() => {
-    if (!latestEventId || !followingRef.current || !document.hasFocus()) return;
+    if (!live || !latestEventId || !followingRef.current || !document.hasFocus()) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
     if (markedRef.current === undefined && !hasUnreadRef.current) {
       // Nothing new since the room was last read.
@@ -775,7 +839,7 @@ export function RoomTimeline({
     command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [command, roomId, focus, hideActivity, latestEventId]);
+  }, [live, command, roomId, focus, hideActivity, latestEventId]);
 
   useEffect(() => {
     if (status !== 'ready') return undefined;
@@ -832,7 +896,11 @@ export function RoomTimeline({
       const targetId = evt.currentTarget.getAttribute('data-event-id');
       if (!targetId) return;
       const target = findItem((item) => item.eventId === targetId);
-      if (!target) return;
+      if (!target) {
+        // Not among the loaded events: open the timeline around it.
+        onJump(targetId);
+        return;
+      }
       // Make sure the row is rendered, then bring it into view.
       const index = itemsRef.current.indexOf(target as TimelineItem);
       const fromEnd = itemsRef.current.length - index;
@@ -846,7 +914,7 @@ export function RoomTimeline({
         element?.scrollIntoView({ block: 'center' });
       }, 50);
     },
-    [findItem, setFollowingState]
+    [findItem, setFollowingState, onJump]
   );
 
   const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback(
@@ -949,14 +1017,19 @@ export function RoomTimeline({
   }, [editId]);
 
   // The event the address names is shown and marked when it is among the
-  // loaded events. Reaching one that is not needs a timeline around that
-  // event, which has not moved to the backend yet.
-  const linkedRef = useRef<string>();
+  // loaded events; otherwise the timeline around it is asked for.
+  const linkedRef = useRef<string | undefined>(focusedEventId);
   useEffect(() => {
     if (!eventId || status !== 'ready' || linkedRef.current === eventId) return;
+    // A live timeline starts with a few events and loads a page at once;
+    // the event may be in that page.
+    if (live && loadingBack) return;
     const target = findItem((item) => item.eventId === eventId);
-    if (!target) return;
     linkedRef.current = eventId;
+    if (!target) {
+      onJump(eventId);
+      return;
+    }
     const fromEnd = itemsRef.current.length - itemsRef.current.indexOf(target as TimelineItem);
     setLimit((current) => Math.max(current, fromEnd + 20));
     setFollowingState(false);
@@ -966,7 +1039,13 @@ export function RoomTimeline({
         ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(target.id)}"]`)
         ?.scrollIntoView({ block: 'center' });
     }, 50);
-  }, [eventId, status, items, findItem, setFollowingState]);
+  }, [eventId, status, items, live, loadingBack, findItem, setFollowingState, onJump]);
+
+  // A timeline around an event that cannot be had (the event is gone, or
+  // out of reach) gives way to the live one.
+  useEffect(() => {
+    if (!live && status === 'ended') onJump(undefined);
+  }, [live, status, onJump]);
 
   // ---- rendering
 
@@ -1143,9 +1222,18 @@ export function RoomTimeline({
             ))}
 
           {rows.map(renderRow)}
+          {!atEnd && status === 'ready' && (
+            <MessageBase>
+              {messageLayout === MessageLayout.Compact ? (
+                <CompactPlaceholder />
+              ) : (
+                <DefaultPlaceholder />
+              )}
+            </MessageBase>
+          )}
         </Box>
       </Scroll>
-      {!following && (
+      {(!following || !live) && (
         <TimelineFloat position="Bottom">
           <Chip
             variant="SurfaceVariant"
