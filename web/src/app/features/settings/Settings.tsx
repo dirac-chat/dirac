@@ -16,27 +16,22 @@ import { General } from './general';
 import { PageNav, PageNavContent, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { Account } from './account';
-import { useUserProfile } from '../../hooks/useUserProfile';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { getMxIdLocalPart } from '../../utils/matrix';
 import { UserAvatar } from '../../components/user-avatar';
 import { nameInitials } from '../../utils/common';
-import { Notifications } from './notifications';
-import { Devices } from './devices';
 import { Desktop } from './desktop';
-import { EmojisStickers } from './emojis-stickers';
-import { DeveloperTools } from './developer-tools';
 import { About } from './about';
 import { Messages } from './messages';
 import { MediaUploads } from './media-uploads';
-import { Search } from './search';
+import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 
+// The search, notification, device, emoji and developer pages come back as
+// what they show moves to the backend.
 export enum SettingsPages {
   GeneralPage,
   DesktopPage,
@@ -44,10 +39,6 @@ export enum SettingsPages {
   MediaUploadsPage,
   SearchPage,
   AccountPage,
-  NotificationPage,
-  DevicesPage,
-  EmojisStickersPage,
-  DeveloperToolsPage,
   AboutPage,
 }
 
@@ -84,34 +75,9 @@ const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
           icon: Icons.Photo,
         },
         {
-          page: SettingsPages.SearchPage,
-          name: 'Search',
-          icon: Icons.Search,
-        },
-        {
           page: SettingsPages.AccountPage,
           name: 'Account',
           icon: Icons.User,
-        },
-        {
-          page: SettingsPages.NotificationPage,
-          name: 'Notifications',
-          icon: Icons.Bell,
-        },
-        {
-          page: SettingsPages.DevicesPage,
-          name: 'Devices',
-          icon: Icons.Monitor,
-        },
-        {
-          page: SettingsPages.EmojisStickersPage,
-          name: 'Emojis & Stickers',
-          icon: Icons.Smile,
-        },
-        {
-          page: SettingsPages.DeveloperToolsPage,
-          name: 'Developer Tools',
-          icon: Icons.Terminal,
         },
         {
           page: SettingsPages.AboutPage,
@@ -127,14 +93,10 @@ type SettingsProps = {
   requestClose: () => void;
 };
 export function Settings({ initialPage, requestClose }: SettingsProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const userId = mx.getUserId()!;
-  const profile = useUserProfile(userId);
-  const displayName = profile.displayName ?? getMxIdLocalPart(userId) ?? userId;
-  const avatarUrl = profile.avatarUrl
-    ? mxcUrlToHttp(mx, profile.avatarUrl, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const userId = useAccount();
+  const summary = useStreamItem('accounts', {}, undefined, userId);
+  const displayName = summary?.displayName ?? getMxIdLocalPart(userId) ?? userId;
+  const avatarUrl = summary?.avatarUrl;
 
   const screenSize = useScreenSizeContext();
   const desktopApp = isDesktopApp();
@@ -253,21 +215,8 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       {activePage === SettingsPages.MessagesPage && (
         <Messages requestClose={handlePageRequestClose} />
       )}
-      {activePage === SettingsPages.SearchPage && <Search requestClose={handlePageRequestClose} />}
       {activePage === SettingsPages.AccountPage && (
         <Account requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SettingsPages.NotificationPage && (
-        <Notifications requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SettingsPages.DevicesPage && (
-        <Devices requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SettingsPages.EmojisStickersPage && (
-        <EmojisStickers requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SettingsPages.DeveloperToolsPage && (
-        <DeveloperTools requestClose={handlePageRequestClose} />
       )}
       {activePage === SettingsPages.AboutPage && <About requestClose={handlePageRequestClose} />}
     </SettingsPageRoot>

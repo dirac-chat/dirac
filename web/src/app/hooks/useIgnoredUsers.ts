@@ -1,18 +1,15 @@
 import { useMemo } from 'react';
-import { useAccountData } from './useAccountData';
-import { AccountDataEvent } from '../../types/matrix/accountData';
+import { useAccount, useStreamValue } from '../../backend/hooks';
 
 export type IgnoredUserListContent = {
   ignored_users?: Record<string, object>;
 };
 
 export const useIgnoredUsers = (): string[] => {
-  const ignoredUserListEvt = useAccountData(AccountDataEvent.IgnoredUserList);
-  const ignoredUsers = useMemo(() => {
-    const ignoredUsersRecord =
-      ignoredUserListEvt?.getContent<IgnoredUserListContent>().ignored_users ?? {};
-    return Object.keys(ignoredUsersRecord);
-  }, [ignoredUserListEvt]);
-
-  return ignoredUsers;
+  const account = useAccount();
+  const content = useStreamValue('accountData', { type: 'm.ignored_user_list' }, account) as
+    | IgnoredUserListContent
+    | null
+    | undefined;
+  return useMemo(() => Object.keys(content?.ignored_users ?? {}), [content]);
 };

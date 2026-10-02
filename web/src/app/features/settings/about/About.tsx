@@ -7,9 +7,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import CinnySVG from '../../../../../public/res/svg/cinny.svg';
-import { clearCacheAndReload } from '../../../../client/initMatrix';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { usePWAInstallState } from '../../../hooks/usePWAInstall';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
 
@@ -30,7 +28,6 @@ const RELEASES_URL = 'https://github.com/dirac-chat/dirac/releases';
 const PRIVACY_URL = 'https://dirac.chat/privacy.html';
 
 export function About({ requestClose }: AboutProps) {
-  const mx = useMatrixClient();
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
@@ -132,15 +129,15 @@ export function About({ requestClose }: AboutProps) {
                   </Box>
                 </Box>
               </Box>
-              <Box direction="Column" gap="100">
-                <Text size="L400">Options</Text>
-                <SequenceCard
-                  className={SequenceCardStyle}
-                  variant="SurfaceVariant"
-                  direction="Column"
-                  gap="400"
-                >
-                  {pwaState?.deferredPrompt && (
+              {pwaState?.deferredPrompt && (
+                <Box direction="Column" gap="100">
+                  <Text size="L400">Options</Text>
+                  <SequenceCard
+                    className={SequenceCardStyle}
+                    variant="SurfaceVariant"
+                    direction="Column"
+                    gap="400"
+                  >
                     <SettingTile
                       title="Install App"
                       description="Add Dirac to your home screen for a faster, app-like experience."
@@ -158,25 +155,9 @@ export function About({ requestClose }: AboutProps) {
                         </Button>
                       }
                     />
-                  )}
-                  <SettingTile
-                    title="Clear Cache & Reload"
-                    description="Clear all your locally stored data and reload from server."
-                    after={
-                      <Button
-                        onClick={() => clearCacheAndReload(mx)}
-                        variant="Secondary"
-                        fill="Soft"
-                        size="300"
-                        radii="300"
-                        outlined
-                      >
-                        <Text size="B300">Clear Cache</Text>
-                      </Button>
-                    }
-                  />
-                </SequenceCard>
-              </Box>
+                  </SequenceCard>
+                </Box>
+              )}
               <Box direction="Column" gap="100">
                 <Text size="L400">Credits</Text>
                 <SequenceCard
@@ -211,6 +192,35 @@ export function About({ requestClose }: AboutProps) {
                           target="_blank"
                         >
                           AGPL 3.0
+                        </a>
+                        .
+                      </Text>
+                    </li>
+                    <li>
+                      <Text size="T300">
+                        The{' '}
+                        <a
+                          href="https://github.com/matrix-org/matrix-rust-sdk"
+                          rel="noreferrer noopener"
+                          target="_blank"
+                        >
+                          matrix-rust-sdk
+                        </a>{' '}
+                        is ©{' '}
+                        <a
+                          href="https://matrix.org/foundation"
+                          rel="noreferrer noopener"
+                          target="_blank"
+                        >
+                          The Matrix.org Foundation C.I.C
+                        </a>{' '}
+                        used under the terms of{' '}
+                        <a
+                          href="http://www.apache.org/licenses/LICENSE-2.0"
+                          rel="noreferrer noopener"
+                          target="_blank"
+                        >
+                          Apache 2.0
                         </a>
                         .
                       </Text>

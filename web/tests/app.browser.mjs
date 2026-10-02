@@ -132,6 +132,10 @@ const run = async (context, page) => {
   // Logging out returns to the login page, and the session is gone for good.
   await page.getByTestId('account-tab').click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
+  await page
+    .getByTestId('logout-dialog')
+    .getByRole('button', { name: 'Logout', exact: true })
+    .click();
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.goto(`${base}/#/home/`);
   await page.waitForURL(/#\/login\//);

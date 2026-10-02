@@ -1,32 +1,34 @@
 import React, { forwardRef, useCallback } from 'react';
 import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
-import { logoutClient } from '../../client/initMatrix';
-import { useMatrixClient } from '../hooks/useMatrixClient';
-import { useCrossSigningActive } from '../hooks/useCrossSigning';
 import { InfoCard } from './info-card';
-import { useCryptoSecurityState } from '../hooks/useCryptoSecurityState';
+import { useAppBackend } from './BackendLoader';
+import { useAccount, useStreamItems, useStreamValue } from '../../backend/hooks';
+import { removeAccount } from '../utils/accountRemoval';
 
 type LogoutDialogProps = {
   handleClose: () => void;
 };
 export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
   ({ handleClose }, ref) => {
-    const mx = useMatrixClient();
-    const hasEncryptedRoom = !!mx.getRooms().find((room) => room.hasEncryptionStateEvent());
-    const crossSigningActive = useCrossSigningActive();
-    const cryptoSecurity = useCryptoSecurityState();
+    const backend = useAppBackend();
+    const account = useAccount();
+    const session = useStreamValue('session', {}, account);
+    const rooms = useStreamItems('rooms', {}, account);
+    const hasEncryptedRoom = rooms.some((room) => room.encrypted);
 
     const [logoutState, logout] = useAsyncCallback<void, Error, []>(
-      useCallback(async () => {
-        await logoutClient(mx);
-      }, [mx])
+      useCallback(() => removeAccount(backend, account), [backend, account])
     );
 
     const ongoingLogout = logoutState.status === AsyncStatus.Loading;
 
+    // What the account's encrypted messages depend on after this device is
+    // gone: recovery, which this device may not have opened or the account
+    // may not have at all.
+    const recovery = session?.recovery;
     return (
-      <Dialog variant="Surface" ref={ref} tabIndex={-1}>
+      <Dialog variant="Surface" ref={ref} tabIndex={-1} data-testid="logout-dialog">
         <Header
           style={{
             padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
@@ -40,22 +42,20 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           </Box>
         </Header>
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          {hasEncryptedRoom &&
-            (crossSigningActive ? (
-              cryptoSecurity.currentDeviceVerified === false && (
-                <InfoCard
-                  variant="Critical"
-                  title="Unverified Device"
-                  description="Verify your device before logging out to save your encrypted messages."
-                />
-              )
-            ) : (
-              <InfoCard
-                variant="Critical"
-                title="Alert"
-                description="Enable device verification or export your encrypted data from settings to avoid losing access to your messages."
-              />
-            ))}
+          {hasEncryptedRoom && recovery === 'incomplete' && (
+            <InfoCard
+              variant="Critical"
+              title="Unverified Device"
+              description="Verify your device before logging out to save your encrypted messages."
+            />
+          )}
+          {hasEncryptedRoom && recovery === 'disabled' && (
+            <InfoCard
+              variant="Critical"
+              title="Alert"
+              description="Set up recovery before logging out to avoid losing access to your encrypted messages."
+            />
+          )}
           <Text priority="400">You’re about to log out. Are you sure?</Text>
           {logoutState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
@@ -65,7 +65,7 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           <Box direction="Column" gap="200">
             <Button
               variant="Critical"
-              onClick={logout}
+              onClick={() => logout().catch(() => undefined)}
               disabled={ongoingLogout}
               before={ongoingLogout && <Spinner variant="Critical" fill="Solid" size="200" />}
             >

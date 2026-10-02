@@ -3,9 +3,9 @@ import { Box, Button, Switch, Text } from 'folds';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { SettingTile } from '../setting-tile';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useUploader } from '../../utils/upload';
 import { prepareAvatarMedia } from '../../utils/media/prepareAvatarMedia';
 import { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
@@ -47,8 +47,10 @@ export function AvatarUpload({
   onComplete: (mxc: string, label: string) => Promise<void> | void;
   onRemove: () => void;
 }) {
-  const mx = useMatrixClient();
-  const authentication = useMediaAuthentication();
+  const mx = useMediaClient();
+  const uploader = useUploader();
+  // Every homeserver this app works with serves media to logged-in users only.
+  const authentication = true;
   const maxBytes = useMediaConfig()['m.upload.size'] || Infinity;
   const [status, setStatus] = useState('Preparing…');
   const [error, setError] = useState<string>();
@@ -81,20 +83,13 @@ export function AvatarUpload({
         throw new Error('File exceeds the server upload limit. Choose a smaller image.');
       if (!uploaded.current) {
         setStatus('Uploading…');
-        const response = await mx.uploadContent(media.file, {
-          type: media.info.mimetype || media.file.type,
-          abortController: controller,
-          progressHandler: (progress) => {
-            if (!controller.signal.aborted)
-              setStatus(
-                `Uploading… ${Math.round(
-                  (100 * progress.loaded) / (progress.total || media.file.size || 1)
-                )}%`
-              );
-          },
+        const task = uploader(media.file, {
+          mimeType: media.info.mimetype || media.file.type,
         });
+        controller.signal.addEventListener('abort', task.cancel);
+        const mxc = await task.promise;
         check();
-        uploaded.current = response.content_uri;
+        uploaded.current = mxc;
       }
       await seedAvatarMedia(mx, uploaded.current, media.file, authentication, generation);
       check();
@@ -109,7 +104,7 @@ export function AvatarUpload({
       }
     });
     return () => controller.abort();
-  }, [item, mx, authentication, maxBytes, attempt]);
+  }, [item, mx, uploader, authentication, maxBytes, attempt]);
   return (
     <Box direction="Column" gap="200">
       <Text size="T300">{item.file.name}</Text>

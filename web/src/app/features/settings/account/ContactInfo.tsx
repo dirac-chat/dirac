@@ -3,21 +3,30 @@ import { Box, Text, Chip } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useCommand } from '../../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
+type ThreePids = { threepids?: { medium: string; address: string }[] };
+
 export function ContactInformation() {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const [threePIdsState, loadThreePIds] = useAsyncCallback(
-    useCallback(() => mx.getThreePids(), [mx])
+    useCallback(
+      async () =>
+        (await command('raw.request', {
+          method: 'GET',
+          path: '/_matrix/client/v3/account/3pid',
+        })) as ThreePids | null,
+      [command]
+    )
   );
   const threePIds =
-    threePIdsState.status === AsyncStatus.Success ? threePIdsState.data.threepids : undefined;
+    threePIdsState.status === AsyncStatus.Success ? threePIdsState.data?.threepids : undefined;
 
   const emailIds = threePIds?.filter((id) => id.medium === 'email');
 
   useEffect(() => {
-    loadThreePIds();
+    loadThreePIds().catch(() => undefined);
   }, [loadThreePIds]);
 
   return (

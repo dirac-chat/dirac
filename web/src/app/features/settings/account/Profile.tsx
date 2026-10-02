@@ -23,11 +23,8 @@ import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { UserProfile, useUserProfile } from '../../../hooks/useUserProfile';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
+import { getMxIdLocalPart } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
@@ -39,24 +36,25 @@ import {
 } from '../../../components/avatar/AvatarUpload';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { updateUserProfile } from '../../../utils/profileQueries';
 import { useCapabilities } from '../../../hooks/useCapabilities';
+import { useAccount, useCommand, useStreamItem } from '../../../../backend/hooks';
 
+type UserProfile = {
+  displayName?: string;
+  avatarUrl?: string;
+};
 type ProfileProps = {
   profile: UserProfile;
   userId: string;
 };
 function ProfileAvatar({ profile, userId }: ProfileProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const command = useCommand();
   const capabilities = useCapabilities();
   const [alertRemove, setAlertRemove] = useState(false);
   const disableSetAvatar = capabilities['m.set_avatar_url']?.enabled === false;
 
   const defaultDisplayName = profile.displayName ?? getMxIdLocalPart(userId) ?? userId;
-  const avatarUrl = profile.avatarUrl
-    ? mxcUrlToHttp(mx, profile.avatarUrl, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const { avatarUrl } = profile;
 
   const [item, setItem] = useState<AvatarUploadItem>();
   const [label, setLabel] = useState<string>();
@@ -68,17 +66,15 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
   }, false);
   const handleUploaded = useCallback(
     async (mxc: string, result: string) => {
-      await mx.setAvatarUrl(mxc);
-      updateUserProfile(mx, userId, { avatarUrl: mxc });
+      await command('profile.setAvatar', { url: mxc });
       setItem(undefined);
       setLabel(result);
     },
-    [mx, userId]
+    [command]
   );
   const handleRemoveAvatar = async () => {
     try {
-      await mx.setAvatarUrl('');
-      updateUserProfile(mx, userId, { avatarUrl: '' });
+      await command('profile.setAvatar', {});
       setAlertRemove(false);
       setRemoveError(undefined);
     } catch (error) {
@@ -191,7 +187,7 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
 }
 
 function ProfileDisplayName({ profile, userId }: ProfileProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const capabilities = useCapabilities();
   const disableSetDisplayname = capabilities['m.set_displayname']?.enabled === false;
 
@@ -201,10 +197,9 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
   const [changeState, changeDisplayName] = useAsyncCallback(
     useCallback(
       async (name: string) => {
-        await mx.setDisplayName(name);
-        updateUserProfile(mx, userId, { displayName: name });
+        await command('profile.setDisplayName', { displayName: name });
       },
-      [mx, userId]
+      [command]
     )
   );
   const changingDisplayName = changeState.status === AsyncStatus.Loading;
@@ -231,7 +226,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
     const name = displayNameInput?.value;
     if (!name) return;
 
-    changeDisplayName(name);
+    changeDisplayName(name).catch(() => undefined);
   };
 
   const hasChanges = displayName !== defaultDisplayName;
@@ -295,9 +290,12 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
 }
 
 export function Profile() {
-  const mx = useMatrixClient();
-  const userId = mx.getUserId()!;
-  const profile = useUserProfile(userId);
+  const userId = useAccount();
+  const summary = useStreamItem('accounts', {}, undefined, userId);
+  const profile: UserProfile = {
+    displayName: summary?.displayName,
+    avatarUrl: summary?.avatarUrl,
+  };
 
   return (
     <Box direction="Column" gap="100">

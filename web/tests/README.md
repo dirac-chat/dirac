@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `recovery` and `room` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `join`, `recovery`, `room` and `settings` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -55,6 +55,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | room | `node tests/room.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | room-display-name | `node tests/room-display-name.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
 | search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
+| settings | `node tests/settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | |
 | sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
@@ -85,6 +86,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 - **room-display-name**: display names set for one room, in timeline highlights and in Recent Mentions, through renames and the fallback to the global profile.
 - **room**: the room view of the real app on the real backend, against a real homeserver. A room opens on its history in order, a message from someone else arrives, and a message written in the composer is sent. Then a reply, an edit, a reaction added to someone else's, a deletion, a picture that loads through the service worker, a file attached and sent with a caption, a typing notice, a room of 130 messages paged back to its first one, and an encrypted room whose text and attachment reach the homeserver only as ciphertext. It needs what `app` needs. `ROOM_TEST_SCREENSHOT` names a file to save a screenshot to.
 - **search-settings**: the Search settings page on desktop and mobile: the indexed room list, paging that keeps its controls in place, the Index a Room picker, error messages, and Back handling.
+- **settings**: the settings of the real app against a real homeserver. A setting kept on the device survives a reload, the account's display name and avatar are changed and the avatar removed, a user is blocked and unblocked, the About page names what the app is built on, and logging out asks first. It needs what `app` needs, and two accounts.
 - **settings-navigation**: swiping between the settings menu and its pages on mobile: retained input and scroll position, gestures that must not navigate, history depth, nested surfaces, resizing, the landscape safe area, and the desktop layout.
 - **sticker-animation**: stickers and emoji in the timeline paint more than one frame, also while hovered, focused and on a mobile viewport, and show a still frame under reduced motion.
 - **timeline-touch**: touch handling on timeline rows, images, avatars, links and reactions: long press, tap, drag, scroll and momentum, a second finger, layout shifts, double tap, and the drawer that a long press opens.

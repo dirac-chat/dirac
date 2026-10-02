@@ -3,30 +3,25 @@ import { Box, Button, Chip, Icon, IconButton, Icons, Input, Spinner, Text, confi
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useCommand } from '../../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { isUserId } from '../../../utils/matrix';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useAlive } from '../../../hooks/useAlive';
 import { hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useFilteredMediaUsers, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
-import { SyncAcrossDevicesTile } from '../../../components/SyncAcrossDevicesTile';
-import {
-  HIDDEN_MEDIA_SYNC_COPY,
-  useHiddenMediaSyncController,
-} from '../../../state/hooks/hiddenMediaSync';
 
-function IgnoreUserInput({ userList }: { userList: string[] }) {
-  const mx = useMatrixClient();
+function IgnoreUserInput() {
+  const command = useCommand();
   const [userId, setUserId] = useState<string>('');
   const alive = useAlive();
 
   const [ignoreState, ignore] = useAsyncCallback(
     useCallback(
       async (uId: string) => {
-        await mx.setIgnoredUsers([...userList, uId]);
+        await command('user.ignore', { userIds: [uId] });
       },
-      [mx, userList]
+      [command]
     )
   );
   const ignoring = ignoreState.status === AsyncStatus.Loading;
@@ -51,11 +46,14 @@ function IgnoreUserInput({ userList }: { userList: string[] }) {
 
     if (!isUserId(uId)) return;
 
-    ignore(uId).then(() => {
-      if (alive()) {
-        setUserId('');
-      }
-    });
+    ignore(uId).then(
+      () => {
+        if (alive()) {
+          setUserId('');
+        }
+      },
+      () => undefined
+    );
   };
 
   return (
@@ -102,16 +100,13 @@ function IgnoreUserInput({ userList }: { userList: string[] }) {
   );
 }
 
-function IgnoredUserChip({ userId, userList }: { userId: string; userList: string[] }) {
-  const mx = useMatrixClient();
+function IgnoredUserChip({ userId }: { userId: string }) {
+  const command = useCommand();
   const [unignoreState, unignore] = useAsyncCallback(
-    useCallback(
-      () => mx.setIgnoredUsers(userList.filter((uId) => uId !== userId)),
-      [mx, userId, userList]
-    )
+    useCallback(() => command('user.unignore', { userIds: [userId] }), [command, userId])
   );
 
-  const handleUnignore = () => unignore();
+  const handleUnignore = () => unignore().catch(() => undefined);
 
   const unIgnoring = unignoreState.status === AsyncStatus.Loading;
   return (
@@ -145,13 +140,13 @@ function BlockedUsersCard() {
         description="Prevent receiving messages or invites from user by adding their userId."
       >
         <Box direction="Column" gap="300">
-          <IgnoreUserInput userList={ignoredUsers} />
+          <IgnoreUserInput />
           {ignoredUsers.length > 0 && (
             <Box direction="Inherit" gap="100">
               <Text size="L400">Users</Text>
               <Box wrap="Wrap" gap="200">
                 {ignoredUsers.map((userId) => (
-                  <IgnoredUserChip key={userId} userId={userId} userList={ignoredUsers} />
+                  <IgnoredUserChip key={userId} userId={userId} />
                 ))}
               </Box>
             </Box>
@@ -219,7 +214,6 @@ function HideMediaUserInput() {
 function HiddenMediaUsersCard() {
   const hiddenMediaUsers = useFilteredMediaUsers();
   const setMediaHidden = useSetMediaHidden();
-  const syncController = useHiddenMediaSyncController();
 
   return (
     <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column" gap="400">
@@ -259,17 +253,6 @@ function HiddenMediaUsersCard() {
           )}
         </Box>
       </SettingTile>
-      <SyncAcrossDevicesTile
-        description={
-          'Share this list — and per-room "Disable Media Auto Load" choices — ' +
-          'between all your devices through your account. Turn off to keep this ' +
-          'device’s lists independent — for example, hide someone’s media only ' +
-          'on mobile. This choice itself applies to this device only.'
-        }
-        controller={syncController}
-        copy={HIDDEN_MEDIA_SYNC_COPY}
-        scope="hidden-media"
-      />
     </SequenceCard>
   );
 }
