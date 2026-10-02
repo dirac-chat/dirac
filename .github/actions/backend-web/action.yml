@@ -1,0 +1,31 @@
+name: Build the backend for the web client
+description: >-
+  Compiles backend/host-web to WebAssembly into web/backend-pkg, which the web
+  client needs to build. Node must be set up before this runs.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the backend's Rust toolchain
+      shell: bash
+      working-directory: backend
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: backend
+        # Not shared with jobs that only check or test the backend: this one
+        # holds the optimized WebAssembly build.
+        key: web
+    - name: Install wasm-bindgen
+      shell: bash
+      run: |
+        # The command must be the version the backend's bindings are locked to.
+        version="$(node scripts/build-backend-web.mjs --wasm-bindgen-version)"
+        if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
+          cargo install wasm-bindgen-cli --version "$version" --locked
+        fi
+    - name: Build
+      shell: bash
+      run: node scripts/build-backend-web.mjs

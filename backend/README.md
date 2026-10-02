@@ -17,6 +17,7 @@ Every account has a *slot*, a random name that is fixed before login. It names t
 | Check both targets | `cargo check --workspace` and `cargo check -p dirac-core --target wasm32-unknown-unknown` |
 | Unit tests | `cargo test --workspace` |
 | Regenerate the UI's types | `cargo run -p dirac-protocol --bin gen_ts -- ../web/src/backend/protocol.gen.ts` |
+| Build the package the web client loads | `npm run backend:web` in the repository root (add `-- --fast` while developing) |
 | Format and lint | `cargo fmt --all` and `cargo clippy --workspace --all-targets` |
 
 Run them in this directory: it has its own toolchain file, newer than the one the app shell builds with.

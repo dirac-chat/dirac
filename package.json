@@ -8,6 +8,7 @@
   },
   "scripts": {
     "tauri": "tauri",
+    "backend:web": "node scripts/build-backend-web.mjs",
     "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1",
     "android:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Install",
     "android:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Dev",

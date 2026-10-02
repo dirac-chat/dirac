@@ -36,3 +36,32 @@ jobs:
         run: npm run typecheck --prefix web
       - name: Web client unit tests
         run: npm test --prefix web
+
+  backend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the backend's Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        # The live tests need a homeserver and skip themselves without one.
+        run: cargo test --workspace
+      - name: The web host builds for WebAssembly
+        run: |
+          cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
+      - name: The UI's generated types are current
+        run: |
+          cargo run -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"
+          diff "$RUNNER_TEMP/protocol.gen.ts" ../web/src/backend/protocol.gen.ts

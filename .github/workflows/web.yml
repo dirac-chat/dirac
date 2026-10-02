@@ -9,6 +9,9 @@ on:
     branches: [master]
     paths:
       - web/**
+      - backend/**
+      - scripts/build-backend-web.mjs
+      - .github/actions/backend-web/**
       - .github/workflows/web.yml
   workflow_call:
     inputs:
@@ -38,6 +41,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies
         run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
       - name: Build
         env:
           NODE_OPTIONS: --max_old_space_size=4096

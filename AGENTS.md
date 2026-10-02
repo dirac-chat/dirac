@@ -7,20 +7,25 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 ## Layout
 
 - `web/`: the web client (React, TypeScript, Vite), derived from [Cinny](https://github.com/cinnyapp/cinny). The desktop and Android apps display this same client.
+- `backend/`: the Matrix side of the app, in Rust on matrix-rust-sdk, behind a protocol the web client talks to. A Cargo workspace of its own with its own toolchain; `backend/README.md` is its guide. The web client is moving onto it area by area, and nothing new should use `matrix-js-sdk`.
 - `src-tauri/`: the Tauri shell for desktop and Android, with two local plugins in `src-tauri/plugins/`.
 - `scripts/`: build, Android and release tooling. Each `*.test.mjs` tests the script beside it.
-- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `cla.yml` (contributor agreement on pull requests).
+- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in all of them.
 
 ## Commands
 
 | Task | Command |
 | --- | --- |
 | Install dependencies | `npm ci` and `npm ci --prefix web` |
+| Backend for the web client | `npm run backend:web` (add `-- --fast` while developing) |
 | Web client dev server | `npm start --prefix web` |
 | Desktop app in dev mode | `npm run tauri dev` |
 | Tooling tests | `npm test` |
 | Web client unit tests and type check | `npm test --prefix web`, `npm run typecheck --prefix web` |
+| Backend tests, format and lints | in `backend/`: `cargo test --workspace`, `cargo fmt --all`, `cargo clippy --workspace --all-targets` |
 | Android on Windows | `npm run android:setup` once, then `npm run android:dev` |
+
+The web client neither builds nor runs without the backend package in `web/backend-pkg`, which `npm run backend:web` writes and which is not committed. Build it again after changing anything in `backend/`. A change to the protocol also regenerates `web/src/backend/protocol.gen.ts`, which is committed; `backend/README.md` has the steps.
 
 The browser suites in `web/tests/` need a running dev server and do not run in CI. Run the ones covering what you changed; `web/tests/README.md` lists them.
 

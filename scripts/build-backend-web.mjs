@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Builds the backend for the web client: `backend/host-web` compiled to
+// WebAssembly, with its JavaScript bindings, into `web/backend-pkg`. The web
+// client does not build or run without it.
+//
+//   node scripts/build-backend-web.mjs [--fast]
+//   node scripts/build-backend-web.mjs --wasm-bindgen-version
+//
+// --fast  skips link-time optimization. The module is several times larger
+//         and somewhat slower, and builds in a fraction of the time. For
+//         development only.
+// --wasm-bindgen-version
+//         prints the wasm-bindgen version the build needs, and builds nothing.
+//
+// Needs the Rust toolchain named in backend/rust-toolchain.toml (rustup
+// installs it on first use) and the wasm-bindgen command in the version the
+// backend is locked to; the script says how to install it when it is missing.
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The version a package is locked to in a Cargo.lock. */
+export function lockedVersion(lock, name) {
+  const match = new RegExp(`\\[\\[package\\]\\]\\s+name = "${name}"\\s+version = "([^"]+)"`).exec(
+    lock
+  );
+  if (!match) throw new Error(`${name} is not in the lock file`);
+  return match[1];
+}
+
+/** The version in the output of `wasm-bindgen --version`. */
+export function cliVersion(output) {
+  return /wasm-bindgen (\S+)/.exec(output)?.[1];
+}
+
+function run(command, args, cwd) {
+  const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
+  if (result.error) throw new Error(`could not run ${command}: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`);
+}
+
+/** The wasm-bindgen version the backend is locked to. */
+export function wantedWasmBindgen() {
+  return lockedVersion(readFileSync(join(repoRoot, 'backend/Cargo.lock'), 'utf8'), 'wasm-bindgen');
+}
+
+export function buildBackendWeb({ fast = false } = {}) {
+  const backend = join(repoRoot, 'backend');
+  const outDir = join(repoRoot, 'web/backend-pkg');
+
+  // The bindings and the command that writes them must be the same version.
+  const wanted = wantedWasmBindgen();
+  const probe = spawnSync('wasm-bindgen', ['--version'], { encoding: 'utf8' });
+  const found = probe.error ? undefined : cliVersion(probe.stdout ?? '');
+  if (found !== wanted) {
+    throw new Error(
+      `wasm-bindgen ${wanted} is needed, ${found ? `${found} is installed` : 'none is installed'}.\n` +
+        `Install it with: cargo install wasm-bindgen-cli --version ${wanted} --locked`
+    );
+  }
+
+  const profile = fast ? 'release' : 'wasm-release';
+  run(
+    'cargo',
+    ['build', '-p', 'dirac-host-web', '--target', 'wasm32-unknown-unknown', '--profile', profile],
+    backend
+  );
+
+  const wasm = join(backend, 'target/wasm32-unknown-unknown', profile, 'dirac_host_web.wasm');
+  if (!existsSync(wasm)) throw new Error(`the build left no ${wasm}`);
+  rmSync(outDir, { recursive: true, force: true });
+  run('wasm-bindgen', ['--target', 'web', '--out-dir', outDir, wasm], repoRoot);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (process.argv.includes('--wasm-bindgen-version')) console.log(wantedWasmBindgen());
+    else buildBackendWeb({ fast: process.argv.includes('--fast') });
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
