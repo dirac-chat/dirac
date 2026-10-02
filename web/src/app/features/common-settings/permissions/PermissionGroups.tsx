@@ -12,13 +12,15 @@ import {
   PermissionLocation,
 } from '../../../hooks/usePowerLevels';
 import { PermissionGroup } from './types';
-import { getPowerLevelTag, getPowers, usePowerLevelTags } from '../../../hooks/usePowerLevelTags';
-import { useRoom } from '../../../hooks/useRoom';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { getPowerLevelTag, getPowers } from '../../../hooks/usePowerLevelTags';
+import { usePowerTags } from '../../../hooks/usePowerTags';
+import { useCommand } from '../../../../backend/hooks';
+import { useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { PowerSwitcher } from '../../../components/power';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
+import { JsonValue } from '../../../../backend/protocol.gen';
 
 const USER_DEFAULT_LOCATION: PermissionLocation = {
   user: true,
@@ -34,11 +36,11 @@ export function PermissionGroups({
   permissionGroups,
   canEdit,
 }: PermissionGroupsProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const command = useCommand();
+  const { roomId } = useSettingsRoom();
   const alive = useAlive();
 
-  const powerLevelTags = usePowerLevelTags(room, powerLevels);
+  const powerLevelTags = usePowerTags(roomId, powerLevels);
   const maxPower = useMemo(() => Math.max(...getPowers(powerLevelTags)), [powerLevelTags]);
 
   const [permissionUpdate, setPermissionUpdate] = useState<Map<PermissionLocation, number>>(
@@ -72,7 +74,12 @@ export function PermissionGroups({
 
   const [applyState, applyChanges] = useAsyncCallback(
     useCallback(async () => {
-      const editedPowerLevels = produce(powerLevels, (draftPowerLevels) => {
+      // The change is made to the event as the room has it; `powerLevels`
+      // has the defaults written out and only says what the levels are.
+      const type = StateEvent.RoomPowerLevels;
+      const [stored] = await command('room.getState', { roomId, type, stateKey: '' });
+      const storedContent = (stored as { content?: IPowerLevels } | undefined)?.content ?? {};
+      const editedPowerLevels = produce(storedContent, (draftPowerLevels) => {
         permissionGroups.forEach((group) =>
           group.items.forEach((item) => {
             const power = getPermissionPower(powerLevels, item.location);
@@ -85,8 +92,13 @@ export function PermissionGroups({
 
         return draftPowerLevels;
       });
-      await mx.sendStateEvent(room.roomId, StateEvent.RoomPowerLevels as any, editedPowerLevels);
-    }, [mx, room, powerLevels, permissionUpdate, permissionGroups])
+      await command('room.setState', {
+        roomId,
+        type,
+        stateKey: '',
+        content: editedPowerLevels as JsonValue,
+      });
+    }, [command, roomId, powerLevels, permissionUpdate, permissionGroups])
   );
 
   const resetChanges = useCallback(() => {

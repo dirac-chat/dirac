@@ -1,24 +1,16 @@
 import React, { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { Avatar, Box, config, Icon, IconButton, Icons, IconSrc, MenuItem, Text } from 'folds';
-import { JoinRule } from 'matrix-js-sdk';
 import { PageNav, PageNavContent, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useRoomAvatar, useRoomJoinRule, useRoomName } from '../../hooks/useRoomMeta';
 import { mDirectAtom } from '../../state/mDirectList';
+import { roomAvatarMxc } from '../../state/rooms';
+import { useSettingsRoom } from '../common-settings/settingsRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { General } from './general';
-import { Members } from '../common-settings/members';
-import { EmojisStickers } from '../common-settings/emojis-stickers';
 import { Permissions } from './permissions';
 import { RoomSettingsPage } from '../../state/roomSettings';
-import { useRoom } from '../../hooks/useRoom';
-import { DeveloperTools } from '../common-settings/developer-tools';
-import { SearchIndex } from './search-index';
 
 type RoomSettingsMenuItem = {
   page: RoomSettingsPage;
@@ -26,7 +18,10 @@ type RoomSettingsMenuItem = {
   icon: IconSrc;
 };
 
-const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
+// The members, emoji, search index and developer pages come back as what
+// they show moves to the backend. The member list of the room covers the
+// first of them.
+const useRoomSettingsMenuItems = (): RoomSettingsMenuItem[] =>
   useMemo(
     () => [
       {
@@ -35,36 +30,12 @@ const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
         icon: Icons.Setting,
       },
       {
-        page: RoomSettingsPage.MembersPage,
-        name: 'Members',
-        icon: Icons.User,
-      },
-      {
         page: RoomSettingsPage.PermissionsPage,
         name: 'Permissions',
         icon: Icons.Lock,
       },
-      {
-        page: RoomSettingsPage.EmojisStickersPage,
-        name: 'Emojis & Stickers',
-        icon: Icons.Smile,
-      },
-      ...(encrypted
-        ? [
-            {
-              page: RoomSettingsPage.SearchIndexPage,
-              name: 'Search Index',
-              icon: Icons.Search,
-            },
-          ]
-        : []),
-      {
-        page: RoomSettingsPage.DeveloperToolsPage,
-        name: 'Developer Tools',
-        icon: Icons.Terminal,
-      },
     ],
-    [encrypted]
+    []
   );
 
 type RoomSettingsProps = {
@@ -72,21 +43,14 @@ type RoomSettingsProps = {
   requestClose: () => void;
 };
 export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
-  const room = useRoom();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const { roomId, summary } = useSettingsRoom();
   const mDirects = useAtomValue(mDirectAtom);
 
-  const roomAvatar = useRoomAvatar(room, mDirects.has(room.roomId));
-  const roomName = useRoomName(room);
-  const joinRuleContent = useRoomJoinRule(room);
-
-  const avatarUrl = roomAvatar
-    ? mxcUrlToHttp(mx, roomAvatar, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const avatarUrl = roomAvatarMxc(summary, mDirects.has(roomId));
+  const roomName = summary.name;
 
   const screenSize = useScreenSizeContext();
-  const menuItems = useRoomSettingsMenuItems(room.hasEncryptionStateEvent());
+  const menuItems = useRoomSettingsMenuItems();
   const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
     useSettingsNavigation<RoomSettingsPage>({
       initialPage:
@@ -110,14 +74,14 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
             <Box grow="Yes" gap="200">
               <Avatar size="200" radii="300">
                 <RoomAvatar
-                  roomId={room.roomId}
+                  roomId={roomId}
                   src={avatarUrl}
                   alt={roomName}
                   renderFallback={() => (
                     <RoomIcon
                       size="50"
-                      joinRule={joinRuleContent?.join_rule ?? JoinRule.Invite}
-                      roomType={room.getType()}
+                      joinRule={summary.joinRule ?? 'invite'}
+                      roomType={summary.roomType}
                       filled
                     />
                   )}
@@ -167,20 +131,8 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       {activePage === RoomSettingsPage.GeneralPage && (
         <General requestClose={handlePageRequestClose} />
       )}
-      {activePage === RoomSettingsPage.MembersPage && (
-        <Members requestClose={handlePageRequestClose} />
-      )}
       {activePage === RoomSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />
-      )}
-      {activePage === RoomSettingsPage.EmojisStickersPage && (
-        <EmojisStickers requestClose={handlePageRequestClose} />
-      )}
-      {activePage === RoomSettingsPage.DeveloperToolsPage && (
-        <DeveloperTools requestClose={handlePageRequestClose} />
-      )}
-      {activePage === RoomSettingsPage.SearchIndexPage && (
-        <SearchIndex requestClose={handlePageRequestClose} />
       )}
     </SettingsPageRoot>
   );

@@ -50,6 +50,7 @@ import {
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
+import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
@@ -88,6 +89,12 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
 
     const handleMarkAsRead = () => {
       markAsRead(room.roomId);
+      requestClose();
+    };
+
+    const openSettings = useOpenRoomSettings();
+    const handleOpenSettings = () => {
+      openSettings(room.roomId);
       requestClose();
     };
 
@@ -159,6 +166,16 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Copy Link
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleOpenSettings}
+            size="300"
+            after={<Icon size="100" src={Icons.Setting} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Room Settings
             </Text>
           </MenuItem>
         </Box>

@@ -12,26 +12,15 @@ import {
   TextArea,
 } from 'folds';
 import React, { FormEventHandler, useCallback, useState } from 'react';
-import { useAtomValue } from 'jotai';
 import Linkify from 'linkify-react';
 import classNames from 'classnames';
-import { JoinRule, MatrixError } from 'matrix-js-sdk';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
-import { useRoom } from '../../../hooks/useRoom';
-import {
-  useRoomAvatar,
-  useRoomJoinRule,
-  useRoomName,
-  useRoomTopic,
-} from '../../../hooks/useRoomMeta';
-import { mDirectAtom } from '../../../state/mDirectList';
 import { BreakWord, LineClamp3 } from '../../../styles/Text.css';
 import { LINKIFY_OPTS } from '../../../plugins/react-custom-html-parser';
 import { RoomAvatar, RoomIcon } from '../../../components/room-avatar';
-import { mxcUrlToHttp } from '../../../utils/matrix';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useAccount } from '../../../../backend/hooks';
+import { useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { useFilePicker } from '../../../hooks/useFilePicker';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -63,16 +52,12 @@ export function RoomProfileEdit({
   topic,
   onClose,
 }: RoomProfileEditProps) {
-  const room = useRoom();
-  const mx = useMatrixClient();
+  const { roomId, summary } = useSettingsRoom();
+  const sendState = useSendRoomState();
   const alive = useAlive();
-  const useAuthentication = useMediaAuthentication();
-  const joinRule = useRoomJoinRule(room);
   const [roomAvatar, setRoomAvatar] = useState(avatar);
 
-  const avatarUrl = roomAvatar
-    ? mxcUrlToHttp(mx, roomAvatar, useAuthentication) ?? undefined
-    : undefined;
+  const avatarUrl = roomAvatar;
 
   const [item, setItem] = useState<AvatarUploadItem>();
   const [label, setLabel] = useState<string>();
@@ -93,18 +78,16 @@ export function RoomProfileEdit({
     useCallback(
       async (roomAvatarMxc?: string | null, roomName?: string, roomTopic?: string) => {
         if (roomAvatarMxc !== undefined) {
-          await mx.sendStateEvent(room.roomId, StateEvent.RoomAvatar as any, {
-            url: roomAvatarMxc,
-          });
+          await sendState(StateEvent.RoomAvatar, { url: roomAvatarMxc });
         }
         if (roomName !== undefined) {
-          await mx.sendStateEvent(room.roomId, StateEvent.RoomName as any, { name: roomName });
+          await sendState(StateEvent.RoomName, { name: roomName });
         }
         if (roomTopic !== undefined) {
-          await mx.sendStateEvent(room.roomId, StateEvent.RoomTopic as any, { topic: roomTopic });
+          await sendState(StateEvent.RoomTopic, { topic: roomTopic });
         }
       },
-      [mx, room.roomId]
+      [sendState]
     )
   );
   const submitting = submitState.status === AsyncStatus.Loading;
@@ -195,14 +178,14 @@ export function RoomProfileEdit({
         <Box shrink="No">
           <Avatar size="500" radii="300">
             <RoomAvatar
-              roomId={room.roomId}
+              roomId={roomId}
               src={avatarUrl}
               alt={name}
               renderFallback={() => (
                 <RoomIcon
                   size="400"
-                  joinRule={joinRule?.join_rule ?? JoinRule.Invite}
-                  roomType={room.getType()}
+                  joinRule={summary.joinRule ?? 'invite'}
+                  roomType={summary.roomType}
                   filled
                 />
               )}
@@ -238,7 +221,7 @@ export function RoomProfileEdit({
       </Box>
       {submitState.status === AsyncStatus.Error && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
-          {(submitState.error as MatrixError).message}
+          {(submitState.error as Error).message}
         </Text>
       )}
       <Box gap="300">
@@ -271,24 +254,19 @@ type RoomProfileProps = {
   permissions: RoomPermissionsAPI;
 };
 export function RoomProfile({ permissions }: RoomProfileProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const room = useRoom();
-  const directs = useAtomValue(mDirectAtom);
+  const userId = useAccount();
+  const { roomId, summary } = useSettingsRoom();
 
-  const avatar = useRoomAvatar(room, directs.has(room.roomId));
-  const name = useRoomName(room);
-  const topic = useRoomTopic(room);
-  const joinRule = useRoomJoinRule(room);
+  const avatar = summary.avatarUrl;
+  const { name } = summary;
+  const topic = summary.topic ?? '';
 
-  const canEditAvatar = permissions.stateEvent(StateEvent.RoomAvatar, mx.getSafeUserId());
-  const canEditName = permissions.stateEvent(StateEvent.RoomName, mx.getSafeUserId());
-  const canEditTopic = permissions.stateEvent(StateEvent.RoomTopic, mx.getSafeUserId());
+  const canEditAvatar = permissions.stateEvent(StateEvent.RoomAvatar, userId);
+  const canEditName = permissions.stateEvent(StateEvent.RoomName, userId);
+  const canEditTopic = permissions.stateEvent(StateEvent.RoomTopic, userId);
   const canEdit = canEditAvatar || canEditName || canEditTopic;
 
-  const avatarUrl = avatar
-    ? mxcUrlToHttp(mx, avatar, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const avatarUrl = avatar;
 
   const [edit, setEdit] = useState(false);
 
@@ -344,14 +322,14 @@ export function RoomProfile({ permissions }: RoomProfileProps) {
             <Box shrink="No">
               <Avatar size="500" radii="300">
                 <RoomAvatar
-                  roomId={room.roomId}
+                  roomId={roomId}
                   src={avatarUrl}
                   alt={name}
                   renderFallback={() => (
                     <RoomIcon
                       size="400"
-                      joinRule={joinRule?.join_rule ?? JoinRule.Invite}
-                      roomType={room.getType()}
+                      joinRule={summary.joinRule ?? 'invite'}
+                      roomType={summary.roomType}
                       filled
                     />
                   )}

@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo } from 'react';
-import { MatrixError, Room } from 'matrix-js-sdk';
-import { RoomCanonicalAliasEventContent } from 'matrix-js-sdk/lib/types';
 import { AsyncState, useAsyncCallback } from './useAsyncCallback';
-import { useMatrixClient } from './useMatrixClient';
 import { useAlive } from './useAlive';
-import { useStateEvent } from './useStateEvent';
 import { StateEvent } from '../../types/matrix/room';
-import { getStateEvent } from '../utils/room';
+import { useAccount, useCommand, useStreamItem } from '../../backend/hooks';
+import { BackendError } from '../../backend/client';
 
-export const usePublishedAliases = (room: Room): [string | undefined, string[]] => {
-  const aliasContent = useStateEvent(
-    room,
-    StateEvent.RoomCanonicalAlias
-  )?.getContent<RoomCanonicalAliasEventContent>();
+type CanonicalAliasContent = {
+  alias?: string;
+  alt_aliases?: string[];
+};
+
+const TYPE = StateEvent.RoomCanonicalAlias;
+
+/** The main address of a room and every address the room publishes. */
+export const usePublishedAliases = (roomId: string): [string | undefined, string[]] => {
+  const event = useStreamItem('roomState', { roomId, type: TYPE }, useAccount(), '');
+  const aliasContent = event?.content as CanonicalAliasContent | undefined;
 
   const canonicalAlias = aliasContent?.alias;
 
@@ -32,91 +35,75 @@ export const usePublishedAliases = (room: Room): [string | undefined, string[]] 
   return [canonicalAlias, publishedAliases];
 };
 
-export const useSetMainAlias = (room: Room): ((alias: string | undefined) => Promise<void>) => {
-  const mx = useMatrixClient();
-  const mainAlias = useCallback(
-    async (alias: string | undefined) => {
-      const content = getStateEvent(
-        room,
-        StateEvent.RoomCanonicalAlias
-      )?.getContent<RoomCanonicalAliasEventContent>();
-
-      const altAliases: string[] = [];
-      if (content?.alias && content.alias !== alias) {
-        altAliases.push(content.alias);
-      }
-      content?.alt_aliases?.forEach((a) => {
-        if (a !== alias) {
-          altAliases.push(a);
-        }
+/**
+ * Changes the published addresses of a room. The change is made to the
+ * event as the room has it at that moment, not to a copy that may be stale.
+ */
+const useChangeCanonicalAlias = (roomId: string) => {
+  const command = useCommand();
+  return useCallback(
+    async (change: (content: CanonicalAliasContent) => CanonicalAliasContent) => {
+      const [stored] = await command('room.getState', { roomId, type: TYPE, stateKey: '' });
+      const content = (stored as { content?: CanonicalAliasContent } | undefined)?.content ?? {};
+      await command('room.setState', {
+        roomId,
+        type: TYPE,
+        stateKey: '',
+        content: change(content),
       });
-
-      const newContent: RoomCanonicalAliasEventContent = {
-        alias,
-        alt_aliases: altAliases,
-      };
-
-      await mx.sendStateEvent(room.roomId, StateEvent.RoomCanonicalAlias as any, newContent);
     },
-    [mx, room]
+    [command, roomId]
   );
+};
 
-  return mainAlias;
+export const useSetMainAlias = (roomId: string): ((alias: string | undefined) => Promise<void>) => {
+  const changeAlias = useChangeCanonicalAlias(roomId);
+  return useCallback(
+    (alias: string | undefined) =>
+      changeAlias((content) => {
+        const altAliases: string[] = [];
+        if (content.alias && content.alias !== alias) {
+          altAliases.push(content.alias);
+        }
+        content.alt_aliases?.forEach((a) => {
+          if (a !== alias) {
+            altAliases.push(a);
+          }
+        });
+        return alias ? { alias, alt_aliases: altAliases } : { alt_aliases: altAliases };
+      }),
+    [changeAlias]
+  );
 };
 
 export const usePublishUnpublishAliases = (
-  room: Room
+  roomId: string
 ): {
   publishAliases: (aliases: string[]) => Promise<void>;
   unpublishAliases: (aliases: string[]) => Promise<void>;
 } => {
-  const mx = useMatrixClient();
+  const changeAlias = useChangeCanonicalAlias(roomId);
   const publishAliases = useCallback(
-    async (aliases: string[]) => {
-      const content = getStateEvent(
-        room,
-        StateEvent.RoomCanonicalAlias
-      )?.getContent<RoomCanonicalAliasEventContent>();
-      const altAliases = content?.alt_aliases ?? [];
-
-      aliases.forEach((alias) => {
-        if (!altAliases.includes(alias)) {
-          altAliases.push(alias);
-        }
-      });
-
-      const newContent: RoomCanonicalAliasEventContent = {
-        alias: content?.alias,
-        alt_aliases: altAliases,
-      };
-
-      await mx.sendStateEvent(room.roomId, StateEvent.RoomCanonicalAlias as any, newContent);
-    },
-    [mx, room]
+    (aliases: string[]) =>
+      changeAlias((content) => {
+        const altAliases = [...(content.alt_aliases ?? [])];
+        aliases.forEach((alias) => {
+          if (!altAliases.includes(alias)) {
+            altAliases.push(alias);
+          }
+        });
+        return { ...content, alt_aliases: altAliases };
+      }),
+    [changeAlias]
   );
 
   const unpublishAliases = useCallback(
-    async (aliases: string[]) => {
-      const content = getStateEvent(
-        room,
-        StateEvent.RoomCanonicalAlias
-      )?.getContent<RoomCanonicalAliasEventContent>();
-      const altAliases: string[] = [];
-
-      content?.alt_aliases?.forEach((alias) => {
-        if (!aliases.includes(alias)) {
-          altAliases.push(alias);
-        }
-      });
-
-      const newContent: RoomCanonicalAliasEventContent = {
-        alias: content?.alias,
-        alt_aliases: altAliases,
-      };
-
-      await mx.sendStateEvent(room.roomId, StateEvent.RoomCanonicalAlias as any, newContent);
-    },
-    [mx, room]
+    (aliases: string[]) =>
+      changeAlias((content) => ({
+        ...content,
+        alt_aliases: (content.alt_aliases ?? []).filter((alias) => !aliases.includes(alias)),
+      })),
+    [changeAlias]
   );
 
   return {
@@ -125,41 +112,52 @@ export const usePublishUnpublishAliases = (
   };
 };
 
+/** The addresses the account's homeserver has for a room. */
 export const useLocalAliases = (
   roomId: string
 ): {
-  localAliasesState: AsyncState<string[], MatrixError>;
+  localAliasesState: AsyncState<string[], BackendError>;
   addLocalAlias: (alias: string) => Promise<void>;
   removeLocalAlias: (alias: string) => Promise<void>;
 } => {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const alive = useAlive();
 
-  const [aliasesState, loadAliases] = useAsyncCallback<string[], MatrixError, []>(
+  const [aliasesState, loadAliases] = useAsyncCallback<string[], BackendError, []>(
     useCallback(async () => {
-      const content = await mx.getLocalAliases(roomId);
-      return content.aliases;
-    }, [mx, roomId])
+      const answer = (await command('raw.request', {
+        method: 'GET',
+        path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/aliases`,
+      })) as { aliases?: string[] } | null;
+      return answer?.aliases ?? [];
+    }, [command, roomId])
   );
 
   useEffect(() => {
-    loadAliases();
+    loadAliases().catch(() => undefined);
   }, [loadAliases]);
 
   const addLocalAlias = useCallback(
     async (alias: string) => {
-      await mx.createAlias(alias, roomId);
+      await command('raw.request', {
+        method: 'PUT',
+        path: `/_matrix/client/v3/directory/room/${encodeURIComponent(alias)}`,
+        body: { room_id: roomId },
+      });
       if (alive()) await loadAliases();
     },
-    [mx, roomId, loadAliases, alive]
+    [command, roomId, loadAliases, alive]
   );
 
   const removeLocalAlias = useCallback(
     async (alias: string) => {
-      await mx.deleteAlias(alias);
+      await command('raw.request', {
+        method: 'DELETE',
+        path: `/_matrix/client/v3/directory/room/${encodeURIComponent(alias)}`,
+      });
       if (alive()) await loadAliases();
     },
-    [mx, loadAliases, alive]
+    [command, loadAliases, alive]
   );
 
   return {

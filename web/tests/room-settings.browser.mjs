@@ -1,0 +1,171 @@
+// Drives the settings of a room and of a space in the real app against a
+// real homeserver: name and topic, who may join, who sees the history,
+// encryption, a local address, a permission, and the name of a space. It
+// needs what the `app` suite needs.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 1) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+
+const errors = [];
+const consoleLines = [];
+
+const run = async (page) => {
+  const me = await device(homeserver, accounts[0]);
+  const workshop = await me.createRoom({ name: 'Workshop', preset: 'private_chat' });
+  const guild = await me.createRoom({
+    name: 'Guild',
+    preset: 'private_chat',
+    creation_content: { type: 'm.space' },
+  });
+  const state = (roomId, type) =>
+    me.get(`/rooms/${encodeURIComponent(roomId)}/state/${type}/`).catch(() => ({}));
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const tile = (title) => page.getByText(title, { exact: true }).locator('xpath=../..');
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await button('Login').click();
+  await page.locator(`[data-room-id="${workshop}"]`).getByText('Workshop').click(PATIENCE);
+  await page.getByTestId('room-title').getByText('Workshop').waitFor(PATIENCE);
+
+  // The room's menu opens its settings.
+  await button('More options').click();
+  await button('Room Settings').click();
+  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
+
+  // Name and topic are changed together, and the room shows them at once.
+  await button('Edit').click();
+  await page.locator('input[name="nameInput"]').fill('Machine shop');
+  await page.locator('textarea[name="topicTextArea"]').fill('Mind the lathe');
+  await button('Save').click();
+  await eventually(async () => (await state(workshop, 'm.room.name')).name === 'Machine shop');
+  await eventually(
+    async () => (await state(workshop, 'm.room.topic')).topic === 'Mind the lathe',
+    PATIENCE
+  );
+  await page.getByTestId('room-title').getByText('Machine shop').waitFor(PATIENCE);
+
+  // Who may join.
+  await tile('Room Access').getByRole('button', { name: 'Invite Only' }).click();
+  await button('Public').click();
+  await eventually(
+    async () => (await state(workshop, 'm.room.join_rules')).join_rule === 'public',
+    PATIENCE
+  );
+
+  // Who sees what was written before they came.
+  await tile('Message History Visibility').getByRole('button').click();
+  await button('After Join').click();
+  await eventually(
+    async () =>
+      (await state(workshop, 'm.room.history_visibility')).history_visibility === 'joined',
+    PATIENCE
+  );
+
+  // Encryption is turned on after a warning, for good.
+  await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
+  await button('Enable E2E Encryption').click();
+  await eventually(
+    async () => (await state(workshop, 'm.room.encryption')).algorithm === 'm.megolm.v1.aes-sha2',
+    PATIENCE
+  );
+  await tile('Room Encryption').getByText('Enabled').waitFor(PATIENCE);
+
+  // A local address is added and listed.
+  const alias = `machine-shop-${Date.now()}`;
+  await tile('Local Addresses').getByRole('button', { name: 'Expand' }).click();
+  await page.locator('input[name="aliasInput"]').fill(alias);
+  await page.locator('input[name="aliasInput"]').press('Enter');
+  await page
+    .getByText(new RegExp(`^#${alias}:`))
+    .first()
+    .waitFor(PATIENCE);
+  await eventually(async () => {
+    const { aliases } = await me.get(`/rooms/${encodeURIComponent(workshop)}/aliases`);
+    return aliases.some((address) => address.startsWith(`#${alias}:`));
+  }, PATIENCE);
+
+  // A permission is raised: banning takes an admin.
+  await button('Permissions').click();
+  const ban = tile('Ban');
+  await ban.waitFor(PATIENCE);
+  await ban.getByRole('button').click();
+  // The level is picked from a menu that lists each with its number.
+  await page.getByRole('button', { name: /^Admin\s*100$/ }).click();
+  await button('Apply Changes').click();
+  await eventually(
+    async () => (await state(workshop, 'm.room.power_levels')).ban === 100,
+    PATIENCE
+  );
+
+  // A space has settings of its own, opened from its menu.
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/#/${encodeURIComponent(guild)}/`);
+  await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
+  await button('Space options').click();
+  await button('Space Settings').click();
+  await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
+  await button('Edit').click();
+  await page.locator('input[name="nameInput"]').fill('Guildhall');
+  await button('Save').click();
+  await eventually(async () => (await state(guild, 'm.room.name')).name === 'Guildhall', PATIENCE);
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  try {
+    await run(page);
+  } catch (error) {
+    // What the page showed when a step failed says more than the failure.
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['URL', page.url()].join(': '));
+    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines.map((line) => line.slice(0, 300))].join(' | '));
+    if (process.env.ROOM_TEST_SCREENSHOT) {
+      await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+    }
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, room: true, permissions: true, space: true }));
+  await context.close();
+} finally {
+  await browser.close();
+}

@@ -45,6 +45,8 @@ import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
+import { RoomSettingsRenderer } from '../features/room-settings';
+import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
@@ -180,6 +182,12 @@ export const createRouter = (
                         <CreateSpaceModalRenderer />
                       </FeatureErrorBoundary>
                       <UserRoomProfileRenderer />
+                      <FeatureErrorBoundary label="Room settings">
+                        <RoomSettingsRenderer />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Space settings">
+                        <SpaceSettingsRenderer />
+                      </FeatureErrorBoundary>
                     </ClientCapabilities>
                   </ClientRoomsNotificationPreferences>
                 </ClientBindAtoms>

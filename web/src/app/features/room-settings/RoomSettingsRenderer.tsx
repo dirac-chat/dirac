@@ -1,36 +1,39 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { RoomSettings } from './RoomSettings';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useCloseRoomSettings, useRoomSettingsState } from '../../state/hooks/roomSettings';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { RoomSettingsState } from '../../state/roomSettings';
-import { RoomProvider } from '../../hooks/useRoom';
-import { SpaceProvider } from '../../hooks/useSpace';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { SettingsRoomProvider } from '../common-settings/settingsRoom';
 
 type RenderSettingsProps = {
   state: RoomSettingsState;
 };
 function RenderSettings({ state }: RenderSettingsProps) {
-  const { roomId, spaceId, page } = state;
+  const { roomId, page } = state;
   const closeSettings = useCloseRoomSettings();
-  const allJoinedRooms = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allJoinedRooms);
-  const room = getRoom(roomId);
-  const space = spaceId ? getRoom(spaceId) : undefined;
+  const summary = useRoomSummary(roomId);
+  const details = useRoomDetails(roomId);
+  const room = useMemo(
+    () => (summary && details ? { roomId, summary, details } : undefined),
+    [roomId, summary, details]
+  );
 
+  // Nothing to show until the room's details have loaded, or once the
+  // account has left it.
   if (!room) return null;
 
   return (
     <SettingsModal requestClose={closeSettings}>
-      <SpaceProvider value={space ?? null}>
-        <RoomProvider value={room}>
-          <RoomSettings initialPage={page} requestClose={closeSettings} />
-        </RoomProvider>
-      </SpaceProvider>
+      <SettingsRoomProvider value={room}>
+        <RoomSettings initialPage={page} requestClose={closeSettings} />
+      </SettingsRoomProvider>
     </SettingsModal>
   );
 }
 
+/** Shows the settings of the room that was asked for, over the page. */
 export function RoomSettingsRenderer() {
   const state = useRoomSettingsState();
 

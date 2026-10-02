@@ -11,18 +11,16 @@ import {
   Spinner,
   Text,
 } from 'folds';
-import { HistoryVisibility, MatrixError } from 'matrix-js-sdk';
-import { RoomHistoryVisibilityEventContent } from 'matrix-js-sdk/lib/types';
+import { HistoryVisibility } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRoom } from '../../../hooks/useRoom';
+import { useAccount } from '../../../../backend/hooks';
+import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useStateEvent } from '../../../hooks/useStateEvent';
 import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import { PopOut } from '../../../components/popout';
@@ -53,19 +51,21 @@ type RoomHistoryVisibilityProps = {
   permissions: RoomPermissionsAPI;
 };
 export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const userId = useAccount();
+  const { summary } = useSettingsRoom();
+  const sendState = useSendRoomState();
 
-  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, mx.getSafeUserId());
+  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, userId);
 
-  const visibilityEvent = useStateEvent(room, StateEvent.RoomHistoryVisibility);
+  const visibilityContent = useRoomStateContent<{ history_visibility?: HistoryVisibility }>(
+    StateEvent.RoomHistoryVisibility
+  );
   const historyVisibility: HistoryVisibility =
-    visibilityEvent?.getContent<RoomHistoryVisibilityEventContent>().history_visibility ??
-    HistoryVisibility.Shared;
+    visibilityContent?.history_visibility ?? HistoryVisibility.Shared;
   const visibilityMenu = useVisibilityMenu();
   const visibilityStr = useVisibilityStr();
   // Keys for encrypted messages sent under a shared visibility travel with invites.
-  const encrypted = !!useStateEvent(room, StateEvent.RoomEncryption);
+  const { encrypted } = summary;
   const sharesEncryptedHistory =
     encrypted &&
     (historyVisibility === HistoryVisibility.Shared ||
@@ -79,13 +79,10 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
 
   const [submitState, submit] = useAsyncCallback(
     useCallback(
-      async (visibility: HistoryVisibility) => {
-        const content: RoomHistoryVisibilityEventContent = {
-          history_visibility: visibility,
-        };
-        await mx.sendStateEvent(room.roomId, StateEvent.RoomHistoryVisibility as any, content);
+      async (newVisibility: HistoryVisibility) => {
+        await sendState(StateEvent.RoomHistoryVisibility, { history_visibility: newVisibility });
       },
-      [mx, room.roomId]
+      [sendState]
     )
   );
   const submitting = submitState.status === AsyncStatus.Loading;
@@ -170,7 +167,7 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
         )}
         {submitState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
-            {(submitState.error as MatrixError).message}
+            {(submitState.error as Error).message}
           </Text>
         )}
       </SettingTile>

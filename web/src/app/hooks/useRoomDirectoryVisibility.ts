@@ -1,31 +1,35 @@
 import { useCallback, useEffect } from 'react';
-import { Visibility } from 'matrix-js-sdk';
 import { useAsyncCallback } from './useAsyncCallback';
-import { useMatrixClient } from './useMatrixClient';
+import { useCommand } from '../../backend/hooks';
 
+/** Whether a room is listed in its homeserver's directory, and listing it. */
 export const useRoomDirectoryVisibility = (roomId: string) => {
-  const mx = useMatrixClient();
+  const command = useCommand();
+  const path = `/_matrix/client/v3/directory/list/room/${encodeURIComponent(roomId)}`;
 
   const [visibilityState, loadVisibility] = useAsyncCallback(
     useCallback(async () => {
-      const v = await mx.getRoomDirectoryVisibility(roomId);
-      return v.visibility === Visibility.Public;
-    }, [mx, roomId])
+      const answer = (await command('raw.request', { method: 'GET', path })) as {
+        visibility?: string;
+      } | null;
+      return answer?.visibility === 'public';
+    }, [command, path])
   );
 
   useEffect(() => {
-    loadVisibility();
+    loadVisibility().catch(() => undefined);
   }, [loadVisibility]);
 
   const setVisibility = useCallback(
     async (visibility: boolean) => {
-      await mx.setRoomDirectoryVisibility(
-        roomId,
-        visibility ? Visibility.Public : Visibility.Private
-      );
+      await command('raw.request', {
+        method: 'PUT',
+        path,
+        body: { visibility: visibility ? 'public' : 'private' },
+      });
       await loadVisibility();
     },
-    [mx, roomId, loadVisibility]
+    [command, path, loadVisibility]
   );
 
   return {

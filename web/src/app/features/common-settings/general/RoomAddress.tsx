@@ -14,12 +14,12 @@ import {
   Text,
   toRem,
 } from 'folds';
-import { MatrixError } from 'matrix-js-sdk';
 import { SettingTile } from '../../../components/setting-tile';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRoom } from '../../../hooks/useRoom';
+import { useAccount } from '../../../../backend/hooks';
+import { BackendError } from '../../../../backend/client';
+import { useSettingsRoom } from '../settingsRoom';
 import {
   useLocalAliases,
   usePublishedAliases,
@@ -39,16 +39,13 @@ type RoomPublishedAddressesProps = {
 };
 
 export function RoomPublishedAddresses({ permissions }: RoomPublishedAddressesProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const userId = useAccount();
+  const { roomId } = useSettingsRoom();
 
-  const canEditCanonical = permissions.stateEvent(
-    StateEvent.RoomCanonicalAlias,
-    mx.getSafeUserId()
-  );
+  const canEditCanonical = permissions.stateEvent(StateEvent.RoomCanonicalAlias, userId);
 
-  const [canonicalAlias, publishedAliases] = usePublishedAliases(room);
-  const setMainAlias = useSetMainAlias(room);
+  const [canonicalAlias, publishedAliases] = usePublishedAliases(roomId);
+  const setMainAlias = useSetMainAlias(roomId);
 
   const [mainState, setMain] = useAsyncCallback(setMainAlias);
   const loading = mainState.status === AsyncStatus.Loading;
@@ -120,7 +117,7 @@ export function RoomPublishedAddresses({ permissions }: RoomPublishedAddressesPr
 
             {mainState.status === AsyncStatus.Error && (
               <Text size="T200" style={{ color: color.Critical.Main }}>
-                {(mainState.error as MatrixError).message}
+                {(mainState.error as Error).message}
               </Text>
             )}
           </Box>
@@ -131,8 +128,7 @@ export function RoomPublishedAddresses({ permissions }: RoomPublishedAddressesPr
 }
 
 function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) => Promise<void> }) {
-  const mx = useMatrixClient();
-  const userId = mx.getSafeUserId();
+  const userId = useAccount();
   const server = getMxIdServer(userId);
   const alive = useAlive();
 
@@ -189,9 +185,9 @@ function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) =
       </Box>
       {addState.status === AsyncStatus.Error && (
         <Text style={{ color: color.Critical.Main }} size="T200">
-          {(addState.error as MatrixError).httpStatus === 409
+          {(addState.error as BackendError).matrix?.status === 409
             ? 'Address is already in use!'
-            : (addState.error as MatrixError).message}
+            : (addState.error as Error).message}
         </Text>
       )}
     </Box>
@@ -207,11 +203,11 @@ function LocalAddressesList({
   removeLocalAlias: (alias: string) => Promise<void>;
   canEditCanonical?: boolean;
 }) {
-  const room = useRoom();
+  const { roomId } = useSettingsRoom();
   const alive = useAlive();
 
-  const [, publishedAliases] = usePublishedAliases(room);
-  const { publishAliases, unpublishAliases } = usePublishUnpublishAliases(room);
+  const [, publishedAliases] = usePublishedAliases(roomId);
+  const { publishAliases, unpublishAliases } = usePublishUnpublishAliases(roomId);
 
   const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
   const selectHasPublished = selectedAliases.find((alias) => publishedAliases.includes(alias));
@@ -261,10 +257,10 @@ function LocalAddressesList({
     deleteState.status === AsyncStatus.Loading ||
     publishState.status === AsyncStatus.Loading ||
     unpublishState.status === AsyncStatus.Loading;
-  let error: MatrixError | undefined;
-  if (deleteState.status === AsyncStatus.Error) error = deleteState.error as MatrixError;
-  if (publishState.status === AsyncStatus.Error) error = publishState.error as MatrixError;
-  if (unpublishState.status === AsyncStatus.Error) error = unpublishState.error as MatrixError;
+  let error: Error | undefined;
+  if (deleteState.status === AsyncStatus.Error) error = deleteState.error as Error;
+  if (publishState.status === AsyncStatus.Error) error = publishState.error as Error;
+  if (unpublishState.status === AsyncStatus.Error) error = unpublishState.error as Error;
 
   return (
     <Box direction="Column" gap="300">
@@ -360,17 +356,14 @@ function LocalAddressesList({
 }
 
 export function RoomLocalAddresses({ permissions }: { permissions: RoomPermissionsAPI }) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+  const userId = useAccount();
+  const { roomId } = useSettingsRoom();
 
-  const canEditCanonical = permissions.stateEvent(
-    StateEvent.RoomCanonicalAlias,
-    mx.getSafeUserId()
-  );
+  const canEditCanonical = permissions.stateEvent(StateEvent.RoomCanonicalAlias, userId);
 
   const [expand, setExpand] = useState(false);
 
-  const { localAliasesState, addLocalAlias, removeLocalAlias } = useLocalAliases(room.roomId);
+  const { localAliasesState, addLocalAlias, removeLocalAlias } = useLocalAliases(roomId);
 
   return (
     <SequenceCard

@@ -38,6 +38,7 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomPinMenu } from './room-pin-menu';
+import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { stopPropagation } from '../../utils/keyboard';
@@ -60,6 +61,11 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, canInvite, requestClose }, ref) => {
     const command = useCommand();
     const [invitePrompt, setInvitePrompt] = useState(false);
+    const openSettings = useOpenRoomSettings();
+    const handleOpenSettings = () => {
+      openSettings(room.roomId);
+      requestClose();
+    };
     const notificationPreferences = useRoomsNotificationPreferencesContext();
     const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
     const markAsRead = useMarkAsRead();
@@ -147,6 +153,16 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Copy Link
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleOpenSettings}
+            size="300"
+            after={<Icon size="100" src={Icons.Setting} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Room Settings
             </Text>
           </MenuItem>
         </Box>

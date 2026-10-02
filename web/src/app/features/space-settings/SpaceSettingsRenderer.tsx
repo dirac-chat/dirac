@@ -1,36 +1,39 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { SpaceSettings } from './SpaceSettings';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useCloseSpaceSettings, useSpaceSettingsState } from '../../state/hooks/spaceSettings';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { SpaceSettingsState } from '../../state/spaceSettings';
-import { RoomProvider } from '../../hooks/useRoom';
-import { SpaceProvider } from '../../hooks/useSpace';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { SettingsRoomProvider } from '../common-settings/settingsRoom';
 
 type RenderSettingsProps = {
   state: SpaceSettingsState;
 };
 function RenderSettings({ state }: RenderSettingsProps) {
-  const { roomId, spaceId, page } = state;
+  const { roomId, page } = state;
   const closeSettings = useCloseSpaceSettings();
-  const allJoinedRooms = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allJoinedRooms);
-  const room = getRoom(roomId);
-  const space = spaceId && spaceId !== roomId ? getRoom(spaceId) : undefined;
+  const summary = useRoomSummary(roomId);
+  const details = useRoomDetails(roomId);
+  const room = useMemo(
+    () => (summary && details ? { roomId, summary, details } : undefined),
+    [roomId, summary, details]
+  );
 
+  // Nothing to show until the space's details have loaded, or once the
+  // account has left it.
   if (!room) return null;
 
   return (
     <SettingsModal requestClose={closeSettings}>
-      <SpaceProvider value={space ?? null}>
-        <RoomProvider value={room}>
-          <SpaceSettings initialPage={page} requestClose={closeSettings} />
-        </RoomProvider>
-      </SpaceProvider>
+      <SettingsRoomProvider value={room}>
+        <SpaceSettings initialPage={page} requestClose={closeSettings} />
+      </SettingsRoomProvider>
     </SettingsModal>
   );
 }
 
+/** Shows the settings of the space that was asked for, over the page. */
 export function SpaceSettingsRenderer() {
   const state = useSpaceSettingsState();
 

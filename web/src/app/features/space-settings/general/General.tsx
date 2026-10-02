@@ -2,8 +2,7 @@ import React from 'react';
 import { Box, Scroll, Text } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
-import { usePowerLevels } from '../../../hooks/usePowerLevels';
-import { useRoom } from '../../../hooks/useRoom';
+import { useSettingsPermissions } from '../../common-settings/settingsRoom';
 import {
   RoomProfile,
   RoomJoinRules,
@@ -12,17 +11,12 @@ import {
   RoomPublish,
   RoomUpgrade,
 } from '../../common-settings/general';
-import { useRoomCreators } from '../../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../../hooks/useRoomPermissions';
 
 type GeneralProps = {
   requestClose: () => void;
 };
 export function General({ requestClose }: GeneralProps) {
-  const room = useRoom();
-  const powerLevels = usePowerLevels(room);
-  const creators = useRoomCreators(room);
-  const permissions = useRoomPermissions(creators, powerLevels);
+  const permissions = useSettingsPermissions();
 
   return (
     <Page>

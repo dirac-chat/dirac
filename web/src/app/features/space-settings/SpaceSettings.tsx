@@ -1,21 +1,14 @@
 import React, { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { Avatar, Box, config, Icon, IconButton, Icons, IconSrc, MenuItem, Text } from 'folds';
-import { JoinRule } from 'matrix-js-sdk';
 import { PageNav, PageNavContent, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { useRoomAvatar, useRoomJoinRule, useRoomName } from '../../hooks/useRoomMeta';
 import { mDirectAtom } from '../../state/mDirectList';
+import { roomAvatarMxc } from '../../state/rooms';
+import { useSettingsRoom } from '../common-settings/settingsRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { SpaceSettingsPage } from '../../state/spaceSettings';
-import { useRoom } from '../../hooks/useRoom';
-import { EmojisStickers } from '../common-settings/emojis-stickers';
-import { Members } from '../common-settings/members';
-import { DeveloperTools } from '../common-settings/developer-tools';
 import { General } from './general';
 import { Permissions } from './permissions';
 
@@ -25,6 +18,8 @@ type SpaceSettingsMenuItem = {
   icon: IconSrc;
 };
 
+// The members, emoji and developer pages come back as what they show moves
+// to the backend.
 const useSpaceSettingsMenuItems = (): SpaceSettingsMenuItem[] =>
   useMemo(
     () => [
@@ -34,24 +29,9 @@ const useSpaceSettingsMenuItems = (): SpaceSettingsMenuItem[] =>
         icon: Icons.Setting,
       },
       {
-        page: SpaceSettingsPage.MembersPage,
-        name: 'Members',
-        icon: Icons.User,
-      },
-      {
         page: SpaceSettingsPage.PermissionsPage,
         name: 'Permissions',
         icon: Icons.Lock,
-      },
-      {
-        page: SpaceSettingsPage.EmojisStickersPage,
-        name: 'Emojis & Stickers',
-        icon: Icons.Smile,
-      },
-      {
-        page: SpaceSettingsPage.DeveloperToolsPage,
-        name: 'Developer Tools',
-        icon: Icons.Terminal,
       },
     ],
     []
@@ -62,18 +42,11 @@ type SpaceSettingsProps = {
   requestClose: () => void;
 };
 export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps) {
-  const room = useRoom();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const { roomId, summary } = useSettingsRoom();
   const mDirects = useAtomValue(mDirectAtom);
 
-  const roomAvatar = useRoomAvatar(room, mDirects.has(room.roomId));
-  const roomName = useRoomName(room);
-  const joinRuleContent = useRoomJoinRule(room);
-
-  const avatarUrl = roomAvatar
-    ? mxcUrlToHttp(mx, roomAvatar, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const avatarUrl = roomAvatarMxc(summary, mDirects.has(roomId));
+  const roomName = summary.name;
 
   const screenSize = useScreenSizeContext();
   const menuItems = useSpaceSettingsMenuItems();
@@ -97,14 +70,14 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
             <Box grow="Yes" gap="200">
               <Avatar size="200" radii="300">
                 <RoomAvatar
-                  roomId={room.roomId}
+                  roomId={roomId}
                   src={avatarUrl}
                   alt={roomName}
                   renderFallback={() => (
                     <RoomIcon
                       size="50"
-                      joinRule={joinRuleContent?.join_rule ?? JoinRule.Invite}
-                      roomType={room.getType()}
+                      joinRule={summary.joinRule ?? 'invite'}
+                      roomType={summary.roomType}
                       filled
                     />
                   )}
@@ -154,17 +127,8 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
       {activePage === SpaceSettingsPage.GeneralPage && (
         <General requestClose={handlePageRequestClose} />
       )}
-      {activePage === SpaceSettingsPage.MembersPage && (
-        <Members requestClose={handlePageRequestClose} />
-      )}
       {activePage === SpaceSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SpaceSettingsPage.EmojisStickersPage && (
-        <EmojisStickers requestClose={handlePageRequestClose} />
-      )}
-      {activePage === SpaceSettingsPage.DeveloperToolsPage && (
-        <DeveloperTools requestClose={handlePageRequestClose} />
       )}
     </SettingsPageRoot>
   );

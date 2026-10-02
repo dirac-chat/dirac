@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import { color, Text } from 'folds';
-import { JoinRule, MatrixError, RestrictedAllowType } from 'matrix-js-sdk';
-import { RoomJoinRulesEventContent } from 'matrix-js-sdk/lib/types';
+import { JoinRule } from 'matrix-js-sdk';
 import { useAtomValue } from 'jotai';
 import {
   ExtendedJoinRules,
@@ -13,18 +12,10 @@ import {
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRoom } from '../../../hooks/useRoom';
+import { useAccount } from '../../../../backend/hooks';
+import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
-import { useStateEvent } from '../../../hooks/useStateEvent';
-import { useSpaceOptionally } from '../../../hooks/useSpace';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { getStateEvents } from '../../../utils/room';
-import {
-  useRecursiveChildSpaceScopeFactory,
-  useSpaceChildren,
-} from '../../../state/hooks/roomList';
-import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import {
   knockRestrictedSupported,
@@ -35,45 +26,51 @@ import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 
 type RestrictedRoomAllowContent = {
   room_id: string;
-  type: RestrictedAllowType;
+  type: 'm.room_membership';
+};
+
+type RoomJoinRulesContent = {
+  join_rule?: string;
+  allow?: RestrictedRoomAllowContent[];
 };
 
 type RoomJoinRulesProps = {
   permissions: RoomPermissionsAPI;
 };
 export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
-  const allowKnockRestricted = knockRestrictedSupported(room.getVersion());
-  const allowRestricted = restrictedSupported(room.getVersion());
-  const allowKnock = knockSupported(room.getVersion());
+  const userId = useAccount();
+  const { roomId, summary, details } = useSettingsRoom();
+  const sendState = useSendRoomState();
+  const version = details.version ?? '1';
+  const allowKnockRestricted = knockRestrictedSupported(version);
+  const allowRestricted = restrictedSupported(version);
+  const allowKnock = knockSupported(version);
 
   const roomIdToParents = useAtomValue(roomToParentsAtom);
-  const space = useSpaceOptionally();
-  const subspacesScope = useRecursiveChildSpaceScopeFactory(mx, roomIdToParents);
-  const subspaces = useSpaceChildren(allRoomsAtom, space?.roomId ?? '', subspacesScope);
+  // The restricted rules name the spaces whose members may join, so they are
+  // only on offer for a room that is in one.
+  const inSpace = (roomIdToParents.get(roomId)?.size ?? 0) > 0;
 
-  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, mx.getSafeUserId());
+  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, userId);
 
-  const joinRuleEvent = useStateEvent(room, StateEvent.RoomJoinRules);
-  const content = joinRuleEvent?.getContent<RoomJoinRulesEventContent>();
-  const rule: JoinRule = content?.join_rule ?? JoinRule.Invite;
+  const content = useRoomStateContent<RoomJoinRulesContent>(StateEvent.RoomJoinRules);
+  const rule: JoinRule = (content?.join_rule as JoinRule | undefined) ?? JoinRule.Invite;
 
   const joinRules: Array<ExtendedJoinRules> = useMemo(() => {
     const r: ExtendedJoinRules[] = [JoinRule.Invite];
     if (allowKnock) {
       r.push(JoinRule.Knock);
     }
-    if (allowRestricted && space) {
+    if (allowRestricted && inSpace) {
       r.push(JoinRule.Restricted);
     }
-    if (allowKnockRestricted && space) {
+    if (allowKnockRestricted && inSpace) {
       r.push('knock_restricted');
     }
     r.push(JoinRule.Public);
 
     return r;
-  }, [allowKnockRestricted, allowRestricted, allowKnock, space]);
+  }, [allowKnockRestricted, allowRestricted, allowKnock, inSpace]);
 
   const icons = useRoomJoinRuleIcon();
   const spaceIcons = useSpaceJoinRuleIcon();
@@ -84,38 +81,23 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
       async (joinRule: ExtendedJoinRules) => {
         const allow: RestrictedRoomAllowContent[] = [];
         if (joinRule === JoinRule.Restricted || joinRule === 'knock_restricted') {
-          const roomParents = roomIdToParents.get(room.roomId);
-
-          const parents = getStateEvents(room, StateEvent.SpaceParent)
-            .map((event) => event.getStateKey())
-            .filter((parentId) => typeof parentId === 'string')
-            .filter((parentId) => roomParents?.has(parentId));
-
-          if (parents.length === 0 && space && roomParents) {
-            // if no m.space.parent found
-            // find parent in current space
-            const selectedParents = subspaces.filter((rId) => roomParents.has(rId));
-            if (roomParents.has(space.roomId)) {
-              selectedParents.push(space.roomId);
-            }
-            selectedParents.forEach((pId) => parents.push(pId));
-          }
-          parents.forEach((parentRoomId) => {
-            if (!parentRoomId) return;
+          // The members of every space the room is in, as far as this
+          // account is in those spaces too, may join.
+          roomIdToParents.get(roomId)?.forEach((parentRoomId) => {
             allow.push({
-              type: RestrictedAllowType.RoomMembership,
+              type: 'm.room_membership',
               room_id: parentRoomId,
             });
           });
         }
 
-        const c: RoomJoinRulesEventContent = {
-          join_rule: joinRule as JoinRule,
+        const c: RoomJoinRulesContent = {
+          join_rule: joinRule,
         };
         if (allow.length > 0) c.allow = allow;
-        await mx.sendStateEvent(room.roomId, StateEvent.RoomJoinRules as any, c);
+        await sendState(StateEvent.RoomJoinRules, c);
       },
-      [mx, room, space, subspaces, roomIdToParents]
+      [sendState, roomId, roomIdToParents]
     )
   );
 
@@ -129,15 +111,15 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
       gap="400"
     >
       <SettingTile
-        title={room.isSpaceRoom() ? 'Space Access' : 'Room Access'}
+        title={summary.isSpace ? 'Space Access' : 'Room Access'}
         description={
-          room.isSpaceRoom()
+          summary.isSpace
             ? 'Change how people can join the space.'
             : 'Change how people can join the room.'
         }
         after={
           <JoinRulesSwitcher
-            icons={room.isSpaceRoom() ? spaceIcons : icons}
+            icons={summary.isSpace ? spaceIcons : icons}
             labels={labels}
             rules={joinRules}
             value={rule}
@@ -149,7 +131,7 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
       >
         {submitState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
-            {(submitState.error as MatrixError).message}
+            {(submitState.error as Error).message}
           </Text>
         )}
       </SettingTile>

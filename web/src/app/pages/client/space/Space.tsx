@@ -69,6 +69,7 @@ import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms'
 import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -92,6 +93,12 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
 
   const handleMarkAsRead = () => {
     markAsRead(allChild);
+    requestClose();
+  };
+
+  const openSettings = useOpenSpaceSettings();
+  const handleOpenSettings = () => {
+    openSettings(spaceId);
     requestClose();
   };
 
@@ -130,6 +137,16 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
         >
           <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
             Copy Link
+          </Text>
+        </MenuItem>
+        <MenuItem
+          onClick={handleOpenSettings}
+          size="300"
+          after={<Icon size="100" src={Icons.Setting} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Space Settings
           </Text>
         </MenuItem>
       </Box>

@@ -5,18 +5,16 @@ import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from
 import { Box, Button, Chip, Text, RectCords, Menu, Scroll, toRem, config, color } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { getPowers, usePowerLevelTags } from '../../../hooks/usePowerLevelTags';
+import { getPowers } from '../../../hooks/usePowerLevelTags';
 import { SettingTile } from '../../../components/setting-tile';
 import { getPermissionPower, IPowerLevels } from '../../../hooks/usePowerLevels';
-import { useRoom } from '../../../hooks/useRoom';
 import { PowerColorBadge, PowerIcon } from '../../../components/power';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { powerTagIconSrc, usePowerTags } from '../../../hooks/usePowerTags';
+import { useSettingsCreators, useSettingsRoom } from '../settingsRoom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PermissionGroup } from './types';
-import { getPowerTagIconSrc } from '../../../hooks/useMemberPowerTag';
 import { useRoomCreatorsTag } from '../../../hooks/useRoomCreatorsTag';
-import { useRoomCreators } from '../../../hooks/useRoomCreators';
 import { PopOut } from '../../../components/popout';
 
 type PeekPermissionsProps = {
@@ -99,14 +97,12 @@ type PowersProps = {
   onEdit?: () => void;
 };
 export function Powers({ powerLevels, permissionGroups, onEdit }: PowersProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const room = useRoom();
-  const powerLevelTags = usePowerLevelTags(room, powerLevels);
-  const creators = useRoomCreators(room);
+  const mediaUrl = useMediaUrl();
+  const { roomId } = useSettingsRoom();
+  const powerLevelTags = usePowerTags(roomId, powerLevels);
+  const creators = useSettingsCreators();
   const creatorsTag = useRoomCreatorsTag();
-  const creatorTagIconSrc =
-    creatorsTag.icon && getPowerTagIconSrc(mx, useAuthentication, creatorsTag.icon);
+  const creatorTagIconSrc = creatorsTag.icon && powerTagIconSrc(mediaUrl, creatorsTag.icon);
 
   return (
     <Box direction="Column" gap="100">
@@ -169,7 +165,7 @@ export function Powers({ powerLevels, permissionGroups, onEdit }: PowersProps) {
           <Box gap="200" wrap="Wrap">
             {getPowers(powerLevelTags).map((power) => {
               const tag = powerLevelTags[power];
-              const tagIconSrc = tag.icon && getPowerTagIconSrc(mx, useAuthentication, tag.icon);
+              const tagIconSrc = tag.icon && powerTagIconSrc(mediaUrl, tag.icon);
 
               return (
                 <PeekPermissions

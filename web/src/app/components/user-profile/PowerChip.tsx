@@ -8,6 +8,7 @@ import {
   Icon,
   IconButton,
   Icons,
+  Line,
   Menu,
   MenuItem,
   RectCords,
@@ -36,6 +37,11 @@ import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useProfileRoom } from './context';
+import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { RoomSettingsPage } from '../../state/roomSettings';
+import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
+import { SpaceSettingsPage } from '../../state/spaceSettings';
+import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { PopOut } from '../popout';
 
@@ -159,7 +165,10 @@ export const withUserPower = (
 export function PowerChip({ userId }: { userId: string }) {
   const command = useCommand();
   const mediaUrl = useMediaUrl();
-  const { roomId, powerLevels, creators } = useProfileRoom();
+  const { roomId, details, powerLevels, creators } = useProfileRoom();
+  const openRoomSettings = useOpenRoomSettings();
+  const openSpaceSettings = useOpenSpaceSettings();
+  const closeProfile = useCloseUserRoomProfile();
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const getMemberPowerLevel = useGetMemberPowerLevel(powerLevels);
@@ -297,6 +306,26 @@ export function PowerChip({ userId }: { userId: string }) {
                   );
                 })}
               </Box>
+              <Line size="300" />
+              <div style={{ padding: config.space.S100 }}>
+                <MenuItem
+                  variant="Surface"
+                  fill="None"
+                  size="300"
+                  radii="300"
+                  onClick={() => {
+                    if (details?.summary.isSpace) {
+                      openSpaceSettings(roomId, undefined, SpaceSettingsPage.PermissionsPage);
+                    } else {
+                      openRoomSettings(roomId, undefined, RoomSettingsPage.PermissionsPage);
+                    }
+                    close();
+                    closeProfile();
+                  }}
+                >
+                  <Text size="B300">Manage Powers</Text>
+                </MenuItem>
+              </div>
             </Menu>
           </FocusTrap>
         }
