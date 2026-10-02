@@ -9,7 +9,7 @@ import {
   SidebarItemTooltip,
 } from '../../../components/sidebar';
 import { allInvitesAtom } from '../../../state/room-list/inviteList';
-import { getInboxInvitesPath, getInboxPath } from '../../pathUtils';
+import { getInboxInvitesPath, getInboxNotificationsPath, getInboxPath } from '../../pathUtils';
 import { useInboxSelected } from '../../../hooks/router/useInbox';
 import { UnreadBadge } from '../../../components/unread-badge';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -26,8 +26,7 @@ export function InboxTab() {
       navigate(getInboxPath());
       return;
     }
-    // The notifications page comes back with the notification engine.
-    navigate(getInboxInvitesPath());
+    navigate(inviteCount > 0 ? getInboxInvitesPath() : getInboxNotificationsPath());
   };
 
   return (

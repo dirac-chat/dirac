@@ -24,6 +24,7 @@ import {
   _FEATURED_PATH,
   _INVITES_PATH,
   _LOBBY_PATH,
+  _NOTIFICATIONS_PATH,
   _ROOM_PATH,
   _SEARCH_PATH,
   _SERVER_PATH,
@@ -32,7 +33,7 @@ import {
   getAppPathFromHref,
   getExploreFeaturedPath,
   getHomePath,
-  getInboxInvitesPath,
+  getInboxNotificationsPath,
   getLoginPath,
   getOriginBaseUrl,
   getSpaceLobbyPath,
@@ -44,7 +45,7 @@ import { HomeSearch } from './client/home/Search';
 import { SpaceSearch } from './client/space/Search';
 import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
-import { Inbox, Invites } from './client/inbox';
+import { Inbox, Invites, Notifications } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { SpaceLobby } from '../features/space-lobby/SpaceLobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
@@ -296,8 +297,13 @@ export const createRouter = (
           }
         >
           {mobile ? null : (
-            <Route index loader={() => redirect(getInboxInvitesPath())} element={<WelcomePage />} />
+            <Route
+              index
+              loader={() => redirect(getInboxNotificationsPath())}
+              element={<WelcomePage />}
+            />
           )}
+          <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
           <Route path={_INVITES_PATH} element={<Invites />} />
         </Route>
         <Route
@@ -324,8 +330,6 @@ export const createRouter = (
           <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
           <Route path={_SERVER_PATH} element={<PublicRooms />} />
         </Route>
-        {/* The notifications inbox and search return here as they move to the
-            backend. */}
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>
