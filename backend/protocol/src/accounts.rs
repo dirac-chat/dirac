@@ -1,0 +1,116 @@
+//! The account registry: every account this device is logged in to.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::session::SyncState;
+
+/// One account as the switcher shows it. The `accounts` stream is keyed by
+/// `account`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    /// The key every stream and command names this account by: its MXID once
+    /// logged in, `pending:<slot>` while it is still logging in.
+    pub account: String,
+    /// Names the account's stores, and on the web its worker. Stable from
+    /// before login, never reused after logout.
+    pub slot: String,
+    pub phase: AccountPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_id: Option<String>,
+    /// The homeserver's base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub homeserver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub avatar_url: Option<String>,
+    /// A name the user gave this account on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// Position in the switcher.
+    pub order: u32,
+    pub sync: SyncState,
+    pub unread: UnreadTotals,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention: Option<Attention>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountPhase {
+    /// Created by `accounts.beginLogin`; no session yet.
+    Pending,
+    /// A stored session is being restored.
+    Restoring,
+    /// Logged in.
+    Ready,
+    /// The stored session could not be restored.
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadTotals {
+    pub notifications: u32,
+    pub mentions: u32,
+}
+
+/// Why an account wants the user's attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Attention {
+    Verify,
+    Recover,
+    SoftLogout,
+    LoggedOut,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BeginLogin {
+    /// The pending account key that the `auth.*` commands then use.
+    pub account: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountParams {
+    pub account: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderParams {
+    /// Every account key, in the new order.
+    pub accounts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetLabelParams {
+    pub account: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+}
+
+/// App-level state that is not per account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    /// The account that was open last on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_active: Option<String>,
+}

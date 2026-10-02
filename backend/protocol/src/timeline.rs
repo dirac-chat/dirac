@@ -1,0 +1,416 @@
+//! The `timeline` stream and its commands.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::common::{Json, UserRef};
+
+/// Which timeline of a room. Every timeline command names the timeline it
+/// acts on the same way the stream was opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Focus {
+    /// The live timeline of the room, without thread replies.
+    #[default]
+    Live,
+    /// The events around one event, for permalinks and jumps.
+    #[serde(rename_all = "camelCase")]
+    Event { event_id: String },
+    /// One thread.
+    #[serde(rename_all = "camelCase")]
+    Thread { root_id: String },
+    /// The room's pinned events.
+    Pinned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// Also include events a room normally hides, such as custom types.
+    #[serde(default)]
+    pub show_hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TimelineItem {
+    Virtual { id: String, v: VirtualItem },
+    Event(Box<EventItem>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum VirtualItem {
+    DateDivider {
+        #[ts(type = "number")]
+        ts: u64,
+    },
+    ReadMarker,
+    TimelineStart,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventItem {
+    /// Stable and unique within the timeline; survives a local echo becoming
+    /// a remote event.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub txn_id: Option<String>,
+    pub sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_profile: Option<UserRef>,
+    #[ts(type = "number")]
+    pub ts: u64,
+    pub is_own: bool,
+    pub editable: bool,
+    pub edited: bool,
+    pub can_reply: bool,
+    /// A push rule highlighted this event for the user.
+    pub highlighted: bool,
+    /// Present on local echoes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub send_state: Option<SendState>,
+    pub body: EventBody,
+    /// In the order the first reaction of each key arrived.
+    pub reactions: Vec<ReactionGroup>,
+    pub receipts: Vec<Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_reply_to: Option<InReplyTo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_summary: Option<ThreadSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shield: Option<Shield>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum SendState {
+    Pending,
+    Failed { recoverable: bool, error: String },
+    Sent,
+}
+
+/// What an event shows. Message-like events carry the raw JSON `content` of
+/// their latest edit, because the SDK's typed content drops fields it does
+/// not know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum EventBody {
+    #[serde(rename_all = "camelCase")]
+    Message {
+        event_type: String,
+        content: Json,
+    },
+    #[serde(rename_all = "camelCase")]
+    Sticker {
+        event_type: String,
+        content: Json,
+    },
+    #[serde(rename_all = "camelCase")]
+    Poll {
+        event_type: String,
+        content: Json,
+        poll: PollState,
+    },
+    Redacted,
+    /// Unable to decrypt.
+    Utd {
+        cause: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Membership {
+        user_id: String,
+        /// What happened: `joined`, `left`, `banned`, `invited`, `kicked`...
+        change: String,
+        content: Json,
+    },
+    #[serde(rename_all = "camelCase")]
+    Profile {
+        user_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        display_name: Option<Change>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        avatar_url: Option<Change>,
+    },
+    #[serde(rename_all = "camelCase")]
+    State {
+        event_type: String,
+        state_key: String,
+        content: Json,
+    },
+    CallInvite,
+    #[serde(rename_all = "camelCase")]
+    RtcNotification {
+        declined_by: Vec<String>,
+    },
+    /// A custom message-like type, shown only with `showHidden`.
+    #[serde(rename_all = "camelCase")]
+    Other {
+        event_type: String,
+        content: Json,
+    },
+    #[serde(rename_all = "camelCase")]
+    FailedToParse {
+        event_type: String,
+        error: String,
+    },
+}
+
+/// A value before and after a profile change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub old: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PollState {
+    pub question: String,
+    /// `disclosed` or `undisclosed`.
+    pub kind: String,
+    pub max_selections: u32,
+    pub answers: Vec<PollAnswer>,
+    /// Answer ID to the users who chose it.
+    pub votes: Vec<PollVotes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub end_ts: Option<u64>,
+    pub has_been_edited: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PollAnswer {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PollVotes {
+    pub answer_id: String,
+    pub voters: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionGroup {
+    pub key: String,
+    pub senders: Vec<ReactionSender>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionSender {
+    pub user_id: String,
+    #[ts(type = "number")]
+    pub ts: u64,
+    /// Still on its way to the server.
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub user_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub ts: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InReplyTo {
+    pub event_id: String,
+    pub event: Embedded,
+}
+
+/// An event shown inside another: the target of a reply, the latest reply of
+/// a thread.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Embedded {
+    Loading,
+    Unavailable,
+    Ready { event: Box<EventSummary> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    pub count: u32,
+    pub latest: Embedded,
+}
+
+/// An event reduced to what a preview needs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
+    pub sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_profile: Option<UserRef>,
+    #[ts(type = "number")]
+    pub ts: u64,
+    pub body: EventBody,
+    /// A local echo that has not reached the server yet.
+    pub local: bool,
+    /// A local echo that could not be sent.
+    pub failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Shield {
+    None,
+    /// Sent from a device its owner has not verified.
+    Unverified,
+    /// Sent from a device that is unknown or was deleted.
+    Unsigned,
+    /// The sender's identity changed or is not trusted; the authenticity of
+    /// the message cannot be guaranteed.
+    Insecure,
+    /// Not encrypted, in an encrypted room.
+    SentInClear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaginateParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    pub dir: Direction,
+    pub count: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Paginated {
+    /// No more events exist in that direction.
+    pub reached_end: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SendParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// The event content, sent as it is.
+    pub content: Json,
+    /// `m.room.message` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_type: Option<String>,
+    /// The event this one replies to. The backend adds the relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_to: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    /// The transaction ID of the local echo.
+    pub txn_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// The `id` of the timeline item to edit.
+    pub item_id: String,
+    /// The new `m.room.message` content, without the relation.
+    pub content: Json,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    pub item_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    pub item_id: String,
+    pub key: String,
+    /// The shortcode of a custom emoji, sent alongside the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    pub item_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkReadParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// Send a private read receipt instead of a public one.
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventParams {
+    pub room_id: String,
+    pub event_id: String,
+}

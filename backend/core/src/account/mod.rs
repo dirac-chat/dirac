@@ -1,0 +1,323 @@
+//! One account: its SDK client, its sync, and the streams and commands that
+//! act on it. On the web each account runs in a worker of its own; on native
+//! hosts every account lives in the same process.
+
+mod auth;
+mod raw;
+mod reconcile;
+mod room;
+mod rooms;
+mod session;
+mod timeline;
+
+use std::sync::{Arc, Mutex};
+
+use dirac_protocol::{
+    AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
+    BackendError, Command, ErrorCode, EventRaw, RawRequest, Request, RoomBan, RoomCreate,
+    RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomSetState,
+    RoomSetTyping, RoomUnban, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    accounts::{AccountPhase, AccountSummary, UnreadTotals},
+    session::SyncState,
+};
+use eyeball::{SharedObservable, Subscriber};
+use futures_util::{
+    future::{Either, select},
+    pin_mut,
+};
+use matrix_sdk::{
+    Client,
+    executor::{JoinHandle, spawn},
+    ruma::{OwnedRoomId, OwnedUserId, RoomId},
+};
+use matrix_sdk_ui::sync_service::SyncService;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::{
+    conn::{Connection, Emitter, to_json},
+    error::Result,
+    host::Host,
+};
+
+/// What an account is doing, as the rest of the backend waits on it.
+#[derive(Clone)]
+enum Phase {
+    /// Looking for a stored session.
+    Starting,
+    /// No session: waiting for a login.
+    NoSession,
+    Active(Arc<Active>),
+    /// The stored session could not be restored.
+    Failed(String),
+}
+
+/// A logged-in account.
+pub(crate) struct Active {
+    pub client: Client,
+    pub sync: Arc<SyncService>,
+    pub room_list: matrix_sdk_ui::room_list_service::RoomList,
+    pub user_id: OwnedUserId,
+    pub timelines: timeline::Timelines,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Active {
+    pub fn room(&self, room_id: &str) -> Result<matrix_sdk::Room> {
+        let room_id = <&RoomId>::try_from(room_id)
+            .map_err(|e| BackendError::bad_request(format!("room ID: {e}")))?;
+        self.client
+            .get_room(room_id)
+            .ok_or_else(|| BackendError::not_found(format!("no room {room_id}")))
+    }
+
+    pub fn room_id(room_id: &str) -> Result<OwnedRoomId> {
+        OwnedRoomId::try_from(room_id)
+            .map_err(|e| BackendError::bad_request(format!("room ID: {e}")))
+    }
+
+    /// Registers a background task that runs for as long as the account is
+    /// logged in.
+    fn keep(&self, task: JoinHandle<()>) {
+        self.tasks.lock().unwrap().push(task);
+    }
+
+    fn stop_tasks(&self) {
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.stop_tasks();
+    }
+}
+
+pub(crate) struct Inner {
+    pub host: Arc<dyn Host>,
+    pub slot: String,
+    phase: watch::Sender<Phase>,
+    /// The client `auth.discover` built, kept for the login that follows.
+    discovered: tokio::sync::Mutex<Option<auth::Discovered>>,
+    summary: SharedObservable<AccountSummary>,
+}
+
+#[derive(Clone)]
+pub struct AccountBackend {
+    inner: Arc<Inner>,
+}
+
+impl AccountBackend {
+    /// Creates the account and starts restoring its session, if it has one.
+    pub fn new(host: Arc<dyn Host>, slot: &str) -> Self {
+        let summary = AccountSummary {
+            account: format!("pending:{slot}"),
+            slot: slot.to_owned(),
+            phase: AccountPhase::Restoring,
+            user_id: None,
+            device_id: None,
+            homeserver: None,
+            display_name: None,
+            avatar_url: None,
+            label: None,
+            order: 0,
+            sync: SyncState::Idle,
+            unread: UnreadTotals::default(),
+            attention: None,
+        };
+        let inner = Arc::new(Inner {
+            host,
+            slot: slot.to_owned(),
+            phase: watch::channel(Phase::Starting).0,
+            discovered: tokio::sync::Mutex::new(None),
+            summary: SharedObservable::new(summary),
+        });
+        let starting = inner.clone();
+        spawn(async move { starting.restore().await });
+        Self { inner }
+    }
+
+    pub fn slot(&self) -> &str {
+        &self.inner.slot
+    }
+
+    /// The account as the switcher shows it, without the label and position
+    /// the registry adds.
+    pub fn summary(&self) -> Subscriber<AccountSummary> {
+        self.inner.summary.subscribe()
+    }
+
+    pub fn current_summary(&self) -> AccountSummary {
+        self.inner.summary.get()
+    }
+
+    pub fn request(&self, conn: &Arc<Connection>, id: u32, request: Request) {
+        let inner = self.inner.clone();
+        let conn = conn.clone();
+        spawn(async move {
+            let result = inner.dispatch(request).await;
+            conn.respond(id, result);
+        });
+    }
+
+    pub fn subscribe(&self, conn: &Arc<Connection>, id: u32, subscribe: Subscribe) {
+        let inner = self.inner.clone();
+        let emitter = Emitter::new(conn.clone(), id);
+        let task = spawn(async move {
+            if let Err(error) = inner.stream(subscribe, &emitter).await {
+                emitter.end(error);
+            }
+        });
+        conn.add_sub(id, task);
+    }
+
+    /// Stops syncing. The stores stay.
+    pub async fn shutdown(&self) {
+        let phase = self.inner.phase.borrow().clone();
+        if let Phase::Active(active) = phase {
+            active.sync.stop().await;
+            active.stop_tasks();
+        }
+        self.inner.phase.send_replace(Phase::NoSession);
+    }
+
+    /// Ends the session on the homeserver if it can, then deletes everything
+    /// this device stored for the account.
+    pub async fn wipe(&self) -> Result<()> {
+        self.inner.wipe().await
+    }
+}
+
+fn reply<C: Command>(result: C::Result) -> Result<Value> {
+    to_json(&result)
+}
+
+impl Inner {
+    /// The logged-in account, once a restore in progress has finished.
+    pub(crate) async fn active(&self) -> Result<Arc<Active>> {
+        let mut phase = self.phase.subscribe();
+        loop {
+            match phase.borrow_and_update().clone() {
+                Phase::Active(active) => return Ok(active),
+                Phase::NoSession => return Err(BackendError::not_found("not logged in")),
+                Phase::Failed(error) => {
+                    return Err(BackendError::internal(format!(
+                        "session not restored: {error}"
+                    )));
+                }
+                Phase::Starting => {}
+            }
+            if phase.changed().await.is_err() {
+                return Err(BackendError::internal("account closed"));
+            }
+        }
+    }
+
+    pub(crate) fn update_summary(&self, f: impl FnOnce(&mut AccountSummary)) {
+        let mut summary = self.summary.get();
+        f(&mut summary);
+        if summary != self.summary.get() {
+            self.summary.set(summary);
+        }
+    }
+
+    async fn dispatch(self: &Arc<Self>, request: Request) -> Result<Value> {
+        match request {
+            Request::AuthDiscover(p) => reply::<AuthDiscover>(self.discover(p).await?),
+            Request::AuthLoginPassword(p) => {
+                reply::<AuthLoginPassword>(self.login_password(p).await?)
+            }
+            Request::AuthSsoUrl(p) => reply::<AuthSsoUrl>(self.sso_url(p).await?),
+            Request::AuthLoginToken(p) => reply::<AuthLoginToken>(self.login_token(p).await?),
+            Request::AuthLogout(_) => reply::<AuthLogout>(self.logout().await?),
+
+            Request::TimelinePaginate(p) => {
+                reply::<TimelinePaginate>(self.active().await?.paginate(p).await?)
+            }
+            Request::TimelineSend(p) => reply::<TimelineSend>(self.active().await?.send(p).await?),
+            Request::TimelineEdit(p) => reply::<TimelineEdit>(self.active().await?.edit(p).await?),
+            Request::TimelineRedact(p) => {
+                reply::<TimelineRedact>(self.active().await?.redact(p).await?)
+            }
+            Request::TimelineReact(p) => {
+                reply::<TimelineReact>(self.active().await?.react(p).await?)
+            }
+            Request::TimelineRetry(p) => {
+                reply::<TimelineRetry>(self.active().await?.retry(p).await?)
+            }
+            Request::TimelineCancel(p) => {
+                reply::<TimelineCancel>(self.active().await?.cancel(p).await?)
+            }
+            Request::TimelineMarkRead(p) => {
+                reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
+            }
+            Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
+
+            Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
+            Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),
+            Request::RoomLeave(p) => reply::<RoomLeave>(self.active().await?.leave(p).await?),
+            Request::RoomForget(p) => reply::<RoomForget>(self.active().await?.forget(p).await?),
+            Request::RoomInvite(p) => reply::<RoomInvite>(self.active().await?.invite(p).await?),
+            Request::RoomKick(p) => reply::<RoomKick>(self.active().await?.kick(p).await?),
+            Request::RoomBan(p) => reply::<RoomBan>(self.active().await?.ban(p).await?),
+            Request::RoomUnban(p) => reply::<RoomUnban>(self.active().await?.unban(p).await?),
+            Request::RoomSetState(p) => {
+                reply::<RoomSetState>(self.active().await?.set_state(p).await?)
+            }
+            Request::RoomGetState(p) => {
+                reply::<RoomGetState>(self.active().await?.get_state(p).await?)
+            }
+            Request::RoomSetTyping(p) => {
+                reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
+            }
+            Request::AccountSetData(p) => {
+                reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
+            }
+            Request::RawRequest(p) => {
+                reply::<RawRequest>(self.active().await?.raw_request(p).await?)
+            }
+
+            other => Err(BackendError::bad_request(format!(
+                "{} is not an account command",
+                other.name()
+            ))),
+        }
+    }
+
+    async fn stream(self: &Arc<Self>, subscribe: Subscribe, emitter: &Emitter) -> Result<()> {
+        let active = self.active().await?;
+        let run = async {
+            match subscribe {
+                Subscribe::SessionStream(_) => active.session_stream(emitter).await,
+                Subscribe::Rooms(_) => active.rooms_stream(emitter).await,
+                Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,
+                Subscribe::Timeline(p) => active.timeline_stream(p, emitter).await,
+                Subscribe::Members(p) => active.members_stream(p, emitter).await,
+                Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                other => Err(BackendError::bad_request(format!(
+                    "{} is not an account stream",
+                    other.name()
+                ))),
+            }
+        };
+        // A stream ends when the account logs out, so nothing keeps the
+        // client and its stores open after that.
+        let mut phase = self.phase.subscribe();
+        let logged_out = async {
+            while matches!(*phase.borrow_and_update(), Phase::Active(_)) {
+                if phase.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        pin_mut!(run, logged_out);
+        match select(run, logged_out).await {
+            Either::Left((result, _)) => result,
+            Either::Right(_) => Err(BackendError::new(ErrorCode::Cancelled, "logged out")),
+        }
+    }
+}

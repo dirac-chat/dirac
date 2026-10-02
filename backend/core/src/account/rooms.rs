@@ -1,0 +1,355 @@
+//! The `rooms` stream: every room the account has not left, keyed by room ID.
+//!
+//! The SDK's room list service hard-codes its order, while the UI sorts and
+//! groups rooms in several ways of its own. So the backend streams the rooms
+//! as a keyed map and leaves filtering and sorting to the UI's replica.
+
+use std::collections::{BTreeSet, HashSet};
+
+use dirac_protocol::{
+    KeyedOp, UserRef,
+    rooms::{Membership, NotificationMode, RoomSummary, ServerUnread, Unread},
+    timeline::{EventBody, EventSummary},
+};
+use eyeball_im::VectorDiff;
+use futures_util::{FutureExt, StreamExt, pin_mut, stream};
+use matrix_sdk::{
+    Room, RoomState, latest_events::LatestEventValue, notification_settings::RoomNotificationMode,
+    ruma::OwnedRoomId,
+};
+use serde_json::Value;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::Active;
+use crate::{
+    conn::Emitter,
+    error::Result,
+    util::{clamp_u32, raw_value},
+};
+
+pub(crate) fn membership(state: RoomState) -> Membership {
+    match state {
+        RoomState::Joined => Membership::Joined,
+        RoomState::Invited => Membership::Invited,
+        RoomState::Knocked => Membership::Knocked,
+        RoomState::Left => Membership::Left,
+        RoomState::Banned => Membership::Banned,
+    }
+}
+
+/// Whether the room belongs in the `rooms` stream.
+fn listed(room: &Room) -> bool {
+    !matches!(room.state(), RoomState::Left | RoomState::Banned)
+}
+
+/// What an event shows, from its raw JSON. Used where no timeline is open:
+/// the latest event of a room.
+pub(crate) fn body_from_raw(event: &Value) -> EventBody {
+    let event_type = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let content = event.get("content").cloned().unwrap_or(Value::Null);
+    let state_key = event.get("state_key").and_then(Value::as_str);
+    let redacted = event.pointer("/unsigned/redacted_because").is_some();
+    match (event_type.as_str(), state_key) {
+        (_, None) if redacted => EventBody::Redacted,
+        ("m.room.message", None) => EventBody::Message {
+            event_type,
+            content,
+        },
+        ("m.sticker", None) => EventBody::Sticker {
+            event_type,
+            content,
+        },
+        ("m.room.encrypted", None) => EventBody::Utd {
+            cause: "unknown".to_owned(),
+        },
+        ("m.room.member", Some(user_id)) => {
+            let change = content
+                .get("membership")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            EventBody::Membership {
+                user_id: user_id.to_owned(),
+                change,
+                content,
+            }
+        }
+        (_, Some(state_key)) => EventBody::State {
+            event_type,
+            state_key: state_key.to_owned(),
+            content,
+        },
+        (_, None) => EventBody::Other {
+            event_type,
+            content,
+        },
+    }
+}
+
+fn latest(room: &Room) -> Option<EventSummary> {
+    match room.latest_event() {
+        LatestEventValue::None => None,
+        LatestEventValue::Remote(event) => {
+            let raw = raw_value(event.raw())?;
+            Some(EventSummary {
+                event_id: raw
+                    .get("event_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                sender: raw
+                    .get("sender")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                sender_profile: None,
+                ts: raw
+                    .get("origin_server_ts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                body: body_from_raw(&raw),
+                local: false,
+                failed: false,
+            })
+        }
+        LatestEventValue::RemoteInvite {
+            event_id,
+            timestamp,
+            inviter,
+        } => Some(EventSummary {
+            event_id: event_id.map(|id| id.to_string()),
+            sender: inviter.map(|u| u.to_string()).unwrap_or_default(),
+            sender_profile: None,
+            ts: timestamp.0.into(),
+            body: EventBody::Membership {
+                user_id: room.own_user_id().to_string(),
+                change: "invite".to_owned(),
+                content: Value::Null,
+            },
+            local: false,
+            failed: false,
+        }),
+        LatestEventValue::LocalIsSending(value)
+        | LatestEventValue::LocalHasBeenSent { value, .. } => {
+            Some(local_latest(room, &value, false))
+        }
+        LatestEventValue::LocalCannotBeSent(value) => Some(local_latest(room, &value, true)),
+    }
+}
+
+fn local_latest(
+    room: &Room,
+    value: &matrix_sdk::latest_events::LocalLatestEventValue,
+    failed: bool,
+) -> EventSummary {
+    let (raw, event_type) = value.content.raw();
+    let content = raw_value(raw).unwrap_or(Value::Null);
+    let event = serde_json::json!({ "type": event_type, "content": content });
+    EventSummary {
+        event_id: None,
+        sender: room.own_user_id().to_string(),
+        sender_profile: None,
+        ts: value.timestamp.0.into(),
+        body: body_from_raw(&event),
+        local: true,
+        failed,
+    }
+}
+
+pub(crate) async fn summarize(room: &Room) -> RoomSummary {
+    let info = room.clone_info();
+    let name = match room.cached_display_name() {
+        Some(name) => name.to_string(),
+        None => match room.display_name().await {
+            Ok(name) => name.to_string(),
+            Err(_) => room.room_id().to_string(),
+        },
+    };
+    let state = room.state();
+    let inviter = if state == RoomState::Invited {
+        room.invite_details()
+            .await
+            .ok()
+            .and_then(|invite| invite.inviter)
+            .map(|member| UserRef {
+                user_id: member.user_id().to_string(),
+                display_name: member.display_name().map(str::to_owned),
+                avatar_url: member.avatar_url().map(|u| u.to_string()),
+            })
+    } else {
+        None
+    };
+    let server = room.unread_notification_counts();
+    let notification_mode = room
+        .cached_user_defined_notification_mode()
+        .map(|mode| match mode {
+            RoomNotificationMode::AllMessages => NotificationMode::All,
+            RoomNotificationMode::MentionsAndKeywordsOnly => NotificationMode::MentionsAndKeywords,
+            RoomNotificationMode::Mute => NotificationMode::Mute,
+        });
+    let mut direct_targets: Vec<String> = room
+        .direct_targets()
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    direct_targets.sort();
+
+    RoomSummary {
+        room_id: room.room_id().to_string(),
+        name,
+        avatar_url: room.avatar_url().map(|u| u.to_string()),
+        topic: room.topic(),
+        canonical_alias: room.canonical_alias().map(|a| a.to_string()),
+        membership: membership(state),
+        is_direct: room.is_direct().await.unwrap_or(false),
+        direct_targets,
+        is_space: room.is_space(),
+        room_type: room.room_type().map(|t| t.to_string()),
+        inviter,
+        heroes: info
+            .heroes()
+            .iter()
+            .map(|hero| UserRef {
+                user_id: hero.user_id.to_string(),
+                display_name: hero.display_name.clone(),
+                avatar_url: hero.avatar_url.as_ref().map(|u| u.to_string()),
+            })
+            .collect(),
+        joined_count: clamp_u32(room.joined_members_count()),
+        invited_count: clamp_u32(room.invited_members_count()),
+        encrypted: room.encryption_state().is_encrypted(),
+        tombstoned: room.is_tombstoned(),
+        successor: room.successor_room().map(|s| s.room_id.to_string()),
+        join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
+        recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
+        latest: latest(room),
+        unread: Unread {
+            messages: clamp_u32(room.num_unread_messages()),
+            notifications: clamp_u32(room.num_unread_notifications()),
+            mentions: clamp_u32(room.num_unread_mentions()),
+            server: ServerUnread {
+                notifications: clamp_u32(server.notification_count),
+                highlights: clamp_u32(server.highlight_count),
+            },
+            marked_unread: room.is_marked_unread(),
+        },
+        notification_mode,
+        has_active_call: room.has_active_room_call(),
+        favorite: room.is_favourite(),
+        low_priority: room.is_low_priority(),
+    }
+}
+
+/// Something that may have changed rooms.
+enum Change {
+    /// The set of rooms changed.
+    Diffs(Vec<VectorDiff<Room>>),
+    /// One room's data changed.
+    Room(OwnedRoomId),
+    /// Updates were missed; start over.
+    Lagged,
+}
+
+impl Active {
+    async fn rooms_snapshot(&self, sent: &mut HashSet<OwnedRoomId>) -> Vec<RoomSummary> {
+        sent.clear();
+        let mut summaries = Vec::new();
+        for room in self.client.rooms() {
+            if listed(&room) {
+                sent.insert(room.room_id().to_owned());
+                summaries.push(summarize(&room).await);
+            }
+        }
+        summaries
+    }
+
+    pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+        // Subscribe before taking the snapshot, so nothing falls in between.
+        let (_, diffs) = self.client.rooms_stream();
+        let notable = self.client.room_info_notable_update_receiver();
+        let notable = stream::unfold(notable, |mut rx| async move {
+            match rx.recv().await {
+                Ok(update) => Some((Change::Room(update.room_id), rx)),
+                Err(RecvError::Lagged(_)) => Some((Change::Lagged, rx)),
+                Err(RecvError::Closed) => None,
+            }
+        });
+        let changes = stream::select(diffs.map(Change::Diffs), notable);
+        pin_mut!(changes);
+
+        let mut sent = HashSet::new();
+        emitter.snap(&self.rooms_snapshot(&mut sent).await);
+
+        while let Some(first) = changes.next().await {
+            // Sync responses touch many rooms at once; gather everything that
+            // is already waiting so each room is sent once.
+            let mut batch = vec![first];
+            while let Some(Some(more)) = changes.next().now_or_never() {
+                batch.push(more);
+            }
+
+            let mut touched = BTreeSet::new();
+            let mut reset = false;
+            for change in batch {
+                match change {
+                    Change::Room(room_id) => {
+                        touched.insert(room_id);
+                    }
+                    Change::Lagged => reset = true,
+                    Change::Diffs(diffs) => {
+                        for diff in diffs {
+                            match diff {
+                                VectorDiff::Append { values } => {
+                                    touched.extend(values.iter().map(|r| r.room_id().to_owned()));
+                                }
+                                VectorDiff::PushFront { value }
+                                | VectorDiff::PushBack { value }
+                                | VectorDiff::Insert { value, .. }
+                                | VectorDiff::Set { value, .. } => {
+                                    touched.insert(value.room_id().to_owned());
+                                }
+                                // A room left the client's set, which only
+                                // happens when it is forgotten.
+                                VectorDiff::Clear
+                                | VectorDiff::PopFront
+                                | VectorDiff::PopBack
+                                | VectorDiff::Remove { .. }
+                                | VectorDiff::Truncate { .. }
+                                | VectorDiff::Reset { .. } => reset = true,
+                            }
+                        }
+                    }
+                }
+            }
+
+            if reset {
+                emitter.snap(&self.rooms_snapshot(&mut sent).await);
+                continue;
+            }
+
+            let mut ops = Vec::with_capacity(touched.len());
+            for room_id in touched {
+                match self.client.get_room(&room_id).filter(listed) {
+                    Some(room) => {
+                        sent.insert(room_id);
+                        ops.push(KeyedOp::Upsert {
+                            value: summarize(&room).await,
+                        });
+                    }
+                    None => {
+                        if sent.remove(&room_id) {
+                            ops.push(KeyedOp::Remove {
+                                key: room_id.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            emitter.diff(&ops);
+        }
+        Ok(())
+    }
+}

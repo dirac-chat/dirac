@@ -1,0 +1,432 @@
+//! Logging in, restoring a stored session, and logging out.
+//!
+//! A login never touches the account's stores until the homeserver has
+//! accepted the credentials: `auth.discover` builds a client without stores,
+//! the login request goes out through it, and only then is the real client
+//! built on the account's stores and given the new session. A failed or
+//! abandoned login therefore leaves nothing behind.
+
+use std::sync::Arc;
+
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    accounts::{AccountPhase, Attention},
+    auth::{
+        DiscoverParams, LoggedIn, LoginPasswordParams, LoginTokenParams, ServerInfo, SsoInfo,
+        SsoProvider, SsoUrl, SsoUrlParams,
+    },
+};
+use matrix_sdk::{
+    Client, SessionChange, SessionMeta, SessionTokens,
+    authentication::matrix::MatrixSession,
+    encryption::{BackupDownloadStrategy, EncryptionSettings},
+    executor::spawn,
+    ruma::api::client::{
+        session::{
+            get_login_types::v3::LoginType,
+            login::v3::{LoginInfo, Password, Request as LoginRequest, Token},
+        },
+        uiaa::{EmailUserIdentifier, MatrixUserIdentifier, UserIdentifier},
+    },
+    sliding_sync::VersionBuilder,
+};
+use matrix_sdk_ui::sync_service::SyncService;
+use serde::{Deserialize, Serialize};
+
+use super::{Active, Inner, Phase, timeline::Timelines};
+use crate::error::{Context, Result};
+
+/// What `auth.discover` found, kept for the login that follows it.
+pub(crate) struct Discovered {
+    /// A client without stores, used only for requests that need no session.
+    probe: Client,
+    info: ServerInfo,
+}
+
+/// A session as it is stored between runs.
+#[derive(Serialize, Deserialize)]
+struct StoredSession {
+    homeserver: String,
+    auth: StoredAuth,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum StoredAuth {
+    Matrix(MatrixSession),
+}
+
+/// The server part of whatever the user typed: `example.org`, a URL, or an
+/// MXID.
+fn server_of(input: &str) -> &str {
+    let input = input.trim();
+    match input
+        .strip_prefix('@')
+        .and_then(|rest| rest.split_once(':'))
+    {
+        Some((_, server)) => server,
+        None => input,
+    }
+}
+
+impl Inner {
+    fn session_key(&self) -> String {
+        format!("session/{}", self.slot)
+    }
+
+    /// The client on the account's stores.
+    async fn build_client(&self, homeserver: &str) -> Result<Client> {
+        let location = self.host.store_location(&self.slot);
+        let builder = Client::builder()
+            .homeserver_url(homeserver)
+            // The backend requires simplified sliding sync; asking for it
+            // outright keeps a restart from needing the network.
+            .sliding_sync_version_builder(VersionBuilder::Native)
+            .handle_refresh_tokens()
+            .with_encryption_settings(EncryptionSettings {
+                auto_enable_cross_signing: true,
+                backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+                auto_enable_backups: true,
+            });
+        #[cfg(not(target_family = "wasm"))]
+        let builder = builder.sqlite_store(&location, None);
+        #[cfg(target_family = "wasm")]
+        let builder = builder.indexeddb_store(&location, None);
+        builder
+            .build()
+            .await
+            .context("opening the account's stores")
+    }
+
+    /// Runs once when the account is created: picks up a stored session.
+    pub(super) async fn restore(self: &Arc<Self>) {
+        let stored = match self.host.load(&self.session_key()).await {
+            Ok(Some(json)) => {
+                serde_json::from_str::<StoredSession>(&json).map_err(|e| e.to_string())
+            }
+            Ok(None) => {
+                self.update_summary(|s| s.phase = AccountPhase::Pending);
+                self.phase.send_replace(Phase::NoSession);
+                return;
+            }
+            Err(error) => Err(error),
+        };
+        let result = match stored {
+            Ok(stored) => self.restore_stored(stored).await,
+            Err(error) => Err(BackendError::internal(format!(
+                "reading the stored session: {error}"
+            ))),
+        };
+        if let Err(error) = result {
+            tracing::error!(slot = %self.slot, %error, "could not restore the session");
+            self.update_summary(|s| {
+                s.phase = AccountPhase::Failed;
+                s.attention = Some(Attention::LoggedOut);
+            });
+            self.phase.send_replace(Phase::Failed(error.message));
+        }
+    }
+
+    async fn restore_stored(self: &Arc<Self>, stored: StoredSession) -> Result<()> {
+        let StoredAuth::Matrix(session) = stored.auth;
+        // Shown while the stores open, which can take a moment.
+        self.update_summary(|s| {
+            s.account = session.meta.user_id.to_string();
+            s.user_id = Some(session.meta.user_id.to_string());
+            s.device_id = Some(session.meta.device_id.to_string());
+            s.homeserver = Some(stored.homeserver.clone());
+        });
+        let client = self.build_client(&stored.homeserver).await?;
+        client
+            .restore_session(session)
+            .await
+            .context("restoring the session")?;
+        self.activate(client).await?;
+        Ok(())
+    }
+
+    pub(super) async fn discover(&self, params: DiscoverParams) -> Result<ServerInfo> {
+        let server = server_of(&params.server);
+        if server.is_empty() {
+            return Err(BackendError::bad_request("no homeserver given"));
+        }
+        let probe = Client::builder()
+            .server_name_or_homeserver_url(server)
+            .build()
+            .await
+            .map_err(|e| {
+                BackendError::new(
+                    ErrorCode::NotFound,
+                    format!("no homeserver at {server}: {e}"),
+                )
+            })?;
+
+        let versions = probe
+            .supported_versions()
+            .await
+            .context("asking the homeserver for its versions")?;
+        let sliding_sync = !probe.available_sliding_sync_versions().await.is_empty();
+        let flows = probe
+            .matrix_auth()
+            .get_login_types()
+            .await
+            .context("asking the homeserver how to log in")?;
+
+        let mut password_login = false;
+        let mut sso = None;
+        for flow in flows.flows {
+            match flow {
+                LoginType::Password(_) => password_login = true,
+                LoginType::Sso(flow) => {
+                    sso = Some(SsoInfo {
+                        providers: flow
+                            .identity_providers
+                            .into_iter()
+                            .map(|p| SsoProvider {
+                                id: p.id,
+                                name: p.name,
+                                icon: p.icon.map(|i| i.to_string()),
+                                brand: p.brand.map(|b| b.to_string()),
+                            })
+                            .collect(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let oauth = probe.oauth().server_metadata().await.is_ok();
+
+        let info = ServerInfo {
+            base_url: probe.homeserver().to_string(),
+            versions: versions
+                .versions
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            sliding_sync,
+            password_login,
+            sso,
+            oauth,
+        };
+        *self.discovered.lock().await = Some(Discovered {
+            probe,
+            info: info.clone(),
+        });
+        Ok(info)
+    }
+
+    pub(super) async fn sso_url(&self, params: SsoUrlParams) -> Result<SsoUrl> {
+        let discovered = self.discovered.lock().await;
+        let discovered = discovered
+            .as_ref()
+            .ok_or_else(|| BackendError::bad_request("auth.discover first"))?;
+        let url = discovered
+            .probe
+            .matrix_auth()
+            .get_sso_login_url(&params.redirect_url, params.idp_id.as_deref())
+            .await
+            .context("building the single sign-on address")?;
+        Ok(SsoUrl { url })
+    }
+
+    pub(super) async fn login_password(
+        self: &Arc<Self>,
+        params: LoginPasswordParams,
+    ) -> Result<LoggedIn> {
+        let user = params.user.trim();
+        // An address with an @ that is not an MXID is an email address.
+        let identifier = if !user.starts_with('@') && user.contains('@') {
+            UserIdentifier::Email(EmailUserIdentifier::new(user.to_owned()))
+        } else {
+            UserIdentifier::Matrix(MatrixUserIdentifier::new(user.to_owned()))
+        };
+        let info = LoginInfo::Password(Password::new(identifier, params.password));
+        self.login(info, params.device_name).await
+    }
+
+    pub(super) async fn login_token(
+        self: &Arc<Self>,
+        params: LoginTokenParams,
+    ) -> Result<LoggedIn> {
+        self.login(
+            LoginInfo::Token(Token::new(params.token)),
+            params.device_name,
+        )
+        .await
+    }
+
+    async fn login(
+        self: &Arc<Self>,
+        info: LoginInfo,
+        device_name: Option<String>,
+    ) -> Result<LoggedIn> {
+        if matches!(*self.phase.borrow(), Phase::Active(_)) {
+            return Err(BackendError::bad_request("already logged in"));
+        }
+        let discovered = self.discovered.lock().await;
+        let discovered = discovered
+            .as_ref()
+            .ok_or_else(|| BackendError::bad_request("auth.discover first"))?;
+        if !discovered.info.sliding_sync {
+            return Err(BackendError::unsupported(
+                "this homeserver does not offer simplified sliding sync, which Dirac requires",
+            ));
+        }
+
+        let mut request = LoginRequest::new(info);
+        request.initial_device_display_name =
+            Some(device_name.unwrap_or_else(|| self.host.device_name()));
+        request.refresh_token = true;
+        let response = discovered.probe.send(request).await.context("logging in")?;
+
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: response.user_id,
+                device_id: response.device_id,
+            },
+            tokens: SessionTokens {
+                access_token: response.access_token,
+                refresh_token: response.refresh_token,
+            },
+        };
+        let homeserver = discovered.info.base_url.clone();
+        let logged_in = LoggedIn {
+            account: session.meta.user_id.to_string(),
+            device_id: session.meta.device_id.to_string(),
+        };
+
+        let client = self.build_client(&homeserver).await?;
+        client
+            .restore_session(session)
+            .await
+            .context("starting the session")?;
+        self.save_session(&client).await?;
+        self.activate(client).await?;
+        Ok(logged_in)
+    }
+
+    async fn save_session(&self, client: &Client) -> Result<()> {
+        let session = client
+            .matrix_auth()
+            .session()
+            .ok_or_else(|| BackendError::internal("no session to store"))?;
+        let stored = StoredSession {
+            homeserver: client.homeserver().to_string(),
+            auth: StoredAuth::Matrix(session),
+        };
+        let json = serde_json::to_string(&stored).context("storing the session")?;
+        self.host
+            .save(&self.session_key(), &json)
+            .await
+            .context("storing the session")
+    }
+
+    /// Starts syncing and everything else a logged-in account does.
+    async fn activate(self: &Arc<Self>, client: Client) -> Result<Arc<Active>> {
+        let user_id = client
+            .user_id()
+            .ok_or_else(|| BackendError::internal("client has no session"))?
+            .to_owned();
+        let sync = SyncService::builder(client.clone())
+            .with_offline_mode()
+            .build()
+            .await
+            .context("setting up sync")?;
+        let room_list = sync
+            .room_list_service()
+            .all_rooms()
+            .await
+            .context("setting up the room list")?;
+
+        let active = Arc::new(Active {
+            client: client.clone(),
+            sync: Arc::new(sync),
+            room_list,
+            user_id: user_id.clone(),
+            timelines: Timelines::default(),
+            tasks: Default::default(),
+        });
+
+        self.update_summary(|s| {
+            s.account = user_id.to_string();
+            s.user_id = Some(user_id.to_string());
+            s.device_id = client.device_id().map(|d| d.to_string());
+            s.homeserver = Some(client.homeserver().to_string());
+            s.phase = AccountPhase::Ready;
+            s.attention = None;
+        });
+
+        active.sync.start().await;
+
+        // Refreshed tokens must outlive this run; a token the server no
+        // longer knows means the user has to log in again.
+        let mut changes = client.subscribe_to_session_changes();
+        let this = self.clone();
+        let session_client = client.clone();
+        active.keep(spawn(async move {
+            while let Ok(change) = changes.recv().await {
+                match change {
+                    SessionChange::TokensRefreshed => {
+                        if let Err(error) = this.save_session(&session_client).await {
+                            tracing::error!(%error, "could not store the refreshed session");
+                        }
+                    }
+                    SessionChange::UnknownToken(data) => {
+                        let attention = if data.soft_logout {
+                            Attention::SoftLogout
+                        } else {
+                            Attention::LoggedOut
+                        };
+                        this.update_summary(|s| s.attention = Some(attention));
+                    }
+                }
+            }
+        }));
+        active.keep(spawn(super::session::summary_task(
+            self.clone(),
+            active.clone(),
+        )));
+        active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
+
+        self.phase.send_replace(Phase::Active(active.clone()));
+        Ok(active)
+    }
+
+    /// Stops the account and ends its session on the homeserver.
+    pub(super) async fn logout(&self) -> Result<()> {
+        let phase = self.phase.borrow().clone();
+        let Phase::Active(active) = phase else {
+            return Ok(());
+        };
+        active.sync.stop().await;
+        // The session is gone on this device whatever the server says; a
+        // logout that fails only leaves a dead device listed on the account.
+        if let Err(error) = active.client.logout().await {
+            tracing::warn!(%error, "the homeserver did not confirm the logout");
+        }
+        active.stop_tasks();
+        self.host
+            .remove(&self.session_key())
+            .await
+            .context("removing the stored session")?;
+        self.update_summary(|s| {
+            s.phase = AccountPhase::Pending;
+            s.sync = Default::default();
+        });
+        self.phase.send_replace(Phase::NoSession);
+        Ok(())
+    }
+
+    pub(super) async fn wipe(&self) -> Result<()> {
+        self.logout().await?;
+        *self.discovered.lock().await = None;
+        self.host
+            .remove(&self.session_key())
+            .await
+            .context("removing the stored session")?;
+        self.host
+            .delete_stores(&self.slot)
+            .await
+            .context("deleting the account's stores")
+    }
+}

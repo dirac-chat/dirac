@@ -1,0 +1,115 @@
+//! Small helpers shared across the crate.
+
+use std::{collections::HashMap, pin::Pin};
+
+use dirac_protocol::KeyedOp;
+use futures_util::Stream;
+use matrix_sdk::SendOutsideWasm;
+
+#[cfg(not(target_family = "wasm"))]
+pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
+#[cfg(target_family = "wasm")]
+pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T>>>;
+
+pub fn boxed<S>(stream: S) -> BoxStream<S::Item>
+where
+    S: Stream + SendOutsideWasm + 'static,
+{
+    Box::pin(stream)
+}
+
+/// The JSON of a raw event or content.
+pub fn raw_value<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<serde_json::Value> {
+    serde_json::from_str(raw.json().get()).ok()
+}
+
+pub fn clamp_u32(value: impl TryInto<u32>) -> u32 {
+    value.try_into().unwrap_or(u32::MAX)
+}
+
+/// A random identifier that is safe in file names and database names.
+pub fn random_id() -> String {
+    matrix_sdk::ruma::TransactionId::new()
+        .as_str()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Turns successive full states of a keyed collection into the operations
+/// that lead from one to the next.
+pub struct KeyedDiffer<T> {
+    sent: HashMap<String, T>,
+}
+
+impl<T: PartialEq + Clone> KeyedDiffer<T> {
+    pub fn new() -> Self {
+        Self {
+            sent: HashMap::new(),
+        }
+    }
+
+    /// Records the state sent as a snapshot.
+    pub fn reset(&mut self, state: impl IntoIterator<Item = (String, T)>) {
+        self.sent = state.into_iter().collect();
+    }
+
+    pub fn update(&mut self, state: impl IntoIterator<Item = (String, T)>) -> Vec<KeyedOp<T>> {
+        let state: HashMap<String, T> = state.into_iter().collect();
+        let mut ops = Vec::new();
+        for key in self.sent.keys() {
+            if !state.contains_key(key) {
+                ops.push(KeyedOp::Remove { key: key.clone() });
+            }
+        }
+        for (key, value) in &state {
+            if self.sent.get(key) != Some(value) {
+                ops.push(KeyedOp::Upsert {
+                    value: value.clone(),
+                });
+            }
+        }
+        self.sent = state;
+        ops
+    }
+}
+
+impl<T: PartialEq + Clone> Default for KeyedDiffer<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn differ_reports_only_what_changed() {
+        let mut differ = KeyedDiffer::new();
+        differ.reset([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+        let mut ops = differ.update([
+            ("a".to_owned(), 1),
+            ("b".to_owned(), 3),
+            ("c".to_owned(), 4),
+        ]);
+        ops.sort_by_key(|op| match op {
+            KeyedOp::Upsert { value } => *value,
+            KeyedOp::Remove { .. } => 0,
+        });
+        assert_eq!(
+            ops,
+            vec![KeyedOp::Upsert { value: 3 }, KeyedOp::Upsert { value: 4 }]
+        );
+        assert_eq!(differ.update([("b".to_owned(), 3)]).len(), 2);
+    }
+
+    #[test]
+    fn random_ids_are_plain_and_distinct() {
+        let a = random_id();
+        assert!(a.len() >= 8 && a.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(a, random_id());
+    }
+}

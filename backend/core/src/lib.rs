@@ -1,0 +1,243 @@
+//! The Dirac backend: matrix-rust-sdk behind the protocol the UI speaks.
+//!
+//! This crate has no host dependencies and compiles for native targets and
+//! for `wasm32`. A host gives it storage ([`Host`]) and a way to deliver
+//! messages to the UI ([`Sink`]), and feeds it the UI's messages.
+//!
+//! [`Backend`] runs the registry and every account in one process, which is
+//! what the desktop and mobile apps and the bouncer do. The web host runs
+//! [`AppBackend`] and each [`AccountBackend`] in workers of their own.
+
+#![recursion_limit = "256"]
+
+pub mod account;
+pub mod app;
+pub mod conn;
+pub mod error;
+pub mod host;
+pub mod util;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+pub use account::AccountBackend;
+pub use app::AppBackend;
+pub use conn::{Connection, Emitter, Sink};
+pub use dirac_protocol as protocol;
+use dirac_protocol::{
+    AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
+    AppGetState, AppHello, BackendError, Command, Request, Scope, Subscribe, Up,
+    accounts::BeginLogin,
+};
+pub use host::Host;
+use matrix_sdk::executor::spawn;
+use serde_json::Value;
+
+use crate::{app::pending_key, conn::to_json, error::Result};
+
+struct Inner {
+    host: Arc<dyn Host>,
+    app: Arc<AppBackend>,
+    /// Every account, by slot.
+    accounts: Mutex<HashMap<String, AccountBackend>>,
+}
+
+/// The registry and every account in one process.
+#[derive(Clone)]
+pub struct Backend {
+    inner: Arc<Inner>,
+}
+
+fn reply<C: Command>(result: C::Result) -> Result<Value> {
+    to_json(&result)
+}
+
+impl Backend {
+    /// Loads the registry and starts every account in it.
+    pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
+        let (app, slots, abandoned) = AppBackend::load(host.clone()).await?;
+        let backend = Self {
+            inner: Arc::new(Inner {
+                host: host.clone(),
+                app,
+                accounts: Mutex::new(HashMap::new()),
+            }),
+        };
+        for slot in abandoned {
+            // A login that was never finished left at most empty stores.
+            let _ = host.remove(&format!("session/{slot}")).await;
+            let _ = host.delete_stores(&slot).await;
+        }
+        for slot in slots {
+            backend.inner.start_account(&slot);
+        }
+        Ok(backend)
+    }
+
+    /// Attaches a UI. Dropping the connection closes its streams.
+    pub fn connect(&self, sink: Sink) -> Arc<Connection> {
+        Connection::new(sink)
+    }
+
+    /// Takes in one message from a UI.
+    pub fn handle(&self, conn: &Arc<Connection>, up: Up) {
+        match up {
+            Up::Req {
+                id,
+                account,
+                method,
+                params,
+            } => {
+                let request = match Request::parse(&method, params) {
+                    Ok(request) => request,
+                    Err(error) => return conn.respond::<()>(id, Err(error.into())),
+                };
+                match request.scope() {
+                    Scope::App => {
+                        let inner = self.inner.clone();
+                        let conn = conn.clone();
+                        spawn(async move {
+                            let result = inner.app_request(request).await;
+                            conn.respond(id, result);
+                        });
+                    }
+                    Scope::Account => match self.inner.account(account.as_deref()) {
+                        Ok(account) => account.request(conn, id, request),
+                        Err(error) => conn.respond::<()>(id, Err(error)),
+                    },
+                }
+            }
+            Up::Sub {
+                id,
+                account,
+                stream,
+                params,
+            } => {
+                let emitter = Emitter::new(conn.clone(), id);
+                let subscribe = match Subscribe::parse(&stream, params) {
+                    Ok(subscribe) => subscribe,
+                    Err(error) => return emitter.end(error.into()),
+                };
+                match subscribe.scope() {
+                    Scope::App => {
+                        let app = self.inner.app.clone();
+                        let task = spawn(async move {
+                            if let Err(error) = app.accounts_stream(&emitter).await {
+                                emitter.end(error);
+                            }
+                        });
+                        conn.add_sub(id, task);
+                    }
+                    Scope::Account => match self.inner.account(account.as_deref()) {
+                        Ok(account) => account.subscribe(conn, id, subscribe),
+                        Err(error) => emitter.end(error),
+                    },
+                }
+            }
+            Up::Unsub { id } => conn.remove_sub(id),
+            // Nothing asks yet.
+            Up::Answer { .. } => {}
+        }
+    }
+
+    /// Stops every account's sync, before the process exits.
+    pub async fn shutdown(&self) {
+        let accounts: Vec<_> = self
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for account in accounts {
+            account.shutdown().await;
+        }
+    }
+}
+
+impl Inner {
+    /// Creates the account for a slot and forwards what it reports about
+    /// itself to the registry.
+    fn start_account(self: &Arc<Self>, slot: &str) -> AccountBackend {
+        let mut accounts = self.accounts.lock().unwrap();
+        if let Some(account) = accounts.get(slot) {
+            return account.clone();
+        }
+        let account = AccountBackend::new(self.host.clone(), slot);
+        accounts.insert(slot.to_owned(), account.clone());
+
+        let app = self.app.clone();
+        let mut summaries = account.summary();
+        let first = account.current_summary();
+        spawn(async move {
+            let mut summary = Some(first);
+            while let Some(current) = summary {
+                match app.update_summary(current).await {
+                    // The account was removed.
+                    Ok(false) => break,
+                    Ok(true) => {}
+                    Err(error) => tracing::error!(%error, "could not record an account"),
+                }
+                summary = summaries.next().await;
+            }
+        });
+        account
+    }
+
+    fn account(&self, key: Option<&str>) -> Result<AccountBackend> {
+        let key = key.ok_or_else(|| BackendError::bad_request("this needs an account"))?;
+        let accounts = self.accounts.lock().unwrap();
+        let account = match self.app.slot_of(key) {
+            Some(slot) => accounts.get(&slot),
+            // Right after a login the registry may not have recorded the
+            // MXID yet, while the account itself already knows it.
+            None => accounts
+                .values()
+                .find(|a| a.current_summary().user_id.as_deref() == Some(key)),
+        };
+        account
+            .cloned()
+            .ok_or_else(|| BackendError::not_found(format!("no account {key}")))
+    }
+
+    async fn app_request(self: &Arc<Self>, request: Request) -> Result<Value> {
+        match request {
+            Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
+            Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
+            Request::AccountsBeginLogin(_) => {
+                let slot = self.app.begin_login().await?;
+                self.start_account(&slot);
+                reply::<AccountsBeginLogin>(BeginLogin {
+                    account: pending_key(&slot),
+                })
+            }
+            Request::AccountsRemove(p) => {
+                let slot = self
+                    .app
+                    .slot_of(&p.account)
+                    .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
+                let account = self.accounts.lock().unwrap().remove(&slot);
+                if let Some(account) = account {
+                    account.wipe().await?;
+                }
+                reply::<AccountsRemove>(self.app.remove(&slot).await?)
+            }
+            Request::AccountsReorder(p) => {
+                reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)
+            }
+            Request::AccountsSetLabel(p) => {
+                reply::<AccountsSetLabel>(self.app.set_label(&p.account, p.label).await?)
+            }
+            Request::AccountsSetActive(p) => {
+                reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
+            }
+            other => Err(BackendError::bad_request(format!(
+                "{} is not an app command",
+                other.name()
+            ))),
+        }
+    }
+}

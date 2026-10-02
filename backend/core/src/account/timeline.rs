@@ -1,0 +1,723 @@
+//! Timelines: the `timeline` stream and the commands that act on one.
+//!
+//! Message content crosses the protocol as raw JSON in both directions. The
+//! SDK's typed content drops fields it does not know, and Dirac relies on
+//! several such fields, so events are sent with `send_raw` and rendered from
+//! the JSON the SDK kept.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+use dirac_protocol::{
+    BackendError, Json, ListOp, UserRef,
+    timeline::{
+        Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams, EventSummary,
+        Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer,
+        PollState, PollVotes, ReactParams, ReactionGroup, ReactionSender, Receipt, RedactParams,
+        SendParams, SendState, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams,
+        VirtualItem,
+    },
+};
+use eyeball_im::VectorDiff;
+use futures_util::StreamExt;
+use matrix_sdk::{
+    room::Receipts,
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
+        events::room::message::RoomMessageEventContent, serde::Raw,
+    },
+};
+use matrix_sdk_ui::timeline::{
+    EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, Profile, SendTarget,
+    TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId,
+    TimelineEventShieldState, TimelineEventShieldStateCode, TimelineFocus, TimelineItemContent,
+    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+};
+use serde_json::{Value, json};
+
+use super::Active;
+use crate::{
+    conn::Emitter,
+    error::{Context, Result},
+    util::{clamp_u32, raw_value},
+};
+
+/// How many timelines stay built after their last stream closed. Reopening
+/// one of them is instant.
+const KEPT: usize = 16;
+/// How many sent events' JSON is remembered for their local echoes.
+const REMEMBERED: usize = 64;
+
+type SdkTimeline = matrix_sdk_ui::Timeline;
+type SdkItem = matrix_sdk_ui::timeline::TimelineItem;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    room_id: OwnedRoomId,
+    focus: Focus,
+    show_hidden: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Timelines {
+    built: tokio::sync::Mutex<VecDeque<(Key, Arc<SdkTimeline>)>>,
+    /// The JSON of events this device sent, by transaction ID, for showing
+    /// their local echoes exactly as sent.
+    sent: Mutex<VecDeque<(String, Value)>>,
+}
+
+impl Timelines {
+    fn remember(&self, txn_id: &str, content: Value) {
+        let mut sent = self.sent.lock().unwrap();
+        if sent.len() >= REMEMBERED {
+            sent.pop_front();
+        }
+        sent.push_back((txn_id.to_owned(), content));
+    }
+
+    fn sent_content(&self, txn_id: &str) -> Option<Value> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| id == txn_id)
+            .map(|(_, c)| c.clone())
+    }
+}
+
+fn event_id(event_id: &str) -> Result<OwnedEventId> {
+    EventId::parse(event_id).map_err(|e| BackendError::bad_request(format!("event ID: {e}")))
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn user_ref(user_id: &str, profile: &TimelineDetails<Profile>) -> Option<UserRef> {
+    match profile {
+        TimelineDetails::Ready(profile) => Some(UserRef {
+            user_id: user_id.to_owned(),
+            display_name: profile.display_name.clone(),
+            avatar_url: profile.avatar_url.as_ref().map(|u| u.to_string()),
+        }),
+        _ => None,
+    }
+}
+
+/// The raw content the event shows: that of its latest edit if it has one.
+fn shown_content(item: &EventTimelineItem) -> Option<Value> {
+    if let Some(edit) = item.latest_edit_json().and_then(raw_value)
+        && let Some(new_content) = edit.pointer("/content/m.new_content")
+    {
+        return Some(new_content.clone());
+    }
+    item.original_json()
+        .and_then(raw_value)?
+        .get("content")
+        .cloned()
+}
+
+fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
+    let results = state.results();
+    PollState {
+        question: results.question,
+        kind: results.kind.as_str().to_owned(),
+        max_selections: clamp_u32(results.max_selections),
+        answers: results
+            .answers
+            .into_iter()
+            .map(|a| PollAnswer {
+                id: a.id,
+                text: a.text,
+            })
+            .collect(),
+        votes: results
+            .votes
+            .into_iter()
+            .map(|(answer_id, voters)| PollVotes {
+                answer_id,
+                voters: voters.iter().map(|u| u.to_string()).collect(),
+            })
+            .collect(),
+        end_ts: results.end_time.map(|ts| ts.0.into()),
+        has_been_edited: results.has_been_edited,
+    }
+}
+
+/// What an event shows. `raw` is its content as JSON when the SDK kept it;
+/// without it the typed content is serialized, which loses unknown fields.
+fn body(content: &TimelineItemContent, raw: Option<Value>) -> EventBody {
+    let event_type = content.event_type_str().unwrap_or_default();
+    let raw_or = |typed: Option<Value>| raw.clone().or(typed).unwrap_or(Value::Null);
+    match content {
+        TimelineItemContent::MsgLike(MsgLikeContent { kind, .. }) => match kind {
+            MsgLikeKind::Message(message) => EventBody::Message {
+                event_type,
+                content: raw_or(
+                    serde_json::to_value(RoomMessageEventContent::new(message.msgtype().clone()))
+                        .ok(),
+                ),
+            },
+            MsgLikeKind::Sticker(sticker) => EventBody::Sticker {
+                event_type,
+                content: raw_or(serde_json::to_value(sticker.content()).ok()),
+            },
+            MsgLikeKind::Poll(state) => EventBody::Poll {
+                event_type,
+                content: raw_or(None),
+                poll: poll(state),
+            },
+            MsgLikeKind::Redacted => EventBody::Redacted,
+            MsgLikeKind::UnableToDecrypt(_) => EventBody::Utd {
+                cause: content
+                    .as_unable_to_decrypt()
+                    .and_then(|utd| utd.utd_cause())
+                    .map(|cause| lower_first(&format!("{cause:?}")))
+                    .unwrap_or_else(|| "unknown".to_owned()),
+            },
+            MsgLikeKind::Other(other) => EventBody::Other {
+                event_type: other.event_type().to_string(),
+                content: raw_or(None),
+            },
+            MsgLikeKind::LiveLocation(_) => EventBody::Other {
+                event_type,
+                content: raw_or(None),
+            },
+        },
+        TimelineItemContent::MembershipChange(change) => EventBody::Membership {
+            user_id: change.user_id().to_string(),
+            change: change
+                .change()
+                .map(|c| lower_first(&format!("{c:?}")))
+                .unwrap_or_else(|| "none".to_owned()),
+            content: raw_or(None),
+        },
+        TimelineItemContent::ProfileChange(change) => EventBody::Profile {
+            user_id: change.user_id().to_string(),
+            display_name: change.displayname_change().map(|c| Change {
+                old: c.old.clone(),
+                new: c.new.clone(),
+            }),
+            avatar_url: change.avatar_url_change().map(|c| Change {
+                old: c.old.as_ref().map(|u| u.to_string()),
+                new: c.new.as_ref().map(|u| u.to_string()),
+            }),
+        },
+        TimelineItemContent::OtherState(state) => EventBody::State {
+            event_type,
+            state_key: state.state_key().to_owned(),
+            content: raw_or(None),
+        },
+        TimelineItemContent::FailedToParseMessageLike { error, .. }
+        | TimelineItemContent::FailedToParseState { error, .. } => EventBody::FailedToParse {
+            event_type,
+            error: error.to_string(),
+        },
+        TimelineItemContent::CallInvite => EventBody::CallInvite,
+        TimelineItemContent::RtcNotification { declined_by, .. } => EventBody::RtcNotification {
+            declined_by: declined_by.iter().map(|u| u.to_string()).collect(),
+        },
+    }
+}
+
+fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent>>) -> Embedded {
+    match details {
+        TimelineDetails::Ready(event) => Embedded::Ready {
+            event: Box::new(EventSummary {
+                event_id: match &event.identifier {
+                    TimelineEventItemId::EventId(id) => Some(id.to_string()),
+                    TimelineEventItemId::TransactionId(_) => None,
+                },
+                sender: event.sender.to_string(),
+                sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
+                ts: event.timestamp.0.into(),
+                body: body(&event.content, None),
+                local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
+                failed: false,
+            }),
+        },
+        TimelineDetails::Pending => Embedded::Loading,
+        TimelineDetails::Unavailable | TimelineDetails::Error(_) => Embedded::Unavailable,
+    }
+}
+
+fn shield(item: &EventTimelineItem) -> Option<Shield> {
+    use TimelineEventShieldStateCode as Code;
+    let code = match item.get_shield(false) {
+        TimelineEventShieldState::None => return Some(Shield::None),
+        TimelineEventShieldState::Red { code } | TimelineEventShieldState::Grey { code } => code,
+    };
+    Some(match code {
+        Code::SentInClear => Shield::SentInClear,
+        Code::UnknownDevice | Code::UnsignedDevice => Shield::Unsigned,
+        Code::UnverifiedIdentity => Shield::Unverified,
+        Code::AuthenticityNotGuaranteed | Code::VerificationViolation | Code::MismatchedSender => {
+            Shield::Insecure
+        }
+    })
+}
+
+impl Active {
+    fn event_item(&self, id: &str, item: &EventTimelineItem) -> EventItem {
+        let txn_id = item.transaction_id().map(|t| t.to_string());
+        // A local echo has no JSON of its own; what was sent is remembered.
+        let raw = shown_content(item).or_else(|| {
+            txn_id
+                .as_deref()
+                .and_then(|txn| self.timelines.sent_content(txn))
+        });
+        let content = item.content();
+        let msg_like = content.as_msglike();
+
+        let send_state = item.send_state().map(|state| match state {
+            EventSendState::NotSentYet { .. } => SendState::Pending,
+            EventSendState::SendingFailed {
+                error,
+                is_recoverable,
+            } => SendState::Failed {
+                recoverable: *is_recoverable,
+                error: error.to_string(),
+            },
+            EventSendState::Sent { .. } => SendState::Sent,
+        });
+
+        EventItem {
+            id: id.to_owned(),
+            event_id: item.event_id().map(|e| e.to_string()),
+            txn_id,
+            sender: item.sender().to_string(),
+            sender_profile: user_ref(item.sender().as_str(), item.sender_profile()),
+            ts: item.timestamp().0.into(),
+            is_own: item.is_own(),
+            editable: item.is_editable(),
+            edited: content.as_message().is_some_and(|m| m.is_edited()),
+            can_reply: item.can_be_replied_to(),
+            highlighted: item.is_highlighted(),
+            send_state,
+            body: body(content, raw),
+            reactions: item
+                .reactions()
+                .iter()
+                .map(|(key, senders)| ReactionGroup {
+                    key: key.clone(),
+                    senders: senders
+                        .iter()
+                        .map(|(user_id, info)| ReactionSender {
+                            user_id: user_id.to_string(),
+                            ts: info.timestamp.0.into(),
+                            pending: info.send_state.is_some(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            receipts: item
+                .read_receipts()
+                .iter()
+                .map(|(user_id, receipt)| Receipt {
+                    user_id: user_id.to_string(),
+                    ts: receipt.ts.map(|ts| ts.0.into()),
+                })
+                .collect(),
+            in_reply_to: msg_like
+                .and_then(|m| m.in_reply_to.as_ref())
+                .map(|reply| InReplyTo {
+                    event_id: reply.event_id.to_string(),
+                    event: embedded(&reply.event),
+                }),
+            thread_root: msg_like
+                .and_then(|m| m.thread_root.as_ref())
+                .map(|id| id.to_string()),
+            thread_summary: msg_like
+                .and_then(|m| m.thread_summary.as_ref())
+                .map(|summary| ThreadSummary {
+                    count: summary.num_replies,
+                    latest: embedded(&summary.latest_event),
+                }),
+            shield: shield(item),
+        }
+    }
+
+    fn item(&self, item: &SdkItem) -> TimelineItem {
+        let id = item.unique_id().0.clone();
+        match item.kind() {
+            TimelineItemKind::Event(event) => {
+                TimelineItem::Event(Box::new(self.event_item(&id, event)))
+            }
+            TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
+                id,
+                v: match v {
+                    VirtualTimelineItem::DateDivider(ts) => {
+                        VirtualItem::DateDivider { ts: ts.0.into() }
+                    }
+                    VirtualTimelineItem::ReadMarker => VirtualItem::ReadMarker,
+                    VirtualTimelineItem::TimelineStart => VirtualItem::TimelineStart,
+                },
+            },
+        }
+    }
+
+    fn list_op(&self, diff: VectorDiff<Arc<SdkItem>>) -> ListOp<TimelineItem> {
+        match diff {
+            VectorDiff::Append { values } => ListOp::Append {
+                values: values.iter().map(|i| self.item(i)).collect(),
+            },
+            VectorDiff::Clear => ListOp::Clear,
+            VectorDiff::PushFront { value } => ListOp::PushFront {
+                value: self.item(&value),
+            },
+            VectorDiff::PushBack { value } => ListOp::PushBack {
+                value: self.item(&value),
+            },
+            VectorDiff::PopFront => ListOp::PopFront,
+            VectorDiff::PopBack => ListOp::PopBack,
+            VectorDiff::Insert { index, value } => ListOp::Insert {
+                index: clamp_u32(index),
+                value: self.item(&value),
+            },
+            VectorDiff::Set { index, value } => ListOp::Set {
+                index: clamp_u32(index),
+                value: self.item(&value),
+            },
+            VectorDiff::Remove { index } => ListOp::Remove {
+                index: clamp_u32(index),
+            },
+            VectorDiff::Truncate { length } => ListOp::Truncate {
+                length: clamp_u32(length),
+            },
+            VectorDiff::Reset { values } => ListOp::Reset {
+                values: values.iter().map(|i| self.item(i)).collect(),
+            },
+        }
+    }
+
+    /// The timeline for a room and focus, built on first use and kept for
+    /// the commands and reopenings that follow.
+    async fn timeline(
+        &self,
+        room_id: &str,
+        focus: &Focus,
+        show_hidden: Option<bool>,
+    ) -> Result<Arc<SdkTimeline>> {
+        let room_id = Self::room_id(room_id)?;
+        let mut built = self.timelines.built.lock().await;
+        let found = built.iter().position(|(key, _)| {
+            key.room_id == room_id
+                && &key.focus == focus
+                && show_hidden.is_none_or(|h| key.show_hidden == h)
+        });
+        if let Some(index) = found {
+            // Most recently used last.
+            let entry = built.remove(index).expect("index was just found");
+            let timeline = entry.1.clone();
+            built.push_back(entry);
+            return Ok(timeline);
+        }
+
+        let room = self
+            .client
+            .get_room(&room_id)
+            .ok_or_else(|| BackendError::not_found(format!("no room {room_id}")))?;
+        let show_hidden = show_hidden.unwrap_or(false);
+        let sdk_focus = match focus {
+            Focus::Live => TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+            Focus::Event { event_id: target } => TimelineFocus::Event {
+                target: event_id(target)?,
+                num_context_events: 50,
+                thread_mode: TimelineEventFocusThreadMode::Automatic {
+                    hide_threaded_events: true,
+                },
+            },
+            Focus::Thread { root_id } => TimelineFocus::Thread {
+                thread_id: event_id(root_id)?,
+            },
+            Focus::Pinned => TimelineFocus::PinnedEvents,
+        };
+        let mut builder = TimelineBuilder::new(&room)
+            .with_focus(sdk_focus)
+            .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents);
+        if show_hidden {
+            builder = builder.event_filter(|_, _| true);
+        }
+        let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
+
+        built.push_back((
+            Key {
+                room_id,
+                focus: focus.clone(),
+                show_hidden,
+            },
+            timeline.clone(),
+        ));
+        // Drop the least recently used timelines nothing holds any more.
+        let mut excess = built.len().saturating_sub(KEPT);
+        let mut index = 0;
+        while excess > 0 && index < built.len() {
+            if Arc::strong_count(&built[index].1) == 1 {
+                built.remove(index);
+                excess -= 1;
+            } else {
+                index += 1;
+            }
+        }
+
+        // A built timeline is a subscribed room: without the subscription the
+        // SDK has only lazily loaded members, and Element Call ignores call
+        // members it has no room membership for. The call replaces the whole
+        // set, so it names every room that still has a timeline.
+        let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
+            built.iter().map(|(key, _)| &*key.room_id).collect();
+        rooms.sort();
+        rooms.dedup();
+        self.sync
+            .room_list_service()
+            .set_room_subscriptions(&rooms)
+            .await;
+        Ok(timeline)
+    }
+
+    /// The item a command names, by the `id` the stream gave it.
+    async fn find(&self, timeline: &SdkTimeline, item_id: &str) -> Result<EventTimelineItem> {
+        timeline
+            .items()
+            .await
+            .iter()
+            .rev()
+            .find(|item| item.unique_id().0 == item_id)
+            .and_then(|item| item.as_event().cloned())
+            .ok_or_else(|| BackendError::not_found("no such item in the timeline"))
+    }
+
+    pub(super) async fn timeline_stream(
+        &self,
+        params: TimelineParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
+        let (items, mut diffs) = timeline.subscribe().await;
+        emitter.snap(&items.iter().map(|item| self.item(item)).collect::<Vec<_>>());
+        while let Some(batch) = diffs.next().await {
+            emitter.diff(
+                &batch
+                    .into_iter()
+                    .map(|diff| self.list_op(diff))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let reached_end = match params.dir {
+            Direction::Back => timeline.paginate_backwards(params.count).await,
+            Direction::Forward => timeline.paginate_forwards(params.count).await,
+        }
+        .context("loading more events")?;
+        Ok(Paginated { reached_end })
+    }
+
+    pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let mut content = params.content;
+        let object = content
+            .as_object_mut()
+            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+
+        if !object.contains_key("m.relates_to") {
+            let reply_to = params.reply_to.as_deref();
+            let relation = match &params.focus {
+                Focus::Thread { root_id } => {
+                    // Clients without thread support show a thread reply as
+                    // a reply to the event before it.
+                    let fallback = match reply_to {
+                        Some(event_id) => event_id.to_owned(),
+                        None => timeline
+                            .latest_event_id()
+                            .await
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| root_id.clone()),
+                    };
+                    Some(json!({
+                        "rel_type": "m.thread",
+                        "event_id": root_id,
+                        "is_falling_back": reply_to.is_none(),
+                        "m.in_reply_to": { "event_id": fallback },
+                    }))
+                }
+                _ => reply_to.map(|event_id| json!({ "m.in_reply_to": { "event_id": event_id } })),
+            };
+            if let Some(relation) = relation {
+                object.insert("m.relates_to".to_owned(), relation);
+            }
+        }
+
+        let event_type = params
+            .event_type
+            .unwrap_or_else(|| "m.room.message".to_owned());
+        let raw = Raw::from_json(serde_json::value::to_raw_value(&content).context("the content")?);
+        let handle = timeline
+            .room()
+            .send_queue()
+            .send_raw(raw, event_type)
+            .await
+            .map_err(|e| BackendError::internal(format!("queueing the event: {e}")))?;
+        let txn_id = handle.transaction_id().to_string();
+        self.timelines.remember(&txn_id, content);
+        Ok(Sent { txn_id })
+    }
+
+    pub(super) async fn edit(&self, params: EditParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let item = self.find(&timeline, &params.item_id).await?;
+        let event_type = item
+            .content()
+            .event_type_str()
+            .unwrap_or_else(|| "m.room.message".to_owned());
+        let to_raw = |content: &Value| {
+            serde_json::value::to_raw_value(content)
+                .map(Raw::from_json)
+                .context("the content")
+        };
+
+        // An event still in the send queue is changed there.
+        if let Some(handle) = item.local_echo_send_handle() {
+            let edited = handle
+                .edit_raw(to_raw(&params.content)?, event_type.clone())
+                .await
+                .map_err(|e| BackendError::internal(format!("editing the queued event: {e}")))?;
+            if edited {
+                if let Some(txn_id) = item.transaction_id() {
+                    self.timelines.remember(txn_id.as_str(), params.content);
+                }
+                return Ok(());
+            }
+        }
+
+        let target = item
+            .event_id()
+            .ok_or_else(|| BackendError::bad_request("the event has not been sent yet"))?;
+        // The top level of a replacement is what clients without edit
+        // support show.
+        let mut replacement = params.content.clone();
+        let object = replacement
+            .as_object_mut()
+            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+        for key in ["body", "formatted_body"] {
+            if let Some(Value::String(text)) = object.get_mut(key) {
+                *text = format!("* {text}");
+            }
+        }
+        object.insert("m.new_content".to_owned(), params.content);
+        object.insert(
+            "m.relates_to".to_owned(),
+            json!({ "rel_type": "m.replace", "event_id": target }),
+        );
+
+        timeline
+            .room()
+            .send_queue()
+            .send_raw(to_raw(&replacement)?, event_type)
+            .await
+            .map_err(|e| BackendError::internal(format!("queueing the edit: {e}")))?;
+        Ok(())
+    }
+
+    pub(super) async fn redact(&self, params: RedactParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let item = self.find(&timeline, &params.item_id).await?;
+        timeline
+            .redact(&item.identifier(), params.reason.as_deref())
+            .await
+            .context("removing the event")
+    }
+
+    pub(super) async fn react(&self, params: ReactParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let item = self.find(&timeline, &params.item_id).await?;
+        let extra = params.shortcode.map(|shortcode| {
+            let mut extra = serde_json::Map::new();
+            extra.insert("shortcode".to_owned(), Value::String(shortcode));
+            extra
+        });
+        timeline
+            .toggle_reaction_with_extra_content(&item.identifier(), &params.key, extra)
+            .await
+            .context("reacting")?;
+        Ok(())
+    }
+
+    pub(super) async fn retry(&self, params: ItemParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let item = self.find(&timeline, &params.item_id).await?;
+        timeline
+            .retry_send(&item.identifier(), SendTarget::Event)
+            .await
+            .context("retrying")?;
+        Ok(())
+    }
+
+    pub(super) async fn cancel(&self, params: ItemParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let item = self.find(&timeline, &params.item_id).await?;
+        timeline
+            .abort_send(&item.identifier(), SendTarget::Event)
+            .await
+            .context("canceling")?;
+        Ok(())
+    }
+
+    pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let receipt_type = if params.private {
+            ReceiptType::ReadPrivate
+        } else {
+            ReceiptType::Read
+        };
+        match (&params.focus, timeline.latest_event_id().await) {
+            (Focus::Live, Some(latest)) => {
+                let receipts = Receipts::new().fully_read_marker(latest.clone());
+                let receipts = if params.private {
+                    receipts.private_read_receipt(latest)
+                } else {
+                    receipts.public_read_receipt(latest)
+                };
+                timeline
+                    .send_multiple_receipts(receipts)
+                    .await
+                    .context("marking as read")?;
+            }
+            _ => {
+                timeline
+                    .mark_as_read(receipt_type)
+                    .await
+                    .context("marking as read")?;
+            }
+        }
+        let room = timeline.room();
+        if room.is_marked_unread() {
+            room.set_unread_flag(false)
+                .await
+                .context("clearing the unread mark")?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn event_raw(&self, params: EventParams) -> Result<Json> {
+        let room = self.room(&params.room_id)?;
+        let event = room
+            .load_or_fetch_event(&event_id(&params.event_id)?, None)
+            .await
+            .context("loading the event")?;
+        raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+    }
+}

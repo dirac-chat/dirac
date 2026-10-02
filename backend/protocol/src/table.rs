@@ -1,0 +1,275 @@
+//! The command and stream tables: the one place that says which commands and
+//! streams exist, what they take and what they return.
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use ts_rs::{TS, TypeVisitor};
+
+use crate::{
+    accounts::*, auth::*, common::*, rooms::*, session::Session, timeline::*, typescript::Collector,
+};
+
+/// Whether a command or stream belongs to one account or to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// No account: the registry and app settings.
+    App,
+    /// Requires the envelope's `account`.
+    Account,
+}
+
+/// How a stream's state changes after its snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// One value, replaced as a whole by a new snapshot.
+    Value,
+    /// Values keyed by one of their fields; the snapshot is an array of
+    /// them, diffs are [`KeyedOp`]s.
+    Keyed { key: &'static str },
+    /// An ordered list; the snapshot is an array, diffs are [`ListOp`]s.
+    List,
+}
+
+pub trait Command {
+    const NAME: &'static str;
+    const SCOPE: Scope;
+    type Params: Serialize + DeserializeOwned + TS;
+    type Result: Serialize + DeserializeOwned + TS;
+}
+
+pub trait StreamDef {
+    const NAME: &'static str;
+    const SCOPE: Scope;
+    const SHAPE: Shape;
+    type Params: Serialize + DeserializeOwned + TS;
+    /// The value for [`Shape::Value`], the element otherwise.
+    type Item: Serialize + DeserializeOwned + TS;
+}
+
+/// A command or stream named in a message does not exist, or its parameters
+/// do not parse.
+#[derive(Debug)]
+pub enum ParseError {
+    Unknown(String),
+    Params {
+        name: String,
+        error: serde_json::Error,
+    },
+}
+
+impl From<ParseError> for BackendError {
+    fn from(e: ParseError) -> Self {
+        match e {
+            ParseError::Unknown(name) => BackendError::bad_request(format!("unknown: {name}")),
+            ParseError::Params { name, error } => {
+                BackendError::bad_request(format!("bad parameters for {name}: {error}"))
+            }
+        }
+    }
+}
+
+/// Parameters may be omitted when every field is optional.
+fn parse_params<T: DeserializeOwned>(name: &str, params: Value) -> Result<T, ParseError> {
+    let params = if params.is_null() {
+        Value::Object(Default::default())
+    } else {
+        params
+    };
+    serde_json::from_value(params).map_err(|error| ParseError::Params {
+        name: name.to_owned(),
+        error,
+    })
+}
+
+pub struct CommandMeta {
+    pub name: &'static str,
+    pub scope: Scope,
+    pub params_ts: fn(&ts_rs::Config) -> String,
+    pub result_ts: fn(&ts_rs::Config) -> String,
+    pub collect: fn(&mut Collector),
+}
+
+pub struct StreamMeta {
+    pub name: &'static str,
+    pub scope: Scope,
+    pub shape: Shape,
+    pub params_ts: fn(&ts_rs::Config) -> String,
+    pub item_ts: fn(&ts_rs::Config) -> String,
+    pub collect: fn(&mut Collector),
+}
+
+macro_rules! commands {
+    ($( $(#[$doc:meta])* $name:literal => $ty:ident($params:ty) -> $result:ty, $scope:ident; )*) => {
+        $(
+            $(#[$doc])*
+            pub struct $ty;
+
+            impl Command for $ty {
+                const NAME: &'static str = $name;
+                const SCOPE: Scope = Scope::$scope;
+                type Params = $params;
+                type Result = $result;
+            }
+        )*
+
+        /// A command with its parameters parsed.
+        #[derive(Debug)]
+        pub enum Request {
+            $( $ty($params), )*
+        }
+
+        impl Request {
+            pub fn parse(method: &str, params: Value) -> Result<Self, ParseError> {
+                match method {
+                    $( $name => Ok(Request::$ty(parse_params(method, params)?)), )*
+                    _ => Err(ParseError::Unknown(method.to_owned())),
+                }
+            }
+
+            pub fn name(&self) -> &'static str {
+                match self { $( Request::$ty(_) => $name, )* }
+            }
+
+            pub fn scope(&self) -> Scope {
+                match self { $( Request::$ty(_) => Scope::$scope, )* }
+            }
+        }
+
+        pub fn command_table() -> Vec<CommandMeta> {
+            vec![ $( CommandMeta {
+                name: $name,
+                scope: Scope::$scope,
+                params_ts: <$params as TS>::name,
+                result_ts: <$result as TS>::name,
+                collect: |c| {
+                    c.visit::<$params>();
+                    c.visit::<$result>();
+                },
+            }, )* ]
+        }
+    };
+}
+
+macro_rules! streams {
+    ($( $(#[$doc:meta])* $name:literal => $ty:ident($params:ty) -> $shape:expr, $item:ty, $scope:ident; )*) => {
+        $(
+            $(#[$doc])*
+            pub struct $ty;
+
+            impl StreamDef for $ty {
+                const NAME: &'static str = $name;
+                const SCOPE: Scope = Scope::$scope;
+                const SHAPE: Shape = $shape;
+                type Params = $params;
+                type Item = $item;
+            }
+        )*
+
+        /// A subscription with its parameters parsed.
+        #[derive(Debug)]
+        pub enum Subscribe {
+            $( $ty($params), )*
+        }
+
+        impl Subscribe {
+            pub fn parse(stream: &str, params: Value) -> Result<Self, ParseError> {
+                match stream {
+                    $( $name => Ok(Subscribe::$ty(parse_params(stream, params)?)), )*
+                    _ => Err(ParseError::Unknown(stream.to_owned())),
+                }
+            }
+
+            pub fn name(&self) -> &'static str {
+                match self { $( Subscribe::$ty(_) => $name, )* }
+            }
+
+            pub fn scope(&self) -> Scope {
+                match self { $( Subscribe::$ty(_) => Scope::$scope, )* }
+            }
+        }
+
+        pub fn stream_table() -> Vec<StreamMeta> {
+            vec![ $( StreamMeta {
+                name: $name,
+                scope: Scope::$scope,
+                shape: $shape,
+                params_ts: <$params as TS>::name,
+                item_ts: <$item as TS>::name,
+                collect: |c| {
+                    c.visit::<$params>();
+                    c.visit::<$item>();
+                },
+            }, )* ]
+        }
+    };
+}
+
+commands! {
+    /// The handshake: the first command a UI sends.
+    "app.hello" => AppHello(HelloParams) -> Hello, App;
+    "app.state" => AppGetState(Empty) -> AppState, App;
+
+    /// Creates a pending account for the `auth.*` commands to log in.
+    "accounts.beginLogin" => AccountsBeginLogin(Empty) -> BeginLogin, App;
+    /// Logs the account out if it can, and deletes its stores.
+    "accounts.remove" => AccountsRemove(AccountParams) -> (), App;
+    "accounts.reorder" => AccountsReorder(ReorderParams) -> (), App;
+    "accounts.setLabel" => AccountsSetLabel(SetLabelParams) -> (), App;
+    /// Records the account that is open, so the app reopens to it.
+    "accounts.setActive" => AccountsSetActive(AccountParams) -> (), App;
+
+    /// Resolves what the user typed to a homeserver and what it offers.
+    "auth.discover" => AuthDiscover(DiscoverParams) -> ServerInfo, Account;
+    "auth.loginPassword" => AuthLoginPassword(LoginPasswordParams) -> LoggedIn, Account;
+    "auth.ssoUrl" => AuthSsoUrl(SsoUrlParams) -> SsoUrl, Account;
+    "auth.loginToken" => AuthLoginToken(LoginTokenParams) -> LoggedIn, Account;
+    /// Ends the session on the homeserver. `accounts.remove` then deletes
+    /// what is stored on this device.
+    "auth.logout" => AuthLogout(Empty) -> (), Account;
+
+    "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
+    "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
+    "timeline.edit" => TimelineEdit(EditParams) -> (), Account;
+    "timeline.redact" => TimelineRedact(RedactParams) -> (), Account;
+    /// Adds the reaction, or removes it if the account already sent it.
+    "timeline.react" => TimelineReact(ReactParams) -> (), Account;
+    "timeline.retry" => TimelineRetry(ItemParams) -> (), Account;
+    "timeline.cancel" => TimelineCancel(ItemParams) -> (), Account;
+    /// Marks everything in the timeline as read.
+    "timeline.markRead" => TimelineMarkRead(MarkReadParams) -> (), Account;
+    /// The full JSON of one event, for view-source.
+    "event.raw" => EventRaw(EventParams) -> Json, Account;
+
+    "room.create" => RoomCreate(CreateRoomParams) -> RoomIdResult, Account;
+    "room.join" => RoomJoin(JoinParams) -> RoomIdResult, Account;
+    "room.leave" => RoomLeave(RoomParams) -> (), Account;
+    "room.forget" => RoomForget(RoomParams) -> (), Account;
+    "room.invite" => RoomInvite(MemberActionParams) -> (), Account;
+    "room.kick" => RoomKick(MemberActionParams) -> (), Account;
+    "room.ban" => RoomBan(MemberActionParams) -> (), Account;
+    "room.unban" => RoomUnban(MemberActionParams) -> (), Account;
+    "room.setState" => RoomSetState(SetStateParams) -> EventIdResult, Account;
+    /// State events as the backend has them stored, raw.
+    "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
+    "room.setTyping" => RoomSetTyping(TypingParams) -> (), Account;
+
+    "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+
+    "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
+}
+
+streams! {
+    /// Every account on this device.
+    "accounts" => Accounts(Empty) -> Shape::Keyed { key: "account" }, AccountSummary, App;
+
+    "session" => SessionStream(Empty) -> Shape::Value, Session, Account;
+    /// Every room the account has not left.
+    "rooms" => Rooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomSummary, Account;
+    "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
+    "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
+    "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
+    /// The users typing in a room, without the account itself.
+    "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// The content of one account data event; `null` while it does not exist.
+    "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+}

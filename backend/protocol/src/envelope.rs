@@ -1,0 +1,118 @@
+//! The message envelope. One format serves every transport; only the framing
+//! differs (structured clone on web, JSON over Tauri IPC and WebSocket).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::common::BackendError;
+
+/// UI to backend.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Up {
+    /// A command. Without an account it is app-level.
+    Req {
+        id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    /// Open a stream. The backend answers with a snapshot, then diffs.
+    Sub {
+        id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        stream: String,
+        #[serde(default)]
+        params: Value,
+    },
+    /// Close a stream.
+    Unsub { id: u32 },
+    /// The reply to an `ask`.
+    Answer {
+        id: u32,
+        #[serde(default)]
+        result: Value,
+    },
+}
+
+/// Backend to UI.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Down {
+    /// The outcome of a command.
+    Res {
+        id: u32,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<BackendError>,
+    },
+    /// The full state of a stream.
+    Snap { sub: u32, seq: u32, data: Value },
+    /// Changes to a stream since the previous message on it.
+    Diff { sub: u32, seq: u32, ops: Vec<Value> },
+    /// A stream ended because of an error. The UI may subscribe again.
+    End { sub: u32, error: BackendError },
+    /// The backend needs input from the user to finish a command.
+    Ask { id: u32, kind: AskKind, data: Value },
+    /// A one-off signal.
+    Event {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        kind: String,
+        data: Value,
+    },
+}
+
+impl Down {
+    pub fn ok(id: u32, result: Value) -> Self {
+        Down::Res {
+            id,
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: u32, error: BackendError) -> Self {
+        Down::Res {
+            id,
+            ok: false,
+            result: None,
+            error: Some(error),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskKind {
+    Uia,
+    OauthRedirect,
+    SsoRedirect,
+    ConfirmIdentityReset,
+}
+
+/// The envelope as TypeScript. Written by hand because the command and stream
+/// tables make it generic in a way a derive cannot express.
+pub(crate) const ENVELOPE_TS: &str = r#"export type Up =
+  | { t: 'req'; id: number; account?: string; method: string; params: unknown }
+  | { t: 'sub'; id: number; account?: string; stream: string; params: unknown }
+  | { t: 'unsub'; id: number }
+  | { t: 'answer'; id: number; result: unknown };
+
+export type Down =
+  | { t: 'res'; id: number; ok: true; result: unknown }
+  | { t: 'res'; id: number; ok: false; error: BackendError }
+  | { t: 'snap'; sub: number; seq: number; data: unknown }
+  | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
+  | { t: 'end'; sub: number; error: BackendError }
+  | { t: 'ask'; id: number; kind: AskKind; data: unknown }
+  | { t: 'event'; account?: string; kind: string; data: unknown };
+
+export type AskKind = 'uia' | 'oauth_redirect' | 'sso_redirect' | 'confirm_identity_reset';
+"#;
