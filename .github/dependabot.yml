@@ -42,36 +42,10 @@ updates:
           - minor
           - patch
 
-  # The Tauri shell. Its Cargo.lock is the only lockfile for the Rust code.
+  # The Tauri shell. The two local plugins in src-tauri/plugins have no lockfile
+  # of their own and are left out: their dependencies are updated by hand.
   - package-ecosystem: cargo
     directory: /src-tauri
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    labels: []
-    groups:
-      minor-and-patch:
-        update-types:
-          - minor
-          - patch
-
-  # The two local plugins are separate crates without a workspace, so each
-  # needs an entry of its own. They have no lockfile: an update here changes
-  # only the plugin's Cargo.toml, and src-tauri/Cargo.lock has to follow.
-  - package-ecosystem: cargo
-    directory: /src-tauri/plugins/tauri-plugin-connectivity
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    labels: []
-    groups:
-      minor-and-patch:
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: cargo
-    directory: /src-tauri/plugins/tauri-plugin-sharetarget
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
