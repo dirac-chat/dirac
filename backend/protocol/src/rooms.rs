@@ -217,6 +217,15 @@ pub struct SpaceChild {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct WarmParams {
+    pub room_id: String,
+    /// What the timeline will be opened with; see `TimelineParams`.
+    #[serde(default)]
+    pub show_hidden: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct MarkRoomReadParams {
     pub room_id: String,
     /// Send a private read receipt instead of a public one.

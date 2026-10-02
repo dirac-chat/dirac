@@ -791,6 +791,12 @@ export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" 
 
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
+export type WarmParams = { roomId: string, 
+/**
+ * What the timeline will be opened with; see `TimelineParams`.
+ */
+showHidden: boolean, };
+
 /** Every command: its parameters and its result. */
 export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
@@ -827,6 +833,7 @@ export interface Commands {
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
@@ -898,6 +905,7 @@ export const COMMANDS = {
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },

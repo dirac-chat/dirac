@@ -490,6 +490,7 @@ impl Inner {
         )));
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
+        active.keep(spawn(super::warm::warm_task(active.clone())));
 
         self.phase.send_replace(Phase::Active(active.clone()));
         Ok(active)

@@ -258,6 +258,11 @@ commands! {
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
+    /// Gets a room ready before it is opened: its live timeline is built and
+    /// holds a screenful of events, so that opening it shows them at once.
+    /// The UI asks when the pointer or the keyboard focus reaches a room; the
+    /// rooms with the latest activity are readied without being asked for.
+    "room.warm" => RoomWarm(WarmParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device

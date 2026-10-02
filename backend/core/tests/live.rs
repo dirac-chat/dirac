@@ -16,7 +16,7 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams, MemberActionParams,
-        RoomParams, RoomStateParams, SetStateParams,
+        RoomParams, RoomStateParams, SetStateParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
@@ -1256,6 +1256,107 @@ async fn a_new_device_is_verified_by_another() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// A room with recent activity is ready before anyone opens it: what was
+/// written while this device was off is fetched in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recent_room_is_ready_before_it_is_opened() {
+    const ENTRIES: usize = 30;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let account = &accounts[9];
+    let entries = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .filter(|(item, body)| body.starts_with("entry ") && item["eventId"].is_string())
+            .count()
+    };
+
+    // One device makes a room and is switched off.
+    let home_dir = data_dir("warm-home");
+    let home_backend = start(&home_dir).await;
+    let mut home = Ui::connect(&home_backend);
+    let judy = login(&mut home, &homeserver, account).await;
+    let room_id = home
+        .request::<p::RoomCreate>(
+            Some(&judy),
+            CreateRoomParams {
+                request: json!({ "name": "Logbook" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = home.subscribe::<p::Rooms>(Some(&judy), Empty {}).await;
+    home.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    drop(home);
+    home_backend.shutdown().await;
+    drop(home_backend);
+
+    // Another device of the account writes a screenful into the room.
+    let away_dir = data_dir("warm-away");
+    let away_backend = start(&away_dir).await;
+    let mut away = Ui::connect(&away_backend);
+    assert_eq!(login(&mut away, &homeserver, account).await, judy);
+    let rooms = away.subscribe::<p::Rooms>(Some(&judy), Empty {}).await;
+    away.wait(rooms, "the room on the other device", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let timeline = away
+        .subscribe::<p::Timeline>(Some(&judy), live_timeline(&room_id))
+        .await;
+    for entry in 0..ENTRIES {
+        away.request::<p::TimelineSend>(
+            Some(&judy),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": format!("entry {entry}") }),
+                event_type: None,
+                reply_to: None,
+            },
+        )
+        .await;
+    }
+    away.wait(timeline, "every entry to be sent", |r| {
+        (entries(r) == ENTRIES).then_some(())
+    })
+    .await;
+    drop(away);
+    away_backend.shutdown().await;
+
+    // Back on, the first device gets the newest event with the sync and
+    // nothing before it. Nobody asks for more, and the rest arrives.
+    let home_backend = start(&home_dir).await;
+    let mut home = Ui::connect(&home_backend);
+    let timeline = home
+        .subscribe::<p::Timeline>(Some(&judy), live_timeline(&room_id))
+        .await;
+    home.wait(timeline, "the room to fill in by itself", |r| {
+        (entries(r) == ENTRIES).then_some(())
+    })
+    .await;
+
+    // A room can be asked for by name too, as the UI does for the room under
+    // the pointer; one that is ready already takes nothing.
+    home.request::<p::RoomWarm>(
+        Some(&judy),
+        WarmParams {
+            room_id: room_id.clone(),
+            show_hidden: false,
+        },
+    )
+    .await;
+
+    drop(home);
+    home_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home_dir);
+    let _ = std::fs::remove_dir_all(&away_dir);
 }
 
 /// Waits until the member list has a user under a membership.

@@ -16,6 +16,7 @@ mod session;
 mod spaces;
 mod timeline;
 mod verification;
+mod warm;
 
 use std::sync::{Arc, Mutex};
 
@@ -24,10 +25,10 @@ use dirac_protocol::{
     BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete, DevicesRename,
     ErrorCode, EventRaw, MediaUpload, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
     RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest,
+    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -293,6 +294,7 @@ impl Inner {
             Request::RoomMarkRead(p) => {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
+            Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
             }

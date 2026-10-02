@@ -1,0 +1,115 @@
+//! Getting rooms ready before they are opened.
+//!
+//! Opening a room for the first time in a run reads the room's stored
+//! events, and on the web that read is slow enough to be felt. A room whose
+//! live timeline is already built opens at once. So the backend builds the
+//! timelines of the rooms most likely to be opened: the ones with the latest
+//! activity, after startup, and any room the UI says the user is about to
+//! open.
+//!
+//! A built timeline does not stay full by itself. A sync that skips part of
+//! a room's history, after the device was off or asleep, leaves the timeline
+//! with the newest events only; such a room is paged back again.
+
+use std::{sync::Arc, time::Duration};
+
+use dirac_protocol::{rooms::WarmParams, timeline::Focus};
+use matrix_sdk::{RoomState, sleep::sleep};
+use matrix_sdk_ui::room_list_service::RoomListLoadingState;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::Active;
+use crate::error::{Context, Result};
+
+/// How many events a ready timeline holds at least, unless the room has
+/// fewer: enough to fill the view without asking for more.
+const SCREENFUL: u16 = 50;
+/// How many of the most recently active rooms are readied after startup.
+const RECENT_ROOMS: usize = 8;
+/// How long after the room list has loaded the readying starts. The first
+/// sync responses come first.
+const SETTLE: Duration = Duration::from_secs(3);
+/// How long a timeline is given to take in a sync that skipped history
+/// before it is paged back.
+const AFTER_GAP: Duration = Duration::from_millis(500);
+
+impl Active {
+    /// Builds the room's live timeline and pages it back to a screenful.
+    pub(super) async fn warm(&self, params: WarmParams) -> Result<()> {
+        let timeline = self
+            .timeline(&params.room_id, &Focus::Live, Some(params.show_hidden))
+            .await?;
+        let events = timeline
+            .items()
+            .await
+            .iter()
+            .filter(|item| item.as_event().is_some())
+            .count();
+        if events < usize::from(SCREENFUL) {
+            timeline
+                .paginate_backwards(SCREENFUL)
+                .await
+                .context("loading the room's latest events")?;
+        }
+        Ok(())
+    }
+
+    async fn warm_quietly(&self, room_id: &str, show_hidden: bool) {
+        let params = WarmParams {
+            room_id: room_id.to_owned(),
+            show_hidden,
+        };
+        if let Err(error) = self.warm(params).await {
+            tracing::debug!(room = %room_id, %error.message, "could not ready the room");
+        }
+    }
+}
+
+/// Readies the rooms with the latest activity, one after another, once the
+/// room list is there, and keeps every built live timeline full after that.
+pub(super) async fn warm_task(active: Arc<Active>) {
+    let mut loading = active.room_list.loading_state();
+    while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
+        if loading.next().await.is_none() {
+            return;
+        }
+    }
+    let mut updates = active.client.subscribe_to_all_room_updates();
+    sleep(SETTLE).await;
+
+    // Newest activity first; a room without any known comes last.
+    let mut rooms: Vec<_> = active
+        .client
+        .rooms()
+        .into_iter()
+        .filter(|room| room.state() == RoomState::Joined && !room.is_space())
+        .map(|room| (room.latest_event_timestamp(), room.room_id().to_owned()))
+        .collect();
+    rooms.sort_by_key(|room| std::cmp::Reverse(room.0));
+    for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
+        active.warm_quietly(room_id.as_str(), false).await;
+    }
+
+    loop {
+        let gapped: Vec<_> = match updates.recv().await {
+            Ok(updates) => updates
+                .joined
+                .into_iter()
+                .filter(|(_, update)| update.timeline.limited)
+                .map(|(room_id, _)| room_id)
+                .collect(),
+            // What was missed may have had gaps anywhere.
+            Err(RecvError::Lagged(_)) => active.timelines.live_rooms().await,
+            Err(RecvError::Closed) => return,
+        };
+        if gapped.is_empty() {
+            continue;
+        }
+        sleep(AFTER_GAP).await;
+        for room_id in gapped {
+            for show_hidden in active.timelines.live_of(&room_id).await {
+                active.warm_quietly(room_id.as_str(), show_hidden).await;
+            }
+        }
+    }
+}

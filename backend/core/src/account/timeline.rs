@@ -69,6 +69,33 @@ pub(crate) struct Timelines {
 }
 
 impl Timelines {
+    /// The built live timelines of a room: one for each way of showing
+    /// hidden events that was asked for.
+    pub(super) async fn live_of(&self, room_id: &matrix_sdk::ruma::RoomId) -> Vec<bool> {
+        self.built
+            .lock()
+            .await
+            .iter()
+            .filter(|(key, _)| key.room_id == room_id && key.focus == Focus::Live)
+            .map(|(key, _)| key.show_hidden)
+            .collect()
+    }
+
+    /// The rooms that have a built live timeline.
+    pub(super) async fn live_rooms(&self) -> Vec<OwnedRoomId> {
+        let mut rooms: Vec<_> = self
+            .built
+            .lock()
+            .await
+            .iter()
+            .filter(|(key, _)| key.focus == Focus::Live)
+            .map(|(key, _)| key.room_id.clone())
+            .collect();
+        rooms.sort();
+        rooms.dedup();
+        rooms
+    }
+
     fn remember(&self, txn_id: &str, content: Value) {
         let mut sent = self.sent.lock().unwrap();
         if sent.len() >= REMEMBERED {
@@ -422,7 +449,7 @@ impl Active {
 
     /// The timeline for a room and focus, built on first use and kept for
     /// the commands and reopenings that follow.
-    async fn timeline(
+    pub(super) async fn timeline(
         &self,
         room_id: &str,
         focus: &Focus,
