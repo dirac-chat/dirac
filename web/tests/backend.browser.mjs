@@ -78,7 +78,9 @@ const login = async (page, account) => {
     () => undefined,
     (error) => error.message
   );
-  assert.match(refused ?? '', /Invalid username or password/i);
+  // Each homeserver words the refusal its own way; all of them name the
+  // password.
+  assert.match(refused ?? '', /password/i);
   const loggedIn = await request(
     page,
     'auth.loginPassword',

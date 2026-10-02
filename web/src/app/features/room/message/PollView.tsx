@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Box, Text, color, config } from 'folds';
+import { Box, Text, color, config, toRem } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
@@ -98,7 +98,9 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
       gap="200"
       data-testid="poll"
       style={{
-        width: '100%',
+        // A message is as wide as what it holds; a poll takes room for its
+        // answers and their bars, as far as the room is wide.
+        width: toRem(420),
         maxWidth: '100%',
         minWidth: 0,
         boxSizing: 'border-box',
