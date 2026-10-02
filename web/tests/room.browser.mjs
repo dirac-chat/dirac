@@ -181,6 +181,39 @@ const run = async (page) => {
   await image.waitFor(PATIENCE);
   await eventually(() => image.evaluate((img) => img.complete && img.naturalWidth > 0));
 
+  // A file is attached and sent with what was typed as its caption: one
+  // message, with the picture's details, that shows as soon as it is sent.
+  const attach = async (name, color) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: png(48, color) });
+    await page.getByText(name).first().waitFor(PATIENCE);
+  };
+  await attach('chart.png', [20, 160, 90]);
+  await composer.click();
+  await page.keyboard.type('the numbers');
+  await page.keyboard.press('Enter');
+  const chart = message('the numbers');
+  await chart.waitFor(PATIENCE);
+  await eventually(() =>
+    chart
+      .locator('img')
+      .first()
+      .evaluate((img) => img.complete && img.naturalWidth > 0)
+  );
+  await eventually(async () =>
+    (
+      await friend.latest(talk)
+    ).some(
+      (event) =>
+        event.content?.msgtype === 'm.image' &&
+        event.content.body === 'the numbers' &&
+        event.content.filename === 'chart.png' &&
+        event.content.url?.startsWith('mxc://') &&
+        event.content.info?.w === 48
+    )
+  );
+
   // Someone typing is announced, and the announcement goes away.
   await friend.setTyping(talk, true);
   await page.getByText('is typing...').waitFor(PATIENCE);
@@ -220,6 +253,39 @@ const run = async (page) => {
     entries,
     Array.from({ length: HISTORY }, (_, index) => index + 1)
   );
+
+  // In an encrypted room nothing readable reaches the homeserver: neither the
+  // text nor the file. This device reads both back.
+  const vault = await me.createRoom({
+    name: 'Vault',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+  await composer.click();
+  await page.keyboard.type('the combination is 12-34');
+  await page.keyboard.press('Enter');
+  await message('the combination is 12-34').waitFor(PATIENCE);
+  await attach('blueprint.png', [90, 60, 200]);
+  await composer.click();
+  await page.keyboard.press('Enter');
+  const blueprint = timeline.locator('img[alt="blueprint.png"]');
+  await blueprint.waitFor(PATIENCE);
+  await eventually(() => blueprint.evaluate((img) => img.complete && img.naturalWidth > 0));
+  const stored = await eventually(async () => {
+    const events = (await me.latest(vault, 20)).filter(
+      (event) => event.sender === me.userId && event.state_key === undefined
+    );
+    return events.length >= 2 ? events : undefined;
+  });
+  assert.ok(
+    stored.every((event) => event.type === 'm.room.encrypted'),
+    `sent in the clear: ${stored.map((event) => event.type)}`
+  );
+  assert.ok(!JSON.stringify(stored).includes('combination'));
 
   // Coming back to the first room finds it as it was left.
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
@@ -264,7 +330,15 @@ try {
     await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT });
   }
   console.log(
-    JSON.stringify({ browser: browserName, read: true, write: true, media: true, paging: true })
+    JSON.stringify({
+      browser: browserName,
+      read: true,
+      write: true,
+      media: true,
+      files: true,
+      encrypted: true,
+      paging: true,
+    })
   );
   await context.close();
 } finally {

@@ -217,6 +217,13 @@ export default defineConfig(({ mode }) => ({
   ],
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
+    // Found late, inside a worker and in generated styles. Naming them here
+    // keeps the dev server from reloading the page when they are first used.
+    include: [
+      'gifuct-js',
+      'wasm-webp/dist/esm/webp-wasm.js',
+      '@vanilla-extract/recipes/createRuntimeFn',
+    ],
     esbuildOptions: {
       define: {
         global: 'globalThis',

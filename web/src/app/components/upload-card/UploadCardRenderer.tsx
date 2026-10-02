@@ -26,7 +26,6 @@ import { UploadCard, UploadCardError, UploadCardProgress } from './UploadCard';
 import * as css from './UploadCard.css';
 import { UPLOAD_ITEM_DRAG_TYPE, UploadItemDragData, isUploadItemDragData } from './reorder';
 import { UploadStatus, UploadSuccess, useBindUploadAtom } from '../../state/upload';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { TUploadContent } from '../../utils/matrix';
 import { bytesToSize, getFileTypeIcon } from '../../utils/common';
 import { getFileName } from '../../utils/fileName';
@@ -166,13 +165,12 @@ export function UploadCardRenderer({
   count,
   onMove,
 }: UploadCardRendererProps) {
-  const mx = useMatrixClient();
   const mediaConfig = useMediaConfig();
   const allowSize = mediaConfig['m.upload.size'] || Infinity;
 
   const uploadAtom = roomUploadAtomFamily(fileItem.file);
   const { metadata, compression } = fileItem;
-  const { upload, startUpload, cancelUpload } = useBindUploadAtom(mx, uploadAtom, isEncrypted);
+  const { upload, startUpload, cancelUpload } = useBindUploadAtom(uploadAtom, isEncrypted);
   const { file } = upload;
   const fileSizeExceeded = file.size >= allowSize;
   const held = compression?.held === true;

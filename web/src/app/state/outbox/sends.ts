@@ -1,7 +1,9 @@
-import { IContent, MsgType, RelationType } from 'matrix-js-sdk';
 import { getMentionContent } from '../../utils/room';
 import type { IReplyDraft } from '../room/roomInputDrafts';
 import type { MediaOutboxEntry } from './outbox';
+
+/** The content of a message, as it is sent. */
+export type MsgContent = Record<string, unknown>;
 
 /**
  * Turn an entry's built attachment contents into the events to send, in send
@@ -23,13 +25,13 @@ import type { MediaOutboxEntry } from './outbox';
  */
 export const buildOutboxSendContents = (
   entry: Pick<MediaOutboxEntry, 'caption' | 'replyTo'>,
-  contents: IContent[],
+  contents: MsgContent[],
   ownUserId: string | null
-): IContent[] => {
+): MsgContent[] => {
   const { caption, replyTo } = entry;
   const trailingText = !!caption && contents.length >= 2;
-  const all: IContent[] = trailingText
-    ? [...contents, { msgtype: MsgType.Text, body: '' }]
+  const all: MsgContent[] = trailingText
+    ? [...contents, { msgtype: 'm.text', body: '' }]
     : contents;
 
   let textIndex = -1;
@@ -41,7 +43,7 @@ export const buildOutboxSendContents = (
     // Always ship an `m.mentions` (empty when nothing else sets one): its
     // absence makes servers fall back to the legacy body-matching push rules,
     // which would ping people whose name happens to be in a file name.
-    const content: IContent = { ...baseContent, 'm.mentions': {} };
+    const content: MsgContent = { ...baseContent, 'm.mentions': {} };
     if (index === textIndex && caption) {
       // On a file, `filename` (set by the content builders) stays the file
       // name, so a differing `body` renders as a caption on spec-compliant
@@ -70,19 +72,18 @@ export const buildOutboxSendContents = (
 };
 
 /**
- * Build an `m.sticker` send with the same reply / thread shape as a composer
- * text send: the reply relation and the replied-to sender's mention when a
- * reply draft is open, and the thread from a thread reply draft or the open
- * thread. `m.mentions` is always set (empty when nobody is mentioned) so the
- * sticker's label never falls back to the legacy body-matching push rules.
+ * Build an `m.sticker` send with the same reply shape as a composer text
+ * send: the reply relation and the replied-to sender's mention when a reply
+ * draft is open. `m.mentions` is always set (empty when nobody is mentioned)
+ * so the sticker's label never falls back to the legacy body-matching push
+ * rules.
  */
 export const buildStickerSend = (
-  sticker: { body: string; url: string; info: IContent },
+  sticker: { body: string; url: string; info: MsgContent },
   replyDraft: IReplyDraft | undefined,
-  threadRootId: string | undefined,
   ownUserId: string | null
-): { content: IContent; threadId: string | undefined } => {
-  const content: IContent = {
+): MsgContent => {
+  const content: MsgContent = {
     body: sticker.body,
     url: sticker.url,
     info: sticker.info,
@@ -98,9 +99,5 @@ export const buildStickerSend = (
       },
     };
   }
-  const threadId =
-    replyDraft?.relation?.rel_type === RelationType.Thread
-      ? replyDraft.relation.event_id
-      : threadRootId;
-  return { content, threadId };
+  return content;
 };

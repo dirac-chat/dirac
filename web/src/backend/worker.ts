@@ -35,6 +35,16 @@ const attach = (port: TabPort) => {
     connected = true;
   };
   const queued: unknown[] = [];
+  // A file the tab hands over is kept for the command that names it; every
+  // other message is the protocol's.
+  const handle = (message: unknown) => {
+    const file = message as { t?: string; id?: string; data?: ArrayBuffer };
+    if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
+      backend?.putFile(file.id, new Uint8Array(file.data));
+      return;
+    }
+    backend?.receive(id, message);
+  };
 
   // eslint-disable-next-line no-param-reassign
   port.onmessage = (event) => {
@@ -45,13 +55,13 @@ const attach = (port: TabPort) => {
       scope.navigator.locks?.request(message.lock, () => backend?.disconnect(id));
       return;
     }
-    if (connected) backend?.receive(id, message);
+    if (connected) handle(message);
     else queued.push(message);
   };
 
   const start = () => {
     connect();
-    queued.splice(0).forEach((message) => backend?.receive(id, message));
+    queued.splice(0).forEach(handle);
   };
   if (backend || failure !== undefined) start();
   else early.push(start);

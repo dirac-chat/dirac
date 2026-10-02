@@ -7,7 +7,8 @@ type RoomInputAddButtonProps = {
   disabled?: boolean;
   onPickFile: () => void;
   onPickPhoto: () => void;
-  onCreatePoll: () => void;
+  /** Absent where polls cannot be created. */
+  onCreatePoll?: () => void;
 };
 
 /**
@@ -44,6 +45,7 @@ export function RoomInputAddButton({
         variant="SurfaceVariant"
         size="300"
         radii="300"
+        aria-label="Attach"
         // Keep the soft keyboard / editor focus when opening the drawer or the
         // file picker, so it returns after picking instead of staying gone.
         onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
@@ -72,15 +74,17 @@ export function RoomInputAddButton({
             >
               <Text size="T300">Files</Text>
             </MenuItem>
-            <MenuItem
-              size="300"
-              variant="Surface"
-              radii="300"
-              onClick={() => select(onCreatePoll)}
-              before={<Icon size="100" src={Icons.OrderList} />}
-            >
-              <Text size="T300">Create poll</Text>
-            </MenuItem>
+            {onCreatePoll && (
+              <MenuItem
+                size="300"
+                variant="Surface"
+                radii="300"
+                onClick={() => select(onCreatePoll)}
+                before={<Icon size="100" src={Icons.OrderList} />}
+              >
+                <Text size="T300">Create poll</Text>
+              </MenuItem>
+            )}
           </Box>
         </MobileActionMenu>
       )}

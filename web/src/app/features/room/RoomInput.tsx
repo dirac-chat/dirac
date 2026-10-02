@@ -1,5 +1,6 @@
 import React, {
   KeyboardEventHandler,
+  RefObject,
   forwardRef,
   useCallback,
   useEffect,
@@ -7,11 +8,27 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useSetAtom } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant, Node, Range } from 'slate';
-import { Box, Icon, IconButton, Icons, Line, Text, config } from 'folds';
+import {
+  Box,
+  Dialog,
+  Icon,
+  IconButton,
+  Icons,
+  Line,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
+  Scroll,
+  Text,
+  config,
+  toRem,
+} from 'folds';
+import { monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
 import { PackImageReader } from '../../plugins/custom-emoji';
 
 import {
@@ -44,10 +61,41 @@ import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
+import { useFilePicker } from '../../hooks/useFilePicker';
+import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
+import { useFileDropZone } from '../../hooks/useFileDrop';
+import { TUploadContent } from '../../utils/matrix';
 import {
+  TUploadCaption,
+  TUploadItem,
+  TUploadMetadata,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
+  roomIdToUploadItemsAtomFamily,
+  roomUploadAtomFamily,
 } from '../../state/room/roomInputDrafts';
+import { UploadCardRenderer } from '../../components/upload-card';
+import { isUploadItemDragData, reorderIndex } from '../../components/upload-card/reorder';
+import { UploadBoard, UploadBoardContent, UploadBoardHeader } from '../../components/upload-board';
+import { Upload, UploadStatus, createUploadFamilyObserverAtom } from '../../state/upload';
+import { useImageCompression } from './useImageCompression';
+import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
+import {
+  inspectAnimatedImageFile,
+  shouldAttemptAnimatedThumbnailPreparation,
+} from '../../utils/media/animatedImage';
+import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
+import {
+  MediaOutboxEntry,
+  createOutboxEntry,
+  outboxAtom,
+  registerOutboxThumbnailClient,
+} from '../../state/outbox';
+import { buildStickerSend } from '../../state/outbox/sends';
+import { RoomOutboxTray } from '../outbox';
+import { textToDraft } from '../share/stageShare';
+import { useMediaConfig } from '../../hooks/useMediaConfig';
+import { RoomInputAddButton } from './RoomInputAddButton';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
@@ -88,6 +136,11 @@ const LIVE: Focus = { t: 'live' };
 
 interface RoomInputProps {
   editor: Editor;
+  /** Dropping files anywhere on this element attaches them. */
+  fileDropContainerRef: RefObject<HTMLElement>;
+  roomName: string;
+  /** Files for an encrypted room are encrypted before they leave the device. */
+  encrypted: boolean;
   roomId: string;
   direct: boolean;
   /** The message being edited, as it was when editing began. */
@@ -101,7 +154,20 @@ interface RoomInputProps {
   onInlineEmojiOpenChange?: (open: boolean) => void;
 }
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
-  ({ editor, roomId, direct, editItem, onEdit, onInlineEmojiOpenChange }, ref) => {
+  (
+    {
+      editor,
+      fileDropContainerRef,
+      roomId,
+      roomName,
+      encrypted,
+      direct,
+      editItem,
+      onEdit,
+      onInlineEmojiOpenChange,
+    },
+    ref
+  ) => {
     const ownUserId = useAccount();
     const command = useCommand();
     const focus = LIVE;
@@ -138,9 +204,263 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const sendTypingStatus = useTypingNotice(roomId);
 
+    const [uploadBoard, setUploadBoard] = useState(true);
+    const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(roomId));
+    const selectedFilesRef = useRef(selectedFiles);
+    const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>();
+    const initializedAnimatedUploadsRef = useRef(new Set<string>());
+    const uploadFamilyObserverAtom = createUploadFamilyObserverAtom(
+      roomUploadAtomFamily,
+      selectedFiles.map((f) => f.file)
+    );
+    const setOutbox = useSetAtom(outboxAtom);
+    // Same limit (and same `>=` comparison) the upload card uses for its
+    // `fileSizeExceeded` error and "Compress to send" rescue.
+    const mediaConfig = useMediaConfig();
+    const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
+
+    const replaceUploadItem = useCallback(
+      (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
+        const current = selectedFilesRef.current.find((item) => item.id === itemId);
+        if (!current) return;
+        setSelectedFiles({
+          type: 'REPLACE',
+          item: current,
+          replacement: replace(current),
+        });
+      },
+      [setSelectedFiles]
+    );
+
+    const {
+      buildItems: buildUploadItems,
+      toggleVariant: toggleCompressionVariant,
+      rescue: rescueCompression,
+      dialog: compressionDialog,
+    } = useImageCompression({
+      encrypted,
+      selectedFiles,
+      selectedFilesRef,
+      replaceUploadItem,
+    });
+
+    const handleFiles = useCallback(
+      async (files: File[]) => {
+        setUploadBoard(true);
+        const fileItems = await buildUploadItems(files);
+        setSelectedFiles({
+          type: 'PUT',
+          item: fileItems,
+        });
+      },
+      [setSelectedFiles, buildUploadItems]
+    );
+    const pickFile = useFilePicker(handleFiles, true);
+    const handlePaste = useFilePasteHandler(handleFiles);
+    const dropZoneVisible = useFileDropZone(fileDropContainerRef, handleFiles);
+
     const [hideStickerBtn, setHideStickerBtn] = useState(document.body.clientWidth < 500);
 
     const isComposing = useComposingCheck();
+
+    if (!animatedThumbnailClientRef.current) {
+      animatedThumbnailClientRef.current = new AnimatedThumbnailWorkerClient(
+        ({ jobId, result, inspection }) => {
+          replaceUploadItem(jobId, (item) => ({
+            ...item,
+            animatedImage: inspection ?? item.animatedImage,
+            animatedThumbnail: {
+              ...item.animatedThumbnail,
+              ...result,
+            },
+          }));
+        }
+      );
+    }
+
+    useEffect(() => {
+      selectedFilesRef.current = selectedFiles;
+    }, [selectedFiles]);
+
+    // The board lists files in send order, top to bottom — the same order they
+    // will take in the timeline right above it — so a new file is appended at
+    // the bottom, nearest the composer. A plain overflow container keeps the
+    // viewport where it was, so once the list overflows a new file would land
+    // off-screen with no cue. Follow the list whenever it grows, chat-log
+    // style; removals, reorders and in-place replacements leave the scroll
+    // position alone.
+    const uploadBoardScrollRef = useRef<HTMLDivElement>(null);
+    const uploadBoardCountRef = useRef(selectedFiles.length);
+    useLayoutEffect(() => {
+      const grew = selectedFiles.length > uploadBoardCountRef.current;
+      uploadBoardCountRef.current = selectedFiles.length;
+      const scroll = uploadBoardScrollRef.current;
+      if (grew && scroll) {
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+    }, [selectedFiles]);
+
+    const handleMoveUpload = useCallback(
+      (itemId: string, toIndex: number) => {
+        // By id, not by object: compression, encryption and thumbnail work all
+        // REPLACE items asynchronously, so a reference taken from the render
+        // (or from `selectedFilesRef`) can be stale by the time a drop lands.
+        setSelectedFiles({ type: 'MOVE', match: (item) => item.id === itemId, index: toIndex });
+      },
+      [setSelectedFiles]
+    );
+
+    // Card-to-card drags inside the board. The monitor is app-global, so it is
+    // keyed on the upload-item payload; a drop belonging to another mounted
+    // composer matches nothing in this room's list and the MOVE is a no-op.
+    useEffect(
+      () =>
+        monitorForElements({
+          canMonitor: ({ source }) => isUploadItemDragData(source.data),
+          onDrop: ({ source, location }) => {
+            const target = location.current.dropTargets[0];
+            if (!target) return;
+            if (!isUploadItemDragData(source.data) || !isUploadItemDragData(target.data)) return;
+            const edge = extractClosestEdge(target.data);
+            handleMoveUpload(
+              source.data.itemId,
+              reorderIndex(source.data.index, target.data.index, edge)
+            );
+          },
+        }),
+      [handleMoveUpload]
+    );
+
+    useEffect(
+      () => () => {
+        animatedThumbnailClientRef.current?.terminate();
+        initializedAnimatedUploadsRef.current.clear();
+      },
+      []
+    );
+
+    useEffect(() => {
+      selectedFiles.forEach((fileItem) => {
+        if (!fileItem.originalFile.type.startsWith('image')) return;
+        if (initializedAnimatedUploadsRef.current.has(fileItem.id)) return;
+
+        initializedAnimatedUploadsRef.current.add(fileItem.id);
+        replaceUploadItem(fileItem.id, (item) => ({
+          ...item,
+          animatedThumbnail: {
+            ...item.animatedThumbnail,
+            status: 'queued',
+            startedAt: item.animatedThumbnail.startedAt ?? Date.now(),
+            updatedAt: Date.now(),
+            progress: 0,
+            reason: 'Inspecting image upload for animated thumbnail generation',
+          },
+        }));
+
+        (async () => {
+          const inspection = await inspectAnimatedImageFile(fileItem.originalFile);
+          const shouldAttempt = shouldAttemptAnimatedThumbnailPreparation(inspection);
+
+          replaceUploadItem(fileItem.id, (item) => {
+            const nextAnimatedThumbnail: AnimatedThumbnailPrepResult = shouldAttempt
+              ? {
+                  ...item.animatedThumbnail,
+                  status: 'queued',
+                  attempted: true,
+                  updatedAt: Date.now(),
+                  reason: 'Queued animated thumbnail generation',
+                }
+              : {
+                  status: 'idle',
+                  attempted: false,
+                  startedAt: item.animatedThumbnail.startedAt,
+                  updatedAt: Date.now(),
+                  progress: 1,
+                  reason: inspection.animated
+                    ? 'Animated thumbnail generation is not needed for this upload'
+                    : 'Image is not animated',
+                };
+
+            return {
+              ...item,
+              animatedImage: inspection,
+              animatedThumbnail: nextAnimatedThumbnail,
+            };
+          });
+
+          if (shouldAttempt && selectedFilesRef.current.some((item) => item.id === fileItem.id)) {
+            animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
+          }
+        })().catch((error) => {
+          replaceUploadItem(fileItem.id, (item) => ({
+            ...item,
+            animatedThumbnail: {
+              status: 'failed',
+              attempted: true,
+              startedAt: item.animatedThumbnail.startedAt,
+              updatedAt: Date.now(),
+              progress: 1,
+              reason:
+                error instanceof Error ? error.message : 'Animated thumbnail inspection failed',
+            },
+          }));
+        });
+      });
+    }, [selectedFiles, replaceUploadItem]);
+
+    const handleFileMetadata = useCallback(
+      (fileItem: TUploadItem, metadata: TUploadMetadata) => {
+        replaceUploadItem(fileItem.id, (item) => ({ ...item, metadata }));
+      },
+      [replaceUploadItem]
+    );
+
+    const handleRemoveUpload = useCallback(
+      (upload: TUploadContent | TUploadContent[]) => {
+        const uploads = Array.isArray(upload) ? upload : [upload];
+        const removedItems = selectedFilesRef.current.filter((f) =>
+          uploads.find((candidate) => candidate === f.file)
+        );
+        setSelectedFiles({
+          type: 'DELETE',
+          item: removedItems,
+        });
+        removedItems.forEach((item) => {
+          initializedAnimatedUploadsRef.current.delete(item.id);
+          animatedThumbnailClientRef.current?.cancel(item.id);
+          animatedThumbnailClientRef.current?.forget(item.id);
+          roomUploadAtomFamily.remove(item.file);
+        });
+      },
+      [setSelectedFiles]
+    );
+
+    const handleCancelUpload = (uploads: Upload[]) => {
+      uploads.forEach((upload) => {
+        if (upload.status === UploadStatus.Loading) upload.task.cancel();
+      });
+      handleRemoveUpload(uploads.map((upload) => upload.file));
+    };
+
+    // Cheap undo for a cancelled outbox entry: the message text and the reply
+    // it was answering come back to the composer, but only if nothing has been
+    // typed since (plain text only — the formatting died with the entry).
+    const restoreCancelledEntry = useCallback(
+      (entry: MediaOutboxEntry) => {
+        if (!isEmptyEditor(editor)) return;
+        // Never clobber a reply the user has picked in the meantime.
+        if (entry.replyTo && !replyDraft) setReplyDraft(entry.replyTo);
+        const text = entry.caption?.body;
+        if (!text) return;
+        Transforms.select(editor, {
+          anchor: Editor.start(editor, []),
+          focus: Editor.end(editor, []),
+        });
+        editor.insertFragment(textToDraft(text));
+        moveCursor(editor);
+      },
+      [editor, replyDraft, setReplyDraft]
+    );
 
     useElementSizeObserver(
       useCallback(() => document.body, []),
@@ -287,6 +607,58 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         })
       );
       let msgType = 'm.text';
+      const hasFiles = selectedFilesRef.current.length > 0;
+
+      // Two staging states block the hand-off to the outbox, and both are a
+      // pure no-op — nothing is consumed, so the text, the files and the reply
+      // all survive untouched:
+      //
+      // - a compression-held item: its `file` is still the plaintext,
+      //   unconverted staging blob (encryption and HEIC→JPEG only happen when
+      //   the hold resolves), so enqueueing it would ship plaintext into an
+      //   encrypted room. The card is showing why, and it resolves in seconds.
+      // - an oversize item: the card's "Compress to send" rescue is the way
+      //   out, and it only exists while the item is still staged.
+      if (
+        hasFiles &&
+        selectedFilesRef.current.some(
+          (item) => item.compression?.held === true || item.file.size >= maxUploadSize
+        )
+      ) {
+        return;
+      }
+
+      // Hand the staged files (and the composer text folded onto the first one)
+      // to the outbox, which owns uploading, content building and sending from
+      // here on. Everything below is synchronous, so the composer is free the
+      // instant the user hits send — including while uploads are still running.
+      const enqueueAttachments = (caption?: TUploadCaption) => {
+        const items = selectedFilesRef.current;
+        if (items.length === 0) return;
+        const entry = createOutboxEntry({
+          roomId,
+          items,
+          caption,
+          replyTo: replyDraft,
+        });
+        registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
+        setOutbox({ type: 'ADD', entry });
+        // Ownership hand-off, deliberately not `handleRemoveUpload`: the entry
+        // still needs these files' upload atoms (adopting an upload the board
+        // already started) and their animated-thumbnail jobs, so neither may be
+        // torn down here. The manager releases them when the entry leaves.
+        selectedFilesRef.current = [];
+        setSelectedFiles({ type: 'DELETE', item: items });
+        items.forEach((item) => initializedAnimatedUploadsRef.current.delete(item.id));
+      };
+
+      // A slash command is text-shaped and never folds into an attachment: send
+      // any attached files as bare media and let the command run on its own.
+      if (commandName && hasFiles) {
+        enqueueAttachments();
+        // The reply relation left with the files.
+        setReplyDraft(undefined);
+      }
 
       if (commandName) {
         plainText = trimCommand(commandName, plainText);
@@ -309,6 +681,33 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         // The other commands have not moved to the backend yet. The text
         // stays in the composer rather than being sent as a message.
         pushNotice(`The /${commandName} command is not available yet`, 'error');
+        return;
+      }
+
+      // No command: a message with attachments hands its text to the outbox,
+      // which sends it as a caption on a single file or as its own text event
+      // after two or more (see `buildOutboxSendContents`). Either way the text
+      // travels with the entry, so it lives and dies with its media.
+      if (!commandName && hasFiles) {
+        let caption: TUploadCaption | undefined;
+        if (plainText !== '') {
+          const captionMentions = collectMentions(ownUserId, editor);
+          if (replyDraft && replyDraft.userId !== ownUserId) {
+            captionMentions.users.add(replyDraft.userId);
+          }
+          caption = {
+            body: plainText,
+            formattedBody: customHtmlEqualsPlainText(customHtml, plainText)
+              ? undefined
+              : customHtml,
+            mentions: getMentionContent(Array.from(captionMentions.users), captionMentions.room),
+          };
+        }
+        enqueueAttachments(caption);
+        resetEditor(editor);
+        resetEditorHistory(editor);
+        setReplyDraft(undefined);
+        sendTypingStatus(false);
         return;
       }
 
@@ -360,6 +759,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editItem,
       cancelEdit,
       pushNotice,
+      setSelectedFiles,
+      setOutbox,
+      maxUploadSize,
     ]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
@@ -423,21 +825,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ) => {
-      const content: Record<string, JsonValue> = {
-        body: image?.body || label || shortcode,
-        url: mxc,
-        info: (image?.info ?? {}) as JsonValue,
-        'm.mentions': getMentionContent(
-          replyDraft && replyDraft.userId !== ownUserId ? [replyDraft.userId] : [],
-          false
-        ) as JsonValue,
-      };
+      const content = buildStickerSend(
+        { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
+        replyDraft,
+        ownUserId
+      );
       command('timeline.send', {
         roomId,
         focus,
-        content,
+        content: content as JsonValue,
         eventType: 'm.sticker',
-        replyTo: replyDraft?.eventId,
       }).catch(logSendError);
       setReplyDraft(undefined);
     };
@@ -659,6 +1056,67 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     return (
       <div ref={ref}>
+        <RoomOutboxTray roomId={roomId} onRestoreEntry={restoreCancelledEntry} />
+        {selectedFiles.length > 0 && (
+          <UploadBoard
+            header={
+              <UploadBoardHeader
+                open={uploadBoard}
+                onToggle={() => setUploadBoard(!uploadBoard)}
+                uploadFamilyObserverAtom={uploadFamilyObserverAtom}
+                onCancel={handleCancelUpload}
+                onClickSend={submit}
+                // In edit mode `submit` would run the edit branch and leave the
+                // staged files behind. The files send once edit mode is left.
+                sendDisabled={editing}
+              />
+            }
+          >
+            {uploadBoard && (
+              <Scroll ref={uploadBoardScrollRef} size="300" hideTrack visibility="Hover">
+                <UploadBoardContent>
+                  {selectedFiles.map((fileItem, index) => (
+                    <UploadCardRenderer
+                      key={fileItem.id}
+                      index={index}
+                      count={selectedFiles.length}
+                      onMove={handleMoveUpload}
+                      isEncrypted={!!fileItem.encInfo}
+                      fileItem={fileItem}
+                      setMetadata={handleFileMetadata}
+                      onRemove={handleRemoveUpload}
+                      onToggleCompression={toggleCompressionVariant}
+                      onRescueCompression={rescueCompression}
+                    />
+                  ))}
+                </UploadBoardContent>
+              </Scroll>
+            )}
+          </UploadBoard>
+        )}
+        <Overlay
+          open={dropZoneVisible}
+          backdrop={<OverlayBackdrop />}
+          style={{ pointerEvents: 'none' }}
+        >
+          <OverlayCenter>
+            <Dialog variant="Primary">
+              <Box
+                direction="Column"
+                justifyContent="Center"
+                alignItems="Center"
+                gap="500"
+                style={{ padding: toRem(60) }}
+              >
+                <Icon size="600" src={Icons.File} />
+                <Text size="H4" align="Center">
+                  {`Drop Files in "${roomName || 'Room'}"`}
+                </Text>
+                <Text align="Center">Drag and drop files here or click for selection dialog</Text>
+              </Box>
+            </Dialog>
+          </OverlayCenter>
+        </Overlay>
         {autocompleteQuery?.prefix === AutocompletePrefix.RoomMention && (
           <RoomMentionAutocomplete
             roomId={roomId}
@@ -691,6 +1149,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           placeholder="Send a message..."
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
+          onPaste={handlePaste}
+          before={
+            <RoomInputAddButton
+              disabled={editing}
+              onPickFile={() => pickFile('*')}
+              onPickPhoto={() => pickFile('image/*,video/*')}
+            />
+          }
           top={
             <>
               <DownloadToasts />
@@ -842,6 +1308,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             {renderEmojiBoard(true)}
           </div>
         )}
+        {compressionDialog}
       </div>
     );
   }

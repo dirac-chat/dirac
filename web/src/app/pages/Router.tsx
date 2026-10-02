@@ -38,6 +38,8 @@ import { Create } from './client/create';
 import { Inbox, Invites } from './client/inbox';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { CreateRoomModalRenderer } from '../features/create-room';
+import { OutboxManager } from '../features/outbox';
+import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
@@ -142,6 +144,7 @@ export const createRouter = (
                 <ClientBindAtoms>
                   <ClientRoomsNotificationPreferences>
                     <ClientCapabilities>
+                      <ConnectionStateBinder />
                       <ClientLayout
                         nav={
                           <MobileFriendlyClientNav>
@@ -157,6 +160,9 @@ export const createRouter = (
                       </ClientLayout>
                       {/* Each client feature gets its own boundary, so one that
                           crashes can't take the rest of the client down with it. */}
+                      <FeatureErrorBoundary label="Message sending">
+                        <OutboxManager />
+                      </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Create room">
                         <CreateRoomModalRenderer />
                       </FeatureErrorBoundary>

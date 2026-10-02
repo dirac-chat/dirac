@@ -1,10 +1,10 @@
 import { atom } from 'jotai';
-import { SyncState } from 'matrix-js-sdk';
+import { SyncState } from '../../backend/protocol.gen';
 
 export type ConnectionState = {
-  /** Latest `ClientEvent.Sync` state; `null` until the first one arrives. */
+  /** What the account's sync is doing; `null` until the backend has said. */
   syncState: SyncState | null;
-  /** The state that preceded it; `undefined` before the first sync event. */
+  /** The state that preceded it; `undefined` before the first one. */
   previousSyncState: SyncState | null | undefined;
   /**
    * The device reported itself offline and no sync has succeeded since. Sync
@@ -30,16 +30,14 @@ export const initialConnectionState = (): ConnectionState => ({
 export const connectionStateAtom = atom<ConnectionState>(initialConnectionState());
 
 export const syncStateConnected = (state: SyncState | null): boolean =>
-  state === SyncState.Prepared || state === SyncState.Syncing || state === SyncState.Catchup;
+  state === 'running' || state === 'idle';
 
 /**
- * Whether the client is connected enough to accept sends. `RECONNECTING`,
- * `ERROR` and `STOPPED` are the disconnected states.
+ * Whether the account is connected enough for uploads to make sense. An
+ * `error` or `offline` sync is not.
  *
- * A `null` sync state — nothing heard from the client yet — counts as
- * connected. The gate must not flash over the composer during startup, and a
- * send before the client is `PREPARED` is not reachable anyway: the room view
- * only mounts once ClientRoot has seen `PREPARED`.
+ * A `null` sync state — nothing heard from the backend yet — counts as
+ * connected, so that nothing flashes during startup.
  */
 export const isConnected = ({ syncState, offline }: ConnectionState): boolean => {
   if (offline) return false;

@@ -1,7 +1,7 @@
 /* eslint-disable no-console */
 
-import { IContent, MatrixClient, MsgType } from 'matrix-js-sdk';
 import to from 'await-to-js';
+import { ENCRYPTED_MIME_TYPE, Uploader } from '../../utils/upload';
 import {
   IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
@@ -59,8 +59,18 @@ const getElementThumbnailDimensions = (width: number, height: number): [number, 
 const getImageThumbnailMimeType = (mimeType: string): string =>
   mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
 
+/** The content of a message, as it is sent. */
+export type MsgContent = Record<string, unknown>;
+
+const MsgType = {
+  Image: 'm.image',
+  Video: 'm.video',
+  Audio: 'm.audio',
+  File: 'm.file',
+} as const;
+
 const uploadThumbnailContent = async (
-  mx: MatrixClient,
+  uploader: Uploader,
   thumbnail: Blob,
   dimensions: [number, number],
   encrypt: boolean
@@ -69,8 +79,9 @@ const uploadThumbnailContent = async (
   const thumbnailFile = encThumbData?.file ?? thumbnail;
   if (!thumbnailFile) throw new Error('Can not create thumbnail!');
 
-  const data = await mx.uploadContent(thumbnailFile);
-  const thumbMxc = data?.content_uri;
+  const thumbMxc = await uploader(thumbnailFile, {
+    mimeType: encThumbData ? ENCRYPTED_MIME_TYPE : undefined,
+  }).promise;
   if (!thumbMxc) throw new Error('Failed when uploading thumbnail!');
   const thumbnailContent = getThumbnailContent({
     thumbnail,
@@ -83,7 +94,7 @@ const uploadThumbnailContent = async (
 };
 
 const generateThumbnailContent = async (
-  mx: MatrixClient,
+  uploader: Uploader,
   img: HTMLImageElement | HTMLVideoElement,
   dimensions: [number, number],
   encrypt: boolean,
@@ -91,7 +102,7 @@ const generateThumbnailContent = async (
 ): Promise<IThumbnailContent> => {
   const thumbnail = await getThumbnail(img, ...dimensions, thumbnailMimeType);
   if (!thumbnail) throw new Error('Can not create thumbnail!');
-  return uploadThumbnailContent(mx, thumbnail, dimensions, encrypt);
+  return uploadThumbnailContent(uploader, thumbnail, dimensions, encrypt);
 };
 
 const shouldIncludeStaticThumbnail = (originalFile: File | Blob, thumbnail: Blob): boolean =>
@@ -158,17 +169,17 @@ const waitForAnimatedThumbnailResult = async (
 };
 
 export const getImageMsgContent = async (
-  mx: MatrixClient,
+  uploader: Uploader,
   item: TUploadItem,
   mxc: string,
   animatedThumbnailClient?: AnimatedThumbnailWorkerClient
-): Promise<IContent> => {
+): Promise<MsgContent> => {
   const { file, originalFile, encInfo, metadata } = item;
   const imageUrl = getImageFileUrl(originalFile);
   const [imgError, imgEl] = await to(loadImageElement(imageUrl));
   if (imgError) console.warn(imgError);
 
-  const content: IContent = {
+  const content: MsgContent = {
     msgtype: MsgType.Image,
     filename: getFileName(file),
     body: getFileName(file),
@@ -208,7 +219,7 @@ export const getImageMsgContent = async (
         ) {
           const [uploadThumbError, uploadedThumbContent] = await to(
             uploadThumbnailContent(
-              mx,
+              uploader,
               animatedPrep.blob,
               [animatedPrep.width, animatedPrep.height],
               !!encInfo
@@ -227,7 +238,7 @@ export const getImageMsgContent = async (
             console.warn(thumbError);
           } else if (thumbBlob) {
             const [uploadThumbError, uploadedThumbContent] = await to(
-              uploadThumbnailContent(mx, thumbBlob, thumbnailDimensions, !!encInfo)
+              uploadThumbnailContent(uploader, thumbBlob, thumbnailDimensions, !!encInfo)
             );
             if (uploadThumbError) {
               console.warn(uploadThumbError);
@@ -245,7 +256,7 @@ export const getImageMsgContent = async (
           console.warn(thumbError);
         } else if (thumbBlob && shouldIncludeStaticThumbnail(originalFile, thumbBlob)) {
           const [uploadThumbError, uploadedThumbContent] = await to(
-            uploadThumbnailContent(mx, thumbBlob, thumbnailDimensions, !!encInfo)
+            uploadThumbnailContent(uploader, thumbBlob, thumbnailDimensions, !!encInfo)
           );
           if (uploadThumbError) {
             console.warn(uploadThumbError);
@@ -277,16 +288,16 @@ export const getImageMsgContent = async (
 };
 
 export const getVideoMsgContent = async (
-  mx: MatrixClient,
+  uploader: Uploader,
   item: TUploadItem,
   mxc: string
-): Promise<IContent> => {
+): Promise<MsgContent> => {
   const { file, originalFile, encInfo, metadata } = item;
 
   const [videoError, videoEl] = await to(loadVideoElement(getVideoFileUrl(originalFile)));
   if (videoError) console.warn(videoError);
 
-  const content: IContent = {
+  const content: MsgContent = {
     msgtype: MsgType.Video,
     filename: getFileName(file),
     body: getFileName(file),
@@ -295,7 +306,7 @@ export const getVideoMsgContent = async (
   if (videoEl) {
     const [thumbError, thumbContent] = await to(
       generateThumbnailContent(
-        mx,
+        uploader,
         videoEl,
         getThumbnailDimensions(videoEl.videoWidth, videoEl.videoHeight),
         !!encInfo
@@ -325,9 +336,9 @@ export const getVideoMsgContent = async (
   return content;
 };
 
-export const getAudioMsgContent = (item: TUploadItem, mxc: string): IContent => {
+export const getAudioMsgContent = (item: TUploadItem, mxc: string): MsgContent => {
   const { file, encInfo } = item;
-  const content: IContent = {
+  const content: MsgContent = {
     msgtype: MsgType.Audio,
     filename: getFileName(file),
     body: getFileName(file),
@@ -347,9 +358,9 @@ export const getAudioMsgContent = (item: TUploadItem, mxc: string): IContent => 
   return content;
 };
 
-export const getFileMsgContent = (item: TUploadItem, mxc: string): IContent => {
+export const getFileMsgContent = (item: TUploadItem, mxc: string): MsgContent => {
   const { file, encInfo } = item;
-  const content: IContent = {
+  const content: MsgContent = {
     msgtype: MsgType.File,
     body: getFileName(file),
     filename: getFileName(file),

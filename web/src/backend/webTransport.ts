@@ -1,5 +1,5 @@
 import type { Transport } from './client';
-import { AccountSummary, COMMANDS, Down, KeyedOp, STREAMS, Up } from './protocol.gen';
+import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
 
 /**
  * The transport of the web app. The backend runs in workers that every tab
@@ -14,7 +14,7 @@ const PENDING_PREFIX = 'pending:';
 const ACCOUNTS_SUB = 0;
 
 type Port = {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
 };
 
 /** Messages of the transport itself, outside the protocol. */
@@ -56,6 +56,8 @@ export class WebTransport implements Transport {
   private readonly logins = new Map<number, string>();
 
   private readonly tabLock = `dirac-tab-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+
+  private nextFile = 1;
 
   /** Resolves when the tab holds its lock; never, where locks do not exist. */
   private readonly lockHeld: Promise<void>;
@@ -115,6 +117,19 @@ export class WebTransport implements Transport {
     } else {
       this.waiting.push(up);
     }
+  }
+
+  async stage(account: string | undefined, file: Blob): Promise<FileRef> {
+    const data = await file.arrayBuffer();
+    const worker = this.workerOf(account);
+    if (!worker) throw new Error(`no account ${account ?? ''}`);
+    // Named after the tab, so that two tabs never give the same name.
+    const id = `${this.tabLock}-${this.nextFile}`;
+    this.nextFile += 1;
+    // The bytes move to the worker instead of being copied. The message is
+    // handled before any command sent after it.
+    this.port(worker).postMessage({ t: 'file', id, data }, [data]);
+    return { id };
   }
 
   private workerOf(account: string | undefined): string | undefined {

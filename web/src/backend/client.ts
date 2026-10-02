@@ -1,5 +1,12 @@
 /* eslint-disable max-classes-per-file */
-import type { BackendError as BackendErrorData, Commands, Down, Streams, Up } from './protocol.gen';
+import type {
+  BackendError as BackendErrorData,
+  Commands,
+  Down,
+  FileRef,
+  Streams,
+  Up,
+} from './protocol.gen';
 
 /**
  * Carries messages between the UI and the backend. Each host has its own:
@@ -10,6 +17,11 @@ export interface Transport {
   send(up: Up): void;
   /** Set by the client before anything is sent. */
   onMessage: (down: Down) => void;
+  /**
+   * Hands the backend of an account a file, outside the protocol, and
+   * resolves to the reference a command names it by. A file is used once.
+   */
+  stage(account: string | undefined, file: Blob): Promise<FileRef>;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -90,6 +102,11 @@ export class BackendClient {
       this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
       this.transport.send({ t: 'req', id, account, method, params });
     });
+  }
+
+  /** Hands a file to the backend of an account, for one command to use. */
+  stage(file: Blob, account?: string): Promise<FileRef> {
+    return this.transport.stage(account, file);
   }
 
   /** Opens a stream. The returned function closes it. */

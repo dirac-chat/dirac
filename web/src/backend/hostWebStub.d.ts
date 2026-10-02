@@ -12,6 +12,8 @@ export class Worker {
 
   receive(id: number, message: unknown): void;
 
+  putFile(id: string, data: Uint8Array): void;
+
   free(): void;
 }
 

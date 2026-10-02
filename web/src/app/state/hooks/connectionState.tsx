@@ -1,7 +1,6 @@
-import { useCallback, useEffect } from 'react';
+import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { MatrixClient } from 'matrix-js-sdk';
-import { useSyncState } from '../../hooks/useSyncState';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
 import {
   ConnectionState,
   connectedAtom,
@@ -10,47 +9,24 @@ import {
   syncStateConnected,
 } from '../connectionState';
 
-type ConnectionStateBinderProps = {
-  mx: MatrixClient;
-};
-
 /**
- * Feeds `connectionStateAtom` from `ClientEvent.Sync` plus the browser's
- * online/offline events. Mount exactly once per client, next to the
- * `SyncStatus` banner that reads the same atom.
+ * Feeds `connectionStateAtom` from the account's sync state plus the
+ * browser's online/offline events. Mount exactly once per account, next to
+ * the `SyncStatus` banner.
  */
-export function ConnectionStateBinder({ mx }: ConnectionStateBinderProps) {
+export function ConnectionStateBinder() {
   const setConnectionState = useSetAtom(connectionStateAtom);
+  const sync = useStreamValue('session', {}, useAccount())?.sync ?? null;
 
-  useSyncState(
-    mx,
-    useCallback(
-      (syncState, previousSyncState, data) => {
-        setConnectionState((current) => {
-          // A connected sync state is proof of a live round trip, so it also
-          // lifts the `offline` fast-fail. The SDK re-emits SYNCING after every
-          // successful poll, so this is reached even without a state
-          // transition. Cache-only emissions are the exception: the startup
-          // PREPARED that `syncFromCache` emits involves zero HTTP, so it says
-          // nothing about the network — record the state, but never let it
-          // clear `offline`.
-          const fromCache = data?.fromCache === true;
-          const offline = current.offline && (fromCache || !syncStateConnected(syncState));
-          if (
-            current.syncState === syncState &&
-            current.previousSyncState === previousSyncState &&
-            current.offline === offline
-          ) {
-            // Keep the object identity stable: SYNCING → SYNCING repeats on
-            // every poll and must not re-render every consumer.
-            return current;
-          }
-          return { syncState, previousSyncState, offline };
-        });
-      },
-      [setConnectionState]
-    )
-  );
+  useEffect(() => {
+    setConnectionState((current) => {
+      // A running sync is proof of a live round trip, so it also lifts the
+      // `offline` fast-fail.
+      const offline = current.offline && !syncStateConnected(sync);
+      if (current.syncState === sync && current.offline === offline) return current;
+      return { syncState: sync, previousSyncState: current.syncState, offline };
+    });
+  }, [sync, setConnectionState]);
 
   useEffect(() => {
     const setOffline = (offline: boolean) =>
@@ -62,21 +38,10 @@ export function ConnectionStateBinder({ mx }: ConnectionStateBinderProps) {
     // bundle may be evaluated before the network stack is up on a cold launch.
     setOffline(navigator.onLine === false);
 
-    const handleOffline = () => {
-      setOffline(true);
-    };
-    const handleOnline = () => {
-      // Clear the flag right away instead of waiting for a connected sync
-      // emission: `retryImmediately` is a no-op unless sync is already in
-      // keepalive backoff, so the gate could otherwise stay shut for up to the
-      // poll timeout after the network is back. The interface returning is
-      // evidence enough — a premature send just lands in the SDK's retry queue,
-      // and the failed-send UI covers the worst case. Sync-state-based
-      // disconnection (ERROR/RECONNECTING/STOPPED) still gates independently.
-      setOffline(false);
-      // Cut sync's backoff short so it notices too.
-      mx.retryImmediately();
-    };
+    const handleOffline = () => setOffline(true);
+    // The interface returning is evidence enough: clear the flag right away
+    // instead of waiting for the sync to say so.
+    const handleOnline = () => setOffline(false);
 
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
@@ -84,9 +49,9 @@ export function ConnectionStateBinder({ mx }: ConnectionStateBinderProps) {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
-  }, [mx, setConnectionState]);
+  }, [setConnectionState]);
 
-  // Client swap / logout must not leave the last client's state behind.
+  // An account swap or a logout must not leave the last account's state behind.
   useEffect(
     () => () => {
       setConnectionState(initialConnectionState());

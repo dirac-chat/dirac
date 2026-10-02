@@ -18,6 +18,13 @@ class FakeTransport implements Transport {
     this.sent.push(up);
   }
 
+  staged = 0;
+
+  async stage() {
+    this.staged += 1;
+    return { id: `file-${this.staged}` };
+  }
+
   last<T extends Up['t']>(t: T): Extract<Up, { t: T }> {
     const found = [...this.sent].reverse().find((up) => up.t === t);
     assert.ok(found, `nothing of type ${t} was sent`);

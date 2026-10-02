@@ -141,7 +141,10 @@ export function RoomView({
                 <PanelErrorBoundary label="Message composer" variant="inline" resetKeys={[roomId]}>
                   <RoomInput
                     editor={editor}
+                    fileDropContainerRef={roomViewRef}
                     roomId={roomId}
+                    roomName={room.name}
+                    encrypted={room.encrypted}
                     direct={direct}
                     editItem={editItem}
                     onEdit={setEditItem}

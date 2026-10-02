@@ -1,8 +1,6 @@
 import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDefaultStore } from 'jotai';
-import { Room } from 'matrix-js-sdk';
 
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { safeFile } from '../../utils/mimeTypes';
@@ -28,7 +26,8 @@ import {
 import { ImageCompressionDialog } from './ImageCompressionDialog';
 
 type UseImageCompressionParams = {
-  room: Room;
+  /** Whether the room the files are for is encrypted. */
+  encrypted: boolean;
   selectedFiles: TUploadItem[];
   selectedFilesRef: React.MutableRefObject<TUploadItem[]>;
   replaceUploadItem: (itemId: string, replace: (item: TUploadItem) => TUploadItem) => void;
@@ -47,13 +46,11 @@ const optionsFromSettings = (
 });
 
 export const useImageCompression = ({
-  room,
+  encrypted: isEncrypted,
   selectedFiles,
   selectedFilesRef,
   replaceUploadItem,
 }: UseImageCompressionParams) => {
-  const mx = useMatrixClient();
-  const isEncrypted = room.hasEncryptionStateEvent();
   const [settings] = useSetting(settingsAtom, 'imageCompression');
   const [, setSettings] = useSetting(settingsAtom, 'imageCompression');
 
@@ -94,17 +91,12 @@ export const useImageCompression = ({
     [isEncrypted]
   );
 
-  const cancelUploadFor = useCallback(
-    (file: TUploadContent) => {
-      const store = getDefaultStore();
-      const upload = store.get(roomUploadAtomFamily(file));
-      if (upload.status === UploadStatus.Loading) {
-        mx.cancelUpload(upload.promise);
-      }
-      roomUploadAtomFamily.remove(file);
-    },
-    [mx]
-  );
+  const cancelUploadFor = useCallback((file: TUploadContent) => {
+    const store = getDefaultStore();
+    const upload = store.get(roomUploadAtomFamily(file));
+    if (upload.status === UploadStatus.Loading) upload.task.cancel();
+    roomUploadAtomFamily.remove(file);
+  }, []);
 
   // Stage the chosen variant as the active upload (and stop holding it).
   // `explicitBlob` lets callers pass a freshly-produced compressed blob without

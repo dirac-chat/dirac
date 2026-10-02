@@ -1,9 +1,10 @@
 import { atom, useAtom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
-import { MatrixClient, UploadResponse, UploadProgress, MatrixError } from 'matrix-js-sdk';
 import { useCallback } from 'react';
-import { useThrottle } from '../hooks/useThrottle';
-import { uploadContent, TUploadContent } from '../utils/matrix';
+import { TUploadContent } from '../utils/matrix';
+import { UploadTask, uploadContent, useUploader } from '../utils/upload';
+
+export type UploadProgress = { loaded: number; total: number };
 
 export enum UploadStatus {
   Idle = 'idle',
@@ -20,7 +21,11 @@ export type UploadIdle = {
 export type UploadLoading = {
   file: TUploadContent;
   status: UploadStatus.Loading;
-  promise: Promise<UploadResponse>;
+  task: UploadTask;
+  /**
+   * How much has gone up. Uploads do not report it yet, so it stays at
+   * nothing until the upload is done.
+   */
   progress: UploadProgress;
 };
 
@@ -33,7 +38,7 @@ export type UploadSuccess = {
 export type UploadError = {
   file: TUploadContent;
   status: UploadStatus.Error;
-  error: MatrixError;
+  error: Error;
 };
 
 export type Upload = UploadIdle | UploadLoading | UploadSuccess | UploadError;
@@ -46,7 +51,7 @@ export type UploadAtomAction =
       reset: true;
     }
   | {
-      promise: Promise<UploadResponse>;
+      task: UploadTask;
     }
   | {
       progress: UploadProgress;
@@ -55,7 +60,7 @@ export type UploadAtomAction =
       mxc: string;
     }
   | {
-      error: MatrixError;
+      error: Error;
     };
 
 export const createUploadAtom = (file: TUploadContent) => {
@@ -74,11 +79,11 @@ export const createUploadAtom = (file: TUploadContent) => {
         });
         return;
       }
-      if ('promise' in update) {
+      if ('task' in update) {
         set(baseUploadAtom, {
           status: UploadStatus.Loading,
           file,
-          promise: update.promise,
+          task: update.task,
           progress: { loaded: 0, total: file.size },
         });
         return;
@@ -110,36 +115,25 @@ export const createUploadAtom = (file: TUploadContent) => {
 };
 export type TUploadAtom = ReturnType<typeof createUploadAtom>;
 
-export const useBindUploadAtom = (
-  mx: MatrixClient,
-  uploadAtom: TUploadAtom,
-  hideFilename?: boolean
-) => {
+export const useBindUploadAtom = (uploadAtom: TUploadAtom, encrypted?: boolean) => {
+  const uploader = useUploader();
   const [upload, setUpload] = useAtom(uploadAtom);
   const { file } = upload;
 
-  const handleProgress = useThrottle(
-    useCallback((progress: UploadProgress) => setUpload({ progress }), [setUpload]),
-    { immediate: true, wait: 200 }
-  );
-
   const startUpload = useCallback(
     () =>
-      uploadContent(mx, file, {
-        hideFilename,
-        onPromise: (promise: Promise<UploadResponse>) => setUpload({ promise }),
-        onProgress: handleProgress,
+      uploadContent(uploader, file, {
+        encrypted,
+        onTask: (task) => setUpload({ task }),
         onSuccess: (mxc) => setUpload({ mxc }),
         onError: (error) => setUpload({ error }),
       }),
-    [mx, file, hideFilename, setUpload, handleProgress]
+    [uploader, file, encrypted, setUpload]
   );
 
-  const cancelUpload = useCallback(async () => {
-    if (upload.status === UploadStatus.Loading) {
-      await mx.cancelUpload(upload.promise);
-    }
-  }, [mx, upload]);
+  const cancelUpload = useCallback(() => {
+    if (upload.status === UploadStatus.Loading) upload.task.cancel();
+  }, [upload]);
 
   return {
     upload,
