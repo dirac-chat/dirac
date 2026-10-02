@@ -33,6 +33,8 @@ const KEY_WAIT_TRIES: usize = 10;
 const KEY_WAIT_STEP: Duration = Duration::from_secs(1);
 /// The most events a page of history asks the homeserver for.
 const PAGE_LIMIT: u32 = 100;
+/// How long a key that was asked of the backup is given to arrive.
+const BACKUP_WAIT: Duration = Duration::from_secs(2);
 
 fn is_sealed(event: &Value) -> bool {
     event["type"] == ENCRYPTED
@@ -143,12 +145,34 @@ impl Active {
             .messages(options)
             .await
             .context("loading the room's history")?;
+        let mut events: Vec<(Value, &TimelineEvent)> = messages
+            .chunk
+            .iter()
+            .filter_map(|event| Some((raw_value(event.raw())?, event)))
+            .collect();
+
+        // A key this device lacks may be in the account's backup, and the
+        // failed attempt has asked for it. One more try a moment later reads
+        // what the backup had.
+        if events.iter().any(|(event, _)| is_sealed(event))
+            && self.client.encryption().backups().are_enabled().await
+        {
+            sleep(BACKUP_WAIT).await;
+            for (event, source) in &mut events {
+                if !is_sealed(event) {
+                    continue;
+                }
+                let raw = source.raw();
+                if let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                    && let Some(read) = readable(&read)
+                {
+                    *event = read;
+                }
+            }
+        }
+
         Ok(History {
-            events: messages
-                .chunk
-                .iter()
-                .filter_map(|event| raw_value(event.raw()))
-                .collect(),
+            events: events.into_iter().map(|(event, _)| event).collect(),
             end: messages.end,
         })
     }
