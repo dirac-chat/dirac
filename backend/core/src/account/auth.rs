@@ -26,7 +26,10 @@ use matrix_sdk::{
             get_login_types::v3::LoginType,
             login::v3::{LoginInfo, Password, Request as LoginRequest, Token},
         },
-        uiaa::{EmailUserIdentifier, MatrixUserIdentifier, UserIdentifier},
+        uiaa::{
+            AuthData, EmailUserIdentifier, MatrixUserIdentifier, Password as UiaaPassword,
+            UserIdentifier,
+        },
     },
     sliding_sync::VersionBuilder,
 };
@@ -263,8 +266,29 @@ impl Inner {
         } else {
             UserIdentifier::Matrix(MatrixUserIdentifier::new(user.to_owned()))
         };
-        let info = LoginInfo::Password(Password::new(identifier, params.password));
-        self.login(&params.server, info, params.device_name).await
+        let info = LoginInfo::Password(Password::new(identifier.clone(), params.password.clone()));
+        let logged_in = self.login(&params.server, info, params.device_name).await?;
+
+        // An account that has never used encryption gets its identity now,
+        // while the password that the homeserver wants for it is at hand.
+        if let Ok(active) = self.active().await {
+            let client = active.client.clone();
+            let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
+            spawn(async move {
+                client
+                    .encryption()
+                    .wait_for_e2ee_initialization_tasks()
+                    .await;
+                if let Err(error) = client
+                    .encryption()
+                    .bootstrap_cross_signing_if_needed(Some(auth))
+                    .await
+                {
+                    tracing::warn!(%error, "could not set up the account's identity");
+                }
+            });
+        }
+        Ok(logged_in)
     }
 
     pub(super) async fn login_token(

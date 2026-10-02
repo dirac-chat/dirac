@@ -139,6 +139,12 @@ export type Embedded = { "t": "loading" } | { "t": "unavailable" } | { "t": "rea
  */
 export type Empty = Record<symbol, never>;
 
+export type EnableRecoveryParams = { 
+/**
+ * A passphrase that recovers the account as well as the key does.
+ */
+passphrase?: string, };
+
 export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "internal";
 
 /**
@@ -370,6 +376,18 @@ export type ReactionSender = { userId: string, ts: number,
 pending: boolean, };
 
 export type Receipt = { userId: string, ts?: number, };
+
+export type RecoverParams = { 
+/**
+ * The recovery key, or the passphrase it was made from.
+ */
+key: string, };
+
+export type RecoveryKey = { 
+/**
+ * Shown to the user once, to keep somewhere safe.
+ */
+recoveryKey: string, };
 
 export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
 
@@ -672,6 +690,8 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'crypto.recover': { params: RecoverParams; result: null };
+  'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'media.upload': { params: UploadParams; result: Uploaded };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
@@ -730,6 +750,8 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'crypto.recover': { scope: 'account' },
+  'crypto.enableRecovery': { scope: 'account' },
   'media.upload': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },

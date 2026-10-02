@@ -6,7 +6,7 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, media::*, rooms::*, session::Session, timeline::*,
+    accounts::*, auth::*, common::*, crypto::*, media::*, rooms::*, session::Session, timeline::*,
     typescript::Collector,
 };
 
@@ -260,6 +260,12 @@ commands! {
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// Opens the account's recovery with its key or passphrase: this device
+    /// becomes verified and can read the encrypted history. The `session`
+    /// stream reports the outcome.
+    "crypto.recover" => CryptoRecover(RecoverParams) -> (), Account;
+    /// Sets recovery up for an account that has none, and returns the key.
+    "crypto.enableRecovery" => CryptoEnableRecovery(EnableRecoveryParams) -> RecoveryKey, Account;
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.
     "media.upload" => MediaUpload(UploadParams) -> Uploaded, Account;

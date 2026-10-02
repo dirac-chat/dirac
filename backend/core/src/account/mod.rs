@@ -3,6 +3,7 @@
 //! hosts every account lives in the same process.
 
 mod auth;
+mod crypto;
 mod media;
 mod raw;
 mod reconcile;
@@ -16,11 +17,11 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
-    BackendError, Command, ErrorCode, EventRaw, MediaUpload, RawRequest, Request, RoomBan,
-    RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    UserIgnore, UserRoomsOf, UserUnignore,
+    BackendError, Command, CryptoEnableRecovery, CryptoRecover, ErrorCode, EventRaw, MediaUpload,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -284,6 +285,12 @@ impl Inner {
             }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
+            }
+            Request::CryptoRecover(p) => {
+                reply::<CryptoRecover>(self.active().await?.recover(p).await?)
+            }
+            Request::CryptoEnableRecovery(p) => {
+                reply::<CryptoEnableRecovery>(self.active().await?.enable_recovery(p).await?)
             }
             Request::MediaUpload(p) => {
                 let data =

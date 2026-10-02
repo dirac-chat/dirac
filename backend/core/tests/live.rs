@@ -7,9 +7,10 @@
 mod support;
 
 use dirac_core::protocol::{
-    self as p, Empty, HelloParams, PROTOCOL_VERSION,
+    self as p, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION,
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams},
+    crypto::{EnableRecoveryParams, RecoverParams},
     media::{FileRef, UploadParams},
     rooms::{
         CreateRoomParams, JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams,
@@ -777,4 +778,160 @@ async fn rooms_made_elsewhere_arrive_with_their_names() {
 
 fn r_str<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_recovers_the_encrypted_history() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 5, "this test needs a fifth account");
+    let account = &accounts[4];
+    let ready = |r: &support::Replica, recovery: &str, verified: bool| {
+        (r.value["recovery"] == recovery && r.value["verified"] == verified).then_some(())
+    };
+
+    // The first device of the account: logging in with the password gives the
+    // account its identity, so the device is verified.
+    let first_dir = data_dir("recovery-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let erin = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&erin), Empty {})
+        .await;
+    first
+        .wait(session, "the first device to be verified", |r| {
+            (r.value["verified"] == true && r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+
+    // It sets recovery up and writes in an encrypted room.
+    let recovery_key = first
+        .request::<p::CryptoEnableRecovery>(Some(&erin), EnableRecoveryParams::default())
+        .await
+        .recovery_key;
+    first
+        .wait(session, "recovery to be on", |r| ready(r, "enabled", true))
+        .await;
+    let room_id = first
+        .request::<p::RoomCreate>(
+            Some(&erin),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Diary",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = first.subscribe::<p::Rooms>(Some(&erin), Empty {}).await;
+    first
+        .wait(rooms, "the encrypted room", |r| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["encrypted"] == true)
+                .map(|_| ())
+        })
+        .await;
+    let timeline = first
+        .subscribe::<p::Timeline>(Some(&erin), live_timeline(&room_id))
+        .await;
+    first
+        .request::<p::TimelineSend>(
+            Some(&erin),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": "dear diary" }),
+                event_type: None,
+                reply_to: None,
+            },
+        )
+        .await;
+    first
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "dear diary" && item["eventId"].is_string())
+                .map(|_| ())
+        })
+        .await;
+    // The key of the message reaches the backup with a sync or two.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+    // A second device knows that the account has recovery, and lacks the
+    // secrets: it is not verified and cannot read the message.
+    let second_dir = data_dir("recovery-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    let erin_again = login(&mut second, &homeserver, account).await;
+    assert_eq!(erin_again, erin);
+    let session = second
+        .subscribe::<p::SessionStream>(Some(&erin), Empty {})
+        .await;
+    second
+        .wait(session, "recovery to be incomplete", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+
+    // A wrong key is refused as the user's mistake; the right one makes the
+    // device verified and opens the history.
+    let refused = second
+        .try_request::<p::CryptoRecover>(
+            Some(&erin),
+            RecoverParams {
+                key: "not the key".to_owned(),
+            },
+        )
+        .await
+        .expect_err("a wrong key is refused");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    second
+        .request::<p::CryptoRecover>(Some(&erin), RecoverParams { key: recovery_key })
+        .await;
+    second
+        .wait(session, "the second device to be verified", |r| {
+            ready(r, "enabled", true)
+        })
+        .await;
+
+    let timeline = second
+        .subscribe::<p::Timeline>(Some(&erin), live_timeline(&room_id))
+        .await;
+    if messages(&second.replica(timeline).list).is_empty() {
+        second
+            .request::<p::TimelinePaginate>(
+                Some(&erin),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+    }
+    second
+        .wait(timeline, "the old message to be readable", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == "dear diary")
+                .then_some(())
+        })
+        .await;
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
 }
