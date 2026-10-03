@@ -252,6 +252,24 @@ local: boolean,
  */
 failed: boolean, };
 
+export type ExportKeysParams = { 
+/**
+ * Protects the export; importing it asks for it again.
+ */
+passphrase: string, 
+/**
+ * Where to write the export, on hosts with a file system. Without it the
+ * export comes back in the reply.
+ */
+path?: string, };
+
+export type ExportedKeys = { 
+/**
+ * The export, when no path was given: the text of a key export file,
+ * in the format every Matrix client reads.
+ */
+data?: string, };
+
 /**
  * A file the UI handed to the host. The bytes do not travel in the
  * protocol: each host has its own way to take them in, and gives the UI
@@ -316,6 +334,30 @@ limit: number, };
  * What kind of process the backend runs in.
  */
 export type HostKind = "web" | "native" | "bouncer";
+
+export type ImportKeysParams = { 
+/**
+ * The passphrase the export was made with.
+ */
+passphrase: string, 
+/**
+ * The key export file, handed to the host.
+ */
+file?: FileRef, 
+/**
+ * The key export file, on hosts with a file system.
+ */
+path?: string, };
+
+export type ImportedKeys = { 
+/**
+ * Keys this device did not have, or had in a worse form.
+ */
+imported: number, 
+/**
+ * Every key in the export.
+ */
+total: number, };
 
 export type InReplyTo = { eventId: string, event: Embedded, };
 
@@ -562,6 +604,16 @@ export type ReorderParams = {
  * Every account key, in the new order.
  */
 accounts: Array<string>, };
+
+export type ResetIdentityParams = { 
+/**
+ * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
+ */
+passphrase?: string, 
+/**
+ * The account's password, when the homeserver asks who is there.
+ */
+password?: string, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.
@@ -1013,6 +1065,9 @@ export interface Commands {
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
+  'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
+  'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
+  'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'verification.request': { params: Empty; result: null };
@@ -1090,6 +1145,9 @@ export const COMMANDS = {
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
+  'crypto.resetIdentity': { scope: 'account' },
+  'crypto.exportKeys': { scope: 'account' },
+  'crypto.importKeys': { scope: 'account' },
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
   'verification.request': { scope: 'account' },

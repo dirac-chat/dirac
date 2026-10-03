@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Added
+
+- Importing encryption keys from a file says how many new keys it brought.
+
 ### Changed
 
 - Dirac talks to Matrix through a new engine built on the Matrix Rust SDK. On the web it runs once for all open tabs, so a second tab opens at once and stays in step with the first.
@@ -19,6 +23,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
+- Resetting device verification changes nothing until your homeserver has accepted your password: if you stop at the password step, or type a wrong one, your account and this device stay as they were.
+- If you close the dialog while device verification is being reset, the reset goes on and the dialog comes back to show your new Recovery Key. A reset started in two windows at once happens only once, and the other window says so.
 
 ## [v1.9.3] - 2026-10-02
 

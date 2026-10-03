@@ -50,4 +50,9 @@ The UI shows media by URL. On the web a service worker adds the account's token 
 2. Regenerate the TypeScript and commit it with the change.
 3. Bump `PROTOCOL_VERSION` when a UI built against the old version would break.
 
-The SDK is a pinned revision of its `main` branch, set in `Cargo.toml` and bumped deliberately.
+## The SDK
+
+matrix-rust-sdk comes from our fork, [dirac-chat/matrix-rust-sdk](https://github.com/dirac-chat/matrix-rust-sdk), checked out in `sdk/` as a submodule on its `dirac` branch: a revision of upstream `main` with our own commits on top. `Cargo.toml` names its crates by path, so the web build, the backend's tests and the desktop and Android app all build the same SDK. After cloning, run `git submodule update --init`.
+
+- To change the SDK, commit on `dirac` in `sdk/`, push the fork, and commit the new submodule revision here together with the change that needs it. Each source file our commits change says so in its first line.
+- Upstream is merged into `dirac` deliberately, never as a matter of course, and every backend suite runs on every homeserver before the new revision is committed here.

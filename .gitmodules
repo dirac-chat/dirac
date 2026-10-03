@@ -1,0 +1,4 @@
+[submodule "backend/sdk"]
+	path = backend/sdk
+	url = https://github.com/dirac-chat/matrix-rust-sdk.git
+	branch = dirac

@@ -1,4 +1,11 @@
-import React, { FormEventHandler, ReactNode, useCallback, useState } from 'react';
+import React, {
+  FormEventHandler,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import FocusTrap from 'focus-trap-react';
 import {
   Box,
@@ -42,17 +49,20 @@ export function RecoveryDialog({
   testId = 'recovery-dialog',
   phase,
 }: RecoveryDialogProps) {
+  // The focus trap keeps the options it was first given, while a dialog that
+  // goes through phases changes whether and how it can be closed.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [focusTrapOptions] = useState(() => ({
+    initialFocus: false as const,
+    onDeactivate: () => onCloseRef.current?.(),
+    clickOutsideDeactivates: () => !!onCloseRef.current,
+    escapeDeactivates: (evt: KeyboardEvent) => !!onCloseRef.current && stopPropagation(evt),
+  }));
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onClose,
-            clickOutsideDeactivates: !!onClose,
-            escapeDeactivates: onClose ? stopPropagation : false,
-          }}
-        >
+        <FocusTrap focusTrapOptions={focusTrapOptions}>
           <Dialog variant="Surface" data-testid={testId} data-phase={phase}>
             <Header
               style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
@@ -316,6 +326,177 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
       <Button onClick={onClose} variant="Secondary" fill="Soft">
         <Text size="B400">Close</Text>
       </Button>
+    </RecoveryDialog>
+  );
+}
+
+/** The homeserver wants the account's password before it goes on. */
+const needsPassword = (error: unknown): boolean =>
+  error instanceof BackendError && error.matrix?.status === 401;
+
+type ResetIdentityProps = {
+  onClose: () => void;
+};
+/**
+ * Gives the account a new identity, with new recovery, for someone who has
+ * lost the recovery key and every device to verify with.
+ */
+export function ResetIdentity({ onClose }: ResetIdentityProps) {
+  const command = useCommand();
+  const [confirmed, setConfirmed] = useState(false);
+  const [passphrase, setPassphrase] = useState<string>();
+  const [askPassword, setAskPassword] = useState(false);
+  // Resolves to the new recovery key, or to nothing while the homeserver
+  // waits for the password.
+  const [state, reset] = useAsyncCallback<
+    string | undefined,
+    unknown,
+    [string | undefined, string | undefined]
+  >(
+    useCallback(
+      async (newPassphrase, password) => {
+        try {
+          const { recoveryKey } = await command('crypto.resetIdentity', {
+            passphrase: newPassphrase,
+            password,
+          });
+          return recoveryKey;
+        } catch (error) {
+          if (!password && needsPassword(error)) {
+            setAskPassword(true);
+            return undefined;
+          }
+          throw error;
+        }
+      },
+      [command]
+    )
+  );
+  const loading = state.status === AsyncStatus.Loading;
+  const title = 'Reset Device Verification';
+  // Closed while the homeserver was still working on it. The reset goes on,
+  // and the dialog comes back to show the new key, or why there is none.
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if (!dismissed || state.status === AsyncStatus.Loading) return;
+    if (state.status === AsyncStatus.Error) setDismissed(false);
+    else if (state.status !== AsyncStatus.Success || !state.data) onClose();
+  }, [dismissed, state, onClose]);
+  const close = () => (loading ? setDismissed(true) : onClose());
+
+  if (state.status === AsyncStatus.Success && state.data) {
+    // The key is gone once the dialog closes, so only the button closes it.
+    return (
+      <RecoveryDialog title={title} testId="reset-dialog" phase="key">
+        <RecoveryKeyDisplay recoveryKey={state.data} onDone={onClose} />
+      </RecoveryDialog>
+    );
+  }
+
+  if (dismissed) return null;
+
+  let failure: string | undefined;
+  if (state.status === AsyncStatus.Error) {
+    const { error } = state;
+    if (needsPassword(error)) failure = 'That is not your password.';
+    else if (error instanceof BackendError && error.code === 'cancelled')
+      failure =
+        'Device verification was reset a moment ago, in another window. Save the Recovery Key shown there.';
+    else if (error instanceof BackendError && error.code === 'unsupported')
+      failure =
+        'Your homeserver wants the reset confirmed in a way Dirac does not support yet, such as single sign-on or your account settings. Your account was not changed.';
+    else failure = (error instanceof Error && error.message) || 'Unexpected Error!';
+  }
+  const failureText = failure && (
+    <Text size="T200" style={{ color: color.Critical.Main }}>
+      <b>{failure}</b>
+    </Text>
+  );
+
+  if (!confirmed) {
+    return (
+      <RecoveryDialog title={title} onClose={onClose} testId="reset-dialog" phase="warning">
+        <Box direction="Column" gap="200">
+          <Text size="H1">✋🧑‍🚒🤚</Text>
+          <Text size="T300">Resetting device verification is permanent.</Text>
+          <Text size="T300">
+            Anyone you have verified with will see security alerts and your encryption backup will
+            be lost. You almost certainly do not want to do this, unless you have lost{' '}
+            <b>Recovery Key</b> or <b>Recovery Passphrase</b> and every device you can verify from.
+          </Text>
+        </Box>
+        <Button variant="Critical" onClick={() => setConfirmed(true)}>
+          <Text size="B400">Reset</Text>
+        </Button>
+      </RecoveryDialog>
+    );
+  }
+
+  if (askPassword) {
+    const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
+      evt.preventDefault();
+      if (loading) return;
+      const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
+      if (input?.value) reset(passphrase, input.value).catch(() => undefined);
+    };
+    return (
+      <RecoveryDialog
+        title="Confirm It Is You"
+        onClose={close}
+        testId="reset-dialog"
+        phase="password"
+      >
+        <Box as="form" onSubmit={handlePassword} direction="Column" gap="400">
+          <Text size="T300">
+            Your homeserver asks for your password before it accepts the new identity.
+          </Text>
+          <Box direction="Column" gap="100">
+            <Text size="L400">Password</Text>
+            <PasswordInput name="passwordInput" size="400" autoFocus required readOnly={loading} />
+            {failureText}
+          </Box>
+          <Button
+            type="submit"
+            variant="Critical"
+            disabled={loading}
+            before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+          >
+            <Text size="B400">Reset</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
+
+  const handleSetup: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (loading) return;
+    const input = (evt.target as HTMLFormElement).passphraseInput as HTMLInputElement | undefined;
+    const newPassphrase = input?.value || undefined;
+    setPassphrase(newPassphrase);
+    reset(newPassphrase, undefined).catch(() => undefined);
+  };
+  return (
+    <RecoveryDialog title={title} onClose={close} testId="reset-dialog" phase="setup">
+      <Box as="form" onSubmit={handleSetup} direction="Column" gap="400">
+        <Text size="T300">
+          Generate a new <b>Recovery Key</b> for verifying identity if you do not have access to
+          other devices. Additionally, setup a passphrase as a memorable alternative.
+        </Text>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Passphrase (Optional)</Text>
+          <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
+        </Box>
+        <Button
+          type="submit"
+          variant="Critical"
+          disabled={loading}
+          before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+        >
+          <Text size="B400">Continue</Text>
+        </Button>
+        {failureText}
+      </Box>
     </RecoveryDialog>
   );
 }

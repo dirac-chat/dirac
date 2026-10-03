@@ -5,32 +5,40 @@ import { SettingTile } from '../../../components/setting-tile';
 import { SequenceCardStyle } from '../styles.css';
 import { PasswordInput } from '../../../components/password-input';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { decryptMegolmKeyFile, encryptMegolmKeyFile } from '../../../../util/cryptE2ERoomKeys';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
 import { saveFile } from '../../../utils/desktop';
+import { useAccount, useBackend, useCommand } from '../../../../backend/hooks';
+import { BackendError } from '../../../../backend/client';
+import { ImportedKeys } from '../../../../backend/protocol.gen';
+
+/** What a failed export or import says to the user. */
+const failure = (error: unknown): string => {
+  if (error instanceof BackendError && error.code === 'bad_request') {
+    return error.message.startsWith('wrong passphrase')
+      ? 'That is not the password of this file.'
+      : 'This file is not an export of encryption data.';
+  }
+  return error instanceof Error ? error.message : 'Unexpected Error!';
+};
 
 function ExportKeys() {
-  const mx = useMatrixClient();
+  const command = useCommand();
   const alive = useAlive();
 
-  const [exportState, exportKeys] = useAsyncCallback<void, Error, [string]>(
+  const [exportState, exportKeys] = useAsyncCallback<void, unknown, [string]>(
     useCallback(
-      async (password) => {
-        const crypto = mx.getCrypto();
-        if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
-        const keysJSON = await crypto.exportRoomKeysAsJson();
+      async (passphrase) => {
+        const { data } = await command('crypto.exportKeys', { passphrase });
+        if (data === undefined) throw new Error('Unexpected Error! The export is missing.');
 
-        const encKeys = await encryptMegolmKeyFile(keysJSON, password);
-
-        const blob = new Blob([encKeys], {
+        const blob = new Blob([data], {
           type: 'text/plain;charset=us-ascii',
         });
         await saveFile(blob, 'dirac-keys.txt');
       },
-      [mx]
+      [command]
     )
   );
 
@@ -50,12 +58,15 @@ function ExportKeys() {
 
     if (password !== confirmPassword) return;
 
-    exportKeys(password).then(() => {
-      if (alive()) {
-        passwordInput.value = '';
-        confirmPasswordInput.value = '';
-      }
-    });
+    exportKeys(password).then(
+      () => {
+        if (alive()) {
+          passwordInput.value = '';
+          confirmPasswordInput.value = '';
+        }
+      },
+      () => undefined
+    );
   };
 
   return (
@@ -113,7 +124,7 @@ function ExportKeys() {
         </Box>
         {exportState.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{exportState.error.message}</b>
+            <b>{failure(exportState.error)}</b>
           </Text>
         )}
       </Box>
@@ -157,24 +168,21 @@ function ExportKeysTile() {
 
 type ImportKeysProps = {
   file: File;
-  onDone?: () => void;
+  onDone?: (result: ImportedKeys) => void;
 };
 function ImportKeys({ file, onDone }: ImportKeysProps) {
-  const mx = useMatrixClient();
+  const backend = useBackend();
+  const account = useAccount();
   const alive = useAlive();
 
-  const [decryptState, decryptFile] = useAsyncCallback<void, Error, [string]>(
+  const [decryptState, decryptFile] = useAsyncCallback<ImportedKeys, unknown, [string]>(
     useCallback(
-      async (password) => {
-        const crypto = mx.getCrypto();
-        if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
-
-        const arrayBuffer = await file.arrayBuffer();
-        const keys = await decryptMegolmKeyFile(arrayBuffer, password);
-
-        await crypto.importRoomKeysAsJson(keys);
+      async (passphrase) => {
+        // A staged file is used once, so every attempt hands it over again.
+        const ref = await backend.stage(file, account);
+        return backend.request('crypto.importKeys', { passphrase, file: ref }, account);
       },
-      [file, mx]
+      [backend, account, file]
     )
   );
 
@@ -182,7 +190,7 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
 
   useEffect(() => {
     if (decryptState.status === AsyncStatus.Success) {
-      onDone?.();
+      onDone?.(decryptState.data);
     }
   }, [onDone, decryptState]);
 
@@ -197,11 +205,14 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
     const password = passwordInput.value;
 
     if (!password) return;
-    decryptFile(password).then(() => {
-      if (alive()) {
-        passwordInput.value = '';
-      }
-    });
+    decryptFile(password).then(
+      () => {
+        if (alive()) {
+          passwordInput.value = '';
+        }
+      },
+      () => undefined
+    );
   };
 
   return (
@@ -237,7 +248,7 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
         </Box>
         {decryptState.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{decryptState.error.message}</b>
+            <b>{failure(decryptState.error)}</b>
           </Text>
         )}
       </Box>
@@ -247,9 +258,16 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
 
 function ImportKeysTile() {
   const [file, setFile] = useState<File>();
-  const pickFile = useFilePicker(setFile);
+  const [imported, setImported] = useState<ImportedKeys>();
+  const pickFile = useFilePicker(
+    useCallback((picked: File) => {
+      setImported(undefined);
+      setFile(picked);
+    }, [])
+  );
 
-  const handleDone = useCallback(() => {
+  const handleDone = useCallback((result: ImportedKeys) => {
+    setImported(result);
     setFile(undefined);
   }, []);
 
@@ -296,13 +314,23 @@ function ImportKeysTile() {
         }
       />
       {file && <ImportKeys file={file} onDone={handleDone} />}
+      {imported && (
+        <SettingTile>
+          <Text size="T200" data-testid="keys-imported">
+            {imported.imported === 1
+              ? 'Imported 1 new key'
+              : `Imported ${imported.imported} new keys`}
+            {` of ${imported.total} in the file.`}
+          </Text>
+        </SettingTile>
+      )}
     </>
   );
 }
 
 export function LocalBackup() {
   return (
-    <Box direction="Column" gap="100">
+    <Box direction="Column" gap="100" data-testid="local-backup">
       <Text size="L400">Local Backup</Text>
       <SequenceCard
         className={SequenceCardStyle}

@@ -504,6 +504,8 @@ impl Inner {
             )))
             .0,
             chases: Default::default(),
+            resetting: Default::default(),
+            resets_done: Default::default(),
             tasks: Default::default(),
         });
 

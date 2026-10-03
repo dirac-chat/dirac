@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["protocol", "core", "host-web", "host-tauri"]
+# matrix-rust-sdk, our fork as a submodule; see README.md.
+exclude = ["sdk"]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,11 +13,13 @@ repository = "https://github.com/dirac-chat/dirac"
 publish = false
 
 [workspace.dependencies]
-# Pinned revision of matrix-rust-sdk `main`, bumped deliberately.
-matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding"] }
-matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false }
+# matrix-rust-sdk from the submodule (the `dirac` branch of our fork). Path
+# dependencies, so every build that uses the backend gets the fork, the
+# desktop and Android app in `src-tauri` included.
+matrix-sdk = { path = "sdk/crates/matrix-sdk", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding"] }
+matrix-sdk-ui = { path = "sdk/crates/matrix-sdk-ui", default-features = false }
 # Only for tests that need the SDK's crypto primitives directly.
-matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk-base = { path = "sdk/crates/matrix-sdk-base", default-features = false, features = ["e2e-encryption"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"

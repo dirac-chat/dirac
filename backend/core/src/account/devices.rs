@@ -1,9 +1,6 @@
 //! The devices the account is logged in on.
 
-use dirac_protocol::{
-    BackendError, ErrorCode, MatrixErrorInfo,
-    devices::{DeleteDevicesParams, Device, RenameDeviceParams},
-};
+use dirac_protocol::devices::{DeleteDevicesParams, Device, RenameDeviceParams};
 use futures_util::{
     StreamExt,
     stream::{self, select_all},
@@ -17,7 +14,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::Active;
 use crate::{
     conn::Emitter,
-    error::{Context, Result},
+    error::{Context, Result, unauthorized},
     util::{KeyedDiffer, boxed},
 };
 
@@ -144,19 +141,6 @@ impl Active {
         };
         let _ = self.devices_changed.send(());
         outcome
-    }
-}
-
-/// What `devices.delete` fails with while the homeserver wants the password.
-fn unauthorized(message: &str) -> BackendError {
-    BackendError {
-        code: ErrorCode::Matrix,
-        message: message.to_owned(),
-        matrix: Some(MatrixErrorInfo {
-            errcode: "M_FORBIDDEN".to_owned(),
-            status: 401,
-            retry_after_ms: None,
-        }),
     }
 }
 

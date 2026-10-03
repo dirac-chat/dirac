@@ -3417,7 +3417,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "anymap2",
  "as_variant",
@@ -3470,7 +3469,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-base"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3497,7 +3495,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-common"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "eyeball-im",
  "futures-core",
@@ -3520,7 +3517,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-crypto"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "aes",
  "as_variant",
@@ -3559,7 +3555,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-indexeddb"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3592,7 +3587,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-sqlite"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3620,7 +3614,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-store-encryption"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -3642,7 +3635,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-ui"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=be454b1f7b11e6c33f9972dcba5665eb4563d143#be454b1f7b11e6c33f9972dcba5665eb4563d143"
 dependencies = [
  "as_variant",
  "async-rx",

@@ -1,4 +1,5 @@
-import React, { FormEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { FormEventHandler, MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import FocusTrap from 'focus-trap-react';
 import {
   Badge,
   Box,
@@ -10,6 +11,9 @@ import {
   IconButton,
   Icons,
   Input,
+  Menu,
+  MenuItem,
+  RectCords,
   Scroll,
   Spinner,
   Text,
@@ -23,6 +27,11 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import { PopOut } from '../../../components/popout';
 import { PasswordInput } from '../../../components/password-input';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -41,10 +50,12 @@ import { BackendError } from '../../../../backend/client';
 import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
+  ResetIdentity,
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
 } from '../../recovery/RecoveryDialogs';
+import { LocalBackup } from './LocalBackup';
 
 function DeviceTilePlaceholder() {
   return (
@@ -385,7 +396,77 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   );
 }
 
-type RecoveryDialog = 'verify' | 'setup' | 'unverified';
+type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset';
+
+type VerificationOptionsProps = {
+  onReset: () => void;
+};
+/** The rarely wanted things to do about the account's identity. */
+function VerificationOptions({ onReset }: VerificationOptionsProps) {
+  const [menuCords, setMenuCords] = useState<RectCords>();
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (event) => {
+    setMenuCords(event.currentTarget.getBoundingClientRect());
+  };
+
+  const handleReset = () => {
+    setMenuCords(undefined);
+    // Let the menu's focus trap go before the dialog sets up its own.
+    setTimeout(onReset, 100);
+  };
+
+  return (
+    <>
+      <IconButton
+        aria-pressed={!!menuCords}
+        aria-label="Verification Options"
+        variant="SurfaceVariant"
+        size="300"
+        radii="300"
+        onClick={handleMenu}
+      >
+        <Icon size="100" src={Icons.VerticalDots} />
+      </IconButton>
+      <PopOut
+        anchor={menuCords}
+        offset={5}
+        position="Bottom"
+        align="Center"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: () => setMenuCords(undefined),
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
+              isKeyForward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
+              isKeyBackward: (evt: KeyboardEvent) =>
+                evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu>
+              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                <MenuItem
+                  variant="Critical"
+                  onClick={handleReset}
+                  size="300"
+                  radii="300"
+                  fill="None"
+                >
+                  <Text as="span" size="T300" truncate>
+                    Reset
+                  </Text>
+                </MenuItem>
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
 
 type DevicesProps = {
   requestClose: () => void;
@@ -441,7 +522,12 @@ export function Devices({ requestClose }: DevicesProps) {
         <Scroll hideTrack visibility="Hover">
           <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
-              <Box direction="Column" gap="100" data-testid="device-security">
+              <Box
+                direction="Column"
+                gap="100"
+                data-testid="device-security"
+                data-recovery={session?.recovery}
+              >
                 <Text size="L400">Security</Text>
                 <SequenceCard
                   className={SequenceCardStyle}
@@ -479,6 +565,7 @@ export function Devices({ requestClose }: DevicesProps) {
                             </Text>
                           </Button>
                         )}
+                        <VerificationOptions onReset={() => setDialog('reset')} />
                       </Box>
                     }
                   />
@@ -510,6 +597,7 @@ export function Devices({ requestClose }: DevicesProps) {
                   )}
                 </Box>
               )}
+              <LocalBackup />
             </Box>
           </PageContent>
         </Scroll>
@@ -517,6 +605,7 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'verify' && <VerifyWithRecovery onClose={() => setDialog(undefined)} />}
       {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
       {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
+      {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
     </Page>
   );
 }

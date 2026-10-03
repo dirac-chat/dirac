@@ -26,6 +26,13 @@ pub struct TestAccount {
 /// The homeserver and accounts to test against, from the environment. `None`
 /// when they are not set, in which case the live tests do nothing.
 pub fn live() -> Option<(String, Vec<TestAccount>)> {
+    // What the backend and the SDK log, with `RUST_LOG` set.
+    if std::env::var_os("RUST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+    }
     let homeserver = std::env::var("DIRAC_TEST_HOMESERVER").ok()?;
     let accounts = std::env::var("DIRAC_TEST_ACCOUNTS").ok()?;
     let accounts = serde_json::from_str(&accounts)

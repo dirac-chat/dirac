@@ -12,7 +12,10 @@ use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
     accounts::AccountParams,
     auth::{DiscoverParams, LoginPasswordParams, LoginSsoParams},
-    crypto::{EnableRecoveryParams, RecoverParams},
+    crypto::{
+        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, RecoverParams,
+        ResetIdentityParams,
+    },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     events::HistoryParams,
     media::{FileRef, UploadParams},
@@ -1873,11 +1876,13 @@ async fn a_thread_keeps_its_replies_together() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    // The account of `spaces_list_their_children`, which neither looks at
+    // the rooms made here nor does anything with encryption.
+    assert!(accounts.len() >= 3, "this test needs a third account");
     let dir = data_dir("threads");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let heidi = login(&mut ui, &homeserver, &accounts[7]).await;
+    let heidi = login(&mut ui, &homeserver, &accounts[2]).await;
 
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -2811,5 +2816,1089 @@ async fn unread_counts_follow_the_rules() {
     friend_backend.shutdown().await;
     for dir in [&dir, &new_dir, &friend_dir] {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A GET of the client-server API, as the homeserver answers it.
+async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
+    ui.try_request::<p::RawRequest>(
+        Some(account),
+        RawRequestParams {
+            method: "GET".to_owned(),
+            path,
+            query: None,
+            body: None,
+        },
+    )
+    .await
+    .unwrap_or_else(|error| json!({ "error": error.message }))
+}
+
+/// What a reset replaces besides the identity: the key backup and the
+/// default key of the secret storage (recovery), if the account has them.
+async fn backup_and_recovery(ui: &mut Ui, account: &str) -> (Value, Value) {
+    let backup = raw_get(
+        ui,
+        account,
+        "/_matrix/client/v3/room_keys/version".to_owned(),
+    )
+    .await;
+    let default_key = raw_get(
+        ui,
+        account,
+        format!("/_matrix/client/v3/user/{account}/account_data/m.secret_storage.default_key"),
+    )
+    .await;
+    (backup["version"].clone(), default_key)
+}
+
+/// The account's own master key, as the homeserver has it.
+async fn master_key(ui: &mut Ui, account: &str) -> Value {
+    let keys = ui
+        .request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: "/_matrix/client/v3/keys/query".to_owned(),
+                query: None,
+                body: Some(json!({ "device_keys": { account: [] } })),
+            },
+        )
+        .await;
+    keys["master_keys"][account]["keys"].clone()
+}
+
+/// Room keys go from one device to another in a key export, and a device
+/// that has lost every way to verify itself gives the account a new
+/// identity, recovery included.
+///
+/// No other test uses the account: a device of it that started elsewhere
+/// would make a key backup of its own, which recovery refuses to replace.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    let account = &accounts[7];
+    const PASSPHRASE: &str = "copper kettle on the porch";
+
+    // One device writes in an encrypted room and exports its keys, once to
+    // a file and once into the reply, as the web does.
+    let first_dir = data_dir("export-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let heidi = login(&mut first, &homeserver, account).await;
+    let room_id = diary(&mut first, &heidi).await;
+
+    let no_passphrase = first
+        .try_request::<p::CryptoExportKeys>(
+            Some(&heidi),
+            ExportKeysParams {
+                passphrase: String::new(),
+                path: None,
+            },
+        )
+        .await
+        .expect_err("an export without a passphrase is refused");
+    assert_eq!(no_passphrase.code, ErrorCode::BadRequest);
+    let path = first_dir.join("room-keys.txt");
+    let to_file = first
+        .request::<p::CryptoExportKeys>(
+            Some(&heidi),
+            ExportKeysParams {
+                passphrase: PASSPHRASE.to_owned(),
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+        )
+        .await;
+    assert!(to_file.data.is_none());
+    const HEADER: &str = "-----BEGIN MEGOLM SESSION DATA-----";
+    let written = std::fs::read_to_string(&path).expect("the export file");
+    assert!(written.starts_with(HEADER), "{written}");
+    let exported = first
+        .request::<p::CryptoExportKeys>(
+            Some(&heidi),
+            ExportKeysParams {
+                passphrase: PASSPHRASE.to_owned(),
+                path: None,
+            },
+        )
+        .await
+        .data
+        .expect("the export in the reply");
+    assert!(exported.starts_with(HEADER), "{exported}");
+
+    // The first device sets recovery up: a key backup and the secret storage
+    // that holds the identity's keys.
+    let old_recovery_key = first
+        .request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
+        .await
+        .recovery_key;
+    let first_session = first
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    let settled = |r: &support::Replica| {
+        (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
+    };
+    first
+        .wait(first_session, "recovery on the first device", settled)
+        .await;
+    let old_master = master_key(&mut first, &heidi).await;
+    assert!(old_master.is_object(), "{old_master}");
+    let before = backup_and_recovery(&mut first, &heidi).await;
+    assert!(
+        before.0.is_string() && before.1["key"].is_string(),
+        "a key backup and recovery to begin with: {before:?}"
+    );
+
+    // A reset that stops at the password, or gets a wrong one, changes
+    // nothing: not the account, and not the device, which keeps the keys of
+    // the identity it is verified by.
+    let reset = |password: Option<&str>| ResetIdentityParams {
+        passphrase: Some("a new tune for the kettle".to_owned()),
+        password: password.map(str::to_owned),
+    };
+    let asked = first
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(None))
+        .await
+        .expect_err("the test homeservers ask for the password");
+    let matrix = asked
+        .matrix
+        .as_ref()
+        .map(|m| (m.errcode.as_str(), m.status));
+    assert_eq!(matrix, Some(("M_FORBIDDEN", 401)), "{asked:?}");
+    let wrong = first
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some("not it")))
+        .await
+        .expect_err("a wrong password is refused");
+    assert_eq!(
+        wrong.matrix.map(|m| m.status),
+        Some(401),
+        "{}",
+        wrong.message
+    );
+    assert_eq!(master_key(&mut first, &heidi).await, old_master);
+    assert_eq!(backup_and_recovery(&mut first, &heidi).await, before);
+    first
+        .wait(
+            first_session,
+            "the first device to keep its identity",
+            settled,
+        )
+        .await;
+
+    // A second device of the account has no recovery to open and cannot read
+    // the message.
+    let second_dir = data_dir("export-second");
+    let (second_backend, second_host) = start_with_host(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &homeserver, account).await, heidi);
+    let rooms = second.subscribe::<p::Rooms>(Some(&heidi), Empty {}).await;
+    second
+        .wait(rooms, "the encrypted room", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+    let timeline = second
+        .subscribe::<p::Timeline>(Some(&heidi), live_timeline(&room_id))
+        .await;
+    second
+        .request::<p::TimelinePaginate>(
+            Some(&heidi),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    second
+        .wait(timeline, "the message, unreadable", |r| {
+            r.list
+                .iter()
+                .any(|item| item["body"]["t"] == "utd")
+                .then_some(())
+        })
+        .await;
+
+    // A wrong passphrase is the user's mistake; the right one brings the keys
+    // in, and the message becomes readable where it stands.
+    let import_from = |passphrase: &str| ImportKeysParams {
+        passphrase: passphrase.to_owned(),
+        file: None,
+        path: Some(path.to_string_lossy().into_owned()),
+    };
+    let refused = second
+        .try_request::<p::CryptoImportKeys>(Some(&heidi), import_from("not it"))
+        .await
+        .expect_err("a wrong passphrase is refused");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    let imported = second
+        .request::<p::CryptoImportKeys>(Some(&heidi), import_from(PASSPHRASE))
+        .await;
+    assert!(imported.imported >= 1, "{imported:?}");
+    second
+        .wait(timeline, "the message, readable", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == "dear diary")
+                .then_some(())
+        })
+        .await;
+
+    // The same keys handed over as a file, as the web does, are known
+    // already. Something that is not a key export is refused.
+    second_host.put_file("keys", exported.into_bytes());
+    let again = second
+        .request::<p::CryptoImportKeys>(
+            Some(&heidi),
+            ImportKeysParams {
+                passphrase: PASSPHRASE.to_owned(),
+                file: Some(FileRef {
+                    id: "keys".to_owned(),
+                }),
+                path: None,
+            },
+        )
+        .await;
+    assert_eq!((again.imported, again.total), (0, imported.total));
+    second_host.put_file("notes", b"shopping: eggs, flour".to_vec());
+    let not_keys = second
+        .try_request::<p::CryptoImportKeys>(
+            Some(&heidi),
+            ImportKeysParams {
+                passphrase: PASSPHRASE.to_owned(),
+                file: Some(FileRef {
+                    id: "notes".to_owned(),
+                }),
+                path: None,
+            },
+        )
+        .await
+        .expect_err("a file that is not a key export is refused");
+    assert_eq!(not_keys.code, ErrorCode::BadRequest, "{not_keys:?}");
+
+    // The first device has learned of the second, and asked for the account's
+    // keys again. After a restart, it still holds the identity's keys.
+    drop(first);
+    first_backend.shutdown().await;
+    drop(first_backend);
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let first_session = first
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    first
+        .wait(
+            first_session,
+            "the first device's identity after a restart",
+            settled,
+        )
+        .await;
+
+    // The second device restarts, and resets the account's identity while it
+    // is still finding its feet: a key query of the old identity that
+    // crosses the reset must not cost it the new keys.
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    let restored = second.subscribe::<p::Accounts>(None, Empty {}).await;
+    second
+        .wait(restored, "the account restored", |r| {
+            r.keyed
+                .values()
+                .any(|s| s["phase"] == "ready")
+                .then_some(())
+        })
+        .await;
+
+    // The second device, which cannot open recovery, resets the account's
+    // identity. The homeserver asks who is there, and is told the password.
+    let asked = second
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(None))
+        .await
+        .expect_err("the test homeservers ask for the password");
+    assert_eq!(
+        asked.matrix.map(|m| m.status),
+        Some(401),
+        "{}",
+        asked.message
+    );
+    let wrong = second
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some("not it")))
+        .await
+        .expect_err("a wrong password is refused");
+    assert_eq!(
+        wrong.matrix.map(|m| m.status),
+        Some(401),
+        "{}",
+        wrong.message
+    );
+    assert_eq!(master_key(&mut second, &heidi).await, old_master);
+    // This device held none of the identity's keys, and still takes the
+    // account's identity for the one the first device is verified by.
+    let devices = second.subscribe::<p::Devices>(Some(&heidi), Empty {}).await;
+    second
+        .wait(
+            devices,
+            "the first device, verified, as the second sees it",
+            |r| {
+                r.keyed
+                    .values()
+                    .any(|d| d["current"] == false && d["verified"] == true)
+                    .then_some(())
+            },
+        )
+        .await;
+    let recovery_key = second
+        .request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some(&account.password)))
+        .await
+        .recovery_key;
+    let new_master = master_key(&mut second, &heidi).await;
+    assert!(new_master.is_object(), "{new_master}");
+    assert_ne!(old_master, new_master, "the identity is a new one");
+    let after = backup_and_recovery(&mut second, &heidi).await;
+    assert!(after.0.is_string(), "a new key backup: {after:?}");
+    assert_ne!(after.0, before.0, "the old key backup is gone");
+    assert!(after.1["key"].is_string(), "new recovery: {after:?}");
+    assert_ne!(after.1, before.1, "recovery has a new key");
+
+    // The device that reset is verified by the new identity, and recovery is
+    // on again; the keys it imported stay, also across the restart.
+    let session = second
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    second
+        .wait(session, "the new identity with recovery", settled)
+        .await;
+    read_diary(&mut second, &heidi, &room_id).await;
+
+    // The first device no longer belongs to the identity. The old recovery
+    // key is refused, and the new one joins it to the new identity.
+    first
+        .wait(first_session, "the first device to be unverified", |r| {
+            (r.value["verified"] == false).then_some(())
+        })
+        .await;
+    let old_key = first
+        .try_request::<p::CryptoRecover>(
+            Some(&heidi),
+            RecoverParams {
+                key: old_recovery_key,
+            },
+        )
+        .await
+        .expect_err("the old recovery key opens nothing anymore");
+    assert_eq!(old_key.code, ErrorCode::BadRequest, "{old_key:?}");
+    first
+        .request::<p::CryptoRecover>(
+            Some(&heidi),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    first
+        .wait(
+            first_session,
+            "the first device to be verified again",
+            settled,
+        )
+        .await;
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+
+    reset_across_a_key_query(&homeserver, account, &recovery_key).await;
+    reset_through_a_proxy(&homeserver, account).await;
+}
+
+/// A reset keeps the right keys although a key query of the old identity is
+/// answered while it waits for the password: the new identity's when the
+/// homeserver takes it, the old identity's when the reset is refused or
+/// canceled. The new identity's also when the answer naming the old identity
+/// arrives only after the homeserver has taken the new one.
+///
+/// The SDK makes the new identity's private keys first and asks the
+/// homeserver to take the public ones after. The answer to a key query in
+/// between still names the old identity, and the SDK then drops the new
+/// private keys as no longer the account's. On a busy homeserver the sync
+/// sends such queries at any time; here they are sent on purpose, straight
+/// through the SDK, and one answer is held back by a proxy until the reset
+/// is done, so that every crossing always happens.
+async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recovery_key: &str) {
+    use matrix_sdk::{
+        Client,
+        config::SyncSettings,
+        encryption::{CrossSigningResetAuthType, CrossSigningResetHandle},
+        ruma::api::client::uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
+    };
+
+    /// Checks that the device holds the keys of the identity the homeserver
+    /// has, and is verified by it; returns its master key.
+    async fn whole_identity(client: &Client, what: &str) -> String {
+        let encryption = client.encryption();
+        let user_id = client.user_id().expect("logged in");
+        let status = encryption
+            .cross_signing_status()
+            .await
+            .expect("an encryption machine");
+        assert!(status.is_complete(), "{what}: the device has {status:?}");
+        let identity = encryption
+            .request_user_identity(user_id)
+            .await
+            .expect("the key query")
+            .expect("the account's identity");
+        assert!(
+            identity.is_verified(),
+            "{what}: the identity is the device's own"
+        );
+        let device = encryption
+            .get_own_device()
+            .await
+            .expect("the crypto store")
+            .expect("the device");
+        assert!(
+            device.is_cross_signed_by_owner(),
+            "{what}: the device is signed by the identity"
+        );
+        identity
+            .master_key()
+            .get_first_key()
+            .expect("a master key")
+            .to_base64()
+    }
+
+    /// Starts a reset, which waits for the password.
+    async fn plain_reset(client: &Client) -> CrossSigningResetHandle {
+        client
+            .encryption()
+            .reset_cross_signing()
+            .await
+            .expect("the reset starts")
+            .expect("the test homeservers ask for the password")
+    }
+
+    /// Starts a reset and has a key query of the old identity cross it.
+    async fn crossed_reset(client: &Client) -> CrossSigningResetHandle {
+        let handle = plain_reset(client).await;
+        client
+            .encryption()
+            .request_user_identity(client.user_id().expect("logged in"))
+            .await
+            .expect("the key query");
+        handle
+    }
+
+    let proxy = KeyQueryHold::start(homeserver).await;
+    let client = Client::builder()
+        .homeserver_url(&proxy.url)
+        // Everything goes through the proxy, also after a login that names
+        // the homeserver's own address.
+        .respect_login_well_known(false)
+        .build()
+        .await
+        .expect("a client");
+    client
+        .matrix_auth()
+        .login_username(&account.user, &account.password)
+        .initial_device_display_name("Dirac test")
+        .send()
+        .await
+        .expect("the login");
+    let user_id = client.user_id().expect("logged in").to_owned();
+    let encryption = client.encryption();
+    encryption.wait_for_e2ee_initialization_tasks().await;
+    encryption
+        .recovery()
+        .recover(recovery_key)
+        .await
+        .expect("the recovery key opens recovery");
+    // The device signs itself with the identity it has the keys of now; one
+    // sync sends the signature.
+    client
+        .sync_once(SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .expect("a sync");
+    let old_master = whole_identity(&client, "after recovery").await;
+
+    let password = |password: &str, handle: &CrossSigningResetHandle| {
+        let CrossSigningResetAuthType::Uiaa(info) = handle.auth_type() else {
+            panic!("the test homeserver asks for the password, not for OAuth");
+        };
+        let mut auth = Password::new(
+            UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
+            password.to_owned(),
+        );
+        auth.session = info.session.clone();
+        Some(AuthData::Password(auth))
+    };
+
+    // Refused: a wrong password.
+    let handle = crossed_reset(&client).await;
+    handle
+        .auth(password("not it", &handle))
+        .await
+        .expect_err("a wrong password is refused");
+    assert_eq!(
+        whole_identity(&client, "after a wrong password").await,
+        old_master
+    );
+
+    // Canceled before the password.
+    let handle = crossed_reset(&client).await;
+    handle.cancel().await;
+    assert_eq!(
+        whole_identity(&client, "after a canceled reset").await,
+        old_master
+    );
+
+    // Taken, while the answer to a key query sent before is held back until
+    // the reset is done. It names the old identity.
+    proxy.record_next();
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
+    proxy.hold_next();
+    let held = tokio::spawn({
+        let client = client.clone();
+        let user_id = user_id.clone();
+        async move { client.encryption().request_user_identity(&user_id).await }
+    });
+    proxy.wait_for_held().await;
+    let handle = crossed_reset(&client).await;
+    handle
+        .auth(password(&account.password, &handle))
+        .await
+        .expect("the new identity is taken");
+    proxy.release();
+    held.await
+        .expect("the key query's task")
+        .expect("the held key query");
+    let new_master = whole_identity(&client, "after the reset").await;
+    assert_ne!(new_master, old_master, "the identity is a new one");
+
+    // A homeserver can still answer with the old identity for a moment after
+    // it took the new one, as Continuwuity does under load. The proxy gives
+    // such an answer, recorded before the reset, and it is left out too.
+    proxy.replay_next();
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
+    assert!(proxy.replayed(), "the proxy gave the old answer");
+    assert_eq!(
+        whole_identity(&client, "after an answer with the old identity").await,
+        new_master
+    );
+
+    // A second device holds none of the identity's private keys. A reset it
+    // stops leaves it the identity the homeserver has, not the new one,
+    // which would have it take the first device for unverified. Most of
+    // these resets are not crossed by a key query, which would put the
+    // account's identity back by itself.
+    let other = Client::builder()
+        .homeserver_url(homeserver)
+        .build()
+        .await
+        .expect("a client");
+    other
+        .matrix_auth()
+        .login_username(&account.user, &account.password)
+        .initial_device_display_name("Dirac test")
+        .send()
+        .await
+        .expect("the login");
+    other
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    other
+        .encryption()
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
+    let first_device = client.device_id().expect("a device").to_owned();
+    let kept = |what: &'static str, keys: (bool, bool, bool), verified: bool| Kept {
+        what,
+        master: new_master.clone(),
+        keys,
+        verified,
+        signed_device: first_device.clone(),
+    };
+    let none = (false, false, false);
+    kept("a device without keys", none, false)
+        .check(&other)
+        .await;
+    let handle = plain_reset(&other).await;
+    handle
+        .auth(password("not it", &handle))
+        .await
+        .expect_err("a wrong password is refused");
+    kept("without keys, after a wrong password", none, false)
+        .check(&other)
+        .await;
+    let handle = plain_reset(&other).await;
+    handle.cancel().await;
+    kept("without keys, after a canceled reset", none, false)
+        .check(&other)
+        .await;
+    let handle = crossed_reset(&other).await;
+    handle.cancel().await;
+    kept("without keys, after a crossed reset", none, false)
+        .check(&other)
+        .await;
+    // The device verified the identity, as comparing emoji with another
+    // device does, and still has none of its keys.
+    other
+        .encryption()
+        .get_user_identity(&user_id)
+        .await
+        .expect("the crypto store")
+        .expect("the account's identity")
+        .verify()
+        .await
+        .expect("the identity is verified");
+    let handle = plain_reset(&other).await;
+    handle.cancel().await;
+    kept("verified without keys, after a canceled reset", none, true)
+        .check(&other)
+        .await;
+    let handle = crossed_reset(&other).await;
+    handle.cancel().await;
+    kept("verified without keys, after a crossed reset", none, true)
+        .check(&other)
+        .await;
+    // The device has the identity's self-signing and user-signing keys, not
+    // its master key: a secret storage that holds only those hands them over.
+    use matrix_sdk::ruma::events::secret::request::SecretName;
+    let full = client
+        .encryption()
+        .secret_storage()
+        .create_secret_store()
+        .await
+        .expect("a secret storage with the first device's keys");
+    let secret = async |name: SecretName| {
+        full.get_secret(name)
+            .await
+            .expect("the secret storage")
+            .expect("the key")
+    };
+    let self_signing = secret(SecretName::CrossSigningSelfSigningKey).await;
+    let user_signing = secret(SecretName::CrossSigningUserSigningKey).await;
+    let some_keys = other
+        .encryption()
+        .secret_storage()
+        .create_secret_store()
+        .await
+        .expect("a secret storage for the second device");
+    some_keys
+        .put_secret(SecretName::CrossSigningSelfSigningKey, &self_signing)
+        .await
+        .expect("the self-signing key stored");
+    some_keys
+        .put_secret(SecretName::CrossSigningUserSigningKey, &user_signing)
+        .await
+        .expect("the user-signing key stored");
+    some_keys
+        .import_secrets()
+        .await
+        .expect("the two keys imported");
+    let some = (false, true, true);
+    kept("a device with some keys", some, true)
+        .check(&other)
+        .await;
+    let handle = plain_reset(&other).await;
+    handle
+        .auth(password("not it", &handle))
+        .await
+        .expect_err("a wrong password is refused");
+    kept("with some keys, after a wrong password", some, true)
+        .check(&other)
+        .await;
+    let handle = plain_reset(&other).await;
+    handle.cancel().await;
+    kept("with some keys, after a canceled reset", some, true)
+        .check(&other)
+        .await;
+    let handle = crossed_reset(&other).await;
+    handle.cancel().await;
+    kept("with some keys, after a crossed reset", some, true)
+        .check(&other)
+        .await;
+
+    other.logout().await.expect("the logout");
+    client.logout().await.expect("the logout");
+}
+
+/// What a device holds of the account's identity, read from its store
+/// without asking the homeserver: a key query would hide an identity the
+/// device made up.
+struct Kept {
+    what: &'static str,
+    master: String,
+    /// Which private keys it has: master, self-signing, user-signing.
+    keys: (bool, bool, bool),
+    verified: bool,
+    /// A device of the account that the identity signed.
+    signed_device: matrix_sdk::ruma::OwnedDeviceId,
+}
+
+impl Kept {
+    async fn check(&self, client: &matrix_sdk::Client) {
+        let what = self.what;
+        let encryption = client.encryption();
+        let user_id = client.user_id().expect("logged in");
+        let status = encryption
+            .cross_signing_status()
+            .await
+            .expect("an encryption machine");
+        assert_eq!(
+            (
+                status.has_master,
+                status.has_self_signing,
+                status.has_user_signing
+            ),
+            self.keys,
+            "{what}: the device has {status:?}"
+        );
+        let identity = encryption
+            .get_user_identity(user_id)
+            .await
+            .expect("the crypto store")
+            .expect("the account's identity");
+        let master = identity
+            .master_key()
+            .get_first_key()
+            .expect("a master key")
+            .to_base64();
+        assert_eq!(master, self.master, "{what}: the identity is the account's");
+        assert_eq!(identity.is_verified(), self.verified, "{what}: verified");
+        let device = encryption
+            .get_device(user_id, &self.signed_device)
+            .await
+            .expect("the crypto store")
+            .expect("the other device");
+        assert!(
+            device.is_cross_signed_by_owner(),
+            "{what}: the other device is signed by the account's identity"
+        );
+    }
+}
+
+/// A backend whose reset fails after the homeserver took the new identity
+/// goes on with that identity; two resets asked for at once make one; and
+/// a reset keeps the key backup off when the user turned it off.
+///
+/// The backend talks to the homeserver through a proxy that can refuse one
+/// upload of signatures, the step after the homeserver took the new keys.
+async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
+    let proxy = KeyQueryHold::start(homeserver).await;
+    let dir = data_dir("export-third");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let heidi = login(&mut ui, &proxy.url, account).await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    ui.wait(session, "the third device to be unverified", |r| {
+        (r.value["verified"] == false && r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let settled = |r: &support::Replica| {
+        (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
+    };
+    let reset = || ResetIdentityParams {
+        passphrase: None,
+        password: Some(account.password.clone()),
+    };
+
+    // The homeserver takes the new identity, and the signature of this
+    // device that comes after is refused. The reset has happened all the
+    // same: the device signs itself again and sets recovery up.
+    let before = master_key(&mut ui, &heidi).await;
+    proxy.refuse_next_signatures();
+    ui.request::<p::CryptoResetIdentity>(Some(&heidi), reset())
+        .await;
+    assert!(
+        proxy.refused_signatures(),
+        "the proxy refused the signatures"
+    );
+    let taken = master_key(&mut ui, &heidi).await;
+    assert!(taken.is_object(), "{taken}");
+    assert_ne!(taken, before, "the identity is a new one");
+    ui.wait(session, "the new identity with recovery", settled)
+        .await;
+
+    // The user turns the key backup off in another client, which deletes
+    // the backup.
+    let (backup, _) = backup_and_recovery(&mut ui, &heidi).await;
+    let backup = backup.as_str().expect("a key backup");
+    let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body,
+    };
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        raw(
+            "DELETE",
+            format!("/_matrix/client/v3/room_keys/version/{backup}"),
+            None,
+        ),
+    )
+    .await;
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/user/{heidi}/account_data/m.key_backup"),
+            Some(json!({ "enabled": false })),
+        ),
+    )
+    .await;
+
+    // Two windows ask for a reset at once. One resets the identity, and the
+    // other is told, so that the recovery key the first shows stays good.
+    let mut other_window = Ui::connect(&backend);
+    let (one, two) = tokio::join!(
+        ui.try_request::<p::CryptoResetIdentity>(Some(&heidi), reset()),
+        other_window.try_request::<p::CryptoResetIdentity>(Some(&heidi), reset()),
+    );
+    let refused = match (one, two) {
+        (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
+        other => panic!("one reset and one refusal: {other:?}"),
+    };
+    assert_eq!(refused.code, ErrorCode::Cancelled, "{refused:?}");
+    let new_master = master_key(&mut ui, &heidi).await;
+    assert_ne!(new_master, taken, "the identity is a new one");
+
+    // Recovery holds the identity's keys, without a key backup.
+    let (backup, default_key) = backup_and_recovery(&mut ui, &heidi).await;
+    assert!(backup.is_null(), "no key backup: {backup}");
+    assert!(default_key["key"].is_string(), "recovery: {default_key}");
+    let disabled = raw_get(
+        &mut ui,
+        &heidi,
+        format!("/_matrix/client/v3/user/{heidi}/account_data/m.org.matrix.custom.backup_disabled"),
+    )
+    .await;
+    assert_eq!(disabled, json!({ "disabled": true }));
+    ui.wait(session, "recovery without a key backup", settled)
+        .await;
+
+    drop(ui);
+    drop(other_window);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reverse proxy in front of the homeserver that can hold back the answer
+/// to one `/keys/query` request. It has the homeserver close each connection
+/// after one request, so that it sees every request's head.
+///
+/// It can also record the answer to a key query and give it again later, and
+/// refuse the next upload of signatures. It has no well-known file, so that a
+/// client that looks for one stays with the proxy.
+struct KeyQueryHold {
+    url: String,
+    armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<tokio::sync::Notify>,
+    released: std::sync::Arc<tokio::sync::Notify>,
+    refuse_signatures: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    record: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    replay: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    recorded: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+/// What the proxy's connections share.
+#[derive(Clone)]
+struct ProxyState {
+    upstream: String,
+    armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<tokio::sync::Notify>,
+    released: std::sync::Arc<tokio::sync::Notify>,
+    refuse_signatures: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    record: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    replay: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    recorded: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+impl KeyQueryHold {
+    async fn start(homeserver: &str) -> Self {
+        let upstream = url::Url::parse(homeserver).expect("the homeserver's URL");
+        let upstream = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port for the proxy");
+        let proxy = Self {
+            url: format!(
+                "http://{}",
+                listener.local_addr().expect("the proxy's port")
+            ),
+            armed: Default::default(),
+            held: Default::default(),
+            released: Default::default(),
+            refuse_signatures: Default::default(),
+            record: Default::default(),
+            replay: Default::default(),
+            recorded: Default::default(),
+        };
+        let state = ProxyState {
+            upstream,
+            armed: proxy.armed.clone(),
+            held: proxy.held.clone(),
+            released: proxy.released.clone(),
+            refuse_signatures: proxy.refuse_signatures.clone(),
+            record: proxy.record.clone(),
+            replay: proxy.replay.clone(),
+            recorded: proxy.recorded.clone(),
+        };
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                tokio::spawn(Self::relay(client, state.clone()));
+            }
+        });
+        proxy
+    }
+
+    /// Refuses the next upload of signatures with an error.
+    fn refuse_next_signatures(&self) {
+        self.refuse_signatures
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the upload of signatures it was told to refuse came.
+    fn refused_signatures(&self) -> bool {
+        !self
+            .refuse_signatures
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Records the homeserver's answer to the next key query.
+    fn record_next(&self) {
+        self.record.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Answers the next key query with the recorded answer.
+    fn replay_next(&self) {
+        assert!(
+            self.recorded.lock().expect("the recording").is_some(),
+            "an answer was recorded"
+        );
+        self.replay.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the recorded answer was given again.
+    fn replayed(&self) -> bool {
+        !self.replay.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Holds back the answer to the next key query.
+    fn hold_next(&self) {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Waits until the homeserver has answered the key query that is held.
+    async fn wait_for_held(&self) {
+        tokio::time::timeout(support::PATIENCE, self.held.notified())
+            .await
+            .expect("timed out waiting for the key query to be held");
+    }
+
+    fn release(&self) {
+        self.released.notify_one();
+    }
+
+    async fn relay(mut client: tokio::net::TcpStream, state: ProxyState) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let answer = async |client: &mut tokio::net::TcpStream, status: &str, body: &str| {
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(response.as_bytes()).await
+        };
+        let mut server = tokio::net::TcpStream::connect(&state.upstream).await?;
+        // The request's head says what it is.
+        let mut head = Vec::new();
+        let mut buffer = [0; 8192];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = client.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            head.extend_from_slice(&buffer[..read]);
+        }
+        let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+        let has = |part: &[u8]| line.windows(part.len()).any(|w| w == part);
+        if line.starts_with(b"GET /.well-known/") {
+            return answer(&mut client, "404 Not Found", r#"{"errcode":"M_NOT_FOUND"}"#).await;
+        }
+        if line.starts_with(b"POST ")
+            && has(b"/keys/signatures/upload")
+            && state.refuse_signatures.swap(false, SeqCst)
+        {
+            let refusal = r#"{"errcode":"M_UNKNOWN","error":"refused by the test proxy"}"#;
+            return answer(&mut client, "400 Bad Request", refusal).await;
+        }
+        let key_query = line.starts_with(b"POST ") && has(b"/keys/query ");
+        if key_query && state.replay.swap(false, SeqCst) {
+            let recorded = state.recorded.lock().expect("the recording").clone();
+            let recorded = recorded.expect("an answer was recorded");
+            return client.write_all(&recorded).await;
+        }
+        let hold = key_query && state.armed.swap(false, SeqCst);
+        let record = key_query && !hold && state.record.swap(false, SeqCst);
+        let end = head
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .expect("the request line");
+        let mut close = head[..end].to_vec();
+        close.extend_from_slice(b"\r\nConnection: close");
+        close.extend_from_slice(&head[end..]);
+        server.write_all(&close).await?;
+        if !hold && !record {
+            tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+            return Ok(());
+        }
+        let (mut client_read, mut client_write) = client.into_split();
+        let (mut server_read, mut server_write) = server.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut client_read, &mut server_write).await });
+        if record {
+            // The homeserver closes the connection after its answer.
+            let mut whole = Vec::new();
+            server_read.read_to_end(&mut whole).await?;
+            *state.recorded.lock().expect("the recording") = Some(whole.clone());
+            return client_write.write_all(&whole).await;
+        }
+        // Once the answer starts, the homeserver has made it.
+        let mut first = [0; 1];
+        server_read.read_exact(&mut first).await?;
+        state.held.notify_one();
+        state.released.notified().await;
+        client_write.write_all(&first).await?;
+        tokio::io::copy(&mut server_read, &mut client_write).await?;
+        Ok(())
     }
 }

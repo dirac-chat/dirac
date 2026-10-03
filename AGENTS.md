@@ -16,7 +16,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 
 | Task | Command |
 | --- | --- |
-| Install dependencies | `npm ci` and `npm ci --prefix web` |
+| Install dependencies | `git submodule update --init` (the SDK fork in `backend/sdk`), `npm ci` and `npm ci --prefix web` |
 | Backend for the web client | `npm run backend:web` (add `-- --fast` while developing) |
 | Web client dev server | `npm start --prefix web` |
 | Desktop app in dev mode | `npm run tauri dev` |

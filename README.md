@@ -120,7 +120,7 @@ Prerequisites:
 - The system packages that Tauri 2 needs on your platform: see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 
 ```sh
-git clone https://github.com/dirac-chat/dirac.git
+git clone --recurse-submodules https://github.com/dirac-chat/dirac.git
 cd dirac
 npm ci
 npm ci --prefix web

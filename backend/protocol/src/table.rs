@@ -288,6 +288,29 @@ commands! {
     "crypto.recover" => CryptoRecover(RecoverParams) -> (), Account;
     /// Sets recovery up for an account that has none, and returns the key.
     "crypto.enableRecovery" => CryptoEnableRecovery(EnableRecoveryParams) -> RecoveryKey, Account;
+    /// Gives the account a new identity, for someone who lost the recovery
+    /// key or passphrase and has no other device to verify with: the old
+    /// identity, its backup of room keys and its recovery are gone, devices
+    /// and people that trusted the old identity have to verify again. Sets
+    /// up recovery for the new identity and returns its key. A homeserver
+    /// that asks who is there is answered with the password. Without one, or
+    /// with a wrong one, the command fails with `M_FORBIDDEN` (status 401)
+    /// and the account and the device are as they were; the same command
+    /// with the password starts over. A homeserver that wants more than the
+    /// password (single sign-on, approval in the account's settings) gets
+    /// `unsupported`, and nothing changes either. Recovery gets a new key
+    /// backup, unless the user turned the backup off (`m.key_backup`, or
+    /// the unstable `m.org.matrix.custom.backup_disabled`). If recovery cannot
+    /// be set up once the new identity is in place, the command fails, and
+    /// the next one only tries recovery again. A command that waited for
+    /// another one to reset the identity fails `cancelled`.
+    "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
+    /// Writes the room keys this device holds to a key export file protected
+    /// by a passphrase, which any Matrix client can import.
+    "crypto.exportKeys" => CryptoExportKeys(ExportKeysParams) -> ExportedKeys, Account;
+    /// Imports the room keys of a key export file. Fails `badRequest` when the
+    /// passphrase is wrong or the file is not a key export.
+    "crypto.importKeys" => CryptoImportKeys(ImportKeysParams) -> ImportedKeys, Account;
     /// Changes the name a device shows in the list of the account's devices.
     "devices.rename" => DevicesRename(RenameDeviceParams) -> (), Account;
     /// Signs devices of the account out. A homeserver that asks who is there

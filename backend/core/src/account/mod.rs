@@ -26,14 +26,14 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
-    AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete,
-    DevicesRename, ErrorCode, EventRaw, MediaUpload, NotificationsList, NotificationsSetRules,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
-    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest,
+    AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoRecover, CryptoResetIdentity, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
+    MediaUpload, NotificationsList, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
+    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
+    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
+    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -92,6 +92,11 @@ pub(crate) struct Active {
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
     /// Read receipts whose history is being fetched for the counts.
     pub chases: unread::Chases,
+    /// Held while the account's identity is reset. True while a reset's new
+    /// identity is in place but its recovery is not set up yet.
+    pub resetting: tokio::sync::Mutex<bool>,
+    /// How many resets of the account's identity this backend finished.
+    pub resets_done: std::sync::atomic::AtomicU64,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -368,6 +373,21 @@ impl Inner {
             }
             Request::CryptoEnableRecovery(p) => {
                 reply::<CryptoEnableRecovery>(self.active().await?.enable_recovery(p).await?)
+            }
+            Request::CryptoResetIdentity(p) => {
+                reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p).await?)
+            }
+            Request::CryptoExportKeys(p) => {
+                reply::<CryptoExportKeys>(self.active().await?.export_keys(p).await?)
+            }
+            Request::CryptoImportKeys(p) => {
+                let file = match &p.file {
+                    Some(file) => Some(self.host.take_file(&file.id).await.ok_or_else(|| {
+                        BackendError::not_found("the host does not have this file")
+                    })?),
+                    None => None,
+                };
+                reply::<CryptoImportKeys>(self.active().await?.import_keys(p, file).await?)
             }
             Request::VerificationRequest(_) => {
                 reply::<VerificationRequest>(self.active().await?.request_verification().await?)
