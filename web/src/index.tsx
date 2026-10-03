@@ -40,6 +40,13 @@ if ('serviceWorker' in navigator) {
   // The worker adds the access token to media requests. It gets the token
   // from the backend, not from this page.
   navigator.serviceWorker.register(swUrl).catch(() => undefined);
+  // After a hard reload the page starts without the worker in control. The
+  // worker takes it over when asked, so media keeps loading.
+  navigator.serviceWorker.ready
+    .then((registration) => {
+      if (!navigator.serviceWorker.controller) registration.active?.postMessage({ type: 'claim' });
+    })
+    .catch(() => undefined);
 }
 
 const mountApp = () => {

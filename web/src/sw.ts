@@ -125,3 +125,11 @@ self.addEventListener('fetch', (event: FetchEvent) => {
 self.addEventListener('activate', (event: ExtendableEvent) => {
   event.waitUntil(self.clients.claim());
 });
+
+// A page loaded past the worker (a hard reload) is not controlled by it, and
+// its media requests would go out without a token. It asks to be taken over.
+self.addEventListener('message', (event: ExtendableMessageEvent) => {
+  if ((event.data as { type?: string } | null)?.type === 'claim') {
+    event.waitUntil(self.clients.claim());
+  }
+});
