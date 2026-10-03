@@ -1,17 +1,62 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand, useReplica } from '../../../backend/hooks';
 import {
   AccountDataMirror,
   AccountDataMirrorConfig,
+  AccountDataSource,
   MirrorStatus,
   SyncController,
 } from '../accountDataMirror';
+import { backendAccountDataSource } from '../backendAccountDataSource';
+
+/**
+ * An `AccountDataSource` on the backend for the given global account data
+ * types, keeping their streams open while mounted. `types` is compared by
+ * content. The streams wait for this run's first sync (`afterSync`), which is
+ * what the source's gate relies on.
+ */
+export function useBackendAccountDataSource(types: string[]): AccountDataSource {
+  const replica = useReplica();
+  const account = useAccount();
+  const command = useCommand();
+  const typesKey = types.join('\n');
+
+  const stores = useMemo(
+    () =>
+      Object.fromEntries(
+        typesKey
+          .split('\n')
+          .map(
+            (type) =>
+              [type, replica.store('accountData', { type, afterSync: true }, account)] as const
+          )
+      ),
+    [replica, account, typesKey]
+  );
+
+  useEffect(() => {
+    const all = Object.values(stores);
+    all.forEach((store) => replica.retain(store));
+    return () => all.forEach((store) => replica.release(store));
+  }, [replica, stores]);
+
+  return useMemo(
+    () =>
+      backendAccountDataSource({
+        data: stores,
+        setData: async (type, content) => {
+          await command('account.setData', { type, content });
+        },
+      }),
+    [stores, command]
+  );
+}
 
 /**
  * Mount an `AccountDataMirror` for one feature and expose its controller.
  *
- * `config` must be referentially stable (build it with `useMemo`): a new one
- * tears the mirror down and reconciles from scratch. `syncEnabled` is the
+ * `source` and `config` must be referentially stable (build them with
+ * `useMemo`): a new one tears the mirror down and reconciles from scratch. `syncEnabled` is the
  * per-device switch, read from `settings`; the mirror is told about changes
  * rather than rebuilt, so the dirty flag and the server-truth gate survive a
  * mid-session toggle.
@@ -21,10 +66,10 @@ import {
  * of those moves.
  */
 export function useAccountDataMirror<TLocal>(
+  source: AccountDataSource,
   config: AccountDataMirrorConfig<TLocal>,
   syncEnabled: boolean
 ): SyncController {
-  const mx = useMatrixClient();
   const mirrorRef = useRef<AccountDataMirror<TLocal> | null>(null);
   const [status, setStatus] = useState<MirrorStatus>(syncEnabled ? 'synced' : 'off');
   const [ready, setReady] = useState(false);
@@ -34,7 +79,7 @@ export function useAccountDataMirror<TLocal>(
   syncEnabledRef.current = syncEnabled;
 
   useEffect(() => {
-    const mirror = new AccountDataMirror(mx, config, {
+    const mirror = new AccountDataMirror(source, config, {
       syncEnabled: syncEnabledRef.current,
       onStatusChange: setStatus,
       onReadyChange: () => setReady(true),
@@ -49,7 +94,7 @@ export function useAccountDataMirror<TLocal>(
       mirrorRef.current = null;
       mirror.dispose();
     };
-  }, [mx, config]);
+  }, [source, config]);
 
   useEffect(() => {
     mirrorRef.current?.setSyncEnabled(syncEnabled);

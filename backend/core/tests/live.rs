@@ -17,8 +17,9 @@ use dirac_core::protocol::{
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams, MemberActionParams,
-        RoomParams, RoomStateParams, SetStateParams, WarmParams,
+        AccountDataParams, CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams,
+        MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams,
+        WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
@@ -1842,4 +1843,79 @@ async fn a_thread_keeps_its_replies_together() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_data_after_sync_is_never_the_stale_copy() {
+    const TYPE: &str = "com.example.probe";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let account = &accounts[2];
+    let params = |after_sync| AccountDataParams {
+        event_type: TYPE.to_owned(),
+        room_id: None,
+        after_sync,
+    };
+    let set = |n: u32| SetAccountDataParams {
+        event_type: TYPE.to_owned(),
+        content: json!({ "n": n }),
+        room_id: None,
+    };
+
+    // A device writes, and keeps what the sync echoes back.
+    let dir = data_dir("account-data-first");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let carol = login(&mut ui, &homeserver, account).await;
+    ui.request::<p::AccountSetData>(Some(&carol), set(1)).await;
+    let data = ui
+        .subscribe::<p::AccountData>(Some(&carol), params(None))
+        .await;
+    ui.wait(data, "the write to come back", |r| {
+        (r.value["n"] == 1).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+
+    // Another device changes it while the first one is closed.
+    let other_dir = data_dir("account-data-other");
+    let other_backend = start(&other_dir).await;
+    let mut other = Ui::connect(&other_backend);
+    assert_eq!(login(&mut other, &homeserver, account).await, carol);
+    other
+        .request::<p::AccountSetData>(Some(&carol), set(2))
+        .await;
+    drop(other);
+    other_backend.shutdown().await;
+    drop(other_backend);
+
+    // Back on the first device, the stream that waits for the sync starts
+    // from the homeserver's copy, never from the one stored last run.
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let fresh = ui
+        .subscribe::<p::AccountData>(Some(&carol), params(Some(true)))
+        .await;
+    assert_eq!(
+        ui.replica(fresh).value,
+        json!({ "n": 2 }),
+        "the first value is the account's current one"
+    );
+    let plain = ui
+        .subscribe::<p::AccountData>(Some(&carol), params(None))
+        .await;
+    ui.wait(plain, "the plain stream to catch up", |r| {
+        (r.value["n"] == 2).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
 }

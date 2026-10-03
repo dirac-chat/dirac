@@ -22,7 +22,10 @@ globals.window = {
   removeEventListener: () => undefined,
 };
 
-const loadMirror = () => import('./accountDataMirror');
+const loadMirror = async () => ({
+  ...(await import('./accountDataMirror')),
+  ...(await import('./mxAccountDataSource')),
+});
 const loadHiddenMedia = async () => ({
   ...(await import('./hiddenMedia')),
   ...(await import('./hiddenMediaSync')),
@@ -150,7 +153,7 @@ const setup = async (options: {
   syncState?: string | null;
 }) => {
   storage.clear();
-  const { AccountDataMirror } = await loadMirror();
+  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
   const client = new FakeClient();
   client.syncState = options.syncState === undefined ? SYNCING : options.syncState;
   if (options.remote !== undefined) client.accountData.set(REMOTE_TYPE, { ids: options.remote });
@@ -160,21 +163,20 @@ const setup = async (options: {
   const switchCalls: boolean[] = [];
 
   const mirror = new AccountDataMirror<string[]>(
-    client.asClient(),
+    mxAccountDataSource(client.asClient()),
     {
       feature: FEATURE,
       userId: USER_ID,
       remoteEventTypes: [REMOTE_TYPE],
       local: local.store,
       empty: [],
-      readRemote: (mx) => {
-        const event = mx.getAccountData(REMOTE_TYPE as any);
-        if (!event) return undefined;
-        const { ids } = event.getContent<{ ids?: string[] }>();
-        return Array.isArray(ids) ? ids : [];
+      readRemote: (source) => {
+        const content = source.get(REMOTE_TYPE) as { ids?: string[] } | undefined;
+        if (content === undefined) return undefined;
+        return Array.isArray(content.ids) ? content.ids : [];
       },
-      pushRemote: async (mx, picture) => {
-        await mx.setAccountData(REMOTE_TYPE as any, { ids: picture } as any);
+      pushRemote: async (source, picture) => {
+        await source.set(REMOTE_TYPE, { ids: picture });
       },
       equals: sameIds,
       isEmpty: (picture) => picture.length === 0,
@@ -422,7 +424,7 @@ test('an absent remote is never worth a join prompt', async () => {
 
 test('a device that has been syncing all along takes the marker retroactively', async () => {
   storage.clear();
-  const { AccountDataMirror } = await loadMirror();
+  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
@@ -438,7 +440,7 @@ test('a device that has been syncing all along takes the marker retroactively', 
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const switchCalls: boolean[] = [];
   const mirror = new AccountDataMirror(
-    client.asClient(),
+    mxAccountDataSource(client.asClient()),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,
@@ -459,7 +461,7 @@ test('a device that has been syncing all along takes the marker retroactively', 
 
 test('a hidden-media device that opted out and drifted lands on pending-join', async () => {
   storage.clear();
-  const { AccountDataMirror } = await loadMirror();
+  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
@@ -474,7 +476,7 @@ test('a hidden-media device that opted out and drifted lands on pending-join', a
   const store = createStore();
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const mirror = new AccountDataMirror(
-    client.asClient(),
+    mxAccountDataSource(client.asClient()),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,
@@ -607,7 +609,7 @@ test('a failed push leaves local applied and the next change retries', async () 
 
 test('hidden media: a differently ordered account list is still equal', async () => {
   storage.clear();
-  const { AccountDataMirror } = await loadMirror();
+  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
@@ -626,7 +628,7 @@ test('hidden media: a differently ordered account list is still equal', async ()
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const switchCalls: boolean[] = [];
   const mirror = new AccountDataMirror(
-    client.asClient(),
+    mxAccountDataSource(client.asClient()),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,

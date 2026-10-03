@@ -10,6 +10,7 @@ import { useRoomNotificationOverridesAtom } from './roomNotificationOverrides';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
 import { useAccountDataMirror } from './accountDataMirror';
+import { mxAccountDataSource } from '../mxAccountDataSource';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 
@@ -80,12 +81,13 @@ export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
   const store = useStore();
   const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncRoomNotificationOverrides');
 
+  const source = useMemo(() => mxAccountDataSource(mx), [mx]);
   const config = useMemo(
-    () => makeRoomNotificationMirrorConfig({ userId, store, overridesAtom, setSyncEnabled }),
-    [userId, store, overridesAtom, setSyncEnabled]
+    () => makeRoomNotificationMirrorConfig({ mx, userId, store, overridesAtom, setSyncEnabled }),
+    [mx, userId, store, overridesAtom, setSyncEnabled]
   );
 
-  const controller = useAccountDataMirror(config, syncEnabled);
+  const controller = useAccountDataMirror(source, config, syncEnabled);
 
   const promptEntry = useMemo(
     () =>

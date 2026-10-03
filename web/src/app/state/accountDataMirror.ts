@@ -1,4 +1,24 @@
-import { ClientEvent, MatrixClient, MatrixEvent, SyncState } from 'matrix-js-sdk';
+/**
+ * Where the account's copy of a mirrored setting lives: the backend's
+ * `accountData` stream and `account.setData` (`backendAccountDataSource.ts`),
+ * or anything else that can read, write and announce global account data.
+ */
+export type AccountDataSource = {
+  /** The content of a global account data event; `undefined` while there is none. */
+  get: (type: string) => unknown;
+  /** Write a global account data event. Resolves once the homeserver has it. */
+  set: (type: string, content: unknown) => Promise<void>;
+  /**
+   * The server-truth gate: whether what `get` returns reflects the homeserver
+   * in this run, rather than what was stored on the device before it.
+   */
+  ready: () => boolean;
+  /**
+   * Called with an event type when that account data event changed, and
+   * without one when something else changed that may have opened the gate.
+   */
+  subscribe: (listener: (type?: string) => void) => () => void;
+};
 
 /**
  * `off` — the per-device switch is off. Local applies, remote is ignored,
@@ -53,9 +73,13 @@ export type AccountDataMirrorConfig<TLocal> = {
    * never-seeded while joining and as seeded-but-empty afterward. Features
    * with a single source ignore it.
    */
-  readRemote: (mx: MatrixClient, joined: boolean) => TLocal | undefined;
+  readRemote: (source: AccountDataSource, joined: boolean) => TLocal | undefined;
   /** Write the difference between `local` and `remote` up to the account. */
-  pushRemote: (mx: MatrixClient, local: TLocal, remote: TLocal | undefined) => Promise<void>;
+  pushRemote: (
+    source: AccountDataSource,
+    local: TLocal,
+    remote: TLocal | undefined
+  ) => Promise<void>;
   equals: (a: TLocal, b: TLocal) => boolean;
   isEmpty: (local: TLocal) => boolean;
   /** Item count for the prompts' copy. */
@@ -74,8 +98,8 @@ export type SyncController = {
   /**
    * Whether the server-truth gate has opened. Everything that reads the remote
    * picture — `counts`, `needsJoinPrompt`, `join` — can only be trusted once it
-   * has: before that the client may still be serving the IndexedDB cache, which
-   * can lag the previous session's writes. The UI keeps the switch inert until
+   * has: before that the device may still be serving what it stored, which can
+   * lag the previous session's writes. The UI keeps the switch inert until
    * this is true.
    */
   ready: boolean;
@@ -105,19 +129,19 @@ type AccountDataMirrorOptions = {
  * account says, push what this device changes, and do neither while the user
  * has opted out or has not yet said which side wins.
  *
- * Deliberately React-free — it owns its own client listeners and talks to the
- * local store through `config.local` — so the startup decision table below can
- * be exercised against a fake client. `state/hooks/accountDataMirror.tsx`
+ * Deliberately React-free — it listens to an `AccountDataSource` and talks to
+ * the local store through `config.local` — so the startup decision table below
+ * can be exercised against a fake source. `state/hooks/accountDataMirror.tsx`
  * wraps it for components.
  *
  * Rules carried over from the hidden-media sync this was lifted from, each of
  * them learned the hard way:
  *
- * - **Server-truth gate.** No reconcile until the first `SYNCING` state or the
- *   first `PREPARED` that is not `fromCache`. The IndexedDB cache only
- *   persists periodically, so it can lag the previous session's writes (our
- *   own included) and adopting that stale snapshot deletes fresh local state
- *   for the few seconds until /sync catches up.
+ * - **Server-truth gate.** No reconcile until the source says its account data
+ *   comes from the homeserver in this run (`AccountDataSource.ready`). What the
+ *   device stored can lag the previous session's writes (our own included),
+ *   and adopting that stale snapshot deletes fresh local state for the few
+ *   seconds until the sync catches up.
  * - **Dirty flag.** A local write before the gate opens marks local dirty; the
  *   at-ready reconcile then pushes instead of adopting.
  * - **Echo suppression** by whole-picture equality on both sides: adopting
@@ -131,7 +155,7 @@ type AccountDataMirrorOptions = {
  * nothing to lose.
  */
 export class AccountDataMirror<TLocal> {
-  private readonly mx: MatrixClient;
+  private readonly source: AccountDataSource;
 
   private readonly config: AccountDataMirrorConfig<TLocal>;
 
@@ -158,29 +182,30 @@ export class AccountDataMirror<TLocal> {
 
   private unsubscribeLocal: (() => void) | null = null;
 
+  private readonly unsubscribeSource: () => void;
+
   constructor(
-    mx: MatrixClient,
+    source: AccountDataSource,
     config: AccountDataMirrorConfig<TLocal>,
     options: AccountDataMirrorOptions
   ) {
-    this.mx = mx;
+    this.source = source;
     this.config = config;
     this.onStatusChange = options.onStatusChange;
     this.onReadyChange = options.onReadyChange;
     this.syncEnabled = options.syncEnabled;
-    this.serverTruthReady = mx.getSyncState() === SyncState.Syncing;
-    // `ClientRoot` releases the UI on any PREPARED, cached included, so the
+    this.serverTruthReady = source.ready();
+    // The UI is live on what the device stored before the first sync, so the
     // user can be hiding things before this gate opens. Remember what they
     // started from.
     if (!this.serverTruthReady) this.preGateBaseline = config.local.read();
-    // Optimiztic: with the switch on, the device is assumed to be a device
+    // Optimistic: with the switch on, the device is assumed to be a device
     // that has been syncing all along until the reconcile says otherwise. The
     // alternative (starting at `pending-join`) would flash the startup prompt
     // on every launch before the gate opens.
     this.currentStatus = this.syncEnabled ? 'synced' : 'off';
 
-    this.mx.on(ClientEvent.Sync, this.handleSyncState);
-    this.mx.on(ClientEvent.AccountData, this.handleAccountData);
+    this.unsubscribeSource = source.subscribe(this.handleSource);
     if (this.syncEnabled) this.startLocalSubscription();
     if (this.syncEnabled && this.serverTruthReady) this.reconcile();
   }
@@ -194,8 +219,7 @@ export class AccountDataMirror<TLocal> {
   }
 
   dispose(): void {
-    this.mx.removeListener(ClientEvent.Sync, this.handleSyncState);
-    this.mx.removeListener(ClientEvent.AccountData, this.handleAccountData);
+    this.unsubscribeSource();
     this.stopLocalSubscription();
   }
 
@@ -224,7 +248,7 @@ export class AccountDataMirror<TLocal> {
   }
 
   counts(): MirrorCounts {
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
     return {
       local: this.config.count(this.config.local.read()),
       remote: remote === undefined ? 0 : this.config.count(remote),
@@ -233,7 +257,7 @@ export class AccountDataMirror<TLocal> {
 
   /** Only meaningful once `ready`; before that the remote picture may be stale. */
   needsJoinPrompt(): boolean {
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
     if (remote === undefined) return false;
     const local = this.config.local.read();
     return !this.config.isEmpty(local) && !this.config.equals(local, remote);
@@ -246,10 +270,10 @@ export class AccountDataMirror<TLocal> {
    * the prompt can show the error and stay open.
    */
   async join(keep: 'remote' | 'local'): Promise<void> {
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
 
     if (keep === 'local') {
-      await this.config.pushRemote(this.mx, this.config.local.read(), remote);
+      await this.config.pushRemote(this.source, this.config.local.read(), remote);
       // The push has not necessarily echoed back into the client's account
       // data yet, so the reconcile below must not adopt what it reads there.
       // Dirty makes it push again instead; that second push is skipped the
@@ -290,25 +314,29 @@ export class AccountDataMirror<TLocal> {
     this.config.setSyncEnabled(false);
   }
 
-  private handleSyncState = (state: SyncState, _prevState: SyncState | null, data?: unknown) => {
-    if (this.serverTruthReady) return;
-    const fromCache = (data as { fromCache?: boolean } | undefined)?.fromCache;
-    if (state === SyncState.Syncing || (state === SyncState.Prepared && !fromCache)) {
+  private handleSource = (type?: string) => {
+    if (!this.serverTruthReady && this.source.ready()) {
       this.serverTruthReady = true;
       if (this.syncEnabled) this.reconcile();
       // Only the reconcile that the gate opens is entitled to the baseline.
       this.preGateBaseline = undefined;
       this.onReadyChange?.();
+      // The reconcile has just judged this very change. Handling it again as
+      // a remote update would adopt what it decided to overwrite (a pre-gate
+      // local write that it pushed).
+      return;
     }
+    if (type !== undefined) this.handleAccountData(type);
   };
 
-  private handleAccountData = (mEvent: MatrixEvent) => {
-    if (!this.config.remoteEventTypes.includes(mEvent.getType())) return;
+  private handleAccountData = (type: string) => {
+    if (!this.serverTruthReady) return;
+    if (!this.config.remoteEventTypes.includes(type)) return;
     if (!this.syncEnabled || this.currentStatus !== 'synced') return;
     // Before the marker exists the startup table has not decided who wins yet,
     // so an early event must not be allowed to overwrite local behind its back.
     if (!this.isJoined()) return;
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
     if (remote === undefined) return;
     this.adopt(remote);
   };
@@ -356,9 +384,9 @@ export class AccountDataMirror<TLocal> {
 
   private push(): void {
     const local = this.config.local.read();
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
     if (remote !== undefined && this.config.equals(local, remote)) return;
-    this.config.pushRemote(this.mx, local, remote).catch(() => {
+    this.config.pushRemote(this.source, local, remote).catch(() => {
       // Offline/transient failure: the picture stays locally applied; the next
       // local change (or the next session start with no remote event) retries.
     });
@@ -389,7 +417,7 @@ export class AccountDataMirror<TLocal> {
   private reconcile(): void {
     if (!this.serverTruthReady || !this.syncEnabled) return;
 
-    const remote = this.config.readRemote(this.mx, this.isJoined());
+    const remote = this.config.readRemote(this.source, this.isJoined());
     const local = this.config.local.read();
 
     if (remote === undefined) {

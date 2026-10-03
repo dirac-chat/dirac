@@ -267,6 +267,7 @@ export const pushRemoteOverrides = async (
 type JotaiStore = ReturnType<typeof createStore>;
 
 type RoomNotificationMirrorConfigProps = {
+  mx: MatrixClient;
   userId: string;
   store: JotaiStore;
   overridesAtom: RoomNotificationOverridesAtom;
@@ -285,6 +286,7 @@ type RoomNotificationMirrorConfigProps = {
  * client in tests; `state/hooks/roomNotificationSync.tsx` wires it up.
  */
 export const makeRoomNotificationMirrorConfig = ({
+  mx,
   userId,
   store,
   overridesAtom,
@@ -299,8 +301,9 @@ export const makeRoomNotificationMirrorConfig = ({
     write: (overrides) => store.set(overridesAtom, { type: 'SET_SYNCED', overrides }),
     subscribe: (listener) => store.sub(overridesAtom, listener),
   },
-  readRemote: readRemoteOverrides,
-  pushRemote: pushRemoteOverrides,
+  // Still on the js-sdk client: the mute half needs its push rule requests.
+  readRemote: (_source, joined) => readRemoteOverrides(mx, joined),
+  pushRemote: (_source, local, remote) => pushRemoteOverrides(mx, local, remote),
   equals: sameRoomNotificationOverrides,
   isEmpty: (overrides) => Object.keys(overrides).length === 0,
   // A mute-only room counts: it is a customization the prompts have to account

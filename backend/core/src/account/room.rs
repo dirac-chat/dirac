@@ -567,6 +567,12 @@ impl Active {
         };
         let _guard = self.client.event_handler_drop_guard(handle);
 
+        // The handler is in place first, so nothing that arrives meanwhile is
+        // missed; the read below sees it anyway.
+        if params.after_sync == Some(true) {
+            self.first_sync().await;
+        }
+
         let mut last = None;
         loop {
             let content = self.account_data(&params).await?;

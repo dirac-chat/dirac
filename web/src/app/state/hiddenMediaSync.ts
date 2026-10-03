@@ -1,9 +1,7 @@
 import { createStore } from 'jotai';
-import { MatrixClient } from 'matrix-js-sdk';
-import { getAccountData } from '../utils/room';
 import { AccountDataEvent, DiracHiddenMediaContent } from '../../types/matrix/accountData';
 import { HIDDEN_ROOM_MEDIA_PREFIX, HIDDEN_USER_MEDIA_PREFIX, HiddenMediaAtom } from './hiddenMedia';
-import { AccountDataMirrorConfig } from './accountDataMirror';
+import { AccountDataMirrorConfig, AccountDataSource } from './accountDataMirror';
 
 /** Feature key: names the joined marker and the join prompt's entry. */
 export const HIDDEN_MEDIA_SYNC_FEATURE = 'hiddenMedia';
@@ -19,22 +17,26 @@ const sanitizeIds = (ids: unknown): string[] =>
   Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
 
 // undefined = the account data event does not exist yet (pre-sync account).
-export const readRemoteLists = (mx: MatrixClient): SyncedLists | undefined => {
-  const event = getAccountData(mx, AccountDataEvent.DiracHiddenMedia);
-  if (!event) return undefined;
-  const content = event.getContent<DiracHiddenMediaContent>();
+export const readRemoteLists = (source: AccountDataSource): SyncedLists | undefined => {
+  const content = source.get(AccountDataEvent.DiracHiddenMedia) as
+    | Partial<DiracHiddenMediaContent>
+    | undefined;
+  if (content === undefined) return undefined;
   return {
-    userIds: sanitizeIds(content.user_ids),
-    roomIds: sanitizeIds(content.room_ids),
+    userIds: sanitizeIds(content?.user_ids),
+    roomIds: sanitizeIds(content?.room_ids),
   };
 };
 
-export const pushRemoteLists = async (mx: MatrixClient, local: SyncedLists): Promise<void> => {
+export const pushRemoteLists = async (
+  source: AccountDataSource,
+  local: SyncedLists
+): Promise<void> => {
   const content: DiracHiddenMediaContent = {
     user_ids: local.userIds,
     room_ids: local.roomIds,
   };
-  await mx.setAccountData(AccountDataEvent.DiracHiddenMedia as any, content as any);
+  await source.set(AccountDataEvent.DiracHiddenMedia, content);
 };
 
 const subsetIds = (hidden: Set<string>, prefix: string): string[] =>
@@ -79,7 +81,7 @@ type HiddenMediaMirrorConfigProps = {
  * action leaves them alone.
  *
  * React-free so the mirror's decision table can be driven against a fake
- * client in tests; `state/hooks/hiddenMediaSync.tsx` wires it up.
+ * source in tests; `state/hooks/hiddenMediaSync.tsx` wires it up.
  */
 export const makeHiddenMediaMirrorConfig = ({
   userId,

@@ -12,6 +12,7 @@ import { makeCallPreferencesAtom } from '../../state/callPreferences';
 import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
+import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
 
@@ -43,7 +44,7 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
             <CallPreferencesProvider value={callPreferencesAtom}>
               <HiddenMediaProvider value={hiddenMediaAtom}>
                 <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
-                  {children}
+                  <HiddenMediaSync>{children}</HiddenMediaSync>
                 </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </CallPreferencesProvider>

@@ -32,7 +32,14 @@ type: string,
 /**
  * Per-room account data when set, global otherwise.
  */
-roomId?: string, };
+roomId?: string, 
+/**
+ * Hold the first value back until the first sync response of this run
+ * has been applied, so it is never what the device stored before (which
+ * can lag writes of the previous run). Nothing is sent while the
+ * homeserver cannot be reached.
+ */
+afterSync?: boolean, };
 
 export type AccountParams = { account: string, };
 

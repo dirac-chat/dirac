@@ -405,6 +405,7 @@ const setupMirror = async (options: {
 }) => {
   storage.clear();
   const { AccountDataMirror } = await loadMirror();
+  const { mxAccountDataSource } = await import('./mxAccountDataSource');
   const { makeRoomNotificationOverridesAtom } = await loadOverrides();
   const { makeRoomNotificationMirrorConfig } = await loadSync();
   const { createStore } = await import('jotai');
@@ -421,8 +422,9 @@ const setupMirror = async (options: {
   const switchCalls: boolean[] = [];
 
   const mirror = new AccountDataMirror(
-    client.asClient(),
+    mxAccountDataSource(client.asClient()),
     makeRoomNotificationMirrorConfig({
+      mx: client.asClient(),
       userId: USER_ID,
       store,
       overridesAtom,

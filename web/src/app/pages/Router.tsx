@@ -74,6 +74,8 @@ import { AppBackend, loggedInAccounts } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
+import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
+import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
 import {
   FeatureErrorBoundary,
   PanelErrorBoundary,
@@ -189,6 +191,17 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
+                      </FeatureErrorBoundary>
+                      {/* Client-level, not per-room: the media auto-load
+                          question has to be asked before the first room is
+                          opened, and it is not about any one room. */}
+                      <FeatureErrorBoundary label="Media auto-load prompt">
+                        <MediaAutoLoadPrompt />
+                      </FeatureErrorBoundary>
+                      {/* Same chain: yields while the question above is up, and
+                          the encrypted link-preview prompt yields to it. */}
+                      <FeatureErrorBoundary label="Sync prompt">
+                        <SyncJoinPrompt />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Create room">
                         <CreateRoomModalRenderer />

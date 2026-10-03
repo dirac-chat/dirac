@@ -12,7 +12,10 @@ use matrix_sdk::{
     encryption::{VerificationState, recovery::RecoveryState as SdkRecoveryState},
     sleep::sleep,
 };
-use matrix_sdk_ui::{room_list_service::RoomListLoadingState, sync_service::State};
+use matrix_sdk_ui::{
+    room_list_service::{RoomListLoadingState, State as RoomListState},
+    sync_service::State,
+};
 
 use super::{Active, Inner};
 use crate::{conn::Emitter, error::Result, util::boxed};
@@ -26,7 +29,39 @@ fn sync_state(state: &State) -> (SyncState, Option<String>) {
     }
 }
 
+/// Whether the room list service has had a sync response in this run.
+///
+/// The service starts every run at `Init` and moves on only when a response
+/// has been applied. An error or a stop names the state the failed request
+/// was meant to reach: `SettingUp` while no response has come yet, a later
+/// state after one has. (`RoomListLoadingState` cannot tell: it starts a run
+/// at `Loaded` when the previous run stored the number of rooms.)
+fn has_synced(state: &RoomListState) -> bool {
+    match state {
+        RoomListState::Init => false,
+        RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running => true,
+        RoomListState::Error { from } | RoomListState::Terminated { from } => {
+            !matches!(**from, RoomListState::Init | RoomListState::SettingUp)
+        }
+    }
+}
+
 impl Active {
+    /// Waits until the first sync response of this run has been applied,
+    /// and with it everything the homeserver has that the store had not.
+    /// Never returns while the homeserver cannot be reached.
+    pub(super) async fn first_sync(&self) {
+        let mut states = self.sync.room_list_service().state();
+        loop {
+            if has_synced(&states.get()) {
+                return;
+            }
+            if states.next().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
     fn session(&self) -> Session {
         let (sync, sync_error) = sync_state(&self.sync.state().get());
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
@@ -155,4 +190,28 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         }
     };
     futures_util::join!(profile, updates);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_response_counts_as_synced() {
+        use RoomListState::*;
+        let failed = |from: RoomListState| Error {
+            from: Box::new(from),
+        };
+        let stopped = |from: RoomListState| Terminated {
+            from: Box::new(from),
+        };
+        assert!(!has_synced(&Init));
+        assert!(!has_synced(&failed(SettingUp)));
+        assert!(!has_synced(&stopped(SettingUp)));
+        assert!(has_synced(&SettingUp));
+        assert!(has_synced(&Running));
+        assert!(has_synced(&Recovering));
+        assert!(has_synced(&failed(Running)));
+        assert!(has_synced(&stopped(Recovering)));
+    }
 }

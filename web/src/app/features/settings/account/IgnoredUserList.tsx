@@ -10,6 +10,11 @@ import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useAlive } from '../../../hooks/useAlive';
 import { hiddenUserMediaKey } from '../../../state/hiddenMedia';
 import { useFilteredMediaUsers, useSetMediaHidden } from '../../../state/hooks/hiddenMedia';
+import { SyncAcrossDevicesTile } from '../../../components/SyncAcrossDevicesTile';
+import {
+  HIDDEN_MEDIA_SYNC_COPY,
+  useHiddenMediaSyncController,
+} from '../../../state/hooks/hiddenMediaSync';
 
 function IgnoreUserInput() {
   const command = useCommand();
@@ -214,6 +219,7 @@ function HideMediaUserInput() {
 function HiddenMediaUsersCard() {
   const hiddenMediaUsers = useFilteredMediaUsers();
   const setMediaHidden = useSetMediaHidden();
+  const syncController = useHiddenMediaSyncController();
 
   return (
     <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column" gap="400">
@@ -253,6 +259,17 @@ function HiddenMediaUsersCard() {
           )}
         </Box>
       </SettingTile>
+      <SyncAcrossDevicesTile
+        description={
+          'Share this list — and the rooms where you chose "Block Media" — ' +
+          'between all your devices through your account. Turn off to keep this ' +
+          'device’s lists independent — for example, hide someone’s media only ' +
+          'on mobile. This choice itself applies to this device only.'
+        }
+        controller={syncController}
+        copy={HIDDEN_MEDIA_SYNC_COPY}
+        scope="hidden-media"
+      />
     </SequenceCard>
   );
 }

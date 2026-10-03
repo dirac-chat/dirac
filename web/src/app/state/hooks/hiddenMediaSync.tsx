@@ -1,12 +1,13 @@
 import React, { ReactNode, createContext, useContext, useMemo } from 'react';
 import { useStore } from 'jotai';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount } from '../../../backend/hooks';
+import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { MirrorCounts, SyncController } from '../accountDataMirror';
 import { HIDDEN_MEDIA_SYNC_FEATURE, makeHiddenMediaMirrorConfig } from '../hiddenMediaSync';
 import { useHiddenMediaAtom } from './hiddenMedia';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
-import { useAccountDataMirror } from './accountDataMirror';
+import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 
@@ -50,8 +51,9 @@ type HiddenMediaSyncProps = {
 /**
  * Keeps the synced hidden-media lists — the per-user media filter and the
  * per-room media auto-load switch — following the account through the
- * `chat.dirac.hidden_media` account data event, and exposes the controller the
- * settings tile and the startup join prompt drive.
+ * `chat.dirac.hidden_media` account data event (the backend's `accountData`
+ * stream and `account.setData`), and exposes the controller the settings tile
+ * and the startup join prompt drive.
  *
  * All of the mechanism (server-truth gate, dirty flag, echo suppression,
  * offline retry, the startup decision table) lives in `AccountDataMirror`;
@@ -62,12 +64,13 @@ type HiddenMediaSyncProps = {
  * Turning it back ON no longer union-merges: joining sync is a choice between
  * this device's lists and the account's, and the prompt asks for it.
  */
+const REMOTE_TYPES = [AccountDataEvent.DiracHiddenMedia];
+
 export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
-  const mx = useMatrixClient();
-  // Same assertion as `ClientInitStorageAtom`, which builds the atom this
-  // mirrors: an empty user id here would silently share one marker key (and
-  // one prompt) between accounts.
-  const userId = mx.getUserId()!;
+  // The account `ClientInitStorageAtom` builds the mirrored atom for, so the
+  // joined marker and the prompt belong to the same account.
+  const userId = useAccount();
+  const source = useBackendAccountDataSource(REMOTE_TYPES);
   const hiddenMediaAtom = useHiddenMediaAtom();
   const store = useStore();
   const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncHiddenMediaLists');
@@ -77,7 +80,7 @@ export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
     [userId, store, hiddenMediaAtom, setSyncEnabled]
   );
 
-  const controller = useAccountDataMirror(config, syncEnabled);
+  const controller = useAccountDataMirror(source, config, syncEnabled);
 
   const promptEntry = useMemo(
     () =>
