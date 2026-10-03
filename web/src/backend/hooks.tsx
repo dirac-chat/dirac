@@ -5,6 +5,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from 'react';
 import { BackendClient, StreamName } from './client';
@@ -117,6 +118,45 @@ export const useStreamItem = <S extends KeyedStream>(
     [store, key]
   );
   const get = useCallback(() => store.get(key), [store, key]);
+  return useSyncExternalStore(subscribe, get);
+};
+
+/**
+ * Some items of a keyed stream, in the order of their keys. Re-renders only
+ * when one of them changes, or arrives.
+ */
+export const useStreamItemsByKey = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined,
+  keys: ReadonlyArray<string>
+): ReadonlyArray<ItemOf<S> | undefined> => {
+  const store = useStore(stream, params, account) as unknown as KeyedStore<ItemOf<S>>;
+  // The keys are compared by content: callers build the list inline.
+  const keysKey = keys.join('\n');
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const offs = keysKey
+        .split('\n')
+        .filter(Boolean)
+        .map((key) => store.subscribeKey(key, listener));
+      return () => offs.forEach((off) => off());
+    },
+    [store, keysKey]
+  );
+  const cache = useRef<ReadonlyArray<ItemOf<S> | undefined>>([]);
+  const get = useCallback(() => {
+    const next = keysKey
+      .split('\n')
+      .filter(Boolean)
+      .map((key) => store.get(key));
+    const prev = cache.current;
+    if (prev.length === next.length && prev.every((item, index) => item === next[index])) {
+      return prev;
+    }
+    cache.current = next;
+    return next;
+  }, [store, keysKey]);
   return useSyncExternalStore(subscribe, get);
 };
 

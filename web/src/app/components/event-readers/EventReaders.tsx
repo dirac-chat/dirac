@@ -16,7 +16,7 @@ import {
 import * as css from './EventReaders.css';
 import { UserAvatar } from '../user-avatar';
 import { EventItem } from '../../../backend/protocol.gen';
-import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 
 export type EventReadersProps = {
@@ -28,7 +28,10 @@ export type EventReadersProps = {
 export const EventReaders = as<'div', EventReadersProps>(
   ({ className, roomId, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const memberOf = useMemberLookup(roomId);
+    const memberOf = useMembersOf(
+      roomId,
+      item.receipts.map((receipt) => receipt.userId)
+    );
 
     return (
       <Box

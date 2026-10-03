@@ -10,7 +10,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { useAccount, useStreamList } from '../../../backend/hooks';
-import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 
 const FOLLOWING_AVATAR_LIMIT = 16;
@@ -36,7 +36,6 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
   ({ className, roomId, focus, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const memberOf = useMemberLookup(roomId);
     const [followingConversationAvatarStack] = useSetting(
       settingsAtom,
       'followingConversationAvatarStack'
@@ -57,16 +56,20 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
       return undefined;
     }, [items]);
     const eventId = latestEvent?.eventId;
-    const readers: FollowingReader[] = (latestEvent?.receipts ?? [])
-      .filter((receipt) => receipt.userId !== account)
-      .map(({ userId: readerId }) => {
-        const member = memberOf(readerId);
-        return {
-          readerId,
-          name: memberName(member, readerId),
-          avatarUrl: mediaUrl(member?.avatarUrl, 32),
-        };
-      });
+    const readerIds = (latestEvent?.receipts ?? [])
+      .map((receipt) => receipt.userId)
+      .filter((userId) => userId !== account);
+    // Re-renders when a reader's member entry arrives or changes: the
+    // timeline is often there before the member list.
+    const memberOf = useMembersOf(roomId, readerIds);
+    const readers: FollowingReader[] = readerIds.map((readerId) => {
+      const member = memberOf(readerId);
+      return {
+        readerId,
+        name: memberName(member, readerId),
+        avatarUrl: mediaUrl(member?.avatarUrl, 32),
+      };
+    });
     const names = readers.map((reader) => reader.name);
     const incomingReaderOrder = readers.map((reader) => reader.readerId).reverse();
     const previousEventIdRef = useRef<string | undefined>(eventId);

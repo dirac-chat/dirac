@@ -1,5 +1,11 @@
-import { useCallback } from 'react';
-import { useAccount, useStreamItem, useStreamItems, useStreamLookup } from '../../backend/hooks';
+import { useCallback, useMemo } from 'react';
+import {
+  useAccount,
+  useStreamItem,
+  useStreamItems,
+  useStreamItemsByKey,
+  useStreamLookup,
+} from '../../backend/hooks';
 import { Member, UserRef } from '../../backend/protocol.gen';
 import { getMxIdLocalPart } from '../utils/matrix';
 
@@ -25,6 +31,27 @@ export const useMembers = (roomId: string): ReadonlyArray<Member> =>
  */
 export const useMemberLookup = (roomId: string): ((userId: string) => Member | undefined) =>
   useStreamLookup('members', { roomId }, useAccount());
+
+/**
+ * Looks some members of a room up by user ID, re-rendering when one of them
+ * changes or arrives: for what shows nothing but those members, such as the
+ * people who read a message. The member list can arrive after the timeline,
+ * and a lookup that does not re-render would keep showing them without a
+ * picture.
+ */
+export const useMembersOf = (
+  roomId: string,
+  userIds: ReadonlyArray<string>
+): ((userId: string) => Member | undefined) => {
+  const members = useStreamItemsByKey('members', { roomId }, useAccount(), userIds);
+  return useMemo(() => {
+    const byId = new Map<string, Member>();
+    members.forEach((member) => {
+      if (member) byId.set(member.userId, member);
+    });
+    return (userId: string) => byId.get(userId);
+  }, [members]);
+};
 
 /** Names of the members of a room, falling back to the user ID's local part. */
 export const useMemberNames = (roomId: string): ((userId: string) => string) => {
