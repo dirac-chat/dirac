@@ -262,10 +262,10 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
-// Recovery for a proxy that breaks the webview itself (e.g. Tor refuses
-// loopback connections, so the localhost-served UI never loads and the
-// settings page that could clear the proxy is unreachable). Native-side, so
-// it works with a dead webview.
+// Recovery for a proxy that does not work: the app reaches no homeserver
+// through it, and the settings page that could clear it may be out of reach
+// (behind a sign-in or a session that cannot load). Native-side, so it works
+// whatever the window shows.
 fn disable_proxy_and_restart(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
     update_settings(app, state, |settings| {
         settings.proxy_url = None;
@@ -566,9 +566,9 @@ pub fn launch_proxy_url(config: &tauri::Config) -> Option<Url> {
 }
 
 fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
-    // Escape hatch: a proxy that refuses loopback connections blanks the
-    // window (the UI is served from localhost), and the settings UI lives
-    // inside that window. This lets a stuck user launch clean from a shell;
+    // Escape hatch: a proxy that does not work cuts the app off from every
+    // homeserver, and the settings that clear it live inside the app, maybe
+    // out of reach. This lets a stuck user launch clean from a shell;
     // the tray "Disable Proxy" item is the discoverable equivalent.
     if std::env::var_os("DIRAC_NO_PROXY").is_some() {
         eprintln!("DIRAC_NO_PROXY set; skipping the configured proxy for this launch");
@@ -583,9 +583,8 @@ fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
     effective_proxy_url(&settings)
 }
 
-/// The launch proxy for native (reqwest-based) clients, e.g. the updater.
-/// Keeps the raw scheme: socks5h means proxy-side DNS to reqwest.
-#[cfg(not(debug_assertions))]
+/// The launch proxy for native (reqwest-based) clients: the backend and the
+/// updater. Keeps the raw scheme: socks5h means proxy-side DNS to reqwest.
 pub fn launch_proxy_for_native() -> Option<Url> {
     let raw = LAUNCH_PROXY_URL.get()?.as_deref()?;
     parse_proxy_url(raw).ok()
@@ -832,8 +831,8 @@ fn build_tray(
     let separator = PredefinedMenuItem::separator(app)?;
 
     // Escape hatch, offered only when a proxy was applied at this launch: a
-    // proxy that refuses loopback blanks the webview, and every other way to
-    // clear the setting lives inside it.
+    // proxy that does not work cuts the app off from every homeserver, and
+    // the other way to clear the setting lives inside the app.
     let disable_proxy_item = if LAUNCH_PROXY_URL.get().cloned().flatten().is_some() {
         Some(
             MenuItemBuilder::with_id(TRAY_DISABLE_PROXY_ID, "Disable Proxy and Restart")

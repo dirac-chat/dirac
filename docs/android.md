@@ -11,7 +11,7 @@ Dirac for Android is the web client in `web/` running inside the Tauri shell in 
 | Config | `src-tauri/tauri.conf.json` | the same, overlaid with `src-tauri/tauri.dev.conf.json` |
 
 - The two identities install side by side. Development and test builds never use the production identifier.
-- A release build serves the bundled client from a local HTTP server on `http://localhost:43917`.
+- A release build loads the bundled client from Tauri's own origin, `http://tauri.localhost`, which the app answers itself: nothing listens on a port. The backend runs inside the app and answers media on `http://dirac-media.localhost`.
 - A debug build loads the dev server. The URL is compiled in from `DIRAC_DEV_URL`; without it the build falls back to `http://localhost:9080`.
 - The minimum Android SDK level is 29.
 
@@ -37,7 +37,7 @@ The scripts `prepare-android-manifest.sh`, `patch-android-activity.sh`, `prepare
 
 | Patch | Why |
 | --- | --- |
-| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1` only | The webview loads the client over local HTTP; all other cleartext stays blocked |
+| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1` only | A debug build loads the dev server over local HTTP (through `adb reverse`); all other cleartext stays blocked. A release build needs no exception: the app answers `http://tauri.localhost` itself |
 | `ACCESS_NETWORK_STATE` permission | Needed by the connectivity plugin; the app manifest is the only reliable place for it |
 | `android:windowSoftInputMode="adjustResize"` on `MainActivity` | Keyboard resize, see below |
 | Intent filters for `SEND` and `SEND_MULTIPLE` with `*/*` on `MainActivity` | Sharing into Dirac from other apps |

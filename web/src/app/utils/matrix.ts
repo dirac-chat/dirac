@@ -12,7 +12,7 @@ import {
   RoomMember,
 } from 'matrix-js-sdk';
 import to from 'await-to-js';
-import { MediaClient } from './media/mediaClient';
+import { MediaClient, fetchNative, nativeDecryptingSrc } from './media/mediaClient';
 import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
@@ -286,7 +286,7 @@ export const downloadMedia = async (
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const res = await fetch(src, { method: 'GET', headers, signal });
+  const res = await fetchNative(src, { method: 'GET', headers, signal });
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
   const blob = await res.blob();
   return blob;
@@ -301,6 +301,25 @@ export const downloadEncryptedMedia = async (
   const decryptedContent = await decryptContent(await encryptedContent.arrayBuffer());
 
   return decryptedContent;
+};
+
+/**
+ * An encrypted file, decrypted, typed as `type`. In the desktop and mobile
+ * apps the backend decrypts it (`src` is its download address); in a browser
+ * the page downloads the ciphertext and decrypts it.
+ */
+export const downloadDecryptedMedia = async (
+  src: string,
+  type: string,
+  encInfo: EncryptedAttachmentInfo,
+  accessToken?: string | null
+): Promise<Blob> => {
+  const native = nativeDecryptingSrc(src, encInfo);
+  if (native) {
+    const decrypted = await downloadMedia(native);
+    return decrypted.slice(0, decrypted.size, type);
+  }
+  return downloadEncryptedMedia(src, (buf) => decryptFile(buf, type, encInfo), accessToken);
 };
 
 export type DownloadProgress = {
@@ -330,7 +349,7 @@ export const downloadMediaWithProgress = async (
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const res = await (fetchImpl ?? fetch)(src, { method: 'GET', headers, signal });
+  const res = await (fetchImpl ?? fetchNative)(src, { method: 'GET', headers, signal });
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
 
   const lengthHeader = res.headers.get('Content-Length');

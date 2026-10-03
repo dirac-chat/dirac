@@ -14,8 +14,8 @@ use dirac_protocol::{
     BackendError, ErrorCode,
     accounts::{AccountPhase, Attention},
     auth::{
-        DiscoverParams, LoggedIn, LoginPasswordParams, LoginTokenParams, ServerInfo, SsoInfo,
-        SsoProvider, SsoUrl, SsoUrlParams,
+        DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
+        ServerInfo, SsoInfo, SsoProvider, SsoUrl, SsoUrlParams,
     },
 };
 use matrix_sdk::{
@@ -106,6 +106,11 @@ impl Inner {
                 auto_enable_backups: true,
             });
         #[cfg(not(target_family = "wasm"))]
+        let builder = match self.host.proxy() {
+            Some(proxy) => builder.proxy(proxy),
+            None => builder,
+        };
+        #[cfg(not(target_family = "wasm"))]
         let builder = builder.sqlite_store(&location, None);
         #[cfg(target_family = "wasm")]
         let builder = builder.indexeddb_store(&location, None);
@@ -167,16 +172,18 @@ impl Inner {
         if server.is_empty() {
             return Err(BackendError::bad_request("no homeserver given"));
         }
-        let probe = Client::builder()
-            .server_name_or_homeserver_url(server)
-            .build()
-            .await
-            .map_err(|e| {
-                BackendError::new(
-                    ErrorCode::NotFound,
-                    format!("no homeserver at {server}: {e}"),
-                )
-            })?;
+        let probe = Client::builder().server_name_or_homeserver_url(server);
+        #[cfg(not(target_family = "wasm"))]
+        let probe = match self.host.proxy() {
+            Some(proxy) => probe.proxy(proxy),
+            None => probe,
+        };
+        let probe = probe.build().await.map_err(|e| {
+            BackendError::new(
+                ErrorCode::NotFound,
+                format!("no homeserver at {server}: {e}"),
+            )
+        })?;
 
         let versions = probe
             .supported_versions()
@@ -313,6 +320,66 @@ impl Inner {
         // Homeservers take a first identity without asking who is there.
         self.set_up_identity(None).await;
         Ok(logged_in)
+    }
+
+    /// Single sign-on in the system's browser: the homeserver sends the
+    /// browser back to a loopback address of this backend with a login
+    /// token, which logs in.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) async fn login_sso(self: &Arc<Self>, params: LoginSsoParams) -> Result<LoggedIn> {
+        /// How long the browser has to come back.
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(300);
+
+        let discovered = self.discovered(&params.server)?;
+        let loopback = super::loopback::Loopback::bind().await?;
+        let url = discovered
+            .probe
+            .matrix_auth()
+            .get_sso_login_url(&loopback.redirect_url, params.idp_id.as_deref())
+            .await
+            .context("building the single sign-on address")?;
+
+        // A sign-on started again gives up the one before.
+        let (give_up, given_up) = tokio::sync::oneshot::channel();
+        if let Some(previous) = self.sso_waiting.lock().unwrap().replace(give_up) {
+            let _ = previous.send(());
+        }
+        self.host
+            .open_url(&url)
+            .map_err(|error| BackendError::unsupported(format!("opening the browser: {error}")))?;
+
+        let (token, arrival) = tokio::select! {
+            arrived = tokio::time::timeout(PATIENCE, loopback.token()) => match arrived {
+                Ok(arrived) => arrived?,
+                Err(_) => {
+                    return Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the browser did not come back in time",
+                    ));
+                }
+            },
+            _ = given_up => {
+                return Err(BackendError::new(ErrorCode::Cancelled, "another sign-on started"));
+            }
+        };
+        let logged_in = self
+            .login_token(LoginTokenParams {
+                server: params.server,
+                token,
+                device_name: params.device_name,
+            })
+            .await;
+        // The browser hears how it went only now, so it never says "signed
+        // in" for a token the homeserver refused.
+        arrival.finish(logged_in.is_ok()).await;
+        logged_in
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) async fn login_sso(self: &Arc<Self>, _params: LoginSsoParams) -> Result<LoggedIn> {
+        Err(BackendError::unsupported(
+            "in a browser, single sign-on goes through auth.ssoUrl",
+        ))
     }
 
     async fn login(
@@ -474,7 +541,7 @@ impl Inner {
                             // Nothing the server says will bring this session
                             // back, and a sync left running asks again and
                             // again.
-                            sync.stop().await;
+                            super::stop_sync(&sync).await;
                         }
                     }
                     // The channel holds a single change, and several requests
@@ -504,7 +571,7 @@ impl Inner {
         let Phase::Active(active) = phase else {
             return Ok(());
         };
-        active.sync.stop().await;
+        super::stop_sync(&active.sync).await;
         // The session is gone on this device whatever the server says; a
         // logout that fails only leaves a dead device listed on the account.
         if let Err(error) = active.client.logout().await {

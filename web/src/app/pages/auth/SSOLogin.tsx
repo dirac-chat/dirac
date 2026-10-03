@@ -10,14 +10,23 @@ export type SSOProvider = {
 type SSOLoginProps = {
   providers?: SSOProvider[];
   /** The address that starts single sign-on, with the provider when one is named. */
-  ssoUrl: (providerId?: string) => string | Promise<string>;
+  ssoUrl?: (providerId?: string) => string | Promise<string>;
+  /**
+   * Starts single sign-on some other way than by leaving the page, such as
+   * in the system's browser. Takes the place of `ssoUrl`.
+   */
+  onStart?: (providerId?: string) => void;
   /** An address the provider's icon loads from, if it has one. */
   iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
-export function SSOLogin({ providers, ssoUrl, iconUrl, saveScreenSpace }: SSOLoginProps) {
+export function SSOLogin({ providers, ssoUrl, onStart, iconUrl, saveScreenSpace }: SSOLoginProps) {
   const open = async (providerId?: string) => {
-    window.location.assign(await ssoUrl(providerId));
+    if (onStart) {
+      onStart(providerId);
+      return;
+    }
+    if (ssoUrl) window.location.assign(await ssoUrl(providerId));
   };
 
   const icons = new Map(

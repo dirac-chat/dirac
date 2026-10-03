@@ -6,6 +6,8 @@ mod auth;
 mod crypto;
 mod devices;
 mod feed;
+#[cfg(not(target_family = "wasm"))]
+mod loopback;
 mod media;
 mod notifications;
 mod profile;
@@ -22,14 +24,15 @@ mod warm;
 use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
-    AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginToken, AuthLogout, AuthSsoUrl,
-    BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete, DevicesRename,
-    ErrorCode, EventRaw, MediaUpload, NotificationsList, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
-    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
+    AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete,
+    DevicesRename, ErrorCode, EventRaw, MediaUpload, NotificationsList, ProfileSetAvatar,
+    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
+    RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
+    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -114,6 +117,33 @@ impl Active {
     }
 }
 
+/// Stops a sync service and waits until it has, for ten seconds at most.
+///
+/// The SDK misses a stop that comes before the room list's sync loop has
+/// first run: the loop listens for stops only from then on, so the stop
+/// would wait for it forever. That happens when an account is stopped right
+/// after it started, as a logout or an exit soon after a login does. Asking
+/// the room list to stop again while waiting reaches the loop once it runs;
+/// an extra request after it has stopped changes nothing.
+pub(crate) async fn stop_sync(sync: &SyncService) {
+    const NUDGE: std::time::Duration = std::time::Duration::from_millis(250);
+    const NUDGES: u32 = 40;
+
+    let stopping = sync.stop();
+    pin_mut!(stopping);
+    for _ in 0..NUDGES {
+        let nap = matrix_sdk::sleep::sleep(NUDGE);
+        pin_mut!(nap);
+        match select(stopping.as_mut(), nap).await {
+            Either::Left(_) => return,
+            Either::Right(_) => {
+                let _ = sync.room_list_service().stop_sync();
+            }
+        }
+    }
+    tracing::warn!("the sync did not stop in time; leaving it");
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         self.stop_tasks();
@@ -129,6 +159,9 @@ pub(crate) struct Inner {
     /// finish in any order, so a login names the server it is for.
     discovered: Mutex<Vec<(String, Arc<auth::Discovered>)>>,
     summary: SharedObservable<AccountSummary>,
+    /// Gives up the single sign-on that is waiting for the browser.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[derive(Clone)]
@@ -160,6 +193,7 @@ impl AccountBackend {
             phase: watch::channel(Phase::Starting).0,
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
+            sso_waiting: Mutex::new(None),
         });
         let starting = inner.clone();
         spawn(async move { starting.restore().await });
@@ -200,11 +234,20 @@ impl AccountBackend {
         conn.add_sub(id, task);
     }
 
+    /// The content of a piece of media, for a host that serves media by URL.
+    /// Waits for a session that is still being restored.
+    pub async fn media_content(
+        &self,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Result<Vec<u8>> {
+        self.inner.active().await?.media_content(request).await
+    }
+
     /// Stops syncing. The stores stay.
     pub async fn shutdown(&self) {
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
-            active.sync.stop().await;
+            stop_sync(&active.sync).await;
             active.stop_tasks();
         }
         self.inner.phase.send_replace(Phase::NoSession);
@@ -258,6 +301,7 @@ impl Inner {
             }
             Request::AuthSsoUrl(p) => reply::<AuthSsoUrl>(self.sso_url(p).await?),
             Request::AuthLoginToken(p) => reply::<AuthLoginToken>(self.login_token(p).await?),
+            Request::AuthLoginSso(p) => reply::<AuthLoginSso>(self.login_sso(p).await?),
             Request::AuthLogout(_) => reply::<AuthLogout>(self.logout().await?),
 
             Request::TimelinePaginate(p) => {

@@ -46,6 +46,19 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     async fn take_file(&self, _id: &str) -> Option<Vec<u8>> {
         None
     }
+
+    /// Opens an address in the system's browser, for single sign-on. Only
+    /// hosts that offer `ssoLoopback` can.
+    fn open_url(&self, _url: &str) -> Result<(), String> {
+        Err("this host cannot open a browser".to_owned())
+    }
+
+    /// The proxy every request to a homeserver goes through, as a URL
+    /// (`http://`, `socks5://` or `socks5h://`). Only native hosts have one;
+    /// in a browser the browser decides.
+    fn proxy(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What a host needs to fetch an account's media from its homeserver.
@@ -60,17 +73,32 @@ pub struct MediaSession {
 pub mod native {
     //! A host that keeps everything under one directory.
 
-    use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+    use std::{
+        collections::HashMap,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
 
     use dirac_protocol::{Capability, HostKind};
     use matrix_sdk::async_trait;
 
     use super::Host;
 
+    /// A file handed to the host: its bytes, or where it is on disk.
+    enum Staged {
+        Bytes(Vec<u8>),
+        Path(PathBuf),
+    }
+
+    /// Opens an address in the system's browser.
+    pub type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
-        files: Mutex<HashMap<String, Vec<u8>>>,
+        proxy: Option<String>,
+        opener: Option<Opener>,
+        files: Mutex<HashMap<String, Staged>>,
     }
 
     impl DirHost {
@@ -78,13 +106,40 @@ pub mod native {
             Self {
                 root: root.into(),
                 device_name: device_name.into(),
+                proxy: None,
+                opener: None,
                 files: Mutex::new(HashMap::new()),
             }
         }
 
+        /// Opens addresses in the system's browser this way, which makes
+        /// single sign-on through a loopback address available.
+        pub fn with_opener(mut self, opener: Opener) -> Self {
+            self.opener = Some(opener);
+            self
+        }
+
+        /// Sends every request to a homeserver through this proxy.
+        pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
+            self.proxy = proxy;
+            self
+        }
+
         /// Hands the host a file for a command to name by `id`.
         pub fn put_file(&self, id: impl Into<String>, data: Vec<u8>) {
-            self.files.lock().unwrap().insert(id.into(), data);
+            self.files
+                .lock()
+                .unwrap()
+                .insert(id.into(), Staged::Bytes(data));
+        }
+
+        /// Hands the host a file on disk for a command to name by `id`. It
+        /// is read when the command takes it, not before.
+        pub fn put_path(&self, id: impl Into<String>, path: impl Into<PathBuf>) {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(id.into(), Staged::Path(path.into()));
         }
 
         fn value_path(&self, key: &str) -> PathBuf {
@@ -103,7 +158,11 @@ pub mod native {
         }
 
         fn capabilities(&self) -> Vec<Capability> {
-            vec![Capability::MediaCache]
+            let mut capabilities = vec![Capability::MediaCache];
+            if self.opener.is_some() {
+                capabilities.push(Capability::SsoLoopback);
+            }
+            capabilities
         }
 
         fn device_name(&self) -> String {
@@ -155,7 +214,28 @@ pub mod native {
         }
 
         async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
-            self.files.lock().unwrap().remove(id)
+            let staged = self.files.lock().unwrap().remove(id)?;
+            match staged {
+                Staged::Bytes(data) => Some(data),
+                Staged::Path(path) => match tokio::fs::read(&path).await {
+                    Ok(data) => Some(data),
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "could not read a staged file");
+                        None
+                    }
+                },
+            }
+        }
+
+        fn proxy(&self) -> Option<String> {
+            self.proxy.clone()
+        }
+
+        fn open_url(&self, url: &str) -> Result<(), String> {
+            match &self.opener {
+                Some(open) => open(url),
+                None => Err("this host cannot open a browser".to_owned()),
+            }
         }
     }
 }

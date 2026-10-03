@@ -20,6 +20,8 @@ export enum LoginError {
   UserDeactivated = 'UserDeactivated',
   InvalidRequest = 'InvalidRequest',
   RateLimited = 'RateLimited',
+  /** Single sign-on in the browser was given up, or took too long. */
+  Cancelled = 'Cancelled',
   Unknown = 'Unknown',
 }
 
@@ -38,6 +40,7 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
+  if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
   const status = error.matrix?.status;
   if (status === 400) return new LoginFailure(LoginError.InvalidRequest);
   if (status === 429) return new LoginFailure(LoginError.RateLimited);
@@ -123,6 +126,30 @@ export const loginWithToken = async (
     const result = await backend.client.request(
       'auth.loginToken',
       { server, token, deviceName },
+      account
+    );
+    pending = undefined;
+    return result.account;
+  } catch (error) {
+    throw toLoginFailure(error);
+  }
+};
+
+/**
+ * Single sign-on in the system's browser, where the host offers it: the
+ * backend opens the browser and waits for it to come back.
+ */
+export const loginWithSso = async (
+  backend: AppBackend,
+  account: string,
+  server: string,
+  idpId: string | undefined,
+  deviceName: string
+): Promise<string> => {
+  try {
+    const result = await backend.client.request(
+      'auth.loginSso',
+      { server, idpId, deviceName },
       account
     );
     pending = undefined;

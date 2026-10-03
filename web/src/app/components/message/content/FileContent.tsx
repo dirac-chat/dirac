@@ -1,15 +1,5 @@
 import React, { ReactNode, useCallback, useState } from 'react';
-import {
-  Box,
-  Button,
-  Icon,
-  Icons,
-  Spinner,
-  Text,
-  Tooltip,
-  TooltipProvider,
-  as,
-} from 'folds';
+import { Box, Button, Icon, Icons, Spinner, Text, Tooltip, TooltipProvider, as } from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -21,12 +11,7 @@ import {
   getFileNameExt,
   mimeTypeToExt,
 } from '../../../utils/mimeTypes';
-import {
-  decryptFile,
-  downloadEncryptedMedia,
-  downloadMedia,
-  mxcUrlToHttp,
-} from '../../../utils/matrix';
+import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { mediaStableId } from '../../../utils/downloadName';
@@ -86,7 +71,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
       const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       const fileContent = encInfo
-        ? await downloadEncryptedMedia(mediaUrl, (encBuf) => decryptFile(encBuf, mimeType, encInfo), mx.getAccessToken())
+        ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
         : await downloadMedia(mediaUrl, mx.getAccessToken());
 
       const text = fileContent.text();
@@ -161,7 +146,7 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
       const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       const fileContent = encInfo
-        ? await downloadEncryptedMedia(mediaUrl, (encBuf) => decryptFile(encBuf, mimeType, encInfo), mx.getAccessToken())
+        ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
         : await downloadMedia(mediaUrl, mx.getAccessToken());
       setPdfViewer(true);
       return URL.createObjectURL(fileContent);

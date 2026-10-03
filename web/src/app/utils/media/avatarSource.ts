@@ -1,4 +1,4 @@
-import type { MediaClient } from './mediaClient';
+import { type MediaClient, mediaUrlMxc } from './mediaClient';
 
 export const avatarSize = (cssPixels: number, dpr: number) =>
   [64, 128, 256, 512].find(
@@ -10,18 +10,7 @@ export const avatarSize = (cssPixels: number, dpr: number) =>
 export const avatarMxc = (mx: MediaClient, source?: string): string | undefined => {
   if (source?.startsWith('mxc://')) return source;
   if (!source) return undefined;
-  try {
-    const url = new URL(source);
-    if (url.origin !== new URL(mx.getHomeserverUrl()).origin) return undefined;
-    const match = url.pathname.match(
-      /\/_matrix\/(?:client\/v1\/media|media\/v[13])\/(?:thumbnail|download)\/([^/]+)\/([^/]+)(?:\/[^/]*)?$/
-    );
-    return match
-      ? `mxc://${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return mediaUrlMxc(mx, source);
 };
 
 export const avatarSource = (
@@ -43,11 +32,7 @@ export const avatarSource = (
   );
   if (!resolved) throw new Error('Invalid avatar URL');
   const url = new URL(resolved);
-  if (
-    url.origin !== new URL(mx.getHomeserverUrl()).origin ||
-    !/\/_matrix\/(?:client\/v1\/media|media\/v[13])\/(?:thumbnail|download)\//.test(url.pathname)
-  )
-    throw new Error('Untrusted avatar endpoint');
+  if (mediaUrlMxc(mx, resolved) === undefined) throw new Error('Untrusted avatar endpoint');
   if (!original) url.searchParams.set('animated', String(animated));
   return url.href;
 };

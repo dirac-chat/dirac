@@ -19,6 +19,7 @@ import {
   tokenForSameOrigin,
 } from '../utils/matrix';
 import { getTauriFetch, isTauriApp, saveFile } from '../utils/desktop';
+import { nativeDecryptingSrc } from '../utils/media/mediaClient';
 import { resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
@@ -147,20 +148,28 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
       const run = async () => {
         try {
+          // The backend decrypts an encrypted file itself when it serves it.
+          const decrypting = params.encInfo
+            ? nativeDecryptingSrc(params.src, params.encInfo)
+            : undefined;
+          const src = decrypting ?? params.src;
           const downloaded = await fetchNativeMedia(
-            params.src,
-            tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken()),
+            src,
+            tokenForSameOrigin(src, mx.getHomeserverUrl(), mx.getAccessToken()),
             controller.signal,
             ({ received, total }) => updateTask(id, { received, total })
           );
 
-          const blob = params.encInfo
-            ? await decryptFile(
-                await downloaded.arrayBuffer(),
-                params.mimeType ?? FALLBACK_MIMETYPE,
-                params.encInfo
-              )
-            : downloaded;
+          let blob = downloaded;
+          if (decrypting) {
+            blob = downloaded.slice(0, downloaded.size, params.mimeType ?? FALLBACK_MIMETYPE);
+          } else if (params.encInfo) {
+            blob = await decryptFile(
+              await downloaded.arrayBuffer(),
+              params.mimeType ?? FALLBACK_MIMETYPE,
+              params.encInfo
+            );
+          }
 
           const name = resolveDownloadName({
             filename: params.filename,

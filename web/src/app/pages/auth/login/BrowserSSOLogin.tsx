@@ -1,0 +1,70 @@
+import React, { useCallback } from 'react';
+import { Box, Text } from 'folds';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { SSOLogin, SSOProvider } from '../SSOLogin';
+import { LoginTokenError } from './TokenLogin';
+import { LoginError, LoginFailure, loginWithSso, useLoginComplete } from './loginUtil';
+
+const FAILURES: Record<LoginError, string | undefined> = {
+  [LoginError.Forbidden]: 'The homeserver did not accept the sign-in.',
+  [LoginError.UserDeactivated]: 'This account has been deactivated.',
+  [LoginError.InvalidRequest]: 'Failed to login. Part of your request data is invalid.',
+  [LoginError.RateLimited]:
+    'Failed to login. Your login request has been rate-limited by server, Please try after some time.',
+  [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
+  [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
+  [LoginError.ServerNotAllowed]: undefined,
+  [LoginError.InvalidServer]: undefined,
+  [LoginError.Unknown]: 'Failed to login. Unknown reason.',
+};
+
+type BrowserSSOLoginProps = {
+  providers?: SSOProvider[];
+  iconUrl?: (mxc: string) => string | undefined;
+  saveScreenSpace?: boolean;
+};
+
+/**
+ * Single sign-on in the system's browser, for the desktop and mobile apps:
+ * the backend opens the browser, the homeserver sends it back to the
+ * backend, and the app logs in. The page stays where it is meanwhile.
+ */
+export function BrowserSSOLogin({ providers, iconUrl, saveScreenSpace }: BrowserSSOLoginProps) {
+  const displayName = useDeviceDisplayName();
+  const backend = useAppBackend();
+  const { account, server } = useServerInfo();
+
+  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, [string | undefined]>(
+    useCallback(
+      (idpId) => loginWithSso(backend, account, server, idpId, displayName),
+      [backend, account, server, displayName]
+    )
+  );
+  useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
+
+  const failure =
+    loginState.status === AsyncStatus.Error ? FAILURES[loginState.error.errcode] : undefined;
+
+  return (
+    <Box direction="Column" gap="400">
+      <SSOLogin
+        providers={providers}
+        onStart={(idpId) => {
+          // The state carries the error; the rejection has no other consumer.
+          startLogin(idpId).catch(() => undefined);
+        }}
+        iconUrl={iconUrl}
+        saveScreenSpace={saveScreenSpace}
+      />
+      {loginState.status === AsyncStatus.Loading && (
+        <Text size="T300" align="Center" data-testid="sso-in-browser">
+          Continue in your browser. Dirac carries on here once you have signed in there.
+        </Text>
+      )}
+      {failure && <LoginTokenError message={failure} />}
+    </Box>
+  );
+}

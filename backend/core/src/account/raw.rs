@@ -17,10 +17,30 @@ impl Active {
         }
         let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
+        let body = match &params.body {
+            Some(body) => Some((
+                "application/json",
+                serde_json::to_vec(body)
+                    .map_err(|e| BackendError::bad_request(format!("body: {e}")))?,
+            )),
+            None => None,
+        };
+        self.send_raw(method, &params.path, params.query.as_deref(), body)
+            .await
+    }
 
+    /// Sends a request to the homeserver as the account, with a body of the
+    /// given media type, and reads the answer as JSON.
+    pub(super) async fn send_raw(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&[(String, String)]>,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<Json> {
         let mut url = self.client.homeserver();
-        url.set_path(&params.path);
-        if let Some(query) = &params.query {
+        url.set_path(path);
+        if let Some(query) = query {
             url.query_pairs_mut().extend_pairs(query);
         }
 
@@ -28,16 +48,25 @@ impl Active {
             .client
             .access_token()
             .ok_or_else(|| BackendError::internal("no access token"))?;
+        let sends_body = body.is_some() || matches!(method, Method::POST | Method::PUT);
         let mut request = self
             .client
             .http_client()
             .request(method, url)
             .bearer_auth(token);
-        if let Some(body) = &params.body {
-            let bytes = serde_json::to_vec(body)
-                .map_err(|e| BackendError::bad_request(format!("body: {e}")))?;
-            request = request.header(CONTENT_TYPE, "application/json").body(bytes);
+        let length = body.as_ref().map_or(0, |(_, bytes)| bytes.len());
+        if let Some((content_type, bytes)) = body {
+            request = request.header(CONTENT_TYPE, content_type).body(bytes);
         }
+        // The native HTTP client leaves the length out when the body is
+        // empty, and Synapse refuses an upload without one. In a browser,
+        // fetch states it on its own and will not take it from a page.
+        #[cfg(not(target_family = "wasm"))]
+        if sends_body {
+            request = request.header(matrix_sdk::reqwest::header::CONTENT_LENGTH, length);
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (sends_body, length);
 
         let response = request
             .send()

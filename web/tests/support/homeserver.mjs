@@ -97,16 +97,27 @@ export const device = async (homeserver, { user, password }) => {
       call('GET', `/user/${encodeURIComponent(userId)}/account_data/${type}`, undefined, token),
     setAccountData: (type, content) =>
       call('PUT', `/user/${encodeURIComponent(userId)}/account_data/${type}`, content, token),
-    /** Uploads an image and returns its `mxc://` address. */
-    upload: async (bytes) => {
+    /** Uploads an image, or a file of the given type, and returns its `mxc://` address. */
+    upload: async (bytes, type = 'image/png') => {
       const response = await fetch(`${homeserver}/_matrix/media/v3/upload?filename=picture.png`, {
         method: 'POST',
-        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': type, Authorization: `Bearer ${token}` },
         body: bytes,
       });
       const json = await response.json();
       if (!response.ok) throw new Error(`upload: ${JSON.stringify(json)}`);
       return json.content_uri;
+    },
+    /** The content of a file on the homeserver, as text. */
+    download: async (server, mediaId) => {
+      const response = await fetch(
+        `${homeserver}/_matrix/client/v1/media/download/${encodeURIComponent(
+          server
+        )}/${encodeURIComponent(mediaId)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!response.ok) throw new Error(`download: ${response.status}`);
+      return response.text();
     },
   };
 };

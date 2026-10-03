@@ -17,7 +17,7 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { LoginError, LoginFailure, loginWithToken, useLoginComplete } from './loginUtil';
 
-function LoginTokenError({ message }: { message: string }) {
+export function LoginTokenError({ message }: { message: string }) {
   return (
     <Box
       style={{

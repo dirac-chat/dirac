@@ -47,11 +47,215 @@ export const mxcToHttp = (
   return url.href;
 };
 
-/** The media client of an account whose requests the service worker authorizes. */
-export const makeMediaClient = (baseUrl: string, userId: string): MediaClient => ({
-  getHomeserverUrl: () => baseUrl,
-  getUserId: () => userId,
-  getAccessToken: () => null,
-  mxcUrlToHttp: (mxcUrl, width, height, resizeMethod, _allowDirectLinks, allowRedirects) =>
-    mxcToHttp(baseUrl, mxcUrl, width, height, resizeMethod, allowRedirects),
-});
+/** The scheme the desktop and mobile apps' backend serves media under. */
+const NATIVE_MEDIA_SCHEME = 'dirac-media';
+
+type TauriInternals = { convertFileSrc?: (path: string, protocol: string) => string };
+
+/**
+ * Where the backend of the desktop and mobile apps serves media, ending in a
+ * slash; undefined in a browser. The form depends on the platform's webview:
+ * `dirac-media://localhost/` or `http://dirac-media.localhost/`.
+ */
+export const nativeMediaBase = (): string | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  const internals = (window as Window & { __TAURI_INTERNALS__?: TauriInternals })
+    .__TAURI_INTERNALS__;
+  const base = internals?.convertFileSrc?.('', NATIVE_MEDIA_SCHEME);
+  if (!base) return undefined;
+  return base.endsWith('/') ? base : `${base}/`;
+};
+
+/** Whether `src` is an address the apps' backend serves. */
+export const isNativeMediaSrc = (src: string): boolean => {
+  const base = nativeMediaBase();
+  return !!base && src.startsWith(base);
+};
+
+/** How long the page keeps asking for a file the backend is still fetching. */
+const NATIVE_PATIENCE_MS = 10 * 60_000;
+
+/**
+ * `fetch` for the apps' backend. On Android the backend has to answer within
+ * a few seconds (the webview aborts the app otherwise), so a file it is still
+ * fetching gets a 503 that says when to ask again; this asks again until the
+ * file is there. Anything else is answered as it is.
+ */
+export const fetchNative = async (
+  src: string,
+  init: RequestInit = {},
+  until = Date.now() + NATIVE_PATIENCE_MS
+): Promise<Response> => {
+  const response = await fetch(src, init);
+  const retryAfter = Number(response.headers.get('Retry-After'));
+  if (
+    response.status !== 503 ||
+    !(retryAfter > 0) ||
+    !isNativeMediaSrc(src) ||
+    init.signal?.aborted ||
+    Date.now() > until
+  ) {
+    return response;
+  }
+  await new Promise((resolve) => {
+    setTimeout(resolve, retryAfter * 1000);
+  });
+  return fetchNative(src, init, until);
+};
+
+/**
+ * The address a piece of Matrix media loads from in the desktop and mobile
+ * apps: the backend fetches it for the account, from its cache or the
+ * homeserver (`backend/host-tauri/src/media.rs`).
+ */
+export const mxcToNative = (
+  base: string,
+  userId: string,
+  mxcUrl: string,
+  width?: number,
+  height?: number,
+  resizeMethod?: string
+): string | null => {
+  const [, serverName, mediaId] = mxcUrl.match(/^mxc:\/\/([^/]+)\/([^/?#]+)/) ?? [];
+  if (!serverName || !mediaId) return null;
+  const thumbnail = width !== undefined || height !== undefined || resizeMethod !== undefined;
+  const url = new URL(
+    `${base}${encodeURIComponent(userId)}/${
+      thumbnail ? 'thumbnail' : 'download'
+    }/${encodeURIComponent(serverName)}/${encodeURIComponent(mediaId)}`
+  );
+  if (thumbnail) {
+    url.searchParams.set('width', String(Math.round(width ?? height ?? 96)));
+    url.searchParams.set('height', String(Math.round(height ?? width ?? 96)));
+  }
+  if (resizeMethod !== undefined) url.searchParams.set('method', resizeMethod);
+  return url.href;
+};
+
+const base64Url = (text: string): string => {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+/**
+ * The address the backend of the desktop and mobile apps serves a file at,
+ * decrypted when the event's `file` is given. Undefined in a browser, where
+ * media is fetched and decrypted in the page.
+ */
+export const nativeMediaSrc = (
+  mx: Pick<MediaClient, 'getUserId'>,
+  mxcUrl: string,
+  encrypted?: object
+): string | undefined => {
+  const base = nativeMediaBase();
+  const userId = mx.getUserId();
+  if (!base || !userId) return undefined;
+  const plain = mxcToNative(base, userId, mxcUrl);
+  if (!plain || !encrypted) return plain ?? undefined;
+  const url = new URL(plain);
+  url.pathname = url.pathname.replace(/\/download\//, '/encrypted/');
+  url.searchParams.set('file', base64Url(JSON.stringify({ ...encrypted, url: mxcUrl })));
+  return url.href;
+};
+
+/**
+ * The address at which the apps' backend serves `src` decrypted, when `src` is
+ * one of its download addresses (what `mxcUrlToHttp` gives in the apps).
+ * Undefined in a browser, and for thumbnails the homeserver made, which are
+ * never encrypted.
+ */
+export const nativeDecryptingSrc = (src: string, encrypted: object): string | undefined => {
+  const base = nativeMediaBase();
+  if (!base || !src.startsWith(base)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return undefined;
+  }
+  const [account, kind, server, mediaId] = url.pathname.split('/').filter(Boolean);
+  if (kind !== 'download' || !account || !server || !mediaId) return undefined;
+  const mxcUrl = `mxc://${decodeURIComponent(server)}/${decodeURIComponent(mediaId)}`;
+  // The key is the one of the file at that address, or nothing is decrypted.
+  const { url: keyFor } = encrypted as { url?: unknown };
+  if (keyFor !== undefined && keyFor !== mxcUrl) return undefined;
+  url.pathname = url.pathname.replace(/\/download\//, '/encrypted/');
+  url.search = '';
+  url.searchParams.set('file', base64Url(JSON.stringify({ ...encrypted, url: mxcUrl })));
+  return url.href;
+};
+
+/**
+ * What a `<video>` or `<audio>` element plays a file from in the desktop and
+ * mobile apps; undefined in a browser. Where the webview serves the backend's
+ * scheme over http (Windows, Android) the player streams from it, with the
+ * range requests it makes to seek. WebKitGTK's player cannot load from a
+ * custom scheme at all, so where the scheme is a scheme of its own (Linux,
+ * and macOS until checked there) the file, decrypted by the backend, is
+ * handed to the player as a blob.
+ */
+export const nativePlayableSrc = async (
+  mx: Pick<MediaClient, 'getUserId'>,
+  mxcUrl: string,
+  encrypted?: object
+): Promise<string | undefined> => {
+  const src = nativeMediaSrc(mx, mxcUrl, encrypted);
+  if (!src) return src;
+  if (/^https?:/.test(src)) {
+    // The player gives up on a file the backend is still fetching, so the
+    // backend has it first.
+    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' } });
+    if (!ready.ok) throw new Error(`Media download failed: ${ready.status}`);
+    return src;
+  }
+  const response = await fetchNative(src);
+  if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
+  return URL.createObjectURL(await response.blob());
+};
+
+/**
+ * The `mxc://` address behind a media address this app made, whichever host
+ * serves it: the homeserver's media endpoints, or the native backend's.
+ */
+export const mediaUrlMxc = (mx: Pick<MediaClient, 'getHomeserverUrl'>, source: string) => {
+  try {
+    const native = nativeMediaBase();
+    if (native && source.startsWith(native)) {
+      const [, kind, server, mediaId] = new URL(source).pathname.split('/').filter(Boolean);
+      if ((kind !== 'thumbnail' && kind !== 'download') || !server || !mediaId) return undefined;
+      return `mxc://${decodeURIComponent(server)}/${decodeURIComponent(mediaId)}`;
+    }
+    const url = new URL(source);
+    if (url.origin !== new URL(mx.getHomeserverUrl()).origin) return undefined;
+    const match = url.pathname.match(
+      /\/_matrix\/(?:client\/v1\/media|media\/v[13])\/(?:thumbnail|download)\/([^/]+)\/([^/]+)(?:\/[^/]*)?$/
+    );
+    return match
+      ? `mxc://${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The media client of an account. In a browser the service worker
+ * authorizes its requests; in the desktop and mobile apps the backend serves
+ * them.
+ */
+export const makeMediaClient = (baseUrl: string, userId: string): MediaClient => {
+  const native = nativeMediaBase();
+  return {
+    getHomeserverUrl: () => baseUrl,
+    getUserId: () => userId,
+    getAccessToken: () => null,
+    mxcUrlToHttp: (mxcUrl, width, height, resizeMethod, _allowDirectLinks, allowRedirects) =>
+      native
+        ? mxcToNative(native, userId, mxcUrl, width, height, resizeMethod)
+        : mxcToHttp(baseUrl, mxcUrl, width, height, resizeMethod, allowRedirects),
+  };
+};

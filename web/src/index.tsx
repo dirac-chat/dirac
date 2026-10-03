@@ -19,6 +19,7 @@ import { configureSdkLogging, readSdkLogLevel } from './client/sdkLogging';
 configureSdkLogging(readSdkLogLevel(import.meta.env.DEV ? 'info' : 'warn'));
 
 import { trimTrailingSlash } from './app/utils/common';
+import { nativeHostAvailable } from './backend/tauriTransport';
 import App from './app/pages/App';
 
 // import i18n (needs to be bundled ;))
@@ -30,8 +31,9 @@ if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
 
-// Register Service Worker
-if ('serviceWorker' in navigator) {
+// Register Service Worker. The desktop and mobile apps have none: their
+// backend serves media through a protocol of its own.
+if ('serviceWorker' in navigator && !nativeHostAvailable()) {
   const swUrl =
     import.meta.env.MODE === 'production'
       ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`

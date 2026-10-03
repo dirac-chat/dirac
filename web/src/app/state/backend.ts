@@ -1,7 +1,9 @@
 import { BackendClient } from '../../backend/client';
-import { AccountSummary, PROTOCOL_VERSION } from '../../backend/protocol.gen';
+import { AccountSummary, Capability, PROTOCOL_VERSION } from '../../backend/protocol.gen';
 import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
+import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
+import type { Transport } from '../../backend/client';
 
 /** The running backend, as the app holds it. */
 export type AppBackend = {
@@ -11,6 +13,8 @@ export type AppBackend = {
   accounts: KeyedStore<AccountSummary>;
   /** The account that was open last, if the backend remembers one. */
   lastActive: string | undefined;
+  /** What this host can do beyond the protocol's basics. */
+  capabilities: readonly Capability[];
 };
 
 /** Why the backend could not start. */
@@ -60,27 +64,43 @@ const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Prom
 let starting: Promise<AppBackend> | undefined;
 
 const start = async (): Promise<AppBackend> => {
-  if (!(await claimBackend())) {
+  // The desktop and mobile apps run the backend natively, in their own
+  // process; the web app runs it in workers that every tab shares.
+  const native = nativeHostAvailable();
+  if (!native && !(await claimBackend())) {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');
   }
   let fatal: ((error: Error) => void) | undefined;
   const failed = new Promise<never>((_, reject) => {
     fatal = reject;
   });
-  const transport = new WebTransport({
-    onFatal: (worker, error) => fatal?.(new BackendStartError('failed', `${worker}: ${error}`)),
-  });
+  const transport: Transport = native
+    ? new TauriTransport({
+        onFatal: (error) => fatal?.(new BackendStartError('failed', error)),
+      })
+    : new WebTransport({
+        onFatal: (worker, error) => fatal?.(new BackendStartError('failed', `${worker}: ${error}`)),
+      });
   const client = new BackendClient(transport);
   const replica = new Replica(client);
 
-  await Promise.race([client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }), failed]);
+  const hello = await Promise.race([
+    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }),
+    failed,
+  ]);
   const accounts = replica.store('accounts', {}, undefined);
   replica.retain(accounts);
   const [state] = await Promise.race([
     Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),
     failed,
   ]);
-  return { client, replica, accounts, lastActive: state.lastActive };
+  return {
+    client,
+    replica,
+    accounts,
+    lastActive: state.lastActive,
+    capabilities: hello.capabilities,
+  };
 };
 
 /** Starts the backend once; every caller gets the same one. */

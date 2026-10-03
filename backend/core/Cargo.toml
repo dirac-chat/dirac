@@ -23,7 +23,9 @@ url = "2"
 mime = "0.3"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs"] }
+matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
+tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time"] }
+getrandom = "0.3"
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -31,5 +33,6 @@ matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+matrix-sdk-base.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

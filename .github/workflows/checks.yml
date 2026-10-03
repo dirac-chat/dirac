@@ -44,6 +44,11 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v7
+      - name: Install the system libraries the Tauri host links
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
       - name: Install the backend's Rust toolchain
         run: |
           rustup show active-toolchain || rustup toolchain install

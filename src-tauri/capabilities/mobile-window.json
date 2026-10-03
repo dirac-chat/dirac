@@ -4,19 +4,12 @@
     "platforms": [
         "android"
     ],
-    "remote": {
-        "urls": [
-            "http://localhost:9080",
-            "http://127.0.0.1:9080",
-            "http://localhost:43917",
-            "http://127.0.0.1:43917"
-        ]
-    },
     "windows": [
         "main"
     ],
     "permissions": [
         "core:default",
+        "dirac-host-tauri:default",
         "opener:default",
         "dialog:default",
         "sharetarget:default",

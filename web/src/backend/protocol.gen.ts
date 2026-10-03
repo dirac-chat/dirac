@@ -104,7 +104,7 @@ mismatch: boolean, };
 /**
  * What this host can do. The UI branches on these, never on the platform.
  */
-export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver";
+export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver" | "ssoLoopback";
 
 /**
  * A value before and after a profile change.
@@ -393,6 +393,12 @@ user: string, password: string,
  * The device's display name.
  */
 deviceName?: string, };
+
+export type LoginSsoParams = { 
+/**
+ * The server to log in to, as it was given to `auth.discover`.
+ */
+server: string, idpId?: string, deviceName?: string, };
 
 export type LoginTokenParams = { 
 /**
@@ -906,6 +912,7 @@ export interface Commands {
   'auth.loginPassword': { params: LoginPasswordParams; result: LoggedIn };
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
   'auth.loginToken': { params: LoginTokenParams; result: LoggedIn };
+  'auth.loginSso': { params: LoginSsoParams; result: LoggedIn };
   'auth.logout': { params: Empty; result: null };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
@@ -981,6 +988,7 @@ export const COMMANDS = {
   'auth.loginPassword': { scope: 'account' },
   'auth.ssoUrl': { scope: 'account' },
   'auth.loginToken': { scope: 'account' },
+  'auth.loginSso': { scope: 'account' },
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.send': { scope: 'account' },

@@ -1,0 +1,31 @@
+[package]
+name = "dirac-host-tauri"
+description = "The Dirac backend in the desktop and mobile apps: a Tauri plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Tauri reads the plugin's permissions through this; it must equal the name.
+links = "dirac-host-tauri"
+
+[dependencies]
+dirac-core = { path = "../core" }
+dirac-protocol.workspace = true
+matrix-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tauri = { version = "2", default-features = false }
+tauri-plugin-opener = "2"
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
+percent-encoding = "2"
+base64 = "0.22"
+infer = { version = "0.19", default-features = false }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

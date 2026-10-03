@@ -166,6 +166,9 @@ pub enum Capability {
     MediaCache,
     ImageCompression,
     WidgetDriver,
+    /// `auth.loginSso`: single sign-on in the system's browser, back to the
+    /// backend on a loopback address.
+    SsoLoopback,
 }
 
 /// The result of `app.hello`, the first command a UI sends.

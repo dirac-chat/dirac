@@ -21,6 +21,7 @@ import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
+import { nativePlayableSrc } from '../../../utils/media/mediaClient';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -120,12 +121,15 @@ export const VideoContent = as<'div', VideoContentProps>(
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
+        // The apps' backend serves the file, decrypted.
+        const native = await nativePlayableSrc(mx, url, parsedEncInfo);
+        if (native) return native;
         const fileContent = parsedEncInfo
           ? await downloadEncryptedMedia(
-            mediaUrl,
-            (encBuf) => decryptFile(encBuf, mimeType, parsedEncInfo),
-            mx.getAccessToken()
-          )
+              mediaUrl,
+              (encBuf) => decryptFile(encBuf, mimeType, parsedEncInfo),
+              mx.getAccessToken()
+            )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
         return URL.createObjectURL(fileContent);
       }, [mx, url, useAuthentication, mimeType, encInfoKey])

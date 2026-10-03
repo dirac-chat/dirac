@@ -145,6 +145,17 @@ impl Backend {
         }
     }
 
+    /// The content of a piece of media of an account, named by its MXID:
+    /// what a host that serves media by URL answers with.
+    pub async fn media_content(
+        &self,
+        account: &str,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Result<Vec<u8>> {
+        let account = self.inner.account(Some(account))?;
+        account.media_content(request).await
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         let accounts: Vec<_> = self

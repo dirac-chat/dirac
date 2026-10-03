@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "core", "host-web"]
+members = ["protocol", "core", "host-web", "host-tauri"]
 
 [workspace.package]
 version = "0.0.0"
@@ -14,6 +14,8 @@ publish = false
 # Pinned revision of matrix-rust-sdk `main`, bumped deliberately.
 matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding"] }
 matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false }
+# Only for tests that need the SDK's crypto primitives directly.
+matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "be454b1f7b11e6c33f9972dcba5665eb4563d143", default-features = false, features = ["e2e-encryption"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"

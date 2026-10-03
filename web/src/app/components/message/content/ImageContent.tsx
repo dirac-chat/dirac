@@ -32,12 +32,7 @@ import {
   isAnimatedImageSource,
   isDefinitelyStaticImageMimeType,
 } from '../../../utils/mimeTypes';
-import {
-  decryptFile,
-  downloadEncryptedMedia,
-  downloadMedia,
-  mxcUrlToHttp,
-} from '../../../utils/matrix';
+import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../../utils/media-cache';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
@@ -287,10 +282,10 @@ export const ImageContent = as<'div', ImageContentProps>(
             encInfo: parsedEncInfo,
           });
           const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
-            const fileContent = await downloadEncryptedMedia(
+            const fileContent = await downloadDecryptedMedia(
               mediaUrl,
-              (encBuf) =>
-                decryptFile(encBuf, preferredSource.mimeType ?? FALLBACK_MIMETYPE, parsedEncInfo),
+              preferredSource.mimeType ?? FALLBACK_MIMETYPE,
+              parsedEncInfo,
               mx.getAccessToken()
             );
             // The webview can't render image/heic; transcode to JPEG for display.

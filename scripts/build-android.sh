@@ -25,7 +25,8 @@ if [ ! -d "src-tauri/gen/android" ]; then
   npx tauri android init
 fi
 
-# Apply manifest patches (cleartext localhost + share-target filters). Idempotent.
+# Apply manifest patches (cleartext to a localhost dev server + share-target
+# filters). Idempotent.
 bash scripts/prepare-android-manifest.sh src-tauri/gen/android
 
 echo "==> Applying Android launcher icons..."

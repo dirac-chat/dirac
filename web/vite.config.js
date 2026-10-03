@@ -154,6 +154,11 @@ function perfDumpEndpoint() {
   };
 }
 
+// Tauri sets TAURI_ENV_PLATFORM for the commands it runs to build the
+// desktop and mobile apps, which run the backend natively: their bundle
+// leaves out the web host's workers and WebAssembly.
+const appBuild = !!process.env.TAURI_ENV_PLATFORM;
+
 export default defineConfig(({ mode }) => ({
   appType: 'spa',
   // `vite build --mode profiling`: production build with the React profiling
@@ -162,6 +167,14 @@ export default defineConfig(({ mode }) => ({
     alias: [
       // The backend's web host, built from backend/host-web into backend-pkg.
       { find: /^dirac-host-web$/, replacement: path.resolve('backend-pkg/dirac_host_web.js') },
+      ...(appBuild
+        ? [
+            {
+              find: /^.*\/backend\/webTransport$/,
+              replacement: path.resolve('src/backend/webTransport.app.ts'),
+            },
+          ]
+        : []),
       ...(mode === 'profiling'
         ? [
             { find: /^react-dom$/, replacement: 'react-dom/profiling' },

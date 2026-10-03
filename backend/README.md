@@ -7,6 +7,7 @@ The Matrix side of Dirac: [matrix-rust-sdk](https://github.com/matrix-org/matrix
 | `protocol` | The message envelope, every payload type, and the tables of commands and streams. Generates the TypeScript the UI imports. |
 | `core` | The backend itself: the account registry, and per account the SDK client, its sync and the handlers. No host dependencies; builds for native targets and for `wasm32`. |
 | `host-web` | The web host: `core` compiled to WebAssembly, running in workers that every tab shares. One hub worker holds the account registry; each account has a worker of its own. |
+| `host-tauri` | The host of the desktop and mobile apps: a Tauri plugin that runs `core` in the app's own process. A window talks to it with the commands `connect` (passing a channel that the backend's messages arrive on, in batches; the answer numbers the connection) and `send` (which names that number, so that messages from a page that has since reloaded go nowhere); media loads from its `dirac-media` scheme. `src-tauri` registers it. |
 
 Every account has a *slot*, a random name that is fixed before login. It names the account's stores and, on the web, its worker. The UI names accounts by MXID.
 
@@ -20,7 +21,7 @@ Every account has a *slot*, a random name that is fixed before login. It names t
 | Build the package the web client loads | `npm run backend:web` in the repository root (add `-- --fast` while developing) |
 | Format and lint | `cargo fmt --all` and `cargo clippy --workspace --all-targets` |
 
-Run them in this directory: it has its own toolchain file, newer than the one the app shell builds with.
+Run them in this directory. The app shell (`src-tauri`) builds `host-tauri` with the toolchain of the repository root, which must stay the same version as this one's. On Linux, `host-tauri` needs the GTK and WebKitGTK development packages that Tauri needs (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`).
 
 ## Live tests
 
@@ -37,7 +38,11 @@ The same two variables drive the browser suite `web/tests/backend.browser.mjs`, 
 
 ## Files
 
-The bytes of a file never travel in the protocol. The UI hands a file to the host, which gives it a name; a command such as `media.upload` then names the file with a `FileRef`, and the backend takes it from the host. A file is used once. On the web the tab posts the bytes to the account's worker; other hosts take files in their own way.
+The bytes of a file never travel in the protocol. The UI hands a file to the host, which gives it a name; a command such as `media.upload` then names the file with a `FileRef`, and the backend takes it from the host. A file is used once. On the web the tab posts the bytes to the account's worker. In the apps a file goes in `stage` calls, in parts read from disk one at a time, so a large file never sits in the window whole. A part is the raw body of the call (8 MiB), or on Android, where the webview sends every call as JSON, `{"base64": ...}` (2 MiB). The first call answers with the file's ID, each later one names it in a `Dirac-Stage-Id` header, and every call but the last carries `Dirac-Stage-More: 1`. A reload drops a file that was not finished. A native host can also be handed a file by path (`DirHost::put_path`), read when the command takes it.
+
+## Media
+
+The UI shows media by URL. On the web a service worker adds the account's token to requests for the homeserver's media endpoints. In the apps the backend serves media itself, from its media cache or the homeserver, under the `dirac-media` scheme (`dirac-media://localhost/...`, or `http://dirac-media.localhost/...` on Windows and Android); `host-tauri/src/media.rs` describes the addresses. It answers ranges, decrypts encrypted files given their `file` object, and only ever names pictures, sound and video by their type. Requests for a file that is already being fetched share that fetch; the last few bodies stay in memory, and the latest one too large for them is kept on its own, so that a long video's ranges do not download it again. Decrypted bodies carry `Cache-Control: no-store`, so that the webview never stores them on disk. A homeserver's refusal (any 4xx but 401, 403 and 429) is answered 404.
 
 ## Changing the protocol
 

@@ -7,6 +7,7 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordLoginForm } from './PasswordLoginForm';
 import { SSOLogin } from '../SSOLogin';
 import { TokenLogin } from './TokenLogin';
+import { BrowserSSOLogin } from './BrowserSSOLogin';
 import { OrDivider } from '../OrDivider';
 import { getLoginPath, getRegisterPath, withSearchParam } from '../../pathUtils';
 import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
@@ -98,7 +99,17 @@ export function Login() {
           {info.sso && <OrDivider />}
         </>
       )}
-      {info.sso && (
+      {info.sso && backend.capabilities.includes('ssoLoopback') && (
+        <>
+          <BrowserSSOLogin
+            providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
+            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+            saveScreenSpace={info.passwordLogin}
+          />
+          <span data-spacing-node />
+        </>
+      )}
+      {info.sso && !backend.capabilities.includes('ssoLoopback') && (
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}

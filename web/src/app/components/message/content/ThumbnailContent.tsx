@@ -2,7 +2,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { IThumbnailContent } from '../../../../types/matrix/common';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { decryptFile, downloadEncryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
+import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 
@@ -18,11 +18,10 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   const thumbMxcUrl = info.thumbnail_file?.url ?? info.thumbnail_url;
   const encInfo = info.thumbnail_file;
   const mimeType = thumbInfo?.mimetype ?? FALLBACK_MIMETYPE;
-  const encInfoKey = useMemo(
-    () => (encInfo ? JSON.stringify(encInfo) : ''),
-    [encInfo]
-  );
-  const requestKey = `${thumbMxcUrl ?? ''}|${mimeType}|${useAuthentication ? 'auth' : 'anon'}|${encInfoKey}`;
+  const encInfoKey = useMemo(() => (encInfo ? JSON.stringify(encInfo) : ''), [encInfo]);
+  const requestKey = `${thumbMxcUrl ?? ''}|${mimeType}|${
+    useAuthentication ? 'auth' : 'anon'
+  }|${encInfoKey}`;
   const [resolved, setResolved] = useState<{ key: string; src: string }>();
 
   const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
@@ -34,8 +33,10 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
       const mediaUrl = mxcUrlToHttp(mx, thumbMxcUrl, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       if (encInfo) {
-        const fileContent = await downloadEncryptedMedia(mediaUrl, (encBuf) =>
-          decryptFile(encBuf, mimeType, encInfo),
+        const fileContent = await downloadDecryptedMedia(
+          mediaUrl,
+          mimeType,
+          encInfo,
           mx.getAccessToken()
         );
         return URL.createObjectURL(fileContent);
@@ -70,7 +71,8 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   if (resolvedForCurrent) return renderImage(resolvedForCurrent);
 
   const hasPrevious = !!resolved && resolved.key !== requestKey;
-  const inProgress = thumbSrcState.status === AsyncStatus.Loading || thumbSrcState.status === AsyncStatus.Idle;
+  const inProgress =
+    thumbSrcState.status === AsyncStatus.Loading || thumbSrcState.status === AsyncStatus.Idle;
 
   if (inProgress && renderLoading) return renderLoading();
   if (hasPrevious) return renderImage(resolved.src);

@@ -224,6 +224,10 @@ commands! {
     "auth.loginPassword" => AuthLoginPassword(LoginPasswordParams) -> LoggedIn, Account;
     "auth.ssoUrl" => AuthSsoUrl(SsoUrlParams) -> SsoUrl, Account;
     "auth.loginToken" => AuthLoginToken(LoginTokenParams) -> LoggedIn, Account;
+    /// Single sign-on in the system's browser, which returns to the backend
+    /// on a loopback address (hosts with `ssoLoopback`). Finishes with the
+    /// login, or fails after five minutes; a second call gives up the first.
+    "auth.loginSso" => AuthLoginSso(LoginSsoParams) -> LoggedIn, Account;
     /// Ends the session on the homeserver. `accounts.remove` then deletes
     /// what is stored on this device.
     "auth.logout" => AuthLogout(Empty) -> (), Account;

@@ -9,17 +9,21 @@ mod desktop;
 mod menu;
 
 #[cfg(all(desktop, not(debug_assertions)))]
-use tauri::WebviewUrl;
-#[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
-    #[cfg(all(desktop, not(debug_assertions)))]
-    let port = 43917;
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_writer(std::io::stderr)
+        .init();
 
-    // `mut` is only needed on desktop (proxy + localhost URL rewrites below).
+    // `mut` is only needed on desktop (the proxy below).
     #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut context = tauri::generate_context!();
 
@@ -63,16 +67,18 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::menu);
 
-    // Only use localhost plugin in production desktop builds.
-    // In dev mode, Vite dev server handles serving.
-    // On mobile, Tauri serves assets via the asset protocol.
-    #[cfg(all(desktop, not(debug_assertions)))]
-    let builder = {
-        let url = format!("http://localhost:{}", port).parse().unwrap();
-        let window_url = WebviewUrl::External(url);
-        context.config_mut().app.windows[0].url = window_url.clone();
-        builder.plugin(tauri_plugin_localhost::Builder::new(port).build())
-    };
+    // The backend runs in this process. The UI loads from Tauri's own
+    // protocol (the Vite dev server in dev mode) and media from the
+    // backend's `dirac-media` scheme; nothing listens on a port. Homeserver
+    // traffic goes through the same proxy as the webview.
+    #[cfg(desktop)]
+    let proxy = desktop::launch_proxy_for_native().map(|url| url.to_string());
+    #[cfg(not(desktop))]
+    let proxy = None;
+    let builder = builder.plugin(dirac_host_tauri::init(dirac_host_tauri::Options {
+        proxy,
+        ..Default::default()
+    }));
 
     let builder = builder
         .plugin(tauri_plugin_opener::init())

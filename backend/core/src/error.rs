@@ -109,6 +109,7 @@ internal_error!(
     matrix_sdk_ui::room_list_service::Error,
     matrix_sdk_ui::timeline::Error,
     url::ParseError,
+    std::io::Error,
 );
 
 impl IntoBackendError for &str {

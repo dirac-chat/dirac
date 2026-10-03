@@ -6,10 +6,12 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use dirac_core::protocol::{
-    self as p, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
+    self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
     accounts::AccountParams,
-    auth::{DiscoverParams, LoginPasswordParams},
+    auth::{DiscoverParams, LoginPasswordParams, LoginSsoParams},
     crypto::{EnableRecoveryParams, RecoverParams},
     devices::{DeleteDevicesParams, RenameDeviceParams},
     events::HistoryParams,
@@ -26,6 +28,11 @@ use dirac_core::protocol::{
         SendParams, TimelineParams,
     },
     verification::{CancelVerificationParams, VerificationParams},
+};
+use dirac_core::{Backend, host::native::DirHost};
+use matrix_sdk::{
+    media::{MediaFormat, MediaRequestParameters},
+    ruma::events::room::MediaSource,
 };
 use serde_json::{Value, json};
 use support::{TestAccount, Ui, data_dir, live, start, start_with_host};
@@ -708,6 +715,116 @@ async fn spaces_list_their_children() {
     assert!(uploaded.url.starts_with("mxc://"), "{}", uploaded.url);
     let again = ui.try_request::<p::MediaUpload>(Some(&carol), upload).await;
     assert!(again.is_err(), "a file is used once");
+
+    // A file on disk is read when the upload takes it, and what was uploaded
+    // comes back through the media route of a native host.
+    let on_disk = dir.join("field-notes.txt");
+    std::fs::write(&on_disk, b"first draft").unwrap();
+    host.put_path("notes", &on_disk);
+    std::fs::write(&on_disk, b"notes as they were sent").unwrap();
+    let notes = ui
+        .request::<p::MediaUpload>(
+            Some(&carol),
+            UploadParams {
+                file: FileRef {
+                    id: "notes".to_owned(),
+                },
+                mime_type: "text/plain".to_owned(),
+            },
+        )
+        .await;
+    let download = MediaRequestParameters {
+        source: MediaSource::Plain(notes.url.as_str().into()),
+        format: MediaFormat::File,
+    };
+    let served = backend
+        .media_content(&carol, &download)
+        .await
+        .expect("the media route serves the upload");
+    assert_eq!(served, b"notes as they were sent");
+    // An empty file goes up too: the native HTTP client sends an empty body
+    // without a length unless told, and Synapse refuses that.
+    host.put_file("empty", Vec::new());
+    let empty = ui
+        .request::<p::MediaUpload>(
+            Some(&carol),
+            UploadParams {
+                file: FileRef {
+                    id: "empty".to_owned(),
+                },
+                mime_type: "text/plain".to_owned(),
+            },
+        )
+        .await;
+    assert!(empty.url.starts_with("mxc://"), "{}", empty.url);
+    let served = backend
+        .media_content(
+            &carol,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(empty.url.as_str().into()),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .expect("the empty file comes back");
+    assert!(served.is_empty());
+    let missing = MediaRequestParameters {
+        source: MediaSource::Plain(format!("{}-gone", notes.url).as_str().into()),
+        format: MediaFormat::File,
+    };
+    // An encrypted file comes back decrypted.
+    let secret = b"the plan, in full".to_vec();
+    let mut reader = std::io::Cursor::new(secret.clone());
+    let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut reader);
+    let mut ciphertext = Vec::new();
+    std::io::Read::read_to_end(&mut encryptor, &mut ciphertext).unwrap();
+    let info = encryptor.finish();
+    host.put_file("secret", ciphertext);
+    let sealed = ui
+        .request::<p::MediaUpload>(
+            Some(&carol),
+            UploadParams {
+                file: FileRef {
+                    id: "secret".to_owned(),
+                },
+                mime_type: "application/octet-stream".to_owned(),
+            },
+        )
+        .await;
+    let mut file = serde_json::to_value(&info).unwrap();
+    file["url"] = sealed.url.clone().into();
+    let encrypted = MediaRequestParameters {
+        source: MediaSource::Encrypted(Box::new(serde_json::from_value(file).unwrap())),
+        format: MediaFormat::File,
+    };
+    let opened = backend
+        .media_content(&carol, &encrypted)
+        .await
+        .expect("the media route decrypts");
+    assert_eq!(opened, secret);
+
+    // Media that does not exist is refused by the homeserver itself: 404 on
+    // Synapse and Tuwunel, 400 M_UNKNOWN on Continuwuity. The media route
+    // answers 404 for any such refusal.
+    let gone = backend
+        .media_content(&carol, &missing)
+        .await
+        .expect_err("media that was never uploaded");
+    assert!(
+        gone.code == ErrorCode::NotFound
+            || gone
+                .matrix
+                .as_ref()
+                .is_some_and(|m| (400..500).contains(&m.status)),
+        "{gone:?}"
+    );
+    assert!(
+        backend
+            .media_content("@nobody:example.org", &download)
+            .await
+            .is_err(),
+        "media of an account that is not here"
+    );
 
     // The account's own name and picture change, and the list of accounts
     // says so.
@@ -1918,4 +2035,172 @@ async fn account_data_after_sync_is_never_the_stale_copy() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_sign_on_comes_back_to_a_loopback_address() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("sso");
+    // The "browser": it goes straight to where the homeserver would send it
+    // back, with a token the homeserver never issued.
+    let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = opened.clone();
+    let browser = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let browsing = browser.clone();
+    let host = DirHost::new(&dir, "Dirac test").with_opener(Arc::new(move |url: &str| {
+        seen.lock().unwrap().push(url.to_owned());
+        let url = url::Url::parse(url).map_err(|e| e.to_string())?;
+        let back = url
+            .query_pairs()
+            .find(|(key, _)| key == "redirectUrl")
+            .map(|(_, value)| value.into_owned())
+            .ok_or("no redirectUrl")?;
+        *browsing.lock().unwrap() = Some(std::thread::spawn(move || {
+            let back = url::Url::parse(&back).unwrap();
+            let get = |target: &str| {
+                let mut stream =
+                    std::net::TcpStream::connect((back.host_str().unwrap(), back.port().unwrap()))
+                        .unwrap();
+                std::io::Write::write_all(
+                    &mut stream,
+                    format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+                )
+                .unwrap();
+                let mut page = String::new();
+                std::io::Read::read_to_string(&mut stream, &mut page).unwrap();
+                page
+            };
+            // Someone else on the machine, without the secret path, cannot
+            // slip the app a token of their own.
+            let planted = get("/?loginToken=planted");
+            assert!(planted.starts_with("HTTP/1.1 404"), "{planted}");
+            assert!(back.path().len() > 16, "{back}");
+            let page = get(&format!("{}?loginToken=never-issued", back.path()));
+            assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+            // The browser waits for the homeserver's answer, and does not
+            // call a refused token a success.
+            assert!(page.contains("Not signed in"), "{page}");
+        }));
+        Ok(())
+    }));
+    let backend = Backend::start(Arc::new(host))
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let hello = ui
+        .request::<p::AppHello>(
+            None,
+            HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+    assert!(hello.capabilities.contains(&Capability::SsoLoopback));
+
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.request::<p::AuthDiscover>(
+        Some(&pending),
+        DiscoverParams {
+            server: homeserver.clone(),
+        },
+    )
+    .await;
+    // The browser comes back with the token, which the homeserver refuses.
+    let refused = ui
+        .try_request::<p::AuthLoginSso>(
+            Some(&pending),
+            LoginSsoParams {
+                server: homeserver.clone(),
+                idp_id: Some("invented-provider".to_owned()),
+                device_name: None,
+            },
+        )
+        .await
+        .expect_err("a token the homeserver never issued");
+    assert_eq!(refused.code, ErrorCode::Matrix, "{}", refused.message);
+    let browser = browser
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the browser was opened");
+    browser.join().expect("the browser saw what it should");
+    let opened = opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].contains("/login/sso/redirect"), "{}", opened[0]);
+    assert!(opened[0].contains("invented-provider"), "{}", opened[0]);
+
+    // The pending account can still log in another way.
+    ui.request::<p::AuthLoginPassword>(
+        Some(&pending),
+        LoginPasswordParams {
+            server: homeserver.clone(),
+            user: accounts[0].user.clone(),
+            password: accounts[0].password.clone(),
+            device_name: None,
+        },
+    )
+    .await;
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Logging out, or quitting, right after a login stops the sync at once.
+/// The SDK loses a stop that arrives before its sync loop first runs, which
+/// once left a logout or an exit waiting forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_stopped_right_after_it_starts_stops() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("stop-at-once");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = &accounts[0];
+    let quick = std::time::Duration::from_secs(8);
+    let log_in = async |ui: &mut Ui| {
+        let pending = ui
+            .request::<p::AccountsBeginLogin>(None, Empty {})
+            .await
+            .account;
+        ui.request::<p::AuthDiscover>(
+            Some(&pending),
+            DiscoverParams {
+                server: homeserver.clone(),
+            },
+        )
+        .await;
+        ui.request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: homeserver.clone(),
+                user: account.user.clone(),
+                password: account.password.clone(),
+                device_name: None,
+            },
+        )
+        .await
+        .account
+    };
+    for round in 0..10 {
+        let mxid = log_in(&mut ui).await;
+        let started = std::time::Instant::now();
+        ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+        let took = started.elapsed();
+        assert!(took < quick, "round {round}: the logout took {took:?}");
+    }
+    log_in(&mut ui).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(quick * 2, backend.shutdown())
+        .await
+        .expect("the shutdown ends");
+    let took = started.elapsed();
+    assert!(took < quick, "the shutdown took {took:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

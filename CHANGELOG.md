@@ -10,6 +10,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.
 - Sessions from earlier versions are not carried over: sign in again after updating.
 - With Dirac open in several tabs, a message is announced once, by the tab in front, instead of once per tab.
+- The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port. Settings that earlier versions kept on the device (theme, layout and the like) start from their defaults.
+- Single sign-on in the desktop and Android apps happens in your web browser, which hands you back to the app once you are signed in.
 
 ### Fixed
 
