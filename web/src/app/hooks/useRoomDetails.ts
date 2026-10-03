@@ -3,10 +3,31 @@ import { useAccount, useStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { IPowerLevels, PowerLevelActions } from './usePowerLevels';
 import { getRoomPermissionsAPI } from './useRoomPermissions';
+import { creatorsSupported } from '../utils/matrix';
 
 /** What an open room needs beyond its summary; `undefined` until it has loaded. */
 export const useRoomDetails = (roomId: string): RoomDetails | undefined =>
   useStreamValue('room', { roomId }, useAccount());
+
+/**
+ * The creators who hold power above every level. `RoomDetails.creators` names
+ * whoever created the room in every room version; only from version 12 on
+ * (MSC4289) does that make them more than an ordinary user with their level.
+ * A room whose version is not known yet has no such creators.
+ */
+export const privilegedCreators = (
+  details: Pick<RoomDetails, 'version' | 'creators'> | undefined
+): Set<string> => {
+  if (!details?.version || !creatorsSupported(details.version)) return new Set();
+  return new Set(details.creators);
+};
+
+/** `privilegedCreators`, kept the same set while the room's creators stay the same. */
+export const usePrivilegedCreators = (details: RoomDetails | undefined): Set<string> => {
+  const version = details?.version;
+  const creators = details?.creators;
+  return useMemo(() => privilegedCreators(creators && { creators, version }), [creators, version]);
+};
 
 /** What the account itself may do in a room. */
 export type OwnPermissions = {
@@ -28,7 +49,7 @@ export const useOwnPermissions = (details: RoomDetails | undefined): OwnPermissi
   return useMemo(() => {
     if (!details) return NOTHING;
     const api = getRoomPermissionsAPI(
-      new Set(details.creators),
+      privilegedCreators(details),
       details.powerLevels as IPowerLevels
     );
     return {

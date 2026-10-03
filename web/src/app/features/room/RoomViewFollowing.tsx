@@ -144,6 +144,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
                     radii="Pill"
                     style={{ zIndex: avatarReaders.length - index }}
                     title={reader.name}
+                    data-user-id={reader.readerId}
                   >
                     <UserAvatar
                       userId={reader.readerId}

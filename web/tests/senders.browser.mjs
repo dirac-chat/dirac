@@ -25,6 +25,14 @@ const browser = engines[browserName]
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 const MOD_ICON = '⭐';
+const ADMIN_ICON = '👑';
+// The tags both rooms give their levels. Level 100 is red with a crown: in a
+// room of version 12 the creator stands above it with the built-in blue
+// "Founder" tag, in an older room the creator is an ordinary level 100.
+const TAGS = {
+  100: { name: 'Captain', color: '#ff0000', icon: { key: ADMIN_ICON } },
+  50: { name: 'Deckhand', color: '#1fd81f', icon: { key: MOD_ICON } },
+};
 
 const errors = [];
 const consoleLines = [];
@@ -41,20 +49,21 @@ const run = async (page) => {
   await late.setAvatar(await late.upload(png(64, [120, 40, 160])));
 
   // A room where one of them moderates, and the moderators' level has a tag
-  // with an icon.
-  const crew = await me.createRoom({ name: 'Crew', preset: 'public_chat' });
+  // with an icon. The homeservers create rooms of version 12 unless asked.
+  const crew = await me.createRoom({ name: 'Crew', preset: 'public_chat', room_version: '12' });
   const elsewhere = await me.createRoom({ name: 'Elsewhere', preset: 'public_chat' });
+  // And a room of version 11, where its creator is no more than an admin.
+  const old = await me.createRoom({ name: 'Old Crew', preset: 'public_chat', room_version: '11' });
   await mod.join(crew);
   await member.join(crew);
-  await late.join(crew);
   const levels = await me.get(`/rooms/${encodeURIComponent(crew)}/state/m.room.power_levels/`);
   await me.setState(crew, 'm.room.power_levels', '', {
     ...levels,
     users: { ...levels.users, [mod.userId]: 50 },
   });
-  await me.setState(crew, 'in.cinny.room.power_level_tags', '', {
-    50: { name: 'Deckhand', color: '#1fd81f', icon: { key: MOD_ICON } },
-  });
+  await me.setState(crew, 'in.cinny.room.power_level_tags', '', TAGS);
+  await me.setState(old, 'in.cinny.room.power_level_tags', '', TAGS);
+  await me.send(old, 'old habits');
   const chat = await me.createRoom({ is_direct: true, invite: [mod.userId] });
   await mod.join(chat);
   await me.setAccountData('m.direct', { [mod.userId]: [chat] });
@@ -83,17 +92,24 @@ const run = async (page) => {
   // newest message, loaded: none of them is a placeholder.
   const bar = page.getByRole('button', { name: 'Show users following the conversation' });
   const readerPictures = () =>
-    bar.locator('[title]').evaluateAll((readers) =>
+    bar.locator('[data-user-id]').evaluateAll((readers) =>
       readers.map((reader) => {
         const img = reader.querySelector('img[data-image-loaded="true"]');
-        return { name: reader.title, loaded: !!img && img.complete && img.naturalWidth > 0 };
+        return {
+          userId: reader.dataset.userId,
+          loaded: !!img && img.complete && img.naturalWidth > 0,
+        };
       })
     );
-  const readersShown = async (least) => {
+  const readersShown = async (least, among = []) => {
     let seen = [];
     await eventually(async () => {
       seen = await readerPictures();
-      return seen.length >= least && seen.every((reader) => reader.loaded);
+      return (
+        seen.length >= least &&
+        seen.every((reader) => reader.loaded) &&
+        among.every((userId) => seen.some((reader) => reader.userId === userId))
+      );
     }, PATIENCE).catch(() => {
       throw new Error(`receipt pictures did not load: ${JSON.stringify(seen)}`);
     });
@@ -119,8 +135,9 @@ const run = async (page) => {
   await readersShown(1);
 
   // Names are colored by their power level: the moderator's in the green
-  // the room gave the level, the creator's in blue, the plain member's in
-  // a color of its own.
+  // the room gave the level, the creator's in the blue of the built-in
+  // Founder tag (not the red of level 100), the plain member's in a color
+  // of its own.
   const colorOf = (locator) => locator.evaluate((element) => element.style.color);
   const modColor = await eventually(
     async () => colorOf(senderName('all hands on deck', mod.userId)),
@@ -139,6 +156,7 @@ const run = async (page) => {
   assert.ok(modGreen > modRed && modGreen > modBlue, `the moderator's name is ${modColor}`);
   const [myRed, myGreen, myBlue] = rgb(myColor);
   assert.ok(myBlue > myRed && myBlue > myGreen, `the creator's name is ${myColor}`);
+  assert.equal(await message('thanks, both').getByText(ADMIN_ICON, { exact: true }).count(), 0);
   assert.notEqual(modColor, memberColor);
   assert.notEqual(myColor, memberColor);
 
@@ -147,11 +165,25 @@ const run = async (page) => {
   await message('all hands on deck').getByText(MOD_ICON, { exact: true }).waitFor(PATIENCE);
   assert.equal(await message('aye').getByText(MOD_ICON, { exact: true }).count(), 0);
 
-  // Someone who reads while the room is open joins the bar with a picture.
-  const more = await me.send(crew, 'one more thing');
-  await message('one more thing').waitFor(PATIENCE);
-  await late.readUpTo(crew, more);
-  await readersShown(1);
+  // Someone who joins while the room is open and reads straight away joins
+  // the bar with their picture: their member entry arrives after the
+  // receipt.
+  await late.join(crew);
+  const { chunk } = await late.get(`/rooms/${encodeURIComponent(crew)}/messages?dir=b&limit=1`);
+  await late.readUpTo(crew, chunk[0].event_id);
+  await readersShown(1, [late.userId]);
+
+  // In a room of version 11 the creator is an admin like any other: the
+  // name is in the red of level 100, with its crown.
+  await page.locator(`[data-room-id="${old}"]`).getByText('Old Crew', { exact: true }).click();
+  await message('old habits').waitFor(PATIENCE);
+  await message('old habits').getByText(ADMIN_ICON, { exact: true }).waitFor(PATIENCE);
+  const oldColor = await eventually(
+    async () => colorOf(senderName('old habits', me.userId)),
+    PATIENCE
+  );
+  const [oldRed, oldGreen, oldBlue] = rgb(oldColor);
+  assert.ok(oldRed > oldGreen && oldRed > oldBlue, `the old room's creator's name is ${oldColor}`);
 
   // In a direct chat each name has a color of its own, from the user ID.
   await page.goto(`${base}/#/direct/`);

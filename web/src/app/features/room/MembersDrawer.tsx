@@ -48,7 +48,7 @@ import { PopOut } from '../../components/popout';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Member } from '../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../hooks/useMembers';
-import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import {
   MEMBER_FILTERS,
@@ -176,7 +176,7 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
 
   const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
-  const creators = useMemo(() => new Set(details?.creators ?? []), [details?.creators]);
+  const creators = usePrivilegedCreators(details);
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
   const joinedCount = details?.summary.joinedCount ?? 0;

@@ -10,6 +10,7 @@ import { ImagePack, PackContent } from '../../plugins/custom-emoji';
 import { StateEvent } from '../../../types/matrix/room';
 import { randomStr } from '../../utils/common';
 import { getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
+import { privilegedCreators } from '../../hooks/useRoomDetails';
 import { deleteRoomPack } from '../../plugins/custom-emoji/managePack';
 
 type RoomImagePackProps = {
@@ -30,7 +31,7 @@ export function RoomImagePack({ roomId, roomName, stateKey, onDeleted }: RoomIma
   const permissions = useMemo(
     () =>
       getRoomPermissionsAPI(
-        new Set(details?.creators ?? []),
+        privilegedCreators(details),
         (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS
       ),
     [details]

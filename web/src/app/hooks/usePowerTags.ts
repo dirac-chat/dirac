@@ -9,6 +9,7 @@ import { MemberPowerTag, MemberPowerTagIcon, StateEvent } from '../../types/matr
 import { IPowerLevels, readPowerLevel } from './usePowerLevels';
 import { getPowerLevelTag, makePowerLevelTags, PowerLevelTags } from './usePowerLevelTags';
 import { useRoomCreatorsTag } from './useRoomCreatorsTag';
+import { usePrivilegedCreators } from './useRoomDetails';
 
 /** The names and colors a room gives its power levels, with the defaults. */
 export const usePowerTags = (roomId: string, powerLevels: IPowerLevels): PowerLevelTags => {
@@ -65,7 +66,6 @@ export type SenderLook = {
 };
 
 const NO_POWER_LEVELS: IPowerLevels = {};
-const NO_CREATORS: string[] = [];
 
 /**
  * How a room shows the names of those who write in it: in the color of
@@ -79,8 +79,7 @@ export const useSenderLook = (
   ownColors: boolean
 ): ((userId: string) => SenderLook) => {
   const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
-  const creatorList = details?.creators ?? NO_CREATORS;
-  const creators = useMemo(() => new Set(creatorList), [creatorList]);
+  const creators = usePrivilegedCreators(details);
   const getTag = useGetPowerTag(roomId, creators, powerLevels);
   const themeKind = useTheme().kind;
   const mediaUrl = useMediaUrl();
