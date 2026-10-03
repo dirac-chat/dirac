@@ -23,10 +23,7 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useHomeRooms } from '../home/useHomeRooms';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { stopPropagation } from '../../../utils/keyboard';
-import {
-  aggregateNotificationUnread,
-  useRoomsNotificationPreferencesContext,
-} from '../../../hooks/useRoomsNotificationPreferences';
+import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
@@ -73,16 +70,11 @@ export function HomeTab() {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const orphanRooms = useHomeRooms();
-  const homeUnread = aggregateNotificationUnread(
-    notificationPreferences,
-    orphanRooms,
-    roomToUnread
-  );
+  const homeUnread = aggregateNotificationUnread(orphanRooms, roomToUnread);
   const homeSelected = useHomeSelected();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -109,7 +101,13 @@ export function HomeTab() {
   };
 
   return (
-    <SidebarItem active={homeSelected} as="button" type="button" onClick={handleHomeClick}>
+    <SidebarItem
+      active={homeSelected}
+      as="button"
+      type="button"
+      onClick={handleHomeClick}
+      data-testid="home-tab"
+    >
       <SidebarItemTooltip tooltip="Home">
         {(triggerRef) => (
           <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>

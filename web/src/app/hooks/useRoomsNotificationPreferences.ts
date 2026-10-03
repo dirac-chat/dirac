@@ -115,78 +115,25 @@ export const shouldHideRoomActivityOutsideRoom = (
   mode: RoomNotificationMode | undefined
 ): boolean => mode === RoomNotificationMode.Mute;
 
-export const shouldShowRoomWhenSectionCollapsed = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string,
-  unread?: Unread
-): boolean => {
-  if (!unread) return false;
+// The unread state below comes from the backend with this device's rules
+// already applied (`notifications.setRules`): muted rooms have none, a room's
+// count is what its level shows, and `local` marks what stays in the room's
+// own row. These helpers only read it, so the rules live in one place.
 
-  const policy = preferences.resolveRoomPolicy(roomId);
-  if (policy.muted) return false;
+export const shouldShowRoomWhenSectionCollapsed = (unread?: Unread): boolean =>
+  !!unread && !unread.local;
 
-  if (unread.highlight > 0) {
-    return true;
-  }
+export const shouldBubbleRoomActivity = (unread?: Unread): boolean => !!unread && !unread.local;
 
-  return policy.regularMessages !== 'ignore';
-};
-
-export const shouldBubbleRoomActivity = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string,
-  unread?: Unread
-): boolean => {
-  if (!unread) return false;
-
-  const policy = preferences.resolveRoomPolicy(roomId);
-  if (policy.muted) return false;
-
-  if (unread.highlight > 0) {
-    return true;
-  }
-
-  return policy.regularMessages !== 'ignore';
-};
-
-export const shouldShowRoomNotificationBadge = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string,
-  unread?: Unread
-): boolean => {
-  if (!unread) return false;
-
-  const policy = preferences.resolveRoomPolicy(roomId);
-  if (policy.muted) return false;
-
-  if (unread.highlight > 0) {
-    return true;
-  }
-
-  return policy.regularMessages === 'notify_loud' || policy.regularMessages === 'notify_silent';
-};
-
-export const getRoomNotificationBadgeCount = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string,
-  unread?: Unread
-): number =>
-  shouldShowRoomNotificationBadge(preferences, roomId, unread) ? unread?.total ?? 0 : 0;
-
-export const getRoomNotificationHighlight = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string,
-  unread?: Unread
-): boolean => !!unread && unread.highlight > 0 && !preferences.resolveRoomPolicy(roomId).muted;
+export const getRoomNotificationBadgeCount = (unread?: Unread): number => unread?.total ?? 0;
 
 export const aggregateNotificationUnread = (
-  preferences: RoomsNotificationPreferences,
   roomIds: string[],
   roomToUnread: RoomToUnread
 ): Unread | undefined => {
   const aggregate = roomIds.reduce<Unread | undefined>((current, roomId) => {
     const unread = roomToUnread.get(roomId);
-    if (!shouldBubbleRoomActivity(preferences, roomId, unread)) {
+    if (!unread || !shouldBubbleRoomActivity(unread)) {
       return current;
     }
 
@@ -195,46 +142,15 @@ export const aggregateNotificationUnread = (
       highlight: 0,
       from: new Set<string>(),
     };
-
-    const count = getRoomNotificationBadgeCount(preferences, roomId, unread);
-    const highlight = getRoomNotificationHighlight(preferences, roomId, unread)
-      ? unread?.highlight ?? 0
-      : 0;
-    next.total += count;
-    next.highlight += highlight;
-    if (unread) {
-      next.from?.add(roomId);
-    }
-
+    next.total += unread.total;
+    next.highlight += unread.highlight;
+    next.from?.add(roomId);
     return next;
   }, undefined);
 
-  if (!aggregate) return undefined;
-
-  if (aggregate.total <= 0 && aggregate.highlight <= 0 && aggregate.from?.size === 0) {
-    return undefined;
-  }
-
-  if (
-    aggregate.total <= 0 &&
-    aggregate.highlight <= 0 &&
-    aggregate.from &&
-    aggregate.from.size > 0
-  ) {
-    return {
-      ...aggregate,
-      total: 0,
-      highlight: 0,
-    };
-  }
-
+  if (!aggregate || aggregate.from?.size === 0) return undefined;
   return aggregate;
 };
-
-export const isRoomActivityMuted = (
-  preferences: RoomsNotificationPreferences,
-  roomId: string
-): boolean => preferences.resolveRoomPolicy(roomId).muted;
 
 export const getRoomNotificationModeIcon = (mode?: RoomNotificationMode): IconSrc => {
   if (mode === RoomNotificationMode.Mute) return Icons.BellMute;

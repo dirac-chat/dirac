@@ -24,10 +24,6 @@ import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
-import {
-  isRoomActivityMuted,
-  useRoomsNotificationPreferencesContext,
-} from '../../../hooks/useRoomsNotificationPreferences';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import { ResultItem } from '../../../features/message-search/useMessageSearch';
@@ -89,7 +85,6 @@ export function Notifications() {
   const command = useCommand();
   const rooms = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const { navigateRoom } = useRoomNavigate();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
@@ -132,10 +127,11 @@ export function Notifications() {
           // the invites have a page of their own.
           !isStateEvent(notification) &&
           rooms.get(notification.roomId) !== undefined &&
-          !isRoomActivityMuted(notificationPreferences, notification.roomId)
+          // The backend applies this device's mutes.
+          rooms.get(notification.roomId)?.unread.muted !== true
       );
     return groupByRoom(unread);
-  }, [data, rooms, notificationPreferences]);
+  }, [data, rooms]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 

@@ -188,3 +188,14 @@ test('SET_SYNCED replaces the whole map but no-ops on an equal one', async () =>
   });
   assert.deepEqual(jotaiStore.get(overridesAtom), {});
 });
+
+test("reads another account's stored overrides without touching storage", async () => {
+  const { storedRoomNotificationOverrides } = await loadModule();
+  seedStorage({ '!quiet:example.org': { muted: true, bogus: 1 }, '!junk:example.org': 'no' });
+
+  assert.deepEqual(storedRoomNotificationOverrides(USER_ID), {
+    '!quiet:example.org': { muted: true },
+  });
+  assert.deepEqual(storedRoomNotificationOverrides('@bob:example.org'), {});
+  assert.equal(store.has(key('@bob:example.org')), false);
+});

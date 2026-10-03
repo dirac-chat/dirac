@@ -267,6 +267,10 @@ commands! {
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`
     /// where the homeserver keeps no such record.
     "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
+    /// Hands the backend this device's rules for unread counts. The `rooms`
+    /// and `accounts` streams follow them from then on, and the backend keeps
+    /// them for its next start.
+    "notifications.setRules" => NotificationsSetRules(UnreadRules) -> (), Account;
     /// A page of a room's history, going back from its newest event or from
     /// where the page before ended. It comes straight from the homeserver and
     /// touches no timeline: it is for indexing, not for showing.

@@ -1,4 +1,4 @@
-import { atom } from 'jotai';
+import { atomWithLocalStorage } from './utils/atomWithLocalStorage';
 import { DEFAULT_GLOBAL_NOTIFICATION_SETTINGS } from '../notifications/settings';
 import { GlobalNotificationSettings } from '../notifications/types';
 import { isAndroid } from '../utils/user-agent';
@@ -345,11 +345,11 @@ export const setSettings = (settings: Settings) => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
 };
 
-const baseSettings = atom<Settings>(getSettings());
-export const settingsAtom = atom<Settings, [Settings], undefined>(
-  (get) => get(baseSettings),
-  (get, set, update) => {
-    set(baseSettings, update);
-    setSettings(update);
-  }
+// Follows changes made in the app's other tabs: a tab must never write back
+// settings older than what another tab saved since, and the unread rules the
+// backend applies for every tab come from whichever tab changed them last.
+export const settingsAtom = atomWithLocalStorage<Settings>(
+  STORAGE_KEY,
+  () => getSettings(),
+  (_key, settings) => setSettings(settings)
 );

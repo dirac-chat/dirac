@@ -45,7 +45,6 @@ import {
   getRoomNotificationMode,
   getRoomNotificationModeIcon,
   RoomNotificationMode,
-  shouldShowRoomNotificationBadge,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
@@ -250,12 +249,6 @@ function RoomNavRow({
   useWarmRoom(room.roomId, hover && !selected);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
-  const showNotificationBadge = shouldShowRoomNotificationBadge(
-    notificationPreferences,
-    room.roomId,
-    unread
-  );
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
     evt.preventDefault();
@@ -314,10 +307,7 @@ function RoomNavRow({
       </Box>
       {!optionsVisible && unread && (
         <UnreadBadgeCenter>
-          <UnreadBadge
-            highlight={unread.highlight > 0 && showNotificationBadge}
-            count={showNotificationBadge ? unread.total : 0}
-          />
+          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
         </UnreadBadgeCenter>
       )}
       {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (

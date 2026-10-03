@@ -18,6 +18,7 @@ mod rooms;
 mod session;
 mod spaces;
 mod timeline;
+mod unread;
 mod verification;
 mod warm;
 
@@ -26,12 +27,12 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoRecover, DevicesDelete,
-    DevicesRename, ErrorCode, EventRaw, MediaUpload, NotificationsList, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
-    RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
-    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
+    DevicesRename, ErrorCode, EventRaw, MediaUpload, NotificationsList, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
+    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
     VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
@@ -87,6 +88,10 @@ pub(crate) struct Active {
     /// State the sync does not carry, as the homeserver last said, with when.
     pub state_cache: Mutex<StateCache>,
     pub verifications: Arc<verification::Verifications>,
+    /// This device's rules for unread counts.
+    pub unread_rules: watch::Sender<Arc<unread::Rules>>,
+    /// Read receipts whose history is being fetched for the counts.
+    pub chases: unread::Chases,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -351,6 +356,9 @@ impl Inner {
             Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
             Request::NotificationsList(p) => {
                 reply::<NotificationsList>(self.active().await?.list_notifications(p).await?)
+            }
+            Request::NotificationsSetRules(p) => {
+                reply::<NotificationsSetRules>(self.set_unread_rules(p).await?)
             }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)

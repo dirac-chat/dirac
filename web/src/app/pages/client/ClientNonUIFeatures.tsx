@@ -86,6 +86,8 @@ function FaviconUpdater() {
       // (non-space) entry means a genuinely unread room — including "mentions
       // only" rooms whose notification count is 0 but still hold unread messages.
       if (isSpaceRoom(rooms.get(roomId))) return;
+      // A room set to ignore its messages shows them in its own row only.
+      if (unread.local) return;
       hasUnread = true;
       ping += unread.highlight;
     });

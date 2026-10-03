@@ -81,13 +81,29 @@ pub enum Membership {
     Banned,
 }
 
+/// What is unread in a room. The backend counts from the events it holds,
+/// thread replies included, and applies this device's rules
+/// (`notifications.setRules`) on top.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Unread {
-    /// Counted by the backend from the events it holds.
+    /// Messages after the account's read receipt, whatever the rules say:
+    /// whether there is anything to mark as read.
     pub messages: u32,
+    /// What the room's count shows: every message that notifies in a room
+    /// whose messages are counted, only the pings otherwise; at least one in
+    /// a counted room the user marked as unread. Zero in a muted room.
     pub notifications: u32,
+    /// Pings: mentions and keywords, and every message that notifies in a
+    /// direct chat or in a room set to notify with a sound. Zero in a muted
+    /// room.
     pub mentions: u32,
+    /// The rules mute the room: it shows nothing unread.
+    pub muted: bool,
+    /// The room is set to ignore its messages and nothing in it pings: what
+    /// is unread shows in the room's own row only, not in its spaces, the
+    /// tabs, collapsed sections or the tab icon.
+    pub local: bool,
     /// As the homeserver counted them. Blind to encrypted content.
     pub server: ServerUnread,
     /// The user marked the room as unread.

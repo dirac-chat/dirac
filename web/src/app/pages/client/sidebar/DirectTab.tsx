@@ -23,10 +23,7 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useDirectRooms } from '../direct/useDirectRooms';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { stopPropagation } from '../../../utils/keyboard';
-import {
-  aggregateNotificationUnread,
-  useRoomsNotificationPreferencesContext,
-} from '../../../hooks/useRoomsNotificationPreferences';
+import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
@@ -73,12 +70,11 @@ export function DirectTab() {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const directs = useDirectRooms();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const directUnread = aggregateNotificationUnread(notificationPreferences, directs, roomToUnread);
+  const directUnread = aggregateNotificationUnread(directs, roomToUnread);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const directSelected = useDirectSelected();

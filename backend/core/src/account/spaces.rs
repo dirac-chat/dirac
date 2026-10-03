@@ -14,7 +14,7 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::Active;
+use super::{Active, unread};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -156,13 +156,33 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let latest = match room.latest_event() {
+        let cache = room.event_cache().await.ok();
+        // The receipt goes on the newest event held, thread replies included:
+        // a receipt for the room as a whole marks everything before it read,
+        // its threads too, as other clients mark a room read. A threaded
+        // receipt for each thread is not sent: Continuwuity keeps one
+        // receipt per user and would let the last of them replace this one.
+        // The room's latest event is worked out after a sync has been taken
+        // in and can still be the one before; it is the fallback only.
+        let (newest, newest_in_room) = match &cache {
+            Some((cache, _)) => (
+                unread::newest_held(cache).await,
+                unread::newest_in_room(cache).await,
+            ),
+            None => (None, None),
+        };
+        let latest = newest.or_else(|| match room.latest_event() {
             LatestEventValue::Remote(event) => event.event_id().map(ToOwned::to_owned),
             LatestEventValue::LocalHasBeenSent { event_id, .. } => Some(event_id),
             _ => None,
-        };
+        });
         if let Some(latest) = latest {
-            let receipts = Receipts::new().fully_read_marker(latest.clone());
+            // The fully-read marker is where the room's own timeline was read
+            // to, which a thread reply is not part of.
+            let receipts = match newest_in_room {
+                Some(event_id) => Receipts::new().fully_read_marker(event_id),
+                None => Receipts::new(),
+            };
             let receipts = if params.private {
                 receipts.private_read_receipt(latest)
             } else {

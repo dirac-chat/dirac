@@ -25,6 +25,9 @@ export function UnreadBadge({ highlight, count }: UnreadBadgeProps) {
       fill="Solid"
       radii="Pill"
       outlined={false}
+      data-testid="unread-badge"
+      data-count={count}
+      data-highlight={highlight ? 'true' : 'false'}
     >
       {count > 0 && (
         <Text as="span" size="L400">

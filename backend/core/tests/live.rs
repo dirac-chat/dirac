@@ -2204,3 +2204,612 @@ async fn an_account_stopped_right_after_it_starts_stops() {
     assert!(took < quick, "the shutdown took {took:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The unread counts of one room in a `rooms` replica, as
+/// `(messages, notifications, mentions, muted)`.
+fn unread_of(r: &support::Replica, room_id: &str) -> Option<(u64, u64, u64, bool)> {
+    let unread = &r.keyed.get(room_id)?["unread"];
+    Some((
+        unread["messages"].as_u64()?,
+        unread["notifications"].as_u64()?,
+        unread["mentions"].as_u64()?,
+        unread["muted"].as_bool()?,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_counts_follow_the_rules() {
+    // More than a sync brings back, and more than a recent room is paged
+    // back by itself after a gap.
+    const AWAY: u64 = 120;
+    // More rooms than are readied at startup.
+    const FILLERS: usize = 9;
+    // Written while the device is up, from several connections at once, so
+    // that syncs skip some of it.
+    const BURST: u64 = 30;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+
+    // The friend writes from a device of their own, which stays up while the
+    // account's device is switched off.
+    let friend_dir = data_dir("unread-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+
+    let dir = data_dir("unread");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    let create = |name: &str| CreateRoomParams {
+        request: json!({ "name": name, "invite": [me], "preset": "private_chat" }),
+    };
+    let chat = there
+        .request::<p::RoomCreate>(Some(&friend), create("Unread chat"))
+        .await
+        .room_id;
+    let yard = there
+        .request::<p::RoomCreate>(Some(&friend), create("Unread yard"))
+        .await
+        .room_id;
+    let pier = there
+        .request::<p::RoomCreate>(Some(&friend), create("Unread pier"))
+        .await
+        .room_id;
+    // Two more direct chats, one of them encrypted, catch up after the
+    // device was off.
+    let plain = there
+        .request::<p::RoomCreate>(Some(&friend), create("Unread plain"))
+        .await
+        .room_id;
+    let secret = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Unread secret",
+                    "invite": [me],
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let directs = [&chat, &plain, &secret];
+    for room_id in [&chat, &yard, &pier, &plain, &secret] {
+        ui.wait(rooms, "the invitation", |r| {
+            r.keyed.get(room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: Vec::new(),
+            },
+        )
+        .await;
+    }
+    ui.request::<p::AccountSetData>(
+        Some(&me),
+        p::rooms::SetAccountDataParams {
+            event_type: "m.direct".to_owned(),
+            content: json!({ friend.clone(): directs }),
+            room_id: None,
+        },
+    )
+    .await;
+    ui.wait(rooms, "the chats to be direct and the rooms joined", |r| {
+        (directs.iter().all(|id| r.keyed[*id]["isDirect"] == true)
+            && [&chat, &yard, &pier, &plain, &secret]
+                .iter()
+                .all(|id| r.keyed[*id]["membership"] == "joined"))
+        .then_some(())
+    })
+    .await;
+    // Messages in the encrypted chat are sent from the friend's timeline,
+    // which encrypts them.
+    let friend_rooms = there.subscribe::<p::Rooms>(Some(&friend), Empty {}).await;
+    there
+        .wait(friend_rooms, "the account in the encrypted chat", |r| {
+            (r.keyed.get(&secret)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+    let secret_timeline = there
+        .subscribe::<p::Timeline>(Some(&friend), live_timeline(&secret))
+        .await;
+    let whisper = async |there: &mut Ui, body: String| {
+        there
+            .request::<p::TimelineSend>(
+                Some(&friend),
+                SendParams {
+                    room_id: secret.clone(),
+                    focus: Focus::Live,
+                    content: json!({ "msgtype": "m.text", "body": body }),
+                    event_type: None,
+                    reply_to: None,
+                },
+            )
+            .await;
+    };
+
+    let mut sent = 0;
+    let mut say = async |there: &mut Ui, room_id: &str, content: Value| -> String {
+        sent += 1;
+        let event = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unread-{sent}"
+                    ),
+                    query: None,
+                    body: Some(content),
+                },
+            )
+            .await;
+        event["event_id"].as_str().unwrap().to_owned()
+    };
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+
+    // In a direct chat every message is a ping.
+    say(&mut there, &chat, text("are you there?")).await;
+    ui.wait(rooms, "a ping in the chat", |r| {
+        (unread_of(r, &chat)? == (1, 1, 1, false)).then_some(())
+    })
+    .await;
+
+    // In a room, a plain message only makes it unread; one that names the
+    // user is counted and pings.
+    let first = say(&mut there, &yard, text("nothing much")).await;
+    ui.wait(rooms, "an unread message in the room", |r| {
+        (unread_of(r, &yard)? == (1, 0, 0, false)).then_some(())
+    })
+    .await;
+    say(
+        &mut there,
+        &yard,
+        json!({
+            "msgtype": "m.text",
+            "body": "look at this",
+            "m.mentions": { "user_ids": [me] },
+        }),
+    )
+    .await;
+    ui.wait(rooms, "a mention in the room", |r| {
+        (unread_of(r, &yard)? == (2, 1, 1, false)).then_some(())
+    })
+    .await;
+
+    // A muted room shows nothing, though it still has something to read.
+    let rules = |muted: bool| p::notifications::UnreadRules {
+        rooms: vec![p::notifications::RoomUnreadRule {
+            room_id: yard.clone(),
+            level: None,
+            pings: None,
+            muted,
+        }],
+        ..Default::default()
+    };
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules(true))
+        .await;
+    ui.wait(rooms, "the room to be muted", |r| {
+        (unread_of(r, &yard)? == (2, 0, 0, true)).then_some(())
+    })
+    .await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules(false))
+        .await;
+    ui.wait(rooms, "the room to be heard again", |r| {
+        (unread_of(r, &yard)? == (2, 1, 1, false)).then_some(())
+    })
+    .await;
+
+    // Reading the room clears it. A reply in a thread makes it unread again,
+    // though the room's own timeline has nothing new.
+    let read = |room_id: &str| MarkRoomReadParams {
+        room_id: room_id.to_owned(),
+        private: false,
+    };
+    ui.request::<p::RoomMarkRead>(Some(&me), read(&yard)).await;
+    ui.wait(rooms, "the room to be read", |r| {
+        (unread_of(r, &yard)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    say(
+        &mut there,
+        &yard,
+        json!({
+            "msgtype": "m.text",
+            "body": "about that",
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": first,
+                "is_falling_back": true,
+                "m.in_reply_to": { "event_id": first },
+            },
+        }),
+    )
+    .await;
+    ui.wait(rooms, "the thread reply to count", |r| {
+        (unread_of(r, &yard)?.0 == 1).then_some(())
+    })
+    .await;
+    // Marking the room as read takes in its threads.
+    ui.request::<p::RoomMarkRead>(Some(&me), read(&yard)).await;
+    ui.wait(rooms, "the thread to be read", |r| {
+        (unread_of(r, &yard)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    say(&mut there, &plain, text("hello")).await;
+    whisper(&mut there, "hello".to_owned()).await;
+    ui.wait(rooms, "the other chats to be unread", |r| {
+        (unread_of(r, &plain)?.0 == 1 && unread_of(r, &secret)?.0 == 1).then_some(())
+    })
+    .await;
+    for room_id in directs {
+        ui.request::<p::RoomMarkRead>(Some(&me), read(room_id))
+            .await;
+    }
+    ui.wait(rooms, "the chats to be read", |r| {
+        directs
+            .iter()
+            .all(|id| unread_of(r, id) == Some((0, 0, 0, false)))
+            .then_some(())
+    })
+    .await;
+
+    // Rooms with newer activity than the direct chats, so that those are
+    // not among the rooms readied at startup and only the unread counts
+    // fetch their history.
+    let mut fillers = Vec::new();
+    for index in 0..FILLERS {
+        let room_id = there
+            .request::<p::RoomCreate>(Some(&friend), create(&format!("Unread filler {index}")))
+            .await
+            .room_id;
+        ui.wait(rooms, "the filler's invitation", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: Vec::new(),
+            },
+        )
+        .await;
+        fillers.push(room_id);
+    }
+    ui.wait(rooms, "the fillers to be joined", |r| {
+        fillers
+            .iter()
+            .all(|id| r.keyed[id]["membership"] == "joined")
+            .then_some(())
+    })
+    .await;
+
+    // The rules outlast a restart, and so does what was read. While the
+    // device is off, far more is written than a sync brings back at once.
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules(true))
+        .await;
+    ui.wait(rooms, "the room to be muted again", |r| {
+        (unread_of(r, &yard)?.3).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    for index in 0..AWAY {
+        say(&mut there, &yard, text(&format!("while away {index}"))).await;
+        say(&mut there, &plain, text(&format!("while away {index}"))).await;
+        whisper(&mut there, format!("while away {index}")).await;
+    }
+    let last = format!("while away {}", AWAY - 1);
+    there
+        .wait(secret_timeline, "the encrypted messages to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(item, body)| *body == last && item["eventId"].is_string())
+                .then_some(())
+        })
+        .await;
+    // Another room's newest message is a reply in a thread, so a device that
+    // signs in now holds only that reply of the room.
+    let root = say(&mut there, &pier, text("pier root")).await;
+    for index in 1..=3 {
+        say(&mut there, &pier, text(&format!("pier line {index}"))).await;
+    }
+    for index in 1..=2 {
+        say(
+            &mut there,
+            &pier,
+            json!({
+                "msgtype": "m.text",
+                "body": format!("pier thread reply {index}"),
+                "m.relates_to": {
+                    "rel_type": "m.thread",
+                    "event_id": root,
+                    "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": root },
+                },
+            }),
+        )
+        .await;
+    }
+
+    for room_id in &fillers {
+        say(&mut there, room_id, text("filler")).await;
+    }
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let back = std::time::Instant::now();
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    // The direct chats count every message written while away, and while
+    // the history comes in their counts only climb: what the badge shows
+    // never goes back down. Synapse gives no counts with the sync, so there
+    // the count climbs page by page; Tuwunel and Continuwuity give theirs
+    // at once.
+    let full = Some((AWAY, AWAY, AWAY, false));
+    let mut seen: [Vec<(u64, u64, u64)>; 2] = [Vec::new(), Vec::new()];
+    ui.until("every message written while away to count", |ui| {
+        let r = ui.replica(rooms);
+        let now = [unread_of(r, &plain), unread_of(r, &secret)];
+        for (seen, now) in seen.iter_mut().zip(now) {
+            let Some((messages, notifications, mentions, _)) = now else {
+                continue;
+            };
+            if seen.last() != Some(&(messages, notifications, mentions)) {
+                seen.push((messages, notifications, mentions));
+            }
+        }
+        // The muted room is not paged back: nobody sees its count, only
+        // that it is unread.
+        let yard_unread =
+            unread_of(r, &yard).is_some_and(|(messages, _, _, muted)| messages > 0 && muted);
+        (now == [full, full] && yard_unread).then_some(())
+    })
+    .await;
+    let caught_up = back.elapsed();
+    eprintln!(
+        "caught up after {caught_up:?}: plain {:?}, encrypted {:?}",
+        seen[0], seen[1]
+    );
+    for seen in &seen {
+        // The first value can be the one stored before the device went off.
+        let climbing = seen.iter().skip(1).collect::<Vec<_>>();
+        assert!(
+            climbing.windows(2).all(|pair| pair[0].0 <= pair[1].0
+                && pair[0].1 <= pair[1].1
+                && pair[0].2 <= pair[1].2),
+            "a count went back down while catching up: {seen:?}"
+        );
+    }
+    assert!(
+        caught_up < std::time::Duration::from_secs(20),
+        "catching up took {caught_up:?}"
+    );
+    // A room read to the end shows nothing unread after the restart.
+    assert_eq!(unread_of(ui.replica(rooms), &chat), Some((0, 0, 0, false)));
+
+    // Messages written while the device is up, faster than it syncs, leave
+    // gaps again, and the SDK unloads the history once more. The count
+    // still never goes back down, and reaches the full number.
+    let mut senders: Vec<Ui> = (0..10).map(|_| Ui::connect(&friend_backend)).collect();
+    futures_util::future::join_all(senders.iter_mut().enumerate().map(|(sender, ui)| {
+        let (plain, friend) = (plain.clone(), friend.clone());
+        async move {
+            for index in 0..BURST / 10 {
+                let _: Value = ui
+                    .request::<p::RawRequest>(
+                        Some(&friend),
+                        RawRequestParams {
+                            method: "PUT".to_owned(),
+                            path: format!(
+                                "/_matrix/client/v3/rooms/{plain}/send/m.room.message/burst-{sender}-{index}"
+                            ),
+                            query: None,
+                            body: Some(json!({ "msgtype": "m.text", "body": "in a hurry" })),
+                        },
+                    )
+                    .await;
+            }
+        }
+    }))
+    .await;
+    drop(senders);
+    let burst = std::time::Instant::now();
+    // Synapse was seen, under load, to leave one of the messages sent at the
+    // same moment out of the room's history, for every client: the count
+    // follows the history as the homeserver gives it.
+    let history = there
+        .request::<p::RawRequest>(
+            Some(&friend),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{plain}/messages"),
+                query: Some(vec![
+                    ("dir".to_owned(), "b".to_owned()),
+                    ("limit".to_owned(), "100".to_owned()),
+                ]),
+                body: None,
+            },
+        )
+        .await;
+    let visible = history["chunk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["content"]["body"] == "in a hurry")
+        .count() as u64;
+    if visible < BURST {
+        eprintln!("the homeserver's history holds {visible} of {BURST} hurried messages");
+    }
+    let mut seen = Vec::new();
+    let mut follow = |ui: &mut Ui, wanted: u64| {
+        let now = unread_of(ui.replica(rooms), &plain).map(|(m, n, h, _)| (m, n, h));
+        if let Some(now) = now
+            && seen.last() != Some(&now)
+        {
+            seen.push(now);
+        }
+        (now == Some((wanted, wanted, wanted))).then_some(())
+    };
+    let patience = std::time::Duration::from_secs(30);
+    let hurried = tokio::time::timeout(
+        patience,
+        ui.until("the hurried messages to count", |ui| {
+            follow(ui, AWAY + visible)
+        }),
+    )
+    .await;
+    // One more, after things have settled: the SDK counts it on top of what
+    // it holds, which must be everything back to the receipt.
+    let last = match hurried {
+        Ok(()) => {
+            say(&mut there, &plain, text("one more")).await;
+            tokio::time::timeout(
+                patience,
+                ui.until("the last message to count", |ui| {
+                    follow(ui, AWAY + visible + 1)
+                }),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    assert!(
+        last.is_ok(),
+        "the hurried messages did not all count: {seen:?}"
+    );
+    let burst = burst.elapsed();
+    eprintln!("hurried messages counted after {burst:?}: {seen:?}");
+    assert!(
+        seen.windows(2)
+            .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1 && pair[0].2 <= pair[1].2),
+        "a count went back down after a later gap: {seen:?}"
+    );
+    assert!(
+        burst < std::time::Duration::from_secs(20),
+        "counting the hurried messages took {burst:?}"
+    );
+
+    // A new device marks that room as read from the list, without opening
+    // it: all it holds of the room is the newest thread reply.
+    let new_dir = data_dir("unread-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    login(&mut new, &homeserver, &accounts[2]).await;
+    let new_rooms = new.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    new.wait(new_rooms, "the room to be unread on the new device", |r| {
+        (unread_of(r, &pier)?.0 > 0).then_some(())
+    })
+    .await;
+    new.request::<p::RoomMarkRead>(Some(&me), read(&pier)).await;
+    new.wait(new_rooms, "the room to be read on the new device", |r| {
+        (unread_of(r, &pier)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+
+    // The first device finds it read too, also once it holds the room's
+    // messages, as when the room was readied for the pointer resting on it:
+    // a count from them must start at the receipt.
+    let warm = WarmParams {
+        room_id: pier.clone(),
+        show_hidden: false,
+    };
+    ui.request::<p::RoomWarm>(Some(&me), warm.clone()).await;
+    ui.wait(rooms, "the room to be read on the first device", |r| {
+        (unread_of(r, &pier)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    // Opening the room marks its timeline as read where its own messages
+    // end, before the thread reply the receipt is on; the room stays read.
+    let pier_timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&pier))
+        .await;
+    ui.wait(pier_timeline, "the room's messages", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "pier line 3")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&me),
+        MarkReadParams {
+            room_id: pier.clone(),
+            focus: Focus::Live,
+            private: false,
+        },
+    )
+    .await;
+    // A sync that would bring a receipt back has come in.
+    let yard_before = unread_of(ui.replica(rooms), &yard).unwrap().0;
+    say(&mut there, &yard, text("one for the muted room")).await;
+    ui.wait(rooms, "the muted room's new message", |r| {
+        (unread_of(r, &yard)?.0 > yard_before).then_some(())
+    })
+    .await;
+    assert_eq!(unread_of(ui.replica(rooms), &pier), Some((0, 0, 0, false)));
+    // So does the new device after a restart.
+    drop(new);
+    new_backend.shutdown().await;
+    drop(new_backend);
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let new_accounts = new.subscribe::<p::Accounts>(None, Empty {}).await;
+    new.wait(new_accounts, "the new device restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let new_rooms = new.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    new.request::<p::RoomWarm>(Some(&me), warm).await;
+    new.wait(new_rooms, "the room to be read after a restart", |r| {
+        (unread_of(r, &pier)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+
+    // A message after that is the only one unread, on both devices.
+    say(&mut there, &pier, text("pier after the mark")).await;
+    ui.wait(rooms, "one new message", |r| {
+        (unread_of(r, &pier)? == (1, 0, 0, false)).then_some(())
+    })
+    .await;
+    new.wait(new_rooms, "one new message on the new device", |r| {
+        (unread_of(r, &pier)? == (1, 0, 0, false)).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    drop(new);
+    drop(there);
+    backend.shutdown().await;
+    new_backend.shutdown().await;
+    friend_backend.shutdown().await;
+    for dir in [&dir, &new_dir, &friend_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

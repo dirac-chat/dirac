@@ -4,11 +4,20 @@
 //! groups rooms in several ways of its own. So the backend streams the rooms
 //! as a keyed map and leaves filtering and sorting to the UI's replica.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
+use super::{
+    Active,
+    unread::{self, Chases, RoomKind, Rules, Touch},
+};
+use crate::{
+    conn::Emitter,
+    error::Result,
+    util::{clamp_u32, raw_value},
+};
 use dirac_protocol::{
     KeyedOp, UserRef,
-    rooms::{Membership, NotificationMode, RoomSummary, ServerUnread, Unread},
+    rooms::{Membership, NotificationMode, RoomSummary},
     timeline::{EventBody, EventSummary},
 };
 use eyeball_im::VectorDiff;
@@ -18,14 +27,6 @@ use matrix_sdk::{
     ruma::OwnedRoomId,
 };
 use serde_json::Value;
-use tokio::sync::broadcast::error::RecvError;
-
-use super::Active;
-use crate::{
-    conn::Emitter,
-    error::Result,
-    util::{clamp_u32, raw_value},
-};
 
 pub(crate) fn membership(state: RoomState) -> Membership {
     match state {
@@ -171,7 +172,7 @@ fn local_latest(
     }
 }
 
-pub(crate) async fn summarize(room: &Room) -> RoomSummary {
+pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> RoomSummary {
     let info = room.clone_info();
     // Only ever the name the SDK computed. Computing one here would race
     // with the sync that is filling the room in, and could leave a name made
@@ -194,7 +195,6 @@ pub(crate) async fn summarize(room: &Room) -> RoomSummary {
     } else {
         None
     };
-    let server = room.unread_notification_counts();
     let notification_mode = room
         .cached_user_defined_notification_mode()
         .map(|mode| match mode {
@@ -202,6 +202,8 @@ pub(crate) async fn summarize(room: &Room) -> RoomSummary {
             RoomNotificationMode::MentionsAndKeywordsOnly => NotificationMode::MentionsAndKeywords,
             RoomNotificationMode::Mute => NotificationMode::Mute,
         });
+    let is_direct = room.is_direct().await.unwrap_or(false);
+    let encrypted = room.encryption_state().is_encrypted();
     let mut direct_targets: Vec<String> = room
         .direct_targets()
         .iter()
@@ -216,7 +218,7 @@ pub(crate) async fn summarize(room: &Room) -> RoomSummary {
         topic: room.topic(),
         canonical_alias: room.canonical_alias().map(|a| a.to_string()),
         membership: membership(state),
-        is_direct: room.is_direct().await.unwrap_or(false),
+        is_direct,
         direct_targets,
         is_space: room.is_space(),
         room_type: room.room_type().map(|t| t.to_string()),
@@ -232,22 +234,22 @@ pub(crate) async fn summarize(room: &Room) -> RoomSummary {
             .collect(),
         joined_count: clamp_u32(room.joined_members_count()),
         invited_count: clamp_u32(room.invited_members_count()),
-        encrypted: room.encryption_state().is_encrypted(),
+        encrypted,
         tombstoned: room.is_tombstoned(),
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
         recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
         latest: latest(room),
-        unread: Unread {
-            messages: clamp_u32(room.num_unread_messages()),
-            notifications: clamp_u32(room.num_unread_notifications()),
-            mentions: clamp_u32(room.num_unread_mentions()),
-            server: ServerUnread {
-                notifications: clamp_u32(server.notification_count),
-                highlights: clamp_u32(server.highlight_count),
+        unread: unread::unread(
+            room,
+            rules,
+            chases,
+            RoomKind {
+                direct: is_direct,
+                encrypted,
             },
-            marked_unread: room.is_marked_unread(),
-        },
+        )
+        .await,
         notification_mode,
         has_active_call: room.has_active_room_call(),
         favorite: room.is_favourite(),
@@ -259,20 +261,23 @@ pub(crate) async fn summarize(room: &Room) -> RoomSummary {
 enum Change {
     /// The set of rooms changed.
     Diffs(Vec<VectorDiff<Room>>),
-    /// One room's data changed.
-    Room(OwnedRoomId),
-    /// Updates were missed; start over.
-    Lagged,
+    /// One room's data or counts changed, or everything did.
+    Touch(Touch),
 }
 
 impl Active {
-    async fn rooms_snapshot(&self, sent: &mut HashSet<OwnedRoomId>) -> Vec<RoomSummary> {
+    async fn rooms_snapshot(
+        &self,
+        sent: &mut HashMap<OwnedRoomId, RoomSummary>,
+    ) -> Vec<RoomSummary> {
         sent.clear();
+        let rules = self.rules();
         let mut summaries = Vec::new();
         for room in self.client.rooms() {
             if listed(&room) {
-                sent.insert(room.room_id().to_owned());
-                summaries.push(summarize(&room).await);
+                let summary = summarize(&room, &rules, &self.chases).await;
+                sent.insert(room.room_id().to_owned(), summary.clone());
+                summaries.push(summary);
             }
         }
         summaries
@@ -281,18 +286,12 @@ impl Active {
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
         // Subscribe before taking the snapshot, so nothing falls in between.
         let (_, diffs) = self.client.rooms_stream();
-        let notable = self.client.room_info_notable_update_receiver();
-        let notable = stream::unfold(notable, |mut rx| async move {
-            match rx.recv().await {
-                Ok(update) => Some((Change::Room(update.room_id), rx)),
-                Err(RecvError::Lagged(_)) => Some((Change::Lagged, rx)),
-                Err(RecvError::Closed) => None,
-            }
-        });
-        let changes = stream::select(diffs.map(Change::Diffs), notable);
+        let changes = stream::select(diffs.map(Change::Diffs), self.touches().map(Change::Touch));
         pin_mut!(changes);
 
-        let mut sent = HashSet::new();
+        // What was sent of each room, so that a room is sent again only
+        // when it changed: many things touch a room without changing it.
+        let mut sent = HashMap::new();
         emitter.snap(&self.rooms_snapshot(&mut sent).await);
 
         while let Some(first) = changes.next().await {
@@ -307,10 +306,10 @@ impl Active {
             let mut reset = false;
             for change in batch {
                 match change {
-                    Change::Room(room_id) => {
+                    Change::Touch(Touch::Room(room_id)) => {
                         touched.insert(room_id);
                     }
-                    Change::Lagged => reset = true,
+                    Change::Touch(Touch::All) => reset = true,
                     Change::Diffs(diffs) => {
                         for diff in diffs {
                             match diff {
@@ -342,17 +341,19 @@ impl Active {
                 continue;
             }
 
+            let rules = self.rules();
             let mut ops = Vec::with_capacity(touched.len());
             for room_id in touched {
                 match self.client.get_room(&room_id).filter(listed) {
                     Some(room) => {
-                        sent.insert(room_id);
-                        ops.push(KeyedOp::Upsert {
-                            value: summarize(&room).await,
-                        });
+                        let summary = summarize(&room, &rules, &self.chases).await;
+                        if sent.get(&room_id) != Some(&summary) {
+                            sent.insert(room_id, summary.clone());
+                            ops.push(KeyedOp::Upsert { value: summary });
+                        }
                     }
                     None => {
-                        if sent.remove(&room_id) {
+                        if sent.remove(&room_id).is_some() {
                             ops.push(KeyedOp::Remove {
                                 key: room_id.to_string(),
                             });
@@ -360,7 +361,9 @@ impl Active {
                     }
                 }
             }
-            emitter.diff(&ops);
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
         }
         Ok(())
     }

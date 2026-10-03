@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
@@ -38,7 +38,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
-use super::{Active, Inner, Phase, notifications, timeline::Timelines, verification};
+use super::{Active, Inner, Phase, notifications, timeline::Timelines, unread, verification};
 use crate::{
     error::{Context, Result},
     host::MediaSession,
@@ -499,6 +499,11 @@ impl Inner {
             state_sent: tokio::sync::broadcast::channel(16).0,
             state_cache: Default::default(),
             verifications,
+            unread_rules: watch::channel(Arc::new(unread::Rules::new(
+                self.load_unread_rules().await,
+            )))
+            .0,
+            chases: Default::default(),
             tasks: Default::default(),
         });
 
@@ -585,6 +590,7 @@ impl Inner {
             .remove(&self.session_key())
             .await
             .context("removing the stored session")?;
+        self.forget_unread_rules().await;
         self.update_summary(|s| {
             s.phase = AccountPhase::Pending;
             s.sync = Default::default();

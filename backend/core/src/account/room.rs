@@ -9,6 +9,7 @@ use dirac_protocol::{
         SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
+use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
@@ -30,7 +31,11 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
-use super::{Active, rooms::summarize};
+use super::{
+    Active,
+    rooms::summarize,
+    unread::{Chases, Rules, Touch},
+};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -196,7 +201,7 @@ fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     })
 }
 
-async fn details(room: &Room) -> RoomDetails {
+async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -209,7 +214,7 @@ async fn details(room: &Room) -> RoomDetails {
         Err(_) => Some(0),
     };
     RoomDetails {
-        summary: summarize(room).await,
+        summary: summarize(room, rules, chases).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
         version: room.version().map(|v| v.to_string()),
         creators: room
@@ -237,17 +242,31 @@ async fn details(room: &Room) -> RoomDetails {
 impl Active {
     pub(super) async fn room_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let mut info = room.subscribe_info();
+        let room_id = room.room_id().to_owned();
+        // The room's info, and what changes its counts without changing
+        // its info: thread replies, receipts, the rules.
+        let info = room.subscribe_info().map(|_| ());
+        let touches = self.touches().filter_map(move |touch| {
+            let mine = match touch {
+                Touch::Room(id) => id == room_id,
+                Touch::All => true,
+            };
+            async move { mine.then_some(()) }
+        });
+        let changes = futures_util::stream::select(info, touches);
+        futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let details = details(&room).await;
+            let details = details(&room, &self.rules(), &self.chases).await;
             if last.as_ref() != Some(&details) {
                 emitter.snap(&details);
                 last = Some(details);
             }
-            if info.next().await.is_none() {
+            if changes.next().await.is_none() {
                 return Ok(());
             }
+            // Changes come in bursts; one look covers a burst.
+            while let Some(Some(())) = futures_util::FutureExt::now_or_never(changes.next()) {}
         }
     }
 

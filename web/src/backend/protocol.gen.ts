@@ -329,6 +329,11 @@ export type JoinParams = { idOrAlias: string, via: Array<string>, };
  */
 export type KeyedOp<T> = { "op": "upsert", value: T, } | { "op": "remove", key: string, };
 
+/**
+ * The level of ordinary messages by the kind of room.
+ */
+export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
+
 export type ListNotificationsParams = { 
 /**
  * Where to go on from: the `nextToken` of the page before.
@@ -436,6 +441,11 @@ nameAmbiguous: boolean, ignored: boolean, };
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
+
+/**
+ * What an ordinary message (one that does not mention the user) does.
+ */
+export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
 
 /**
  * One event to notify about. The `notifications` stream carries the latest
@@ -652,6 +662,16 @@ latest?: EventSummary, unread: Unread,
  */
 notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, lowPriority: boolean, };
 
+export type RoomUnreadRule = { roomId: string, level?: MessageLevel, 
+/**
+ * Whether mentions and keywords ping in this room, when it says.
+ */
+pings?: boolean, 
+/**
+ * The room shows nothing unread.
+ */
+muted: boolean, };
+
 export type SendParams = { roomId: string, focus: Focus, 
 /**
  * The event content, sent as it is.
@@ -789,11 +809,39 @@ showHidden: boolean, };
 
 export type TypingParams = { roomId: string, typing: boolean, };
 
+/**
+ * What is unread in a room. The backend counts from the events it holds,
+ * thread replies included, and applies this device's rules
+ * (`notifications.setRules`) on top.
+ */
 export type Unread = { 
 /**
- * Counted by the backend from the events it holds.
+ * Messages after the account's read receipt, whatever the rules say:
+ * whether there is anything to mark as read.
  */
-messages: number, notifications: number, mentions: number, 
+messages: number, 
+/**
+ * What the room's count shows: every message that notifies in a room
+ * whose messages are counted, only the pings otherwise; at least one in
+ * a counted room the user marked as unread. Zero in a muted room.
+ */
+notifications: number, 
+/**
+ * Pings: mentions and keywords, and every message that notifies in a
+ * direct chat or in a room set to notify with a sound. Zero in a muted
+ * room.
+ */
+mentions: number, 
+/**
+ * The rules mute the room: it shows nothing unread.
+ */
+muted: boolean, 
+/**
+ * The room is set to ignore its messages and nothing in it pings: what
+ * is unread shows in the room's own row only, not in its spaces, the
+ * tabs, collapsed sections or the tab icon.
+ */
+local: boolean, 
 /**
  * As the homeserver counted them. Blind to encrypted content.
  */
@@ -802,6 +850,28 @@ server: ServerUnread,
  * The user marked the room as unread.
  */
 markedUnread: boolean, };
+
+/**
+ * How this device shows unread messages: the part of its notification
+ * settings that decides what a room's counts are. The settings themselves
+ * are kept by the UI; the backend applies them to the counts in the `rooms`
+ * and `accounts` streams, and keeps the last ones it was given for the next
+ * start.
+ */
+export type UnreadRules = { 
+/**
+ * The level of ordinary messages in rooms that do not set their own.
+ */
+defaults: LevelDefaults, 
+/**
+ * Whether mentions and keywords count as pings in rooms that do not
+ * say otherwise.
+ */
+pings: boolean, 
+/**
+ * The rooms that set something of their own.
+ */
+rooms: Array<RoomUnreadRule>, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
@@ -937,6 +1007,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
+  'notifications.setRules': { params: UnreadRules; result: null };
   'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
@@ -1013,6 +1084,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
+  'notifications.setRules': { scope: 'account' },
   'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },

@@ -31,6 +31,8 @@ const room = (roomId: string, fields: Partial<RoomSummary> = {}): RoomSummary =>
     messages: 0,
     notifications: 0,
     mentions: 0,
+    muted: false,
+    local: false,
     server: { notifications: 0, highlights: 0 },
     markedUnread: false,
   },
@@ -59,6 +61,8 @@ const unreadOf = (notifications: number, mentions = 0) => ({
   messages: notifications,
   notifications,
   mentions,
+  muted: false,
+  local: false,
   server: { notifications: 0, highlights: 0 },
   markedUnread: false,
 });
@@ -97,16 +101,22 @@ test('rooms map to the spaces that list them, and cycles are cut', () => {
 });
 
 test('unread counts add up into every space above a room', () => {
-  const parents = roomToParentsOf([space('!top:x', ['!sub:x']), space('!sub:x', ['!b:x'])]);
   const unread = roomToUnreadOf(
     [
       room('!b:x', { unread: unreadOf(3, 1) }),
       room('!home:x', { unread: unreadOf(2) }),
       room('!quiet:x'),
       room('!invite:x', { membership: 'invited', unread: unreadOf(5) }),
-      room('!marked:x', { unread: { ...unreadOf(0), markedUnread: true } }),
+      // The backend counts a marked room as one where messages are counted.
+      room('!marked:x', { unread: { ...unreadOf(1), messages: 0, markedUnread: true } }),
+      room('!markedquiet:x', { unread: { ...unreadOf(0), markedUnread: true } }),
+      room('!muted:x', { unread: { ...unreadOf(0), messages: 7, muted: true } }),
+      room('!ignored:x', { unread: { ...unreadOf(0), messages: 4, local: true } }),
     ],
-    parents
+    roomToParentsOf([
+      space('!top:x', ['!sub:x', '!muted:x', '!ignored:x']),
+      space('!sub:x', ['!b:x']),
+    ])
   );
   assert.deepEqual(unread.get('!b:x'), { total: 3, highlight: 1, from: null });
   assert.deepEqual(unread.get('!sub:x'), { total: 3, highlight: 1, from: new Set(['!b:x']) });
@@ -115,6 +125,15 @@ test('unread counts add up into every space above a room', () => {
   assert.equal(unread.has('!quiet:x'), false);
   assert.equal(unread.has('!invite:x'), false, 'an invite is not unread');
   assert.equal(unread.get('!marked:x')?.total, 1);
+  assert.equal(unread.has('!muted:x'), false, 'a muted room shows nothing unread');
+  assert.deepEqual(unread.get('!markedquiet:x'), { total: 0, highlight: 0, from: null });
+  // A room set to ignore its messages is unread in its own row only.
+  assert.deepEqual(unread.get('!ignored:x'), { total: 0, highlight: 0, from: null, local: true });
+  assert.equal(unread.get('!top:x')?.from?.has('!ignored:x'), false);
+
+  const quiet = new Map(unread);
+  quiet.set('!home:x', { total: 2, highlight: 0, from: null, local: true });
+  assert.equal(sameRoomToUnread(unread, quiet), false);
 
   assert.equal(sameRoomToUnread(unread, new Map(unread)), true);
   const changed = new Map(unread);

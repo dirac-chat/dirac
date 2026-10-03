@@ -88,10 +88,7 @@ import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
-import {
-  aggregateNotificationUnread,
-  useRoomsNotificationPreferencesContext,
-} from '../../../hooks/useRoomsNotificationPreferences';
+import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
@@ -392,7 +389,6 @@ function SpaceTabView({
   const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
   const screenSize = useScreenSizeContext();
   const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const allChild = useSpaceChildren(
@@ -400,7 +396,7 @@ function SpaceTabView({
     space.roomId,
     useRecursiveChildScope(rooms, roomToParents)
   );
-  const unread = aggregateNotificationUnread(notificationPreferences, allChild, roomToUnread);
+  const unread = aggregateNotificationUnread(allChild, roomToUnread);
 
   const spaceDraggable: SidebarDraggable = useMemo(
     () =>
@@ -564,8 +560,7 @@ function ClosedSpaceFolder({
   const rooms = useRooms();
   const handlerRef = useRef<HTMLButtonElement | null>(null);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
-  const unread = aggregateNotificationUnread(notificationPreferences, folder.content, roomToUnread);
+  const unread = aggregateNotificationUnread(folder.content, roomToUnread);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   useDraggableItem(spaceDraggable, handlerRef, onDragging);

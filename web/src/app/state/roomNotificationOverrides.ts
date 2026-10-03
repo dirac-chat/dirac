@@ -138,6 +138,16 @@ export const sanitizeRoomNotificationOverrides = (value: unknown): RoomNotificat
   return sanitized;
 };
 
+/**
+ * An account's overrides as stored on this device, read without building its
+ * atom: for an account that is signed in but not shown. The legacy map is
+ * left alone; it goes to the account whose atom claims it.
+ */
+export const storedRoomNotificationOverrides = (userId: string): RoomNotificationOverrides =>
+  sanitizeRoomNotificationOverrides(
+    getLocalStorageItem<unknown>(`${ROOM_NOTIFICATION_OVERRIDES}${userId}`, {})
+  );
+
 export const makeRoomNotificationOverridesAtom = (
   userId: string
 ): RoomNotificationOverridesAtom => {

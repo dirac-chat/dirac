@@ -87,6 +87,12 @@ export type Unread = {
   total: number;
   highlight: number;
   from: Set<string> | null;
+  /**
+   * What is unread shows in the room's own row only: not in its spaces, the
+   * tabs, collapsed sections or the tab icon (a room set to ignore its
+   * messages, with nothing that pings). Set by the backend's rules.
+   */
+  local?: boolean;
 };
 export type RoomToUnread = Map<string, Unread>;
 export type UnreadInfo = {

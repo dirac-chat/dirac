@@ -365,11 +365,7 @@ export function Space() {
           return false;
         }
         const showRoom =
-          shouldShowRoomWhenSectionCollapsed(
-            notificationPreferences,
-            roomId,
-            roomToUnread.get(roomId)
-          ) || roomId === selectedRoomId;
+          shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId)) || roomId === selectedRoomId;
         if (showRoom) return false;
         return true;
       },

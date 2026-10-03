@@ -210,11 +210,7 @@ export function Direct() {
             acc[1].push(roomId);
           } else if (
             !closedCategories.has(DEFAULT_CATEGORY_ID) ||
-            shouldShowRoomWhenSectionCollapsed(
-              notificationPreferences,
-              roomId,
-              roomToUnread.get(roomId)
-            ) ||
+            shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId)) ||
             roomId === selectedRoomId
           ) {
             acc[0].push(roomId);

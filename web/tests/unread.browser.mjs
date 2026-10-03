@@ -1,7 +1,12 @@
-// Drives what the room view does with unread messages that begin further
-// back than what it has loaded, in the real app against a real homeserver:
-// the way to where reading stopped, and marking the room as read without
-// going there. It needs what the `app` suite needs; see the README.
+// Drives what the app does with unread messages, in the real app against a
+// real homeserver: the way to where reading stopped when it is further back
+// than what a room has loaded, marking a room as read without going there
+// (also one whose newest message is a thread reply, which must stay read on
+// another device), and the counts the room list and the tab's icon show
+// (pings in direct chats, muted rooms, thread replies, nothing left once a
+// room is read, also after a reload, a room set to ignore its messages,
+// settings changed in another tab). It needs what the `app` suite needs; see
+// the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -63,28 +68,110 @@ const run = async () => {
   };
   const harbor = await fill('Harbor');
   const quay = await fill('Quay');
+  // A direct chat, and a room the account will mute.
+  const chat = await friend.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [me.userId],
+  });
+  await me.join(chat);
+  await me.setAccountData('m.direct', { [friend.userId]: [chat] });
+  const cellar = await me.createRoom({ name: 'Cellar', preset: 'public_chat' });
+  await friend.join(cellar);
+  // A room whose newest message is a reply in a thread. A device that has
+  // not opened it holds only that reply.
+  const inThread = (root, body) => ({
+    msgtype: 'm.text',
+    body,
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: root,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: root },
+    },
+  });
+  const pier = await me.createRoom({ name: 'Pier', preset: 'public_chat' });
+  await friend.join(pier);
+  const pierRoot = await friend.send(pier, 'pier root');
+  for (let index = 1; index <= 3; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(pier, `pier line ${index}`);
+  }
+  await friend.sendEvent(pier, 'm.room.message', inThread(pierRoot, 'pier thread reply'));
+  // A room the account sets to ignore its messages.
+  const attic = await me.createRoom({ name: 'Attic', preset: 'public_chat' });
+  await friend.join(attic);
 
-  const context = await browser.newContext();
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [homeserver],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
-  page = await context.newPage();
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  // Each browser context is a device of its own.
+  const signIn = async () => {
+    const context = await browser.newContext();
+    // The test homeserver is the app's only and default one, so that no step
+    // of the suite looks up a public homeserver.
+    await context.route('**/config.json', (route) =>
+      route.fulfill({
+        json: {
+          defaultHomeserver: 0,
+          homeserverList: [homeserver],
+          allowCustomHomeservers: false,
+          hashRouter: { enabled: true, basename: '/' },
+        },
+      })
+    );
+    const tab = await context.newPage();
+    tab.on('pageerror', (error) => errors.push(error.message));
+    tab.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+    await tab.goto(loginUrl);
+    await tab.locator('input[name="usernameInput"]').fill(accounts[0].user);
+    await tab.locator('input[name="passwordInput"]').fill(accounts[0].password);
+    await tab.getByRole('button', { name: 'Login', exact: true }).click();
+    return tab;
+  };
+  page = await signIn();
 
-  await page.goto(loginUrl);
-  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
-  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  // Read at once: a badge can go away between two reads.
+  const badgeOn = (tab, roomId) =>
+    tab.locator(`[data-room-id="${roomId}"] [data-testid="unread-badge"]`).evaluateAll((found) =>
+      found.length === 0
+        ? undefined
+        : {
+            count: Number(found[0].getAttribute('data-count')),
+            highlight: found[0].getAttribute('data-highlight') === 'true',
+          }
+    );
+  const badgeOf = (roomId) => badgeOn(page, roomId);
+  // A row under the pointer shows its options instead of its badge, so
+  // the pointer is moved off the rows before a badge is read.
+  const away = async (tab) => {
+    const size = tab.viewportSize() ?? { width: 1280, height: 720 };
+    await tab.mouse.move(size.width - 2, size.height - 2);
+    const hovered = await tab.locator('[data-room-id]:hover').count();
+    assert.equal(hovered, 0, 'a room row is still under the pointer');
+  };
+  const homeBadge = () =>
+    page.getByTestId('home-tab').locator('[data-testid="unread-badge"]').count();
+  const icon = () => page.evaluate(() => document.querySelector('#favicon')?.dataset.state ?? '');
+  const anyBadge = () => page.locator('[data-room-id] [data-testid="unread-badge"]').count();
+
+  // The room is marked as read from its row, without being opened, while
+  // all this device holds of it is the thread reply.
+  const pierRow = page.locator(`[data-room-id="${pier}"]`);
+  await pierRow.waitFor(PATIENCE);
+  await eventually(async () => (await badgeOf(pier)) !== undefined, PATIENCE);
+  await pierRow.hover();
+  await pierRow.getByRole('button', { name: 'Room options' }).click();
+  await page.getByRole('button', { name: 'Mark as Read' }).click();
+  await away(page);
+  await eventually(async () => (await badgeOf(pier)) === undefined, PATIENCE);
+  // Opening it marks its own messages read, which end before the thread
+  // reply; that takes nothing back.
+  await pierRow.getByText('Pier', { exact: true }).click();
+  await page.getByTestId('timeline').getByText('pier line 3').waitFor(PATIENCE);
+  await page.waitForTimeout(3000);
+  await page.goto(`${base}/#/home/`);
+  await pierRow.waitFor(PATIENCE);
+  await away(page);
+  await page.waitForTimeout(2000);
+  assert.equal(await badgeOf(pier), undefined);
 
   const timeline = page.getByTestId('timeline');
   const open = async (room, name) => {
@@ -161,6 +248,161 @@ const run = async () => {
   await eventually(async () => (await fullyRead(quay)) === quay.latest, PATIENCE);
   await onScreen(newLine(NEW));
 
+  // In a direct chat every message is a ping: the chat's count says so, and
+  // so does the tab's icon.
+  await page.goto(`${base}/#/direct/`);
+  await friend.send(chat, 'are you around?');
+  await eventually(async () => (await badgeOf(chat))?.highlight === true, PATIENCE);
+  assert.deepEqual(await badgeOf(chat), { count: 1, highlight: true });
+  await eventually(async () => (await icon()) === 'highlight', PATIENCE);
+
+  // A muted room shows nothing, not even for a mention.
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${cellar}"]`).getByText('Cellar', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Cellar', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await page.getByRole('button', { name: 'Mute Room' }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/#/home/`);
+  await friend.sendEvent(cellar, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'you of all people',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  // A message that comes after it shows that the mention has arrived too.
+  await friend.send(chat, 'one more thing');
+  await page.goto(`${base}/#/direct/`);
+  await eventually(async () => (await badgeOf(chat))?.count === 2, PATIENCE);
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${cellar}"]`).waitFor(PATIENCE);
+  assert.equal(await badgeOf(cellar), undefined);
+
+  // A reply in a thread makes a room that was read unread again, and
+  // marking the room as read takes the thread in.
+  await friend.sendEvent(
+    harbor.roomId,
+    'm.room.message',
+    inThread(harbor.latest, 'about that last one')
+  );
+  await eventually(async () => (await badgeOf(harbor.roomId)) !== undefined, PATIENCE);
+  await open(harbor, 'Harbor');
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Mark as Read' }).click();
+  await eventually(async () => (await badgeOf(harbor.roomId)) === undefined, PATIENCE);
+
+  // Rooms read to the end show nothing unread, also after a reload.
+  await page.goto(`${base}/#/direct/${encodeURIComponent(chat)}/`);
+  await page.getByTestId('timeline').getByText('one more thing').waitFor(PATIENCE);
+  // A room opened and left at once is not read; this one is looked at.
+  await eventually(async () => (await badgeOf(chat)) === undefined, PATIENCE);
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${quay.roomId}"]`).waitFor(PATIENCE);
+  await eventually(async () => (await anyBadge()) === 0 && (await icon()) === 'none', PATIENCE);
+  await page.reload();
+  await page.locator(`[data-room-id="${quay.roomId}"]`).waitFor(PATIENCE);
+  await page.goto(`${base}/#/direct/`);
+  await page.locator(`[data-room-id="${chat}"]`).waitFor(PATIENCE);
+  // Long enough for the first syncs after the reload to have come in.
+  await page.waitForTimeout(5000);
+  assert.equal(await anyBadge(), 0);
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${quay.roomId}"]`).waitFor(PATIENCE);
+  assert.equal(await anyBadge(), 0);
+  assert.equal(await icon(), 'none');
+
+  // A room set to ignore its messages shows them in its own row only: not
+  // in the Home tab, not in the tab's icon. A ping in it shows everywhere.
+  await page.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Attic', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await page.getByRole('button', { name: 'Ignore', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  await away(page);
+  await friend.send(attic, 'nothing to see up here');
+  await eventually(async () => (await badgeOf(attic)) !== undefined, PATIENCE);
+  assert.deepEqual(await badgeOf(attic), { count: 0, highlight: false });
+  assert.equal(await homeBadge(), 0);
+  assert.equal(await icon(), 'none');
+  await friend.sendEvent(attic, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'except for you',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  await eventually(async () => (await badgeOf(attic))?.highlight === true, PATIENCE);
+  assert.equal(await homeBadge(), 1);
+  await eventually(async () => (await icon()) === 'highlight', PATIENCE);
+  await page.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
+  await page.getByTestId('timeline').getByText('except for you').waitFor(PATIENCE);
+  // Looked at long enough, it is read.
+  await away(page);
+  await eventually(async () => (await badgeOf(attic)) === undefined, PATIENCE);
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  await away(page);
+  assert.equal(await badgeOf(attic), undefined);
+
+  // Settings changed in one tab reach the others, so a tab left open never
+  // hands the backend rules older than what another tab saved. The second
+  // tab is open while the first makes every room's messages count; the
+  // second then changes a room of its own, which hands over all its rules.
+  const second = await page.context().newPage();
+  second.on('pageerror', (error) => errors.push(error.message));
+  await second.goto(`${base}/#/home/`);
+  await second.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+    settings.notificationSettings = settings.notificationSettings ?? {};
+    settings.notificationSettings.defaults = {
+      ...settings.notificationSettings.defaults,
+      room: 'notify_loud',
+    };
+    localStorage.setItem('settings', JSON.stringify(settings));
+  });
+  await page.reload();
+  await page.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  await second.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
+  await second.getByTestId('room-title').getByText('Attic', { exact: true }).waitFor(PATIENCE);
+  await second.getByRole('button', { name: 'More options' }).click();
+  await second.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await second.getByRole('button', { name: 'Show Unread', exact: true }).click();
+  await second.keyboard.press('Escape');
+  await second.keyboard.press('Escape');
+  // Harbor is a room at the default level, read to the end.
+  await second.waitForTimeout(1000);
+  await friend.send(harbor.roomId, 'counted now');
+  await away(page);
+  await eventually(async () => (await badgeOf(harbor.roomId)) !== undefined, PATIENCE);
+  assert.deepEqual(await badgeOf(harbor.roomId), { count: 1, highlight: true });
+  await second.close();
+  // Read again, for the device below.
+  await open(harbor, 'Harbor');
+  await away(page);
+  await eventually(async () => (await badgeOf(harbor.roomId)) === undefined, PATIENCE);
+
+  // A device signed in afterwards finds the rooms read as well, the one
+  // marked from its row included, also once it holds that room's messages.
+  const other = await signIn();
+  const otherPier = other.locator(`[data-room-id="${pier}"]`);
+  await otherPier.waitFor(PATIENCE);
+  await otherPier.hover();
+  // Long enough for the rooms to be readied and their counts redone.
+  await other.waitForTimeout(6000);
+  await away(other);
+  // The muted room is unread there, with its mention: the badges can be
+  // read on that device.
+  await eventually(async () => (await badgeOn(other, cellar))?.highlight === true, PATIENCE);
+  // Cellar is left out: its mute is kept on the first device only.
+  const readRooms = [pier, harbor.roomId, quay.roomId];
+  const otherBadges = await Promise.all(readRooms.map((roomId) => badgeOn(other, roomId)));
+  assert.deepEqual(otherBadges, [undefined, undefined, undefined], readRooms.join(' '));
+  await other.context().close();
+
   assert.deepEqual(errors, []);
 };
 
@@ -172,12 +414,40 @@ try {
     const text = page ? await page.evaluate(() => document.body.innerText).catch(() => '') : '';
     if (page) console.error(['URL', page.url()].join(': '));
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    if (page) {
+      const badges = await page
+        .evaluate(() =>
+          Array.from(document.querySelectorAll('[data-testid="unread-badge"]')).map((el) => ({
+            room: el.closest('[data-room-id]')?.getAttribute('data-room-id'),
+            count: el.getAttribute('data-count'),
+            highlight: el.getAttribute('data-highlight'),
+          }))
+        )
+        .catch(() => []);
+      const favicon = await page
+        .evaluate(() => document.querySelector('#favicon')?.dataset.state)
+        .catch(() => undefined);
+      console.error(['BADGES', JSON.stringify({ badges, favicon })].join(': '));
+    }
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
     console.error(['CONSOLE', ...lines].join(' | '));
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, jump: true, markRead: true }));
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      jump: true,
+      markRead: true,
+      directPing: true,
+      muted: true,
+      thread: true,
+      readAfterReload: true,
+      ignored: true,
+      otherTabs: true,
+      readOnAnotherDevice: true,
+    })
+  );
 } finally {
   await browser.close();
 }

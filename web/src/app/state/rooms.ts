@@ -79,14 +79,18 @@ export const sameRoomToParents = (a: RoomToParents, b: RoomToParents): boolean =
   });
 };
 
-/** What a room contributes to badges: nothing when there is nothing unread. */
-export const roomUnread = (room: RoomSummary): { total: number; highlight: number } | undefined => {
-  if (room.membership !== 'joined') return undefined;
-  const { notifications, mentions, messages, markedUnread } = room.unread;
-  // A room the user marked as unread counts as one, like a single message.
-  const total = Math.max(notifications, markedUnread ? 1 : 0);
-  if (total === 0 && mentions === 0 && messages === 0) return undefined;
-  return { total, highlight: mentions };
+/**
+ * What a room contributes to badges: nothing when there is nothing unread,
+ * or when the room is muted. The counts come with this device's rules already
+ * applied by the backend, a room marked as unread included.
+ */
+export const roomUnread = (
+  room: RoomSummary
+): { total: number; highlight: number; local: boolean } | undefined => {
+  if (room.membership !== 'joined' || room.unread.muted) return undefined;
+  const { notifications, mentions, messages, markedUnread, local } = room.unread;
+  if (notifications === 0 && mentions === 0 && messages === 0 && !markedUnread) return undefined;
+  return { total: notifications, highlight: mentions, local };
 };
 
 /**
@@ -101,7 +105,13 @@ export const roomToUnreadOf = (
   rooms.forEach((room) => {
     const unread = roomUnread(room);
     if (!unread) return;
-    roomToUnread.set(room.roomId, { ...unread, from: null });
+    const { local, ...counts } = unread;
+    roomToUnread.set(
+      room.roomId,
+      local ? { ...counts, from: null, local } : { ...counts, from: null }
+    );
+    // What shows in the room's own row only does not reach its spaces.
+    if (local) return;
     allParents(roomToParents, room.roomId).forEach((parentId) => {
       const parent: Unread = roomToUnread.get(parentId) ?? { total: 0, highlight: 0, from: null };
       roomToUnread.set(parentId, {
@@ -118,7 +128,12 @@ export const sameRoomToUnread = (a: RoomToUnread, b: RoomToUnread): boolean => {
   if (a.size !== b.size) return false;
   return Array.from(a).every(([roomId, unread]) => {
     const other = b.get(roomId);
-    if (!other || other.total !== unread.total || other.highlight !== unread.highlight) {
+    if (
+      !other ||
+      other.total !== unread.total ||
+      other.highlight !== unread.highlight ||
+      !other.local !== !unread.local
+    ) {
       return false;
     }
     if (unread.from === null || other.from === null) return unread.from === other.from;

@@ -101,7 +101,8 @@ const deleteUnreadInfo = (roomToUnread: RoomToUnread, allParents: Set<string>, r
 };
 
 export const unreadEqual = (u1: Unread, u2: Unread): boolean => {
-  const countEqual = u1.highlight === u2.highlight && u1.total === u2.total;
+  const countEqual =
+    u1.highlight === u2.highlight && u1.total === u2.total && !u1.local === !u2.local;
 
   if (!countEqual) return false;
 

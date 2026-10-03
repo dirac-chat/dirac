@@ -1,6 +1,10 @@
 //! The `session` stream, and the account's summary for the switcher.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use dirac_protocol::{
     accounts::UnreadTotals,
@@ -10,6 +14,7 @@ use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     RoomState,
     encryption::{VerificationState, recovery::RecoveryState as SdkRecoveryState},
+    ruma::{OwnedRoomId, RoomId},
     sleep::sleep,
 };
 use matrix_sdk_ui::{
@@ -17,7 +22,10 @@ use matrix_sdk_ui::{
     sync_service::State,
 };
 
-use super::{Active, Inner};
+use super::{
+    Active, Inner,
+    unread::{self, RoomKind, Rules, Touch},
+};
 use crate::{conn::Emitter, error::Result, util::boxed};
 
 fn sync_state(state: &State) -> (SyncState, Option<String>) {
@@ -120,16 +128,22 @@ impl Active {
         }
     }
 
-    fn unread_totals(&self) -> UnreadTotals {
-        let mut totals = UnreadTotals::default();
-        for room in self.client.rooms() {
-            if room.state() != RoomState::Joined {
-                continue;
-            }
-            totals.notifications += room.num_unread_notifications().min(u32::MAX as u64) as u32;
-            totals.mentions += room.num_unread_mentions().min(u32::MAX as u64) as u32;
+    /// What one room adds to the account's totals: its counts after the
+    /// rules, as the room list shows them.
+    async fn room_totals(&self, room_id: &RoomId, rules: &Rules) -> Option<UnreadTotals> {
+        let room = self.client.get_room(room_id)?;
+        if room.state() != RoomState::Joined || room.is_space() {
+            return None;
         }
-        totals
+        let kind = RoomKind {
+            direct: room.is_direct().await.unwrap_or(false),
+            encrypted: room.encryption_state().is_encrypted(),
+        };
+        let unread = unread::unread(&room, rules, &self.chases, kind).await;
+        Some(UnreadTotals {
+            notifications: unread.notifications,
+            mentions: unread.mentions,
+        })
     }
 }
 
@@ -163,11 +177,41 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     };
 
     let mut sync_states = active.sync.state();
-    let mut rooms = active.client.room_info_notable_update_receiver();
+    let touches = active.touches();
+    futures_util::pin_mut!(touches);
     let updates = async {
+        // Each room's share, so that a change recounts only the rooms it
+        // touched.
+        let mut shares: HashMap<OwnedRoomId, UnreadTotals> = HashMap::new();
+        let mut recount: Option<HashSet<OwnedRoomId>> = None;
         loop {
+            let rules = active.rules();
+            match recount.take() {
+                None => {
+                    shares.clear();
+                    for room in active.client.joined_rooms() {
+                        let room_id = room.room_id().to_owned();
+                        if let Some(share) = active.room_totals(&room_id, &rules).await {
+                            shares.insert(room_id, share);
+                        }
+                    }
+                }
+                Some(rooms) => {
+                    for room_id in rooms {
+                        match active.room_totals(&room_id, &rules).await {
+                            Some(share) => shares.insert(room_id, share),
+                            None => shares.remove(&room_id),
+                        };
+                    }
+                }
+            }
+            let unread = shares
+                .values()
+                .fold(UnreadTotals::default(), |sum, share| UnreadTotals {
+                    notifications: sum.notifications.saturating_add(share.notifications),
+                    mentions: sum.mentions.saturating_add(share.mentions),
+                });
             let (sync, _) = sync_state(&sync_states.get());
-            let unread = active.unread_totals();
             inner.update_summary(|s| {
                 s.sync = sync;
                 s.unread = unread;
@@ -177,14 +221,27 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     if state.is_none() {
                         return;
                     }
+                    recount = Some(HashSet::new());
                 }
-                update = rooms.recv() => {
-                    if matches!(update, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                touch = touches.next() => {
+                    let Some(touch) = touch else {
                         return;
-                    }
+                    };
                     // Room updates come in bursts; one recount covers a burst.
                     sleep(Duration::from_millis(250)).await;
-                    rooms = rooms.resubscribe();
+                    let mut rooms = HashSet::new();
+                    let mut all = false;
+                    for touch in std::iter::once(touch).chain(std::iter::from_fn(|| {
+                        futures_util::FutureExt::now_or_never(touches.next()).flatten()
+                    })) {
+                        match touch {
+                            Touch::Room(room_id) => {
+                                rooms.insert(room_id);
+                            }
+                            Touch::All => all = true,
+                        }
+                    }
+                    recount = (!all).then_some(rooms);
                 }
             }
         }
