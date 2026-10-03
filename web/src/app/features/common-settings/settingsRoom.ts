@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
 import { JsonValue, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
+import { usePrivilegedCreators } from '../../hooks/useRoomDetails';
 import { RoomPermissionsAPI, getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 
 /** The room or space whose settings are open. */
@@ -25,10 +26,9 @@ export const useSettingsRoom = (): SettingsRoom => {
 export const useSettingsPowerLevels = (): IPowerLevels =>
   useSettingsRoom().details.powerLevels as IPowerLevels;
 
-export const useSettingsCreators = (): Set<string> => {
-  const { creators } = useSettingsRoom().details;
-  return useMemo(() => new Set(creators), [creators]);
-};
+/** The creators who hold power above every level (none before room version 12). */
+export const useSettingsCreators = (): Set<string> =>
+  usePrivilegedCreators(useSettingsRoom().details);
 
 /** What anyone may do in the room, by user ID. */
 export const useSettingsPermissions = (): RoomPermissionsAPI => {
