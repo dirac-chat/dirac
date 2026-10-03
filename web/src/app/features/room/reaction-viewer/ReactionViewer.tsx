@@ -20,7 +20,7 @@ import { getHexcodeForEmoji, getShortcodeFor } from '../../../plugins/emoji';
 import { UserAvatar } from '../../../components/user-avatar';
 import { EmojiPreview } from '../../../components/EmojiPreview';
 import { EventItem } from '../../../../backend/protocol.gen';
-import { memberName, useMemberLookup } from '../../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 
 export type ReactionViewerProps = {
@@ -33,7 +33,6 @@ export type ReactionViewerProps = {
 export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const memberOf = useMemberLookup(roomId);
     const { reactions } = item;
 
     const [selectedKey, setSelectedKey] = useState<string>(
@@ -41,6 +40,11 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
     );
 
     const selectedSenders = reactions.find((group) => group.key === selectedKey)?.senders ?? [];
+    // Re-renders when a sender's member entry arrives or changes.
+    const memberOf = useMembersOf(
+      roomId,
+      selectedSenders.map((sender) => sender.userId)
+    );
     const selectedShortcode = getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
 
     return (

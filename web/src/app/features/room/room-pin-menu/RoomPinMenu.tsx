@@ -19,13 +19,16 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../../backend/hooks';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
-import { memberName, useMemberLookup } from '../../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { UserAvatar } from '../../../components/user-avatar';
 import { getEventDisplayBody } from '../../../utils/room';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { timeDayMonYear, timeHourMinute } from '../../../utils/time';
 import { BreakWord, LineClamp3 } from '../../../styles/Text.css';
+import { PowerIcon } from '../../../components/power';
+import { useSenderLook } from '../../../hooks/usePowerTags';
+import { useRoomDetails } from '../../../hooks/useRoomDetails';
 
 const PINNED: Focus = { t: 'pinned' };
 
@@ -75,18 +78,22 @@ type RoomPinMenuProps = {
   /** The pinned events, the one pinned first first. */
   pinnedEventIds: string[];
   canPinEvent: boolean;
+  /** Whether the room is a direct chat, where every name has a color of its own. */
+  direct: boolean;
   /** Shows a pinned event where it stands in the room. */
   onOpen: (eventId: string) => void;
   requestClose: () => void;
 };
 
 export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
-  ({ roomId, pinnedEventIds, canPinEvent, onOpen, requestClose }, ref) => {
+  ({ roomId, pinnedEventIds, canPinEvent, direct, onOpen, requestClose }, ref) => {
     const account = useAccount();
     const command = useCommand();
-    const memberOf = useMemberLookup(roomId);
     const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
     const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+    const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
+    // Names in the color of their power tag, with its icon, as in the timeline.
+    const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
 
     // The backend loads the pinned events themselves, wherever in the room's
     // history they are.
@@ -100,6 +107,11 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       });
       return events;
     }, [items]);
+    // Re-renders when a sender's member entry arrives or changes.
+    const memberOf = useMembersOf(
+      roomId,
+      Array.from(byEventId.values(), (item) => item.sender)
+    );
     // The latest pin comes first.
     const newestFirst = useMemo(() => Array.from(pinnedEventIds).reverse(), [pinnedEventIds]);
 
@@ -137,6 +149,7 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
               <Box className={css.PinMenuContent} direction="Column" gap="200">
                 {newestFirst.map((eventId) => {
                   const item = byEventId.get(eventId);
+                  const look = item && senderLook(item.sender);
                   return (
                     <SequenceCard
                       key={eventId}
@@ -169,8 +182,14 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                                   renderFallback={() => <Icon size="50" src={Icons.User} filled />}
                                 />
                               </Avatar>
-                              <Box grow="Yes" style={{ minWidth: 0 }}>
-                                <Text as="span" size="T300" truncate>
+                              <Box grow="Yes" gap="100" alignItems="Center" style={{ minWidth: 0 }}>
+                                <Text
+                                  as="span"
+                                  size="T300"
+                                  truncate
+                                  data-user-id={item.sender}
+                                  style={{ color: look?.color }}
+                                >
                                   <b>
                                     {memberName(
                                       memberOf(item.sender) ?? item.senderProfile,
@@ -178,6 +197,13 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                                     )}
                                   </b>
                                 </Text>
+                                {look?.tagIcon && (
+                                  <PowerIcon
+                                    size="100"
+                                    iconSrc={look.tagIcon}
+                                    name={look.tagName}
+                                  />
+                                )}
                               </Box>
                               <Text as="span" size="T200" priority="300" style={{ flexShrink: 0 }}>
                                 {`${timeDayMonYear(item.ts, dateFormatString)} ${timeHourMinute(

@@ -68,7 +68,8 @@ const run = async (page) => {
   await mod.join(chat);
   await me.setAccountData('m.direct', { [mod.userId]: [chat] });
   await mod.send(chat, 'see you there');
-  await mod.send(crew, 'all hands on deck');
+  const deck = await mod.send(crew, 'all hands on deck');
+  await me.setState(crew, 'm.room.pinned_events', '', { pinned: [deck] });
   await member.send(crew, 'aye');
   const thanks = await me.send(crew, 'thanks, both');
   // Two of them have read it.
@@ -115,6 +116,8 @@ const run = async (page) => {
     });
   };
   await bar.waitFor(PATIENCE);
+  // Two of them read it, but Tuwunel's sliding sync passes on only the
+  // newest receipt of a room, so one reader is all the suite can count on.
   await readersShown(1);
 
   // They still are after going to another room and coming back, once the
@@ -129,15 +132,25 @@ const run = async (page) => {
   await message('thanks, both').waitFor(PATIENCE);
   await readersShown(1);
 
-  // And after a reload.
+  // Someone who joins while the room is open and reads straight away joins
+  // the bar with their picture: their member entry arrives after the
+  // receipt.
+  await late.join(crew);
+  const { chunk } = await late.get(`/rooms/${encodeURIComponent(crew)}/messages?dir=b&limit=1`);
+  await late.readUpTo(crew, chunk[0].event_id);
+  await readersShown(1, [late.userId]);
+
+  // And after a reload. Every picture the suite checks loads before this
+  // step: after a reload Playwright's Firefox leaves the page without its
+  // service worker, and a picture not loaded yet would not load at all.
   await page.reload();
   await message('thanks, both').waitFor(PATIENCE);
-  await readersShown(1);
+  await readersShown(1, [late.userId]);
 
   // Names are colored by their power level: the moderator's in the green
   // the room gave the level, the creator's in the blue of the built-in
-  // Founder tag (not the red of level 100), the plain member's in a color
-  // of its own.
+  // Founder tag (not the red of level 100), and the plain member's in the
+  // color of the built-in Member tag, since the room gave level 0 no tag.
   const colorOf = (locator) => locator.evaluate((element) => element.style.color);
   const modColor = await eventually(
     async () => colorOf(senderName('all hands on deck', mod.userId)),
@@ -157,6 +170,7 @@ const run = async (page) => {
   const [myRed, myGreen, myBlue] = rgb(myColor);
   assert.ok(myBlue > myRed && myBlue > myGreen, `the creator's name is ${myColor}`);
   assert.equal(await message('thanks, both').getByText(ADMIN_ICON, { exact: true }).count(), 0);
+  assert.ok(rgb(memberColor).length === 3, `the member's name is ${memberColor}`);
   assert.notEqual(modColor, memberColor);
   assert.notEqual(myColor, memberColor);
 
@@ -165,13 +179,32 @@ const run = async (page) => {
   await message('all hands on deck').getByText(MOD_ICON, { exact: true }).waitFor(PATIENCE);
   assert.equal(await message('aye').getByText(MOD_ICON, { exact: true }).count(), 0);
 
-  // Someone who joins while the room is open and reads straight away joins
-  // the bar with their picture: their member entry arrives after the
-  // receipt.
-  await late.join(crew);
-  const { chunk } = await late.get(`/rooms/${encodeURIComponent(crew)}/messages?dir=b&limit=1`);
-  await late.readUpTo(crew, chunk[0].event_id);
-  await readersShown(1, [late.userId]);
+  // The pinned messages show the moderator's name the same way.
+  await page.getByRole('button', { name: 'Pinned messages' }).click();
+  const pins = page.getByTestId('pin-menu');
+  const pinnedName = pins.locator(`[data-event-id="${deck}"] [data-user-id="${mod.userId}"]`);
+  await pinnedName.waitFor(PATIENCE);
+  assert.equal(await eventually(async () => colorOf(pinnedName), PATIENCE), modColor);
+  await pins.locator(`[data-event-id="${deck}"]`).getByText(MOD_ICON, { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await pins.waitFor({ state: 'hidden' });
+
+  // The room's settings list its creator among the founders, apart from
+  // the levels.
+  const openPermissions = async () => {
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Permissions', exact: true }).click();
+    await page.getByText('Power Levels', { exact: true }).waitFor(PATIENCE);
+    await page.getByText('Captain', { exact: true }).first().waitFor(PATIENCE);
+  };
+  const closeSettings = async () => {
+    await page.keyboard.press('Escape');
+    await page.getByText('Power Levels', { exact: true }).waitFor({ state: 'hidden' });
+  };
+  await openPermissions();
+  await page.getByText('Founders', { exact: true }).waitFor(PATIENCE);
+  await closeSettings();
 
   // In a room of version 11 the creator is an admin like any other: the
   // name is in the red of level 100, with its crown.
@@ -184,6 +217,10 @@ const run = async (page) => {
   );
   const [oldRed, oldGreen, oldBlue] = rgb(oldColor);
   assert.ok(oldRed > oldGreen && oldRed > oldBlue, `the old room's creator's name is ${oldColor}`);
+  // Nor do its settings make the creator a founder.
+  await openPermissions();
+  assert.equal(await page.getByText('Founders', { exact: true }).count(), 0);
+  await closeSettings();
 
   // In a direct chat each name has a color of its own, from the user ID.
   await page.goto(`${base}/#/direct/`);

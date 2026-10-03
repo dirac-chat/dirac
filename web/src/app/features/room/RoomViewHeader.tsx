@@ -408,6 +408,7 @@ export function RoomViewHeader({
                   roomId={room.roomId}
                   pinnedEventIds={pinnedEventIds}
                   canPinEvent={canPinEvent}
+                  direct={direct}
                   onOpen={(eventId) => navigateRoom(room.roomId, eventId)}
                   requestClose={() => setPinMenuAnchor(undefined)}
                 />

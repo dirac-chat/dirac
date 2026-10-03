@@ -5,7 +5,7 @@ import { TypingIndicator } from '../../components/typing-indicator';
 import * as css from './RoomViewTyping.css';
 import { UserAvatar } from '../../components/user-avatar';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
-import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 
 const NOBODY: string[] = [];
@@ -17,8 +17,9 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
   ({ className, roomId, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const memberOf = useMemberLookup(roomId);
     const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
+    // Re-renders when a typing user's member entry arrives or changes.
+    const memberOf = useMembersOf(roomId, typing);
     // Some homeservers never time a typing notice out, so the user can
     // dismiss the ones shown now. A notice that arrives later shows again.
     const [dropped, setDropped] = useState<string[]>(NOBODY);
