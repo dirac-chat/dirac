@@ -52,7 +52,9 @@ import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
 import { useRooms } from '../../hooks/useRooms';
 import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
-import colorMXID from '../../../util/colorMXID';
+import { useSenderLook } from '../../hooks/usePowerTags';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMessageIndexClient } from '../message-index/MessageIndexClient';
@@ -204,6 +206,7 @@ export function SearchResultGroup({
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);
+  const senderLook = useSenderLook(room.roomId, useRoomDetails(room.roomId), !!legacyUsernameColor);
 
   // The senders as the homeserver named them with the results. The local
   // index keeps no names: its results fall back to the user ID.
@@ -466,7 +469,7 @@ export function SearchResultGroup({
           const openThreadRootId: string | undefined =
             relation?.rel_type === 'm.thread' ? relation.event_id : undefined;
 
-          const usernameColor = legacyUsernameColor ? colorMXID(event.sender) : undefined;
+          const look = senderLook(event.sender);
           return (
             <SequenceCard
               key={event.event_id}
@@ -492,11 +495,16 @@ export function SearchResultGroup({
               >
                 <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
                   <Box gap="200" alignItems="Baseline">
-                    <Username style={{ color: usernameColor }}>
-                      <Text as="span" truncate>
-                        <UsernameBold>{displayName}</UsernameBold>
-                      </Text>
-                    </Username>
+                    <Box alignItems="Center" gap="200">
+                      <Username style={{ color: look.color }}>
+                        <Text as="span" truncate>
+                          <UsernameBold>{displayName}</UsernameBold>
+                        </Text>
+                      </Username>
+                      {look.tagIcon && (
+                        <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />
+                      )}
+                    </Box>
                     <Time
                       ts={event.origin_server_ts}
                       hour24Clock={hour24Clock}

@@ -75,6 +75,24 @@ export const device = async (homeserver, { user, password }) => {
     get: (path) => call('GET', path, undefined, token),
     /** Posts to anything else of the client-server API. */
     post: (path, body) => call('POST', path, body, token),
+    /** Puts to anything else of the client-server API. */
+    put: (path, body) => call('PUT', path, body, token),
+    /** Sets the account's picture, by its `mxc://` address. */
+    setAvatar: (avatarUrl) =>
+      call(
+        'PUT',
+        `/profile/${encodeURIComponent(userId)}/avatar_url`,
+        { avatar_url: avatarUrl },
+        token
+      ),
+    /** Marks an event as read, as another device of this account would. */
+    readUpTo: (roomId, eventId) =>
+      call(
+        'POST',
+        `/rooms/${room(roomId)}/receipt/m.read/${encodeURIComponent(eventId)}`,
+        {},
+        token
+      ),
     getAccountData: (type) =>
       call('GET', `/user/${encodeURIComponent(userId)}/account_data/${type}`, undefined, token),
     setAccountData: (type, content) =>

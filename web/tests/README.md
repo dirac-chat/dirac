@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `inbox`, `join`, `members`, `notifications`, `packs`, `recovery`, `room`, `room-settings`, `search`, `search-encrypted`, `settings`, `unread` and `verification` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `inbox`, `join`, `members`, `notifications`, `packs`, `recovery`, `room`, `room-settings`, `search`, `search-encrypted`, `senders`, `settings`, `unread` and `verification` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -62,6 +62,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | search | `node tests/search.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | search-encrypted | `node tests/search-encrypted.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
+| senders | `node tests/senders.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `ROOM_TEST_SCREENSHOT` |
 | settings | `node tests/settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | |
 | sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |

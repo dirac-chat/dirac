@@ -8,7 +8,6 @@ import {
   scaleSystemEmoji,
   scaleSystemEmojiWithSpoilers,
 } from '../../plugins/react-custom-html-parser';
-import colorMXID from '../../../util/colorMXID';
 import { ReplyLayout, ThreadIndicator } from './Reply';
 import { EventBody, InReplyTo } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
@@ -52,7 +51,8 @@ type EmbeddedReplyProps = {
   threadRootId?: string;
   showThreadIndicator?: boolean;
   onClick?: MouseEventHandler;
-  legacyUsernameColor?: boolean;
+  /** The color of a sender's name, as the timeline shows it. */
+  senderColor?: (userId: string) => string | undefined;
 };
 
 /**
@@ -61,15 +61,7 @@ type EmbeddedReplyProps = {
  */
 export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
   (
-    {
-      roomId,
-      reply,
-      threadRootId,
-      showThreadIndicator = true,
-      onClick,
-      legacyUsernameColor,
-      ...props
-    },
+    { roomId, reply, threadRootId, showThreadIndicator = true, onClick, senderColor, ...props },
     ref
   ) => {
     const placeholderWidth = useMemo(() => randomNumberBetween(40, 400), []);
@@ -77,7 +69,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
     const sender = event?.sender;
     const member = useMember(roomId, sender ?? '');
 
-    const usernameColor = legacyUsernameColor ? colorMXID(sender ?? reply.eventId) : undefined;
+    const usernameColor = sender ? senderColor?.(sender) : undefined;
 
     let content: ReactNode;
     if (event) {

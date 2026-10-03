@@ -61,7 +61,8 @@ import {
   useMediaVisibility,
   useSetMediaHidden,
 } from '../../../state/hooks/hiddenMedia';
-import colorMXID from '../../../../util/colorMXID';
+import { PowerIcon } from '../../../components/power';
+import { SenderLook } from '../../../hooks/usePowerTags';
 import { PopOut } from '../../../components/popout';
 import {
   drawerAwareAllowOutsideClick,
@@ -659,7 +660,8 @@ export type MessageProps = {
   threadSummary?: ReactNode;
   hideReadReceipts?: boolean;
   showDeveloperTools?: boolean;
-  legacyUsernameColor?: boolean;
+  /** The color of the sender's name and the icon of their power tag. */
+  senderLook?: SenderLook;
   hour24Clock: boolean;
   dateFormatString: string;
 };
@@ -691,7 +693,7 @@ export const Message = as<'div', MessageProps>(
       threadSummary,
       hideReadReceipts,
       showDeveloperTools,
-      legacyUsernameColor,
+      senderLook,
       hour24Clock,
       dateFormatString,
       children,
@@ -791,7 +793,8 @@ export const Message = as<'div', MessageProps>(
     const senderDisplayName = memberName(item.senderProfile ?? member, senderId);
     const senderAvatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
 
-    const usernameColor = legacyUsernameColor ? colorMXID(senderId) : undefined;
+    const usernameColor = senderLook?.color;
+    const tagIcon = senderLook?.tagIcon;
 
     const headerJSX = !collapse && (
       <Box
@@ -817,6 +820,7 @@ export const Message = as<'div', MessageProps>(
               <UsernameBold>{senderDisplayName}</UsernameBold>
             </Text>
           </Username>
+          {tagIcon && <PowerIcon size="100" iconSrc={tagIcon} name={senderLook?.tagName} />}
         </Box>
         <Box shrink="No" gap="100">
           {messageLayout === MessageLayout.Modern && (

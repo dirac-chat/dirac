@@ -107,7 +107,8 @@ import { getMessageEdit, getMessageEditInitialValue } from './message/messageEdi
 import { mobileOrTablet } from '../../utils/user-agent';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout } from '../../components/message';
-import colorMXID from '../../../util/colorMXID';
+import { useSenderLook } from '../../hooks/usePowerTags';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { PopOut } from '../../components/popout';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -209,8 +210,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       onEdit?.(undefined);
     }, [onEdit]);
 
-    const replyUsernameColor =
-      legacyUsernameColor || direct ? colorMXID(replyUserID ?? '') : undefined;
+    // The same color the timeline gives the name.
+    const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
+    const replyUsernameColor = replyUserID ? senderLook(replyUserID).color : undefined;
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
     const [autocompleteQuery, setAutocompleteQuery] =

@@ -80,6 +80,7 @@ import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
+import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
   EventItem,
   Focus,
@@ -191,7 +192,9 @@ type TimelineRowContext = {
   showUrlPreview: boolean;
   htmlReactParserOptions: HTMLReactParserOptions;
   linkifyOpts: LinkifyOpts;
-  legacyUsernameColor: boolean;
+  /** The color of a sender's name and the icon of their power tag. */
+  senderLook: (userId: string) => SenderLook;
+  senderColor: (userId: string) => string | undefined;
   hour24Clock: boolean;
   dateFormatString: string;
   nameOf: (userId: string) => string;
@@ -422,7 +425,7 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
               roomId={ctx.roomId}
               reply={item.inReplyTo}
               onClick={ctx.onOpenReply}
-              legacyUsernameColor={ctx.legacyUsernameColor}
+              senderColor={ctx.senderColor}
             />
           )
         }
@@ -439,7 +442,7 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         }
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
-        legacyUsernameColor={ctx.legacyUsernameColor}
+        senderLook={ctx.senderLook(item.sender)}
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
@@ -583,6 +586,10 @@ export function RoomTimeline({
   const canDeleteOwn = permissions.event('m.room.redaction');
   const canSendReaction = permissions.event('m.reaction');
   const canPinEvent = permissions.stateEvent('m.room.pinned_events');
+  // Names in the color of their power tag; in a direct chat, and with the
+  // legacy setting, in a color of each user's own.
+  const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
+  const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   // ---- what the room holds
 
@@ -1224,7 +1231,8 @@ export function RoomTimeline({
       showUrlPreview,
       htmlReactParserOptions,
       linkifyOpts,
-      legacyUsernameColor: legacyUsernameColor || direct,
+      senderLook,
+      senderColor,
       hour24Clock,
       dateFormatString,
       nameOf,
@@ -1255,8 +1263,8 @@ export function RoomTimeline({
       showUrlPreview,
       htmlReactParserOptions,
       linkifyOpts,
-      legacyUsernameColor,
-      direct,
+      senderLook,
+      senderColor,
       hour24Clock,
       dateFormatString,
       nameOf,
