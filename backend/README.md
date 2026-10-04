@@ -19,7 +19,7 @@ Every account has a *slot*, a random name that is fixed before login. It names t
 | Unit tests | `cargo test --workspace` |
 | Regenerate the UI's types | `cargo run -p dirac-protocol --bin gen_ts -- ../web/src/backend/protocol.gen.ts` |
 | Build the package the web client loads | `npm run backend:web` in the repository root (add `-- --fast` while developing) |
-| Format and lint | `cargo fmt --all` and `cargo clippy --workspace --all-targets` |
+| Format and lint | `cargo fmt` and `cargo clippy --workspace --all-targets` |
 
 Run them in this directory. The app shell (`src-tauri`) builds `host-tauri` with the toolchain of the repository root, which must stay the same version as this one's. On Linux, `host-tauri` needs the GTK and WebKitGTK development packages that Tauri needs (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`).
 
