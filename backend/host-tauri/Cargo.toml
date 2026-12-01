@@ -24,6 +24,12 @@ percent-encoding = "2"
 base64 = "0.22"
 infer = { version = "0.19", default-features = false }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Not called directly: media.rs answers a range with the range alone, which
+# is right on Android only since wry 0.57.1 keeps the webview's own skip to
+# the range off a 206 body. This holds the lock files to that version.
+wry = { version = "0.57.1", default-features = false }
+
 [build-dependencies]
 tauri-plugin = { version = "~2.7", features = ["build"] }
 

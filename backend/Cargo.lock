@@ -1238,6 +1238,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "tracing",
+ "wry",
 ]
 
 [[package]]
