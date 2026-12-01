@@ -13,7 +13,7 @@ import { setUnreadBadge } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
-import { getInboxInvitesPath } from '../pathUtils';
+import { getInboxInvitesPath, getInboxNotificationsPath } from '../pathUtils';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { mDirectAtom } from '../../state/mDirectList';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
@@ -21,7 +21,7 @@ import { claimNotification } from '../../notifications/backend';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Notification as BackendNotification } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
-import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { userIdName } from '../../hooks/useMembers';
@@ -210,7 +210,8 @@ function MessageNotifications() {
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
   const directRooms = useAtomValue(mDirectAtom);
   const selectedRoomId = useSelectedRoom();
-  const { navigateRoom } = useRoomNavigate();
+  const notificationsSelected = useInboxNotificationsSelected();
+  const navigate = useNavigate();
 
   // The effect below runs once per notification; everything else it reads
   // is whatever is current when the notification arrives.
@@ -220,7 +221,8 @@ function MessageNotifications() {
     notificationSound,
     directRooms,
     selectedRoomId,
-    navigateRoom,
+    notificationsSelected,
+    navigate,
   });
   stateRef.current = {
     rooms,
@@ -228,12 +230,13 @@ function MessageNotifications() {
     notificationSound,
     directRooms,
     selectedRoomId,
-    navigateRoom,
+    notificationsSelected,
+    navigate,
   };
 
   const notify = useCallback(
     (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
-      const { roomId, eventId, sender, senderName } = notification;
+      const { eventId, sender, senderName } = notification;
       const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
       const noti = new window.Notification(roomName, {
         icon: icon?.src,
@@ -246,10 +249,11 @@ function MessageNotifications() {
 
       noti.onclose = () => icon?.release();
       noti.onerror = () => icon?.release();
+      // A click opens the inbox's list of notifications.
       noti.onclick = () => {
         if (!window.closed) {
           window.focus();
-          stateRef.current.navigateRoom(roomId);
+          stateRef.current.navigate(getInboxNotificationsPath());
         }
         noti.close();
         notifRef.current = undefined;
@@ -280,11 +284,14 @@ function MessageNotifications() {
     // The backend sends only what this device's rules make a notification,
     // and says whether it rings.
     // Of the tabs the app is open in, one deals with the event: the one in
-    // front, if there is one. It stays quiet when it already shows the room.
+    // front, if there is one. It stays quiet when it already shows the room
+    // or the notifications.
     claimNotification(eventId).then((mine) => {
       if (!mine) return;
       const now = stateRef.current;
-      if (document.hasFocus() && now.selectedRoomId === roomId) return;
+      if (document.hasFocus() && (now.selectedRoomId === roomId || now.notificationsSelected)) {
+        return;
+      }
 
       if (
         now.showNotifications &&
