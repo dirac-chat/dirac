@@ -117,9 +117,10 @@ fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
     }
 }
 
-/// The state the sync brings for every room. Anything else, such as an
-/// emoji pack or the names a room gives its power levels, is in the store
-/// only if it happened to pass by in a timeline, and has to be asked for.
+/// The state the sync brings for every room (the SDK's required state, with
+/// the names a room gives its power levels added in our fork). Anything
+/// else, such as an emoji pack, is in the store only if it happened to pass
+/// by in a timeline, and has to be asked for.
 const SYNCED_STATE: &[&str] = &[
     "m.room.name",
     "m.room.encryption",
@@ -135,6 +136,7 @@ const SYNCED_STATE: &[&str] = &[
     "m.room.pinned_events",
     "m.space.parent",
     "m.space.child",
+    "in.cinny.room.power_level_tags",
 ];
 
 /// The name of the connection the state requests are made on, apart from the

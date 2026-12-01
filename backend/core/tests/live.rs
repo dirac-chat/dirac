@@ -1639,6 +1639,130 @@ async fn state_the_sync_leaves_out_is_fetched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn power_level_tags_come_with_the_sync() {
+    const TAGS: &str = "in.cinny.room.power_level_tags";
+    const PACK: &str = "im.ponies.room_emotes";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("power-tags");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    // Grace's device talks to the homeserver through a proxy that counts the
+    // state requests made apart from the sync.
+    let proxy = StateRequestCount::start(&homeserver).await;
+    let grace = login(&mut ui, &proxy.url, &accounts[6]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Guild",
+                    "preset": "public_chat",
+                    "initial_state": [{
+                        "type": TAGS,
+                        "state_key": "",
+                        "content": { "100": { "name": "Keeper" } },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // The names come with the room, and the stream has them.
+    let tags = ui
+        .subscribe::<p::RoomState>(
+            Some(&grace),
+            RoomStateParams {
+                room_id: room_id.clone(),
+                event_type: TAGS.to_owned(),
+            },
+        )
+        .await;
+    ui.wait(tags, "the names the room started with", |r| {
+        (r.keyed.get("")?["content"]["100"]["name"] == "Keeper").then_some(())
+    })
+    .await;
+    let events = ui
+        .request::<p::RoomGetState>(
+            Some(&grace),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: TAGS.to_owned(),
+                state_key: Some(String::new()),
+            },
+        )
+        .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+
+    // A change made in the room follows.
+    let franks = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(franks, "the room to reach its maker's device", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    ui.request::<p::RoomSetState>(
+        Some(&frank),
+        SetStateParams {
+            room_id: room_id.clone(),
+            event_type: TAGS.to_owned(),
+            state_key: String::new(),
+            content: json!({ "100": { "name": "Warden" } }),
+        },
+    )
+    .await;
+    ui.wait(tags, "the new name", |r| {
+        (r.keyed.get("")?["content"]["100"]["name"] == "Warden").then_some(())
+    })
+    .await;
+    assert_eq!(
+        proxy.count(),
+        0,
+        "the names were asked for apart from the sync"
+    );
+
+    // A type the sync leaves out is still asked for, and the proxy sees it.
+    ui.subscribe::<p::RoomState>(
+        Some(&grace),
+        RoomStateParams {
+            room_id: room_id.clone(),
+            event_type: PACK.to_owned(),
+        },
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + support::PATIENCE;
+    while proxy.count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the state request for the packs"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
@@ -3910,6 +4034,106 @@ impl KeyQueryHold {
         state.released.notified().await;
         client_write.write_all(&first).await?;
         tokio::io::copy(&mut server_read, &mut client_write).await?;
+        Ok(())
+    }
+}
+
+/// A proxy to the homeserver that counts the sync requests made on the
+/// backend's own state connection, and passes everything on. It has no
+/// well-known file, so that a client that looks for one stays with it.
+struct StateRequestCount {
+    url: String,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl StateRequestCount {
+    async fn start(homeserver: &str) -> Self {
+        let upstream = url::Url::parse(homeserver).expect("the homeserver's URL");
+        let upstream = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port for the proxy");
+        let proxy = Self {
+            url: format!(
+                "http://{}",
+                listener.local_addr().expect("the proxy's port")
+            ),
+            count: Default::default(),
+        };
+        let count = proxy.count.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                tokio::spawn(Self::relay(client, upstream.clone(), count.clone()));
+            }
+        });
+        proxy
+    }
+
+    fn count(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn relay(
+        mut client: tokio::net::TcpStream,
+        upstream: String,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> std::io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut request = Vec::new();
+        let mut buffer = [0; 8192];
+        let head_end = loop {
+            if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            let read = client.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            request.extend_from_slice(&buffer[..read]);
+        };
+        let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+        if head.starts_with("get /.well-known/") {
+            let body = r#"{"errcode":"M_NOT_FOUND"}"#;
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return client.write_all(response.as_bytes()).await;
+        }
+        // The whole body, to see which connection a sync request is for.
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while request.len() < head_end + length {
+            let read = client.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let body = String::from_utf8_lossy(&request[head_end..]);
+        if head.contains("/sync") && body.contains(r#""conn_id":"dirac-state""#) {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let line_end = request
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .expect("the request line");
+        let mut server = tokio::net::TcpStream::connect(&upstream).await?;
+        server.write_all(&request[..line_end]).await?;
+        server.write_all(b"\r\nConnection: close").await?;
+        server.write_all(&request[line_end..]).await?;
+        tokio::io::copy_bidirectional(&mut client, &mut server).await?;
         Ok(())
     }
 }
