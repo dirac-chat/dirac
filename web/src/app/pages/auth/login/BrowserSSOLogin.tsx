@@ -1,19 +1,7 @@
 import React, { useCallback, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
-import {
-  Box,
-  Button,
-  Dialog,
-  Header,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-  config,
-} from 'folds';
-import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
-import { isDesktopApp } from '../../../utils/desktop';
-import { stopPropagation } from '../../../utils/keyboard';
+import { Box, Button, Spinner, Text } from 'folds';
+import { useLaunchProxy } from '../../../hooks/useLaunchProxy';
+import { ProxyChoice } from '../../../components/ProxyChoice';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -40,6 +28,8 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.AlreadySignedIn]: ALREADY_SIGNED_IN_MESSAGE,
   [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
   [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
+  // Said with the reason, below.
+  [LoginError.InAppUnavailable]: undefined,
   [LoginError.ServerNotAllowed]: undefined,
   [LoginError.InvalidServer]: undefined,
   [LoginError.Unknown]: 'Failed to login. Unknown reason.',
@@ -52,63 +42,6 @@ type BrowserSSOLoginProps = {
   iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
-
-type ProxyChoiceProps = {
-  onBrowser: () => void;
-  onInApp: () => void;
-  onCancel: () => void;
-};
-/**
- * Asks where to sign on when the app goes through a proxy: the system's
- * browser does not.
- */
-function ProxyChoice({ onBrowser, onInApp, onCancel }: ProxyChoiceProps) {
-  return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          <Dialog variant="Surface" data-testid="sso-proxy-choice">
-            <Header
-              style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
-              variant="Surface"
-              size="500"
-            >
-              <Box grow="Yes">
-                <Text size="H4">Single Sign-On and Your Proxy</Text>
-              </Box>
-            </Header>
-            <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
-              <Text size="T300">
-                Your web browser does not use the proxy you set in Dirac. If you sign in there, your
-                homeserver and the sign-in provider see your own IP address.
-              </Text>
-              <Text size="T300">
-                A sign-in window inside Dirac uses the proxy. It keeps no cookies, so you sign in to
-                the provider again there even if your browser is signed in already.
-              </Text>
-              <Button variant="Primary" onClick={onInApp}>
-                <Text size="B400">Sign In Inside Dirac</Text>
-              </Button>
-              <Button variant="Secondary" fill="Soft" onClick={onBrowser}>
-                <Text size="B400">Use My Browser Anyway</Text>
-              </Button>
-              <Button variant="Secondary" fill="None" onClick={onCancel}>
-                <Text size="B400">Cancel</Text>
-              </Button>
-            </Box>
-          </Dialog>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
-  );
-}
 
 /**
  * Single sign-on in the system's browser, for the desktop and mobile apps:
@@ -127,8 +60,8 @@ export function BrowserSSOLogin({
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
 
-  const settings = useDesktopSettings();
-  const proxied = isDesktopApp() && !!settings?.activeProxyUrl;
+  const proxy = useLaunchProxy();
+  const proxied = proxy.state === 'known' && proxy.proxied;
   // The provider picked while the user chooses where to sign on.
   const [choosing, setChoosing] = useState<{ idpId?: string }>();
 
@@ -156,10 +89,32 @@ export function BrowserSSOLogin({
 
   let failure: string | undefined;
   if (loginState.status === AsyncStatus.Error) {
-    failure =
-      loginState.error.errcode === LoginError.RateLimited
-        ? rateLimitedMessage(loginState.error)
-        : FAILURES[loginState.error.errcode];
+    const { error } = loginState;
+    if (error.errcode === LoginError.RateLimited) failure = rateLimitedMessage(error);
+    else if (error.errcode === LoginError.InAppUnavailable) {
+      failure = `The sign-in window cannot open: ${error.detail ?? 'unknown reason'}.`;
+    } else failure = FAILURES[error.errcode];
+  }
+
+  // Until the app knows whether it uses a proxy, it cannot tell the user
+  // that the browser would not.
+  if (proxy.state === 'loading') {
+    return (
+      <Box justifyContent="Center" gap="200" alignItems="Center" data-testid="sso-proxy-loading">
+        <Spinner size="200" variant="Secondary" />
+        <Text size="T300">Checking your proxy settings…</Text>
+      </Box>
+    );
+  }
+  if (proxy.state === 'failed') {
+    return (
+      <Box direction="Column" gap="200" data-testid="sso-proxy-failed">
+        <LoginTokenError message="Dirac could not read its proxy settings, so it does not offer single sign-on: your browser might not use the proxy you set." />
+        <Button variant="Secondary" fill="Soft" onClick={proxy.retry}>
+          <Text size="B400">Try Again</Text>
+        </Button>
+      </Box>
+    );
   }
 
   return (
@@ -182,10 +137,21 @@ export function BrowserSSOLogin({
       )}
       {choosing && (
         <ProxyChoice
+          title="Single Sign-On and Your Proxy"
+          inAppLabel="Sign In Inside Dirac"
           onInApp={() => start(choosing.idpId, true)}
           onBrowser={() => start(choosing.idpId, false)}
           onCancel={() => setChoosing(undefined)}
-        />
+        >
+          <Text size="T300">
+            Your web browser does not use the proxy you set in Dirac. If you sign in there, your
+            homeserver and the sign-in provider see your own IP address.
+          </Text>
+          <Text size="T300">
+            A sign-in window inside Dirac uses the proxy. It keeps no cookies, so you sign in to the
+            provider again there even if your browser is signed in already.
+          </Text>
+        </ProxyChoice>
       )}
       {failure && <LoginTokenError message={failure} />}
     </Box>

@@ -364,11 +364,54 @@ fn exact_range_form(header: &str) -> bool {
     (digits(start) && (end.is_empty() || digits(end))) || (start.is_empty() && digits(end))
 }
 
+/// The webview whose page may read what the scheme serves: the app's own
+/// window. Any other (the single sign-on window, with a page of the
+/// homeserver's or a provider's in it) is refused before anything of an
+/// account is touched.
+pub(crate) const MAIN_WEBVIEW: &str = "main";
+
+/// The origin of a page, as a browser names it in `Origin`. The app's own
+/// schemes (`tauri://localhost`) have no origin the URL standard knows of,
+/// so it is put together here.
+pub(crate) fn origin_of(url: &tauri::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
+}
+
+/// Whether the webview that asked may have an answer: the origin of the
+/// app's page it may have it at, or the refusal to give it instead.
+pub(crate) fn allowed(
+    label: &str,
+    page: Option<&tauri::Url>,
+) -> Result<String, (u16, &'static str)> {
+    if label != MAIN_WEBVIEW {
+        return Err((403, "only the app's own window can load media"));
+    }
+    page.and_then(origin_of)
+        .ok_or((503, "the app's window has no page yet"))
+}
+
+/// Lets the app's page, at `origin`, read the answer: its origin differs
+/// from the scheme's.
+pub(crate) fn for_origin(mut response: Response<Vec<u8>>, origin: &str) -> Response<Vec<u8>> {
+    if let Ok(value) = tauri::http::HeaderValue::from_str(origin) {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        response.headers_mut().insert(
+            header::VARY,
+            tauri::http::HeaderValue::from_static("Origin"),
+        );
+    }
+    response
+}
+
 fn base(status: u16) -> tauri::http::response::Builder {
     Response::builder()
         .status(status)
-        // The window's own origin differs from the scheme's.
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "Content-Length, Content-Range, Retry-After, Dirac-Size",
@@ -624,6 +667,39 @@ mod tests {
         assert!(!refuses_whole(true, None, 1001, limit));
         assert!(!refuses_whole(false, None, usize::MAX, None));
         assert_eq!(WHOLE_LIMIT.is_some(), cfg!(target_os = "android"));
+    }
+
+    #[test]
+    fn only_the_apps_window_is_answered() {
+        let page: tauri::Url = "tauri://localhost/index.html".parse().unwrap();
+        assert_eq!(
+            allowed(MAIN_WEBVIEW, Some(&page)).unwrap(),
+            "tauri://localhost"
+        );
+
+        // The single sign-on window, with a provider's page in it.
+        let refused =
+            allowed("sso", Some(&"https://sso.example.org/".parse().unwrap())).unwrap_err();
+        assert_eq!(refused.0, 403);
+        let refused = allowed("page", None).unwrap_err();
+        assert_eq!(refused.0, 403);
+
+        let page: tauri::Url = "http://localhost:43917/".parse().unwrap();
+        assert_eq!(
+            allowed(MAIN_WEBVIEW, Some(&page)).unwrap(),
+            "http://localhost:43917"
+        );
+        assert_eq!(allowed(MAIN_WEBVIEW, None).unwrap_err().0, 503);
+    }
+
+    #[test]
+    fn the_answer_names_the_apps_origin() {
+        let answer = for_origin(failure(404, "gone"), "tauri://localhost");
+        assert_eq!(
+            answer.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "tauri://localhost"
+        );
+        assert_eq!(answer.headers()[header::VARY], "Origin");
     }
 
     #[test]

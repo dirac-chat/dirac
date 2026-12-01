@@ -608,41 +608,108 @@ fn sso_return(url: &Url, back: &Url) -> Option<Option<String>> {
     })
 }
 
-/// Single sign-on in a window of the app, which uses the app's proxy, unlike
-/// the system browser. Opens `url`, the homeserver's sign-on page, and
-/// resolves to the login token once the homeserver sends the window back to
-/// `back`. The window keeps nothing (no cookies) once it closes. Fails when
-/// the user closes it first.
-#[tauri::command]
-pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<String, String> {
-    let url = Url::parse(&url).map_err(|err| format!("invalid sign-on address: {err}"))?;
+/// The first major version of WebView2 whose environment can make a
+/// private (InPrivate) webview: wry builds an ordinary one, which keeps
+/// cookies, on anything older.
+#[cfg(windows)]
+const PRIVATE_WEBVIEW2: u32 = 101;
+
+/// Prefixed to the error of a sign-on window that cannot be opened as it
+/// must, so the UI says why instead of taking it for the user giving up.
+const UNAVAILABLE: &str = "unavailable: ";
+
+/// Why a sign-on window cannot be what it promises (the app's proxy, and
+/// nothing kept), if it cannot. It is offered only for the proxy's sake.
+fn private_window_unavailable() -> Option<String> {
+    if !webview_proxy_supported() {
+        return Some(
+            "this version of macOS cannot send a window of the app through a proxy (macOS 14 \
+             or later can); sign in in your browser"
+                .to_owned(),
+        );
+    }
+    if launch_proxy_for_webview().is_none() {
+        return Some(
+            "Dirac is not using a proxy, so single sign-on happens in your browser".to_owned(),
+        );
+    }
+    #[cfg(windows)]
+    {
+        let version = tauri::webview_version().unwrap_or_default();
+        let major = version
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok());
+        if !major.is_some_and(|major| major >= PRIVATE_WEBVIEW2) {
+            return Some(format!(
+                "this version of Microsoft Edge WebView2 ({version}) cannot open a private \
+                 window; update WebView2, or sign in in your browser"
+            ));
+        }
+    }
+    None
+}
+
+/// Opens `url` in the app's private window, through the app's proxy. It
+/// keeps nothing (no cookies) once it closes, and the page in it can open
+/// no other window, download nothing and is granted no permission: a
+/// provider that signs in through a popup fails there, and the user signs
+/// in in the browser instead. `on_navigation` sees every navigation and
+/// decides whether it goes ahead.
+fn open_private_window(
+    app: &AppHandle,
+    url: Url,
+    title: &str,
+    on_navigation: impl Fn(&Url) -> bool + Send + 'static,
+) -> Result<tauri::WebviewWindow, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("the sign-on address is not a web address".to_owned());
     }
-    let back = Url::parse(&back).map_err(|err| format!("invalid return address: {err}"))?;
+    if let Some(why) = private_window_unavailable() {
+        return Err(format!("{UNAVAILABLE}{why}"));
+    }
+    let proxy = launch_proxy_for_webview().ok_or_else(|| format!("{UNAVAILABLE}no proxy"))?;
     // A sign-on started again replaces the one before.
     if let Some(previous) = app.get_webview_window(SSO_WINDOW_LABEL) {
         let _ = previous.destroy();
     }
-    let (done, mut finished) = tauri::async_runtime::channel::<Option<String>>(1);
-    let returned = done.clone();
-    let mut builder = WebviewWindowBuilder::new(&app, SSO_WINDOW_LABEL, WebviewUrl::External(url))
-        .title("Single Sign-On")
+    WebviewWindowBuilder::new(app, SSO_WINDOW_LABEL, WebviewUrl::External(url))
+        .title(title)
         .inner_size(520.0, 720.0)
         .incognito(true)
-        .on_navigation(move |navigation| match sso_return(navigation, &back) {
+        .proxy_url(proxy)
+        .on_navigation(on_navigation)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
+        .build()
+        .map_err(|err| format!("{UNAVAILABLE}opening the sign-on window: {err}"))
+}
+
+/// Single sign-on in a window of the app, which uses the app's proxy, unlike
+/// the system browser. Opens `url`, the homeserver's sign-on page, and
+/// resolves to the login token once the homeserver sends the window back to
+/// `back`. Fails when the user closes it first, and, with an error that
+/// starts `unavailable: `, when the window cannot use the proxy or keep
+/// nothing.
+#[tauri::command]
+pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<String, String> {
+    let url = Url::parse(&url).map_err(|err| format!("invalid sign-on address: {err}"))?;
+    let back = Url::parse(&back).map_err(|err| format!("invalid return address: {err}"))?;
+    let (done, mut finished) = tauri::async_runtime::channel::<Option<String>>(1);
+    let returned = done.clone();
+    let window = open_private_window(
+        &app,
+        url,
+        "Single Sign-On",
+        move |navigation| match sso_return(navigation, &back) {
             Some(token) => {
                 let _ = returned.try_send(token);
                 false
             }
             None => true,
-        });
-    if let Some(proxy) = launch_proxy_for_webview() {
-        builder = builder.proxy_url(proxy);
-    }
-    let window = builder
-        .build()
-        .map_err(|err| format!("opening the sign-on window: {err}"))?;
+        },
+    )?;
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             let _ = done.try_send(None);
@@ -651,6 +718,24 @@ pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<Str
     let token = finished.recv().await.flatten();
     let _ = window.destroy();
     token.ok_or_else(|| "the sign-on window closed before signing in".to_owned())
+}
+
+/// A page of the homeserver's own for a step it asks for (single sign-on
+/// to confirm who is there, a CAPTCHA), in the same private window through
+/// the app's proxy. Resolves once the user closes the window; the app then
+/// asks the homeserver whether the step is done.
+#[tauri::command]
+pub async fn page_in_app(app: AppHandle, url: String) -> Result<(), String> {
+    let url = Url::parse(&url).map_err(|err| format!("invalid page address: {err}"))?;
+    let (done, mut finished) = tauri::async_runtime::channel::<()>(1);
+    let window = open_private_window(&app, url, "Dirac", |_| true)?;
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            let _ = done.try_send(());
+        }
+    });
+    finished.recv().await;
+    Ok(())
 }
 
 /// The launch proxy for native (reqwest-based) clients: the backend and the

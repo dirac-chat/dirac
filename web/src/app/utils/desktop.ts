@@ -192,10 +192,30 @@ export const restartApp = async (): Promise<void> => invoke('restart_app');
 /**
  * Single sign-on in a window of the desktop app, which uses the app's proxy:
  * opens `url` and resolves to the login token once the homeserver sends the
- * window back to `back`. Rejects when the window is closed first.
+ * window back to `back`. Rejects when the window is closed first, and with
+ * an error `inAppUnavailable` recognizes when it cannot open as it must.
  */
 export const ssoInApp = (url: string, back: string): Promise<string> =>
   invoke<string>('sso_in_app', { url, back });
+
+/**
+ * A page of the homeserver's (single sign-on to confirm who is there, a
+ * CAPTCHA) in the same window as `ssoInApp`. Resolves once the user closes
+ * it.
+ */
+export const pageInApp = (url: string): Promise<void> => invoke<void>('page_in_app', { url });
+
+const UNAVAILABLE = 'unavailable: ';
+
+/**
+ * Why the app's private window could not open, when that is what an error
+ * of `ssoInApp` or `pageInApp` says: it cannot use the proxy, or cannot
+ * keep nothing, on this system.
+ */
+export const inAppUnavailable = (error: unknown): string | undefined =>
+  typeof error === 'string' && error.startsWith(UNAVAILABLE)
+    ? error.slice(UNAVAILABLE.length)
+    : undefined;
 
 // --- Desktop settings store --------------------------------------------------
 // Single source of truth for the desktop settings on the web side: one fetch

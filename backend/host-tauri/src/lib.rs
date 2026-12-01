@@ -475,6 +475,18 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
+            let label = ctx.webview_label();
+            let page = app
+                .get_webview_window(label)
+                .and_then(|window| window.url().ok());
+            let origin = match media::allowed(label, page.as_ref()) {
+                Ok(origin) => origin,
+                Err((status, why)) => {
+                    tracing::warn!(%label, status, "refused media");
+                    responder.respond(media::failure(status, why));
+                    return;
+                }
+            };
             let work = async move {
                 let state = app.state::<HostState>();
                 match state.backend().await {
@@ -483,7 +495,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 }
             };
             tauri::async_runtime::spawn(async move {
-                responder.respond(media::in_time(work, media::ANSWER_WITHIN).await);
+                let answer = media::in_time(work, media::ANSWER_WITHIN).await;
+                responder.respond(media::for_origin(answer, &origin));
             });
         })
         .setup(move |app, _api| {

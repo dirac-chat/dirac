@@ -2,7 +2,9 @@ import React, { FormEventHandler, useEffect, useState } from 'react';
 import ReCAPTCHA from 'react-google-recaptcha';
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
 import { PasswordInput } from '../password-input';
-import { isTauriApp, openExternalUrl } from '../../utils/desktop';
+import { inAppUnavailable, isTauriApp, openExternalUrl, pageInApp } from '../../utils/desktop';
+import { useLaunchProxy } from '../../hooks/useLaunchProxy';
+import { ProxyChoice } from '../ProxyChoice';
 import type { UiaAsk } from '../../../backend/protocol.gen';
 import type { UiaQuestion } from './useUia';
 
@@ -80,10 +82,18 @@ type FallbackStepProps = {
   url: string;
   action: string;
 };
-/** A stage done on the homeserver's own page, then confirmed here. */
+/**
+ * A stage done on the homeserver's own page, then confirmed here. With a
+ * proxy set in the desktop app, which the browser does not use, the user
+ * may open the page in a window of the app instead, as for signing in.
+ */
 function FallbackStep({ question, url, action }: FallbackStepProps) {
   const stage = question.stage?.stage ?? '';
   const [opened, setOpened] = useState<Window | true>();
+  const proxy = useLaunchProxy();
+  const [choosing, setChoosing] = useState(false);
+  /** Why the page did not open. */
+  const [openFailure, setOpenFailure] = useState<string>();
 
   // The homeserver's page tells the window that opened it when it is done.
   useEffect(() => {
@@ -98,14 +108,45 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
     return () => window.removeEventListener('message', handleMessage);
   }, [opened, url, question]);
 
-  const open = () => {
+  const openInBrowser = () => {
+    setChoosing(false);
+    setOpenFailure(undefined);
     if (isTauriApp()) {
       // The system browser; it cannot tell the app when it is done.
-      openExternalUrl(url).catch(() => undefined);
-      setOpened(true);
+      openExternalUrl(url).then(
+        () => setOpened(true),
+        (error) => setOpenFailure(`Dirac could not open your browser: ${String(error)}`)
+      );
       return;
     }
-    setOpened(window.open(url, '_blank') ?? true);
+    const page = window.open(url, '_blank');
+    if (!page) {
+      setOpenFailure(
+        'Your browser did not open the page. Allow Dirac to open pop-ups, then try again.'
+      );
+      return;
+    }
+    setOpened(page);
+  };
+  const openInApp = () => {
+    setChoosing(false);
+    setOpenFailure(undefined);
+    // The window cannot tell the app when it is done either: the user
+    // continues here once it is closed, or before.
+    setOpened(true);
+    pageInApp(url).catch((error) => {
+      setOpened(undefined);
+      const unavailable = inAppUnavailable(error);
+      setOpenFailure(
+        `The window inside Dirac cannot open: ${
+          unavailable ?? String(error)
+        }. You can use your browser instead.`
+      );
+    });
+  };
+  const open = () => {
+    if (proxy.state === 'known' && proxy.proxied) setChoosing(true);
+    else openInBrowser();
   };
 
   const sso = stage === 'm.login.sso';
@@ -120,6 +161,34 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
       </Text>
       {opened && <Text size="T300">Once you are done there, come back and continue.</Text>}
       <Failure text={failureOf(question)} />
+      <Failure text={openFailure} />
+      {proxy.state === 'failed' && !opened && (
+        <>
+          <Failure text="Dirac could not read its proxy settings, so it does not open the page: your browser might not use the proxy you set." />
+          <Button variant="Secondary" fill="Soft" onClick={proxy.retry}>
+            <Text size="B400">Try Again</Text>
+          </Button>
+        </>
+      )}
+      {choosing && (
+        <ProxyChoice
+          title="This Page and Your Proxy"
+          inAppLabel="Open It Inside Dirac"
+          onInApp={openInApp}
+          onBrowser={openInBrowser}
+          onCancel={() => setChoosing(false)}
+        >
+          <Text size="T300">
+            Your web browser does not use the proxy you set in Dirac. If you open the page there,
+            your homeserver (and a sign-in provider, if it sends you to one) see your own IP
+            address.
+          </Text>
+          <Text size="T300">
+            A window inside Dirac uses the proxy. It keeps no cookies, so you sign in again there
+            even if your browser is signed in already.
+          </Text>
+        </ProxyChoice>
+      )}
       {opened ? (
         <BusyButton
           question={question}
@@ -127,7 +196,14 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
           onClick={() => question.answer({ stage: 'fallback' })}
         />
       ) : (
-        <Button variant="Primary" disabled={question.busy} onClick={open}>
+        <Button
+          variant="Primary"
+          disabled={question.busy || proxy.state !== 'known'}
+          onClick={open}
+          before={
+            proxy.state === 'loading' && <Spinner size="200" variant="Primary" fill="Solid" />
+          }
+        >
           <Text size="B400">{sso ? 'Continue with Single Sign-On' : 'Open the Page'}</Text>
         </Button>
       )}

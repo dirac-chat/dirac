@@ -20,6 +20,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port.
 - Single sign-on in the desktop and Android apps happens in your web browser, which hands you back to the app once you are signed in.
 - With a proxy set in the desktop app, single sign-on first asks where to sign in, because your web browser does not use Dirac's proxy: in a window inside Dirac, which does, or in your browser anyway.
+- The sign-in window inside Dirac opens no pop-ups, downloads nothing and grants no permissions. When it cannot use the proxy or keep nothing on your system (Microsoft Edge WebView2 older than version 101, or macOS older than 14), Dirac says so instead of opening it.
+- Single sign-on in the desktop app waits until Dirac knows whether it uses a proxy, and says so if it cannot find out.
+- A step your homeserver asks for on a page of its own, such as single sign-on to confirm it is you, also offers a window inside Dirac when a proxy is set, and says so when the page cannot be opened.
 - Unread counts are worked out once for all open tabs. A muted room shows nothing, every message in a direct chat counts as a mention, a mention in a room where mentions are turned off is not counted, and replies in a thread count toward their room. After time offline, or when many messages arrive at once, a room counts everything you have not read, not only the latest messages; on some homeservers the count climbs to the full number over a few seconds, but it never goes back down on the way.
 - A message that names the whole room (@room) counts as a mention only when its sender may notify the whole room, as the room's power levels set.
 - Settings changed in one tab now take effect in Dirac's other open tabs at once, so an older tab can no longer undo them.
@@ -31,6 +34,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- In the desktop and Android apps, only Dirac's own window can load your accounts' media; a page in any other window of the app cannot.
 - The PDF viewer shows Chinese, Japanese and Korean text in PDFs that do not include their own fonts, draws symbols such as checkmarks with the right shapes, and shows the true colors of JPEG 2000 images.
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.

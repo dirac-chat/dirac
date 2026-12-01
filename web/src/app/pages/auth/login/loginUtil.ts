@@ -12,7 +12,7 @@ import { getHomePath } from '../../pathUtils';
 import { AppBackend, waitForAccount } from '../../../state/backend';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { tryAgainIn } from '../tryAgainIn';
-import { ssoInApp } from '../../../utils/desktop';
+import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -26,6 +26,8 @@ export enum LoginError {
   AlreadySignedIn = 'AlreadySignedIn',
   /** Single sign-on in the browser was given up, or took too long. */
   Cancelled = 'Cancelled',
+  /** The app's sign-in window cannot open on this system; `detail` says why. */
+  InAppUnavailable = 'InAppUnavailable',
   Unknown = 'Unknown',
 }
 
@@ -36,11 +38,15 @@ export class LoginFailure extends Error {
   /** How long the homeserver wants the next attempt to wait, when it says. */
   readonly retryAfterMs?: number;
 
-  constructor(errcode: LoginError, retryAfterMs?: number) {
+  /** More of what went wrong, for the user. */
+  readonly detail?: string;
+
+  constructor(errcode: LoginError, retryAfterMs?: number, detail?: string) {
     super(errcode);
     this.name = 'LoginFailure';
     this.errcode = errcode;
     this.retryAfterMs = retryAfterMs;
+    this.detail = detail;
   }
 }
 
@@ -207,6 +213,10 @@ export const loginWithSsoInApp = async (
     token = await ssoInApp(url, back);
   } catch (error) {
     if (error instanceof BackendError) throw toLoginFailure(error);
+    const unavailable = inAppUnavailable(error);
+    if (unavailable !== undefined) {
+      throw new LoginFailure(LoginError.InAppUnavailable, undefined, unavailable);
+    }
     throw new LoginFailure(LoginError.Cancelled);
   }
   return loginWithToken(backend, account, server, token, deviceName);
