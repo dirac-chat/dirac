@@ -97,6 +97,10 @@ pub(crate) struct Active {
     pub resetting: tokio::sync::Mutex<bool>,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
+    /// True once the homeserver said this session is over for good (signed
+    /// out elsewhere). The sync is stopped then, whatever state the SDK left
+    /// it in.
+    pub ended: SharedObservable<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 

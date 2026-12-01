@@ -506,6 +506,7 @@ impl Inner {
             chases: Default::default(),
             resetting: Default::default(),
             resets_done: Default::default(),
+            ended: eyeball::SharedObservable::new(false),
             tasks: Default::default(),
         });
 
@@ -527,6 +528,7 @@ impl Inner {
         let this = self.clone();
         let session_client = client.clone();
         let sync = active.sync.clone();
+        let ended = active.ended.clone();
         active.keep(spawn(async move {
             let store = async || {
                 if let Err(error) = this.save_session(&session_client).await {
@@ -549,6 +551,9 @@ impl Inner {
                             // back, and a sync left running asks again and
                             // again.
                             super::stop_sync(&sync).await;
+                            // The SDK may leave its sync in an error state
+                            // for this: the session shows it as stopped.
+                            ended.set(true);
                         }
                     }
                     // The channel holds a single change, and several requests

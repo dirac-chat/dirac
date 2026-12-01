@@ -28,7 +28,13 @@ use super::{
 };
 use crate::{conn::Emitter, error::Result, util::boxed};
 
-fn sync_state(state: &State) -> (SyncState, Option<String>) {
+/// The sync's state as the session shows it. `ended`: the homeserver ended
+/// the session, and the sync was stopped for it; the SDK may still name the
+/// answer that ended it as an error.
+fn sync_state(state: &State, ended: bool) -> (SyncState, Option<String>) {
+    if ended {
+        return (SyncState::Idle, None);
+    }
     match state {
         State::Idle | State::Terminated => (SyncState::Idle, None),
         State::Running => (SyncState::Running, None),
@@ -71,7 +77,7 @@ impl Active {
     }
 
     fn session(&self) -> Session {
-        let (sync, sync_error) = sync_state(&self.sync.state().get());
+        let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get());
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
             RoomListLoadingState::NotLoaded => (false, None),
             RoomListLoadingState::Loaded {
@@ -114,6 +120,7 @@ impl Active {
                     .map(|_| ()),
             ),
             boxed(self.client.encryption().verification_state().map(|_| ())),
+            boxed(self.ended.subscribe().map(|_| ())),
         ]);
         let mut last = None;
         loop {
@@ -177,6 +184,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     };
 
     let mut sync_states = active.sync.state();
+    let mut ended = active.ended.subscribe();
     let touches = active.touches();
     futures_util::pin_mut!(touches);
     let updates = async {
@@ -211,7 +219,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     notifications: sum.notifications.saturating_add(share.notifications),
                     mentions: sum.mentions.saturating_add(share.mentions),
                 });
-            let (sync, _) = sync_state(&sync_states.get());
+            let (sync, _) = sync_state(&sync_states.get(), active.ended.get());
             inner.update_summary(|s| {
                 s.sync = sync;
                 s.unread = unread;
@@ -223,6 +231,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     }
                     recount = Some(HashSet::new());
                 }
+                Some(_) = ended.next() => recount = Some(HashSet::new()),
                 touch = touches.next() => {
                     let Some(touch) = touch else {
                         return;
@@ -252,6 +261,21 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ended_session_shows_its_sync_stopped() {
+        let failed = State::Error(Arc::new(matrix_sdk_ui::sync_service::Error::Supervisor));
+        // The SDK can leave its sync failed by the answer that ended the
+        // session; the session shows it stopped.
+        assert_eq!(sync_state(&failed, true), (SyncState::Idle, None));
+        assert_eq!(sync_state(&State::Running, true), (SyncState::Idle, None));
+        // Any other failure shows as it is.
+        assert_eq!(sync_state(&failed, false).0, SyncState::Error);
+        assert_eq!(
+            sync_state(&State::Running, false),
+            (SyncState::Running, None)
+        );
+    }
 
     #[test]
     fn only_a_response_counts_as_synced() {
