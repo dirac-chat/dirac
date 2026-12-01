@@ -66,7 +66,7 @@ Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and conso
 | Android build-tools | 36.0.0 |
 | Android NDK | 27.2.12479018 |
 | JDK | 17 (the setup script installs 17.0.20.1+1) |
-| Rust | 1.92.0, default target `aarch64-linux-android` |
+| Rust | 1.100, default target `aarch64-linux-android` |
 | Node.js | 26.13.1 |
 | Tauri CLI | 2.12.6 |
 
