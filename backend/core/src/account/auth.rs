@@ -565,7 +565,7 @@ impl Inner {
                             // Nothing the server says will bring this session
                             // back, and a sync left running asks again and
                             // again.
-                            super::stop_sync(&sync).await;
+                            sync.stop().await;
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
                             ended.set(true);
@@ -598,7 +598,7 @@ impl Inner {
         let Phase::Active(active) = phase else {
             return Ok(());
         };
-        super::stop_sync(&active.sync).await;
+        active.sync.stop().await;
         // The session is gone on this device whatever the server says; a
         // logout that fails only leaves a dead device listed on the account.
         if let Err(error) = active.client.logout().await {

@@ -131,33 +131,6 @@ impl Active {
     }
 }
 
-/// Stops a sync service and waits until it has, for ten seconds at most.
-///
-/// The SDK misses a stop that comes before the room list's sync loop has
-/// first run: the loop listens for stops only from then on, so the stop
-/// would wait for it forever. That happens when an account is stopped right
-/// after it started, as a logout or an exit soon after a login does. Asking
-/// the room list to stop again while waiting reaches the loop once it runs;
-/// an extra request after it has stopped changes nothing.
-pub(crate) async fn stop_sync(sync: &SyncService) {
-    const NUDGE: std::time::Duration = std::time::Duration::from_millis(250);
-    const NUDGES: u32 = 40;
-
-    let stopping = sync.stop();
-    pin_mut!(stopping);
-    for _ in 0..NUDGES {
-        let nap = matrix_sdk::sleep::sleep(NUDGE);
-        pin_mut!(nap);
-        match select(stopping.as_mut(), nap).await {
-            Either::Left(_) => return,
-            Either::Right(_) => {
-                let _ = sync.room_list_service().stop_sync();
-            }
-        }
-    }
-    tracing::warn!("the sync did not stop in time; leaving it");
-}
-
 impl Drop for Active {
     fn drop(&mut self) {
         self.stop_tasks();
@@ -261,7 +234,7 @@ impl AccountBackend {
     pub async fn shutdown(&self) {
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
-            stop_sync(&active.sync).await;
+            active.sync.stop().await;
             active.stop_tasks();
         }
         self.inner.phase.send_replace(Phase::NoSession);
