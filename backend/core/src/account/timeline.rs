@@ -611,8 +611,10 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.chases.matcher.renamed();
+        let mut refreshed = self.chases.matcher.refreshed();
         rules.mark_unchanged();
         renamed.mark_unchanged();
+        refreshed.mark_unchanged();
         let marks_now = || async {
             Marks {
                 rules: self.rules(),
@@ -651,6 +653,7 @@ impl Active {
                 }
                 Ok(()) = rules.changed() => true,
                 Ok(()) = renamed.changed() => true,
+                Ok(()) = refreshed.changed() => true,
             };
             if !changed {
                 continue;

@@ -642,8 +642,12 @@ pub(crate) struct Matcher {
     /// The account's own display name, which rooms without one of their own
     /// go by.
     global: Mutex<Option<String>>,
-    /// Changes whenever a name the rules read may have changed.
+    /// Changes whenever a name the rules read in every room may have
+    /// changed.
     renamed: tokio::sync::watch::Sender<u64>,
+    /// Changes whenever the name in a single room may have changed. That room's own sync update has it counted again; an
+    /// open timeline looks whether its marks changed.
+    refreshed: tokio::sync::watch::Sender<u64>,
     /// By event: what the traits depend on besides the event, and the
     /// traits.
     traits: Mutex<HashMap<OwnedEventId, (u64, Option<Traits>)>>,
@@ -668,6 +672,7 @@ impl Default for Matcher {
             powers: Mutex::default(),
             global: Mutex::default(),
             renamed: tokio::sync::watch::channel(0).0,
+            refreshed: tokio::sync::watch::channel(0).0,
             traits: Mutex::default(),
         }
     }
@@ -705,7 +710,7 @@ impl Matcher {
 
     pub fn forget_name(&self, room_id: &RoomId) {
         self.names.lock().unwrap().remove(room_id);
-        self.renamed.send_modify(|n| *n += 1);
+        self.refreshed.send_modify(|n| *n += 1);
     }
 
     pub fn forget_names(&self) {
@@ -743,9 +748,15 @@ impl Matcher {
         }
     }
 
-    /// Changes whenever a name the rules read may have changed.
+    /// Changes whenever a name the rules read in every room may have
+    /// changed.
     pub fn renamed(&self) -> tokio::sync::watch::Receiver<u64> {
         self.renamed.subscribe()
+    }
+
+    /// Changes whenever the name in one room may have changed.
+    pub fn refreshed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.refreshed.subscribe()
     }
 
     /// The traits of an event, worked out with `find` unless they are kept
