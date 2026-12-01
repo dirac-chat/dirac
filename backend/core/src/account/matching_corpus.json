@@ -1,0 +1,2178 @@
+[
+ {
+  "name": "Latin punctuation",
+  "content": {
+   "msgtype": "m.text",
+   "body": "(Engine)!"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Latin internal",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engines"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Latin underscore",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine_test"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Latin digits",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine2"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Cyrillic boundary",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u0434\u0430, \u041c\u041e\u0421\u041a\u0412\u0410!"
+  },
+  "keywords": [
+   "\u043c\u043e\u0441\u043a\u0432\u0430"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Cyrillic internal",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u043f\u043e\u0434\u043c\u043e\u0441\u043a\u043e\u0432\u0430"
+  },
+  "keywords": [
+   "\u043c\u043e\u0441\u043a\u043e\u0432\u0430"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "CJK boundary",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u4f60\u597d \u4e16\u754c"
+  },
+  "keywords": [
+   "\u4e16\u754c"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "CJK internal",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u4f60\u597d\u4e16\u754c"
+  },
+  "keywords": [
+   "\u4e16\u754c"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "combining equivalent",
+  "content": {
+   "msgtype": "m.text",
+   "body": "cafe\u0301"
+  },
+  "keywords": [
+   "caf\u00e9"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "combining suffix",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine\u0301"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Turkish capital dotted I",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u0130"
+  },
+  "keywords": [
+   "i"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Turkish dotless I",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u0131"
+  },
+  "keywords": [
+   "I"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Turkish dot plus mark",
+  "content": {
+   "msgtype": "m.text",
+   "body": "i\u0307"
+  },
+  "keywords": [
+   "\u0130"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "German sharp s",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Stra\u00dfe"
+  },
+  "keywords": [
+   "STRASSE"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "German capital sharp s",
+  "content": {
+   "msgtype": "m.text",
+   "body": "STRA\u1e9eE"
+  },
+  "keywords": [
+   "stra\u00dfe"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Greek final sigma",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u039f\u03a3"
+  },
+  "keywords": [
+   "\u03bf\u03c2"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "regular expression plus",
+  "content": {
+   "msgtype": "m.text",
+   "body": "C++"
+  },
+  "keywords": [
+   "C++"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "regular expression period",
+  "content": {
+   "msgtype": "m.text",
+   "body": "aXb"
+  },
+  "keywords": [
+   "a.b"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "regular expression brackets",
+  "content": {
+   "msgtype": "m.text",
+   "body": "[issue]"
+  },
+  "keywords": [
+   "[issue]"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "regular expression group",
+  "content": {
+   "msgtype": "m.text",
+   "body": "(dog|cat)"
+  },
+  "keywords": [
+   "(dog|cat)"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "overlapping literal",
+  "content": {
+   "msgtype": "m.text",
+   "body": "xa+a+a!"
+  },
+  "keywords": [
+   "a+a"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "overlapping literal second boundary",
+  "content": {
+   "msgtype": "m.text",
+   "body": "a+a+a!"
+  },
+  "keywords": [
+   "+a"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "BOM whitespace",
+  "content": {
+   "msgtype": "m.text",
+   "body": "release\ufefftrain"
+  },
+  "keywords": [
+   "release train"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "NEL whitespace",
+  "content": {
+   "msgtype": "m.text",
+   "body": "release\u0085train"
+  },
+  "keywords": [
+   "release train"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "letter number boundary",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u2162engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "connector other than underscore",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine\u203fnext"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "malformed plain fallback",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> < review\n\nhello"
+  },
+  "keywords": [
+   "review"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "HTML ignored tag content",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<title>needle</title><p>hello</p>"
+  },
+  "keywords": [
+   "needle"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "substring inside longer token",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engines"
+  },
+  "keywords": [
+   "gin"
+  ],
+  "mode": "substring",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "CJK substring",
+  "content": {
+   "msgtype": "m.text",
+   "body": "\u4f60\u597d\u4e16\u754c"
+  },
+  "keywords": [
+   "\u4e16\u754c"
+  ],
+  "mode": "substring",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "common display name",
+  "content": {
+   "msgtype": "m.text",
+   "body": "We will review this"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "name inside longer word",
+  "content": {
+   "msgtype": "m.text",
+   "body": "willing"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "name in URL",
+  "content": {
+   "msgtype": "m.text",
+   "body": "https://example.test/Will"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "name in code",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Will",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<pre><code>Will</code></pre>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "name in quoted reply",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Will",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<mx-reply><blockquote>Will</blockquote></mx-reply><p>Hello</p>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "name in plain reply fallback",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> <@bob:test> Will\n> still Will\n\nHello"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "plain @room",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hi @room"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "atRoom"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "formatted @room",
+  "content": {
+   "msgtype": "m.text",
+   "body": "no mention",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<p>@<em>room</em></p>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "atRoom"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "quoted @room",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> <@bob:test> @room\n\nplain"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "suppressed @room",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hi @room"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": true,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "explicit room mention suppressed",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hi",
+   "m.mentions": {
+    "room": true
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": true,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "explicit user metadata",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hello",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "explicit user metadata disabled",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hello",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": true,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "explicit other plus named text",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hello Will @room",
+   "m.mentions": {
+    "user_ids": [
+     "@other:test"
+    ],
+    "room": false
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "atRoom",
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "legacy Matrix.to link",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"https://matrix.to/#/@reader:test\">you</a>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "legacy matrix URI link",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"matrix:u/reader:test\">you</a>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "legacy link with explicit empty metadata",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"https://matrix.to/#/@reader:test\">you</a>",
+   "m.mentions": {}
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "legacy link with array metadata",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"https://matrix.to/#/@reader:test\">you</a>",
+   "m.mentions": []
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "quoted legacy link",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<mx-reply><blockquote><a href=\"https://matrix.to/#/@reader:test\">you</a></blockquote></mx-reply><p>hello</p>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "code legacy link",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<pre><code><a href=\"https://matrix.to/#/@reader:test\">you</a></code></pre>"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "new keyword on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* engine",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "engine"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "boring"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "kept keyword on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* engine",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "engine"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "old engine"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "removed keyword on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* boring",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "boring"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "old engine"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "unknown previous on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* engine",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "engine"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "name and @room on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* Will @room",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "Will @room"
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": "Will",
+  "previous": {
+   "msgtype": "m.text",
+   "body": "hello"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "new explicit mention on edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* you",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "you",
+    "m.mentions": {
+     "user_ids": [
+      "@reader:test"
+     ]
+    }
+   },
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "hello"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "edit only replacement metadata",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* you",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "you",
+    "m.mentions": {
+     "user_ids": [
+      "@reader:test"
+     ]
+    }
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "hello"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "muted keyword",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": true,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "muted explicit mention",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hi",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": true,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "emote keyword",
+  "content": {
+   "msgtype": "m.emote",
+   "body": "waves at engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "notice keyword",
+  "content": {
+   "msgtype": "m.notice",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "reaction keyword",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine",
+   "m.relates_to": {
+    "rel_type": "m.annotation",
+    "event_id": "$original",
+    "key": "e"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.reaction",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": false,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "late decrypted keyword",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": true,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "late decrypted explicit mention",
+  "content": {
+   "msgtype": "m.text",
+   "body": "hello",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": true,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "encryption placeholder",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.encrypted",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": false,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "thread fallback reply",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine",
+   "m.relates_to": {
+    "rel_type": "m.thread",
+    "event_id": "$original",
+    "is_falling_back": true
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": false,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "regular thread reply",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine",
+   "m.relates_to": {
+    "rel_type": "m.thread",
+    "event_id": "$original"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "stable poll",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.poll.start",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "unstable poll",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "org.matrix.msc3381.poll.start",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "reaction-shaped edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* engine",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "engine"
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "boring"
+  },
+  "kind": "m.sticker",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": false,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "room creation",
+  "content": {},
+  "keywords": [
+   "a+a"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.create",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "global display name fallback",
+  "content": {
+   "msgtype": "m.text",
+   "body": "We will review this"
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "globalDisplay": "Will",
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "disabled explicit mention added by edit",
+  "content": {
+   "msgtype": "m.text",
+   "body": "* you",
+   "m.relates_to": {
+    "rel_type": "m.replace",
+    "event_id": "$original"
+   },
+   "m.new_content": {
+    "msgtype": "m.text",
+    "body": "you",
+    "m.mentions": {
+     "user_ids": [
+      "@reader:test"
+     ]
+    }
+   },
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [],
+  "mode": "whole_word",
+  "display": null,
+  "previous": {
+   "msgtype": "m.text",
+   "body": "hello"
+  },
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": true,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ }
+]

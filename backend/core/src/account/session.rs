@@ -260,7 +260,20 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             }
         }
     };
-    futures_util::join!(profile, updates);
+    // The rules read the account's own display name in rooms where it has
+    // none of its own.
+    let names = async {
+        let mut summary = inner.summary.subscribe();
+        let matcher = &active.chases.matcher;
+        matcher.set_global_name(summary.get().display_name);
+        while let Some(current) = summary.next().await {
+            matcher.set_global_name(current.display_name);
+        }
+    };
+    tokio::select! {
+        _ = async { futures_util::join!(profile, updates) } => {}
+        _ = names => {}
+    }
 }
 
 #[cfg(test)]

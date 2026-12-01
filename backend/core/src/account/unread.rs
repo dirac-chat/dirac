@@ -14,8 +14,12 @@
 //!   history in, nor below the homeserver's counts where it gives them
 //!   (Synapse's sliding sync does not), and it only climbs;
 //! - takes the homeserver's count as a floor tied to where the room was when
-//!   it came (Tuwunel and Continuwuity can count messages they deliver only
-//!   with the next sync), until events after that point arrive;
+//!   it came and to the account's receipts (Tuwunel and Continuwuity can
+//!   count messages they deliver only with the next sync), until events
+//!   after that point arrive, a later sync shows they all have, or a receipt
+//!   moves;
+//! - counts each message as its latest edit reads, and an edit of a message
+//!   read before by what it adds that the message still shows;
 //! - counts each event by the rules the UI hands it
 //!   (`notifications.setRules`, see `matching`): an ordinary message by its
 //!   room's level, a message that names the user by the level of what names
@@ -31,10 +35,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -279,8 +280,8 @@ fn ts_of(event: &TimelineEvent) -> Option<u64> {
     peek(event).and_then(|p| p.origin_server_ts)
 }
 
-/// Whether an event is a message someone reads, as opposed to an edit, a
-/// reaction or a change of state.
+/// Whether an event is a message someone reads (or the creation of the
+/// room), as opposed to an edit, a reaction or another change of state.
 fn is_message(peek: &Peek) -> bool {
     let relation = peek
         .content
@@ -289,7 +290,8 @@ fn is_message(peek: &Peek) -> bool {
         .and_then(|r| r.rel_type.as_deref());
     matches!(
         peek.kind.as_str(),
-        "m.room.message"
+        "m.room.create"
+            | "m.room.message"
             | "m.room.encrypted"
             | "m.sticker"
             | "m.poll.start"
@@ -317,6 +319,9 @@ pub(crate) struct Tally<'a> {
     matcher: &'a Matcher,
     /// What the traits of an event depend on besides the event.
     key: u64,
+    /// The room is muted: it shows nothing but whether it is unread, so
+    /// nothing is matched.
+    muted: bool,
 }
 
 /// An edit to count once the text before it is found.
@@ -343,6 +348,7 @@ impl<'a> Tally<'a> {
         me: Me<'a>,
         room_id: &'a RoomId,
         matcher: &'a Matcher,
+        muted: bool,
     ) -> Self {
         let mut hasher = DefaultHasher::new();
         (rules.generation, me.display_name).hash(&mut hasher);
@@ -353,6 +359,7 @@ impl<'a> Tally<'a> {
             room_id,
             matcher,
             key: hasher.finish(),
+            muted,
         }
     }
 
@@ -361,14 +368,15 @@ impl<'a> Tally<'a> {
             .map(|traits| matching::effect(self.rules, self.room_id, self.kind, traits))
             .unwrap_or_default();
         Counts {
-            messages: u32::from(message),
+            messages: u32::from(message || effect.unread),
             notifications: u32::from(effect.counted),
             mentions: u32::from(effect.special),
         }
     }
 
-    /// What an event someone else sent adds to the counts.
-    fn event(&self, event: &TimelineEvent, peek: &Peek) -> Tallied {
+    /// What an event someone else sent adds to the counts. A message is
+    /// counted as its latest revision (`revision`) reads, if it was edited.
+    fn event(&self, event: &TimelineEvent, peek: &Peek, revision: Option<&Revision>) -> Tallied {
         let message = is_message(peek);
         if peek.kind == "m.room.encrypted" {
             // Sealed: only the homeserver's push rules know what it is.
@@ -379,7 +387,10 @@ impl<'a> Tally<'a> {
                 mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
             });
         }
-        if peek.unsigned.redacted_because.is_some() || !matching::notifying_type(&peek.kind) {
+        if self.muted
+            || peek.unsigned.redacted_because.is_some()
+            || !matching::unread_type(&peek.kind)
+        {
             return Tallied::Counts(Counts {
                 messages: u32::from(message),
                 ..Counts::default()
@@ -406,52 +417,236 @@ impl<'a> Tally<'a> {
                 _ => Tallied::Counts(Counts::default()),
             };
         }
-        let traits = self.matcher.traits(event_id, self.key, || {
-            let content = full_content(event)?;
+        // The traits of a message depend on which revision it shows.
+        let key = match revision {
+            Some(revision) => {
+                let mut hasher = DefaultHasher::new();
+                (self.key, &revision.id).hash(&mut hasher);
+                hasher.finish()
+            }
+            None => self.key,
+        };
+        let traits = self.matcher.traits(event_id, key, || {
+            let content = match revision {
+                Some(revision) => revision.content.clone(),
+                None => full_content(event)?,
+            };
             matching::traits(&peek.kind, &content, None, &self.me, self.rules)
         });
         Tallied::Counts(self.counts(traits.as_ref(), message))
     }
 
     /// What edits add to the counts: an edit counts by what it adds that
-    /// names the user, against the text before it.
-    async fn edits(&self, cache: &RoomEventCache, edits: Vec<Edit>) -> Counts {
-        let mut counts = Counts::default();
+    /// names the user, against the revision before it, for as long as the
+    /// latest revision still shows it. Edits of a message that is unread
+    /// itself (`unread`) add nothing: the message counts as its latest
+    /// revision reads. The edits of one message count once between them,
+    /// as the message they change.
+    async fn edits(
+        &self,
+        cache: &RoomEventCache,
+        edits: Vec<Edit>,
+        unread: &HashSet<OwnedEventId>,
+    ) -> Counts {
+        let mut by_target: BTreeMap<OwnedEventId, Vec<Edit>> = BTreeMap::new();
         for edit in edits {
-            let traits = match self.matcher.known(&edit.id, self.key) {
-                Some(traits) => traits,
-                None => {
-                    let previous = revision_before(
-                        cache,
-                        &edit.target,
-                        &edit.id,
-                        &edit.sender,
-                        edit.ts,
-                        msgtype_of_replacement(&edit.content),
-                        true,
-                    )
-                    .await;
-                    let traits = previous.as_ref().and_then(|previous| {
-                        matching::traits(
-                            &edit.event_type,
-                            &edit.content,
-                            Some(previous),
-                            &self.me,
-                            self.rules,
-                        )
-                    });
-                    // Only the edit of a known message is worth keeping:
-                    // the message may come in later.
-                    if previous.is_some() {
-                        self.matcher.keep(&edit.id, self.key, traits.clone());
-                    }
-                    traits
+            if !unread.contains(&edit.target) {
+                by_target.entry(edit.target.clone()).or_default().push(edit);
+            }
+        }
+        let mut counts = Counts::default();
+        for (target, edits) in by_target {
+            let found = cache
+                .find_event_with_relations(&target, Some(vec![RelationType::Replacement]))
+                .await
+                .ok()
+                .flatten();
+            let mut unread = false;
+            // The latest edit that counts decides whether it is a ping.
+            let mut latest: Option<(u64, bool)> = None;
+            for edit in &edits {
+                let Some(traits) = self.edit_traits(found.as_ref(), edit) else {
+                    continue;
+                };
+                let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
+                unread |= effect.unread;
+                if effect.counted && latest.is_none_or(|(ts, _)| edit.ts >= ts) {
+                    latest = Some((edit.ts, effect.special));
                 }
-            };
-            counts = counts.plus(self.counts(traits.as_ref(), false));
+            }
+            counts = counts.plus(Counts {
+                messages: u32::from(unread),
+                notifications: u32::from(latest.is_some()),
+                mentions: u32::from(latest.is_some_and(|(_, special)| special)),
+            });
         }
         counts
     }
+
+    /// What an edit adds that the message still shows.
+    fn edit_traits(
+        &self,
+        found: Option<&(TimelineEvent, Vec<TimelineEvent>)>,
+        edit: &Edit,
+    ) -> Option<Traits> {
+        let (previous, current) = match check_edit(found, edit, true) {
+            Checked::Invalid => return None,
+            Checked::Unknown => (None, edit.content.get("m.new_content")?.clone()),
+            Checked::Valid { previous, current } => (previous, current),
+        };
+        let traits = matching::traits(
+            &edit.event_type,
+            &edit.content,
+            previous.as_ref(),
+            &self.me,
+            self.rules,
+        )?;
+        Some(matching::retained(traits, &current, &self.me, self.rules))
+    }
+}
+
+/// A later revision of a message, as an edit gives it.
+struct Revision {
+    id: OwnedEventId,
+    sender: String,
+    ts: u64,
+    kind: String,
+    /// What the message reads in this revision: the edit's `m.new_content`.
+    content: serde_json::Value,
+}
+
+impl Revision {
+    /// The revision an event gives, with the message it edits; `None` when
+    /// it is no edit, or a removed one.
+    fn of(event: &TimelineEvent, peek: &Peek) -> Option<(OwnedEventId, Revision)> {
+        let relation = peek.content.relates_to.as_ref()?;
+        if relation.rel_type.as_deref() != Some("m.replace")
+            || peek.unsigned.redacted_because.is_some()
+        {
+            return None;
+        }
+        let target = OwnedEventId::try_from(relation.event_id.as_deref()?).ok()?;
+        let content = full_content(event)?
+            .get("m.new_content")
+            .filter(|c| c.is_object())?
+            .clone();
+        Some((
+            target,
+            Revision {
+                id: event.event_id()?.to_owned(),
+                sender: peek.sender.clone(),
+                ts: peek.origin_server_ts?,
+                kind: peek.kind.clone(),
+                content,
+            },
+        ))
+    }
+}
+
+/// The latest of the revisions that can replace a message by `sender` of
+/// type `kind`: only its sender can edit a message, and only with an event
+/// of its own type.
+fn latest_revision<'r>(
+    revisions: &'r [Revision],
+    sender: &str,
+    kind: &str,
+) -> Option<&'r Revision> {
+    revisions
+        .iter()
+        .filter(|r| r.sender == sender && r.kind == kind)
+        .fold(None, |latest: Option<&Revision>, r| match latest {
+            Some(latest) if latest.ts >= r.ts => Some(latest),
+            _ => Some(r),
+        })
+}
+
+/// An edit, checked against the message it edits.
+pub(crate) enum Checked {
+    /// The message is not held here: nothing tells whether the edit may
+    /// replace it, nor what it read before.
+    Unknown,
+    /// The edit cannot count: the message was removed or is someone else's;
+    /// or, where a later edit must not be outdone, a later edit of the
+    /// sender's replaced it already.
+    Invalid,
+    Valid {
+        /// What the message read before the edit: the latest earlier edit by
+        /// the sender, or the message itself. `None` when that is not known
+        /// (the message is no text message, or the edit gives it another
+        /// `msgtype`, or two edits came at the same time).
+        previous: Option<serde_json::Value>,
+        /// What it reads now: its latest revision.
+        current: serde_json::Value,
+    },
+}
+
+/// Checks an edit against the message it edits and that message's other
+/// edits, as the event cache holds them (`found`). `superseded`: whether an
+/// edit that a later one replaced already still counts, as it does for the
+/// unread count (what it added stays while the message shows it), but not
+/// for a notification (it is no news).
+fn check_edit(
+    found: Option<&(TimelineEvent, Vec<TimelineEvent>)>,
+    edit: &Edit,
+    superseded: bool,
+) -> Checked {
+    let Some((original, related)) = found else {
+        return Checked::Unknown;
+    };
+    let Some(original_peek) = peek(original) else {
+        return Checked::Unknown;
+    };
+    if original_peek.sender != edit.sender || original_peek.unsigned.redacted_because.is_some() {
+        return Checked::Invalid;
+    }
+    let Some(new_content) = edit.content.get("m.new_content").filter(|c| c.is_object()) else {
+        return Checked::Invalid;
+    };
+    let others: Vec<Revision> = related
+        .iter()
+        .filter(|event| event.event_id() != Some(&*edit.id))
+        .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
+        .filter(|r| r.sender == edit.sender && r.kind == original_peek.kind)
+        .collect();
+    if !superseded && others.iter().any(|r| r.ts > edit.ts) {
+        return Checked::Invalid;
+    }
+    let current = latest_revision(&others, &edit.sender, &original_peek.kind)
+        .filter(|r| r.ts > edit.ts)
+        .map_or_else(|| new_content.clone(), |r| r.content.clone());
+    let msgtype = |content: &serde_json::Value| {
+        content
+            .get("msgtype")
+            .and_then(|t| t.as_str())
+            .map(ToOwned::to_owned)
+    };
+    let previous = (|| {
+        if original_peek.kind != "m.room.message" {
+            return None;
+        }
+        let original_content = full_content(original)?;
+        if msgtype(&original_content) != msgtype(new_content) {
+            return None;
+        }
+        if !superseded && others.iter().any(|r| r.ts == edit.ts) {
+            return None;
+        }
+        let earlier =
+            others
+                .iter()
+                .filter(|r| r.ts < edit.ts)
+                .fold(None, |latest: Option<&Revision>, r| match latest {
+                    Some(latest) if latest.ts >= r.ts => Some(latest),
+                    _ => Some(r),
+                });
+        match earlier {
+            Some(r) => {
+                (msgtype(&r.content) == msgtype(&original_content)).then(|| r.content.clone())
+            }
+            None => Some(original_content),
+        }
+    })();
+    Checked::Valid { previous, current }
 }
 
 /// The content of an event, decrypted.
@@ -477,83 +672,40 @@ pub(crate) fn edited(content: &serde_json::Value) -> Option<OwnedEventId> {
     OwnedEventId::try_from(relation.get("event_id")?.as_str()?).ok()
 }
 
-/// The content of the message as it read before an edit, from the room's
-/// event cache, unless a later edit of the sender's replaced it already;
-/// see `revision_before`. For a notification about the edit.
-pub(crate) async fn revision_before_edit(
+/// Checks an edit that a sync brought, against the message it edits and its
+/// other edits as the room's event cache holds them; see `check_edit`. For a
+/// notification about the edit: an edit a later one replaced is no news.
+pub(crate) async fn check_new_edit(
     room: &Room,
     target: &EventId,
     edit_id: &str,
     sender: &str,
     edit: &TimelineEvent,
-) -> Option<serde_json::Value> {
-    let ts = ts_of(edit)?;
-    let edit_id = OwnedEventId::try_from(edit_id).ok()?;
-    let msgtype = full_content(edit)
-        .and_then(|content| msgtype_of_replacement(&content).map(ToOwned::to_owned));
-    let (cache, _handles) = crate::util::room_event_cache(room).await?;
-    revision_before(
-        &cache,
-        target,
-        &edit_id,
-        sender,
-        ts,
-        msgtype.as_deref(),
-        false,
-    )
-    .await
-}
-
-/// The `msgtype` an edit gives the message.
-fn msgtype_of_replacement(content: &serde_json::Value) -> Option<&str> {
-    content.get("m.new_content")?.get("msgtype")?.as_str()
-}
-
-/// The content of the message as it read before the edit: the latest
-/// earlier edit by the same sender, or the message itself. `None` when the
-/// message is not known, was removed, is someone else's, or the edit gives
-/// it another `msgtype`; and, unless `superseded` is allowed, when a later
-/// edit of the sender's replaces this one: what it adds is no news then.
-async fn revision_before(
-    cache: &RoomEventCache,
-    target: &EventId,
-    edit_id: &EventId,
-    sender: &str,
-    edit_ts: u64,
-    msgtype: Option<&str>,
-    superseded: bool,
-) -> Option<serde_json::Value> {
-    let (original, related) = cache
+) -> Checked {
+    let (Some(ts), Ok(id), Some(content)) = (
+        ts_of(edit),
+        OwnedEventId::try_from(edit_id),
+        full_content(edit),
+    ) else {
+        return Checked::Invalid;
+    };
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return Checked::Unknown;
+    };
+    let found = cache
         .find_event_with_relations(target, Some(vec![RelationType::Replacement]))
         .await
-        .ok()??;
-    let original_peek = peek(&original)?;
-    if original_peek.sender != sender || original_peek.unsigned.redacted_because.is_some() {
-        return None;
-    }
-    let original_content = full_content(&original)?;
-    if original_content.get("msgtype").and_then(|t| t.as_str()) != msgtype {
-        return None;
-    }
-    let edits: Vec<_> = related
-        .iter()
-        .filter(|event| event.event_id() != Some(edit_id))
-        .filter_map(|event| Some((peek(event)?, event)))
-        .filter(|(peek, _)| peek.sender == sender && peek.unsigned.redacted_because.is_none())
-        .collect();
-    let later = |ts: Option<u64>| ts.is_some_and(|ts| ts >= edit_ts);
-    if !superseded && edits.iter().any(|(peek, _)| later(peek.origin_server_ts)) {
-        return None;
-    }
-    let earlier = edits
-        .iter()
-        .filter(|(peek, _)| peek.origin_server_ts.is_some_and(|ts| ts < edit_ts))
-        .max_by_key(|(peek, _)| peek.origin_server_ts)
-        .map(|(_, event)| *event);
-    match earlier {
-        Some(event) => full_content(event)?.get("m.new_content").cloned(),
-        None => Some(original_content),
-    }
+        .ok()
+        .flatten();
+    let edit = Edit {
+        id,
+        target: target.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        event_type: String::new(),
+        content,
+    };
+    check_edit(found.as_ref(), &edit, false)
 }
 
 /// Where marking a room as read puts its marks, from the room's events newest
@@ -710,49 +862,28 @@ async fn read_up_to(
 
 /// A reply in a thread, as the scan found it.
 struct Reply {
+    id: Option<OwnedEventId>,
     ts: u64,
     own: bool,
     /// What it adds to the counts when it is unread.
     counts: Counts,
 }
 
-/// Counts the thread replies the account has not read, among the events held
-/// in memory; `None` when none is held. A reply is read when it is no later
-/// than the room's unthreaded receipt, the thread's own receipt, or the
-/// account's own latest reply in the thread.
-async fn thread_counts(room: &Room, cache: &RoomEventCache, tally: &Tally<'_>) -> Option<Counts> {
-    let user = room.own_user_id();
-
-    // The replies held in memory come first: most rooms have none, and then
-    // no receipt needs to be read from the store.
-    let mut threads: BTreeMap<OwnedEventId, Vec<Reply>> = BTreeMap::new();
-    let mut scanned = 0;
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            scanned += 1;
-            if scanned > SCAN_LIMIT {
-                return Some(());
-            }
-            let peek = peek(event)?;
-            let ts = peek.origin_server_ts?;
-            let root = thread_root(&peek)?;
-            let own = peek.sender == user.as_str();
-            let counts = match tally.event(event, &peek) {
-                Tallied::Counts(counts) if !own => counts,
-                _ => Counts::default(),
-            };
-            threads
-                .entry(root)
-                .or_default()
-                .push(Reply { ts, own, counts });
-            None
-        })
-        .await;
-
+/// Counts the thread replies the account has not read, among those the
+/// look at the room found, and gives the unread ones. A reply is read when
+/// it is no later than the room's unthreaded receipt, the thread's own
+/// receipt, or the account's own latest reply in the thread.
+async fn thread_counts(
+    room: &Room,
+    cache: &RoomEventCache,
+    threads: BTreeMap<OwnedEventId, Vec<Reply>>,
+    unread: &mut HashSet<OwnedEventId>,
+) -> Counts {
     let mut counts = Counts::default();
     if threads.is_empty() {
-        return None;
+        return counts;
     }
+    let user = room.own_user_id();
     // A receipt for the room as a whole covers the thread replies before it.
     let room_read = read_up_to(room, cache, &ReceiptThread::Unthreaded, user).await;
     for (root, replies) in threads {
@@ -762,90 +893,229 @@ async fn thread_counts(room: &Room, cache: &RoomEventCache, tally: &Tally<'_>) -
         for reply in &replies {
             if !reply.own && read.is_none_or(|read| reply.ts > read) {
                 counts = counts.plus(reply.counts);
+                unread.extend(reply.id.clone());
             }
         }
     }
-    Some(counts)
+    counts
 }
 
-/// The receipt for the room as a whole that is furthest on, among those
-/// whose event is held in memory: the account's stored receipts and the one
-/// the SDK counts from. `Some(time)` when it names a thread reply.
-///
-/// An unthreaded receipt on a thread reply marks everything before it read,
-/// threads and the room's own timeline alike. Marking a room as read here
-/// and in other clients (Element) puts one there, and so does Continuwuity,
-/// which keeps one receipt per user and drops its thread. The SDK counts the
-/// room's own timeline only from a receipt on an event of that timeline, and
-/// otherwise counts every message it holds.
-async fn receipt_on_thread_reply(room: &Room, cache: &RoomEventCache) -> Option<u64> {
-    let user = room.own_user_id();
-    let mut wanted: HashSet<OwnedEventId> = HashSet::new();
-    for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
-            if let Ok(Some((event_id, _))) = room
-                .load_user_receipt(receipt_type.clone(), &thread, user)
-                .await
-            {
-                wanted.insert(event_id);
+/// The account's read receipts for a room as a whole, public and private,
+/// with the one the SDK counts from: one value that changes whenever any of
+/// them moves. Counts the homeserver sent, and what was found about them,
+/// hold only for the receipts they came with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Receipts(Vec<OwnedEventId>);
+
+impl Receipts {
+    fn new(mut ids: Vec<OwnedEventId>) -> Self {
+        ids.sort();
+        ids.dedup();
+        Self(ids)
+    }
+
+    async fn of(room: &Room) -> Self {
+        let user = room.own_user_id();
+        let mut ids = Vec::new();
+        for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+            for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+                if let Ok(Some((event_id, _))) = room
+                    .load_user_receipt(receipt_type.clone(), &thread, user)
+                    .await
+                {
+                    ids.push(event_id);
+                }
             }
         }
+        if let Some(active) = room.read_receipts().latest_active {
+            ids.push(active.event_id);
+        }
+        Self::new(ids)
     }
-    if let Some(active) = room.read_receipts().latest_active {
-        wanted.insert(active.event_id);
-    }
-    if wanted.is_empty() {
-        return None;
-    }
-    // (time, is a thread reply) of each receipt found.
-    let mut found: Vec<(u64, bool)> = Vec::new();
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            let event_id = event.event_id()?;
-            if wanted.remove(event_id)
-                && let Some(peek) = peek(event)
-                && let Some(ts) = peek.origin_server_ts
-            {
-                found.push((ts, thread_root(&peek).is_some()));
-            }
-            wanted.is_empty().then_some(())
-        })
-        .await;
-    // The furthest on wins; on a tie, the SDK's own count stands.
-    let (ts, reply) = found.into_iter().max_by_key(|&(ts, reply)| (ts, !reply))?;
-    reply.then_some(ts)
 }
 
-/// Counts the room's own timeline after the given time, among the events
-/// held in memory, as the SDK counts from a receipt: back to the account's
-/// own latest message at most, which is read by having been written.
-async fn main_counts_after(
-    room: &Room,
-    cache: &RoomEventCache,
-    read: u64,
-    tally: &Tally<'_>,
-) -> Counts {
-    let user = room.own_user_id().as_str();
-    let mut counts = Counts::default();
-    let mut edits = Vec::new();
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            let peek = peek(event)?;
-            if thread_root(&peek).is_some() {
-                return None;
+/// A room's events as the event cache held them at one moment, looked at
+/// once from the newest back.
+struct Snapshot {
+    /// The room's own timeline after the read receipt the SDK counts from,
+    /// back to the account's own latest message, or everything held when
+    /// neither is: newest first, each with its time.
+    main: Vec<(Option<u64>, Option<OwnedEventId>, Tallied)>,
+    /// The thread replies among the newest `SCAN_LIMIT` events, by thread.
+    replies: BTreeMap<OwnedEventId, Vec<Reply>>,
+    /// The receipts of `Receipts` whose events are held: (time, names a
+    /// thread reply).
+    found: Vec<(u64, bool)>,
+    /// The read receipt the SDK counts from.
+    receipt: Option<OwnedEventId>,
+    /// The newest event held.
+    newest: Option<OwnedEventId>,
+    /// The receipt's event is held in memory, and with it the history from
+    /// there to the newest event: when a sync skips events, the SDK puts a
+    /// gap after what it held and unloads everything before the gap, and
+    /// paging back fills the gap before it loads older events again. A
+    /// message of the account's own reads what came before it, as a receipt
+    /// does.
+    held: bool,
+}
+
+impl Snapshot {
+    /// The time of the receipt for the room as a whole that is furthest on,
+    /// when it names a thread reply.
+    ///
+    /// An unthreaded receipt on a thread reply marks everything before it
+    /// read, threads and the room's own timeline alike. Marking a room as
+    /// read here and in other clients (Element) puts one there, and so does
+    /// Continuwuity, which keeps one receipt per user and drops its thread.
+    /// The SDK counts the room's own timeline only from a receipt on an
+    /// event of that timeline, and otherwise counts every message it holds.
+    /// The receipt's event is held, so the history after it is complete.
+    fn read_on_thread_reply(&self) -> Option<u64> {
+        // The furthest on wins; on a tie, the SDK's own count stands.
+        let (ts, reply) = self
+            .found
+            .iter()
+            .copied()
+            .max_by_key(|&(ts, reply)| (ts, !reply))?;
+        reply.then_some(ts)
+    }
+
+    /// The room's own timeline: all of what was looked at, or only what came
+    /// after the given time. The messages counted go into `unread`.
+    fn main(
+        &mut self,
+        after: Option<u64>,
+        unread: &mut HashSet<OwnedEventId>,
+    ) -> (Counts, Vec<Edit>) {
+        let mut counts = Counts::default();
+        let mut edits = Vec::new();
+        for (ts, id, tallied) in std::mem::take(&mut self.main) {
+            if let Some(read) = after
+                && ts.is_none_or(|ts| ts <= read)
+            {
+                continue;
             }
-            let ts = peek.origin_server_ts?;
-            if ts <= read || peek.sender == user {
-                return Some(());
-            }
-            match tally.event(event, &peek) {
-                Tallied::Counts(more) => counts = counts.plus(more),
+            match tallied {
+                Tallied::Counts(more) => {
+                    counts = counts.plus(more);
+                    unread.extend(id);
+                }
                 Tallied::Edit(edit) => edits.push(edit),
             }
+        }
+        (counts, edits)
+    }
+}
+
+/// Looks at the events the room holds in memory once, from the newest back:
+/// the room's own timeline after the read receipt, whether the receipt's
+/// event is held, the thread replies, and which of the account's receipts
+/// are held. The SDK chooses its receipt while it changes the events it
+/// holds, under the lock that a look at those events takes too: read under
+/// that lock, the receipt belongs to the events looked at. Read apart, a gap
+/// that unloads the history, or a page that brings the receipt in, could
+/// fall between them.
+///
+/// What is worked out after the look (the receipts of single threads, the
+/// text an edit replaced) cannot change what it decided about the history:
+/// it only counts events that it found, and anything that changes it (a
+/// receipt, an edit, a page of history) has the room counted again.
+async fn snapshot(
+    room: &Room,
+    cache: &RoomEventCache,
+    tally: &Tally<'_>,
+    receipts: &Receipts,
+) -> Snapshot {
+    let user = room.own_user_id().as_str();
+    let mut snapshot = Snapshot {
+        main: Vec::new(),
+        replies: BTreeMap::new(),
+        found: Vec::new(),
+        receipt: None,
+        newest: None,
+        held: false,
+    };
+    let mut wanted: HashSet<&EventId> = receipts.0.iter().map(AsRef::as_ref).collect();
+    // The edits seen so far, newer than what comes next, by the message they
+    // edit.
+    let mut revisions: HashMap<OwnedEventId, Vec<Revision>> = HashMap::new();
+    let mut first = true;
+    let mut main_done = false;
+    let mut scanned = 0;
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if first {
+                first = false;
+                snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+                snapshot.newest = event.event_id().map(ToOwned::to_owned);
+            }
+            scanned += 1;
+            if main_done && scanned > SCAN_LIMIT {
+                return Some(());
+            }
+            let peeked = peek(event);
+            if let Some(event_id) = event.event_id()
+                && wanted.remove(event_id)
+                && let Some(ts) = peeked.as_ref().and_then(|p| p.origin_server_ts)
+            {
+                let reply = peeked.as_ref().is_some_and(|p| thread_root(p).is_some());
+                snapshot.found.push((ts, reply));
+            }
+            if !main_done
+                && snapshot.receipt.is_some()
+                && event.event_id() == snapshot.receipt.as_deref()
+            {
+                snapshot.held = true;
+                main_done = true;
+                return None;
+            }
+            let peek = peeked?;
+            if let Some((target, revision)) = Revision::of(event, &peek) {
+                revisions.entry(target).or_default().push(revision);
+            }
+            let revision = event
+                .event_id()
+                .and_then(|id| revisions.get(id))
+                .and_then(|revisions| latest_revision(revisions, &peek.sender, &peek.kind));
+            if let Some(root) = thread_root(&peek) {
+                if scanned <= SCAN_LIMIT
+                    && let Some(ts) = peek.origin_server_ts
+                {
+                    let own = peek.sender == user;
+                    let counts = match tally.event(event, &peek, revision) {
+                        Tallied::Counts(counts) if !own => counts,
+                        _ => Counts::default(),
+                    };
+                    snapshot.replies.entry(root).or_default().push(Reply {
+                        id: event.event_id().map(ToOwned::to_owned),
+                        ts,
+                        own,
+                        counts,
+                    });
+                }
+                return None;
+            }
+            if main_done {
+                return None;
+            }
+            if peek.sender == user {
+                snapshot.held = snapshot.receipt.is_some();
+                main_done = true;
+                return None;
+            }
+            snapshot.main.push((
+                peek.origin_server_ts,
+                event.event_id().map(ToOwned::to_owned),
+                tally.event(event, &peek, revision),
+            ));
             None
         })
         .await;
-    counts.plus(tally.edits(cache, edits).await)
+    if first {
+        // Nothing held at all.
+        snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+    }
+    snapshot
 }
 
 /// What is unread in a room, each event counted by the rules
@@ -870,16 +1140,28 @@ pub(crate) async fn counts(
         user_id: room.own_user_id(),
         display_name: name.as_deref(),
     };
-    let tally = Tally::new(rules, kind, me, room.room_id(), &chases.matcher);
-    // Most rooms hold no thread reply, and then no receipt can name one.
-    let threads = thread_counts(room, &cache, &tally).await;
-    if threads.is_some()
-        && let Some(read) = receipt_on_thread_reply(room, &cache).await
-    {
-        return main_counts_after(room, &cache, read, &tally)
-            .await
-            .plus(threads.unwrap_or_default());
+    let room_id = room.room_id();
+    let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
+    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted);
+    let receipts = Receipts::of(room).await;
+    let mut snapshot = snapshot(room, &cache, &tally, &receipts).await;
+    let mut unread = HashSet::new();
+    let replies = std::mem::take(&mut snapshot.replies);
+    let threads = thread_counts(room, &cache, replies, &mut unread).await;
+    let encrypted = room.encryption_state().is_encrypted();
+    let newest = snapshot.newest.clone();
+    if let Some(read) = snapshot.read_on_thread_reply() {
+        // The receipt's event is held, and the history after it with it.
+        let (main, edits) = snapshot.main(Some(read), &mut unread);
+        let edits = tally.edits(&cache, edits, &unread).await;
+        let own = main.plus(edits).plus(threads);
+        let shown = chases.held(room_id, &receipts, own, newest.as_deref(), encrypted);
+        return chases.floor(room_id, &receipts, shown, true);
     }
+    let (main, edits) = snapshot.main(None, &mut unread);
+    let own = main
+        .plus(tally.edits(&cache, edits, &unread).await)
+        .plus(threads);
     // The SDK counts from the event its read receipt names, among the events
     // it holds in memory. After a gap in the sync (the device was off, asleep
     // or offline, or a busy room got more than a sync brings back), the SDK
@@ -887,33 +1169,19 @@ pub(crate) async fn counts(
     // them, and from the next event on it counts only what came since the
     // gap: too few. The history back to the receipt is fetched; until it is
     // there, the room is behind.
-    let mut snapshot = snapshot(room, &cache, &tally).await;
-    let edits = std::mem::take(&mut snapshot.edits);
-    let counts = snapshot
-        .counts
-        .plus(tally.edits(&cache, edits).await)
-        .plus(threads.unwrap_or_default());
-    let room_id = room.room_id();
     let Some(receipt) = snapshot.receipt else {
         // No receipt at all: everything held counts, and more may come.
-        return counts.at_least(chases.server_floor(room, None));
+        return own.at_least(chases.server_floor(room, &receipts, encrypted));
     };
     if snapshot.held {
-        let encrypted = room.encryption_state().is_encrypted();
-        let shown = chases.held(
-            room_id,
-            &receipt,
-            counts,
-            snapshot.newest.as_deref(),
-            encrypted,
-        );
-        return chases.floor(room_id, &receipt, shown, true);
+        let shown = chases.held(room_id, &receipts, own, newest.as_deref(), encrypted);
+        return chases.floor(room_id, &receipts, shown, true);
     }
     if chase {
         chases.start(room_id, &receipt, cache.clone());
     }
-    let counts = counts.at_least(chases.server_floor(room, Some(&receipt)));
-    chases.floor(room_id, &receipt, counts, false)
+    let own = own.at_least(chases.server_floor(room, &receipts, encrypted));
+    chases.floor(room_id, &receipts, own, false)
 }
 
 /// The SDK's counts of the room's own timeline.
@@ -923,76 +1191,6 @@ fn sdk_counts(room: &Room) -> Counts {
         notifications: clamp_u32(room.num_unread_notifications()),
         mentions: clamp_u32(room.num_unread_mentions()),
     }
-}
-
-/// A room's counts and events as the event cache held them at one moment.
-struct Snapshot {
-    /// The counts of the room's own timeline after the receipt, or of
-    /// everything held when the receipt is not.
-    counts: Counts,
-    /// Edits among those events, to be counted against the text before them.
-    edits: Vec<Edit>,
-    /// The read receipt the SDK counts from.
-    receipt: Option<OwnedEventId>,
-    /// The newest event held.
-    newest: Option<OwnedEventId>,
-    /// The receipt's event is held in memory, and with it the history from
-    /// there to the newest event: when a sync skips events, the SDK puts a
-    /// gap after what it held and unloads everything before the gap, and
-    /// paging back fills the gap before it loads older events again. A
-    /// message of the account's own reads what came before it, as a receipt
-    /// does.
-    held: bool,
-}
-
-/// Counts the room's own timeline after the read receipt, and finds whether
-/// the receipt's event is held, all at once. The SDK chooses its receipt
-/// while it changes the events it holds, under the lock that a look at
-/// those events takes too: read under that lock, the receipt belongs to the
-/// events looked at. Read apart, a gap that unloads the history, or a page
-/// that brings the receipt in, could fall between them.
-async fn snapshot(room: &Room, cache: &RoomEventCache, tally: &Tally<'_>) -> Snapshot {
-    let user = room.own_user_id().as_str();
-    let mut snapshot = Snapshot {
-        counts: Counts::default(),
-        edits: Vec::new(),
-        receipt: None,
-        newest: None,
-        held: false,
-    };
-    let mut first = true;
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            if first {
-                first = false;
-                snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
-                snapshot.newest = event.event_id().map(ToOwned::to_owned);
-            }
-            if snapshot.receipt.is_some() && event.event_id() == snapshot.receipt.as_deref() {
-                snapshot.held = true;
-                return Some(());
-            }
-            let peek = peek(event)?;
-            // Thread replies are counted with their threads.
-            if thread_root(&peek).is_some() {
-                return None;
-            }
-            if peek.sender == user {
-                snapshot.held = snapshot.receipt.is_some();
-                return Some(());
-            }
-            match tally.event(event, &peek) {
-                Tallied::Counts(more) => snapshot.counts = snapshot.counts.plus(more),
-                Tallied::Edit(edit) => snapshot.edits.push(edit),
-            }
-            None
-        })
-        .await;
-    if first {
-        // Nothing held at all.
-        snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
-    }
-    snapshot
 }
 
 /// The homeserver's counts. Synapse's sliding sync does not give any: they
@@ -1065,16 +1263,8 @@ const CHASES_AT_ONCE: usize = 4;
 /// How long a room waits after paging back failed before it is tried
 /// again.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
-/// After how many more syncs with rooms in them the homeserver's count stops
-/// being a floor in a room it said nothing more about. A homeserver that
-/// counted messages it had not delivered yet delivers them with the next
-/// sync; a count still higher than the room's after that is not about
-/// messages to come (a message the homeserver counted was redacted, or its
-/// rules differ from the SDK's).
-const SENT_FOR_SYNCS: u64 = 2;
-
-/// The homeserver's counts of a room as a sync brought them, with where the
-/// room was then.
+/// The homeserver's counts of a room as the last sync that delivered events
+/// of the room brought them, with where the room was then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     counts: Counts,
@@ -1083,34 +1273,64 @@ struct Sent {
     /// the counts include what comes after this event, not only what came
     /// before it.
     at: Option<OwnedEventId>,
-    /// The read receipt the room had when they came. Counts from before the
-    /// receipt moved are not about it.
-    receipt: Option<OwnedEventId>,
-    /// The sync they came with.
-    sync: u64,
+    /// The account's receipts when they came. Counts from before a receipt
+    /// moved are not about it.
+    receipts: Receipts,
+    /// A later sync brought the room without new events, so every event the
+    /// counts are about has arrived: a homeserver delivers a room's events
+    /// in order, and the next sync about the room starts where the counts
+    /// were taken. Counts still above the room's are not about events to
+    /// come then (a redacted message, which Tuwunel and Continuwuity keep
+    /// counting, or rules that differ from the SDK's).
+    settled: bool,
+}
+
+/// What one sync said about a room.
+struct SentNow {
+    /// The counts the sync gave.
+    counts: Counts,
+    /// The newest event it delivered, if it delivered any.
+    newest: Option<OwnedEventId>,
+    /// It delivered a redaction. Tuwunel and Continuwuity keep counting a
+    /// redacted message, so counts above the room's are no news then.
+    redaction: bool,
+    /// The account's receipts after it; `None` when they were not looked up,
+    /// as for counts of zero, which are no floor.
+    receipts: Option<Receipts>,
+    /// The counts the room took in last: those of the latest sync that
+    /// brought the room itself, not only a typing notice or account data,
+    /// which come with counts of zero.
+    stored: Counts,
 }
 
 impl Sent {
-    /// Takes in what a sync said about a room: the counts it gave, the newest
-    /// event it delivered, if any, and the room's receipt after it. Counts
-    /// that came again with no new event are the same counts, as old as the
-    /// first time and about the same receipt.
-    fn update(
-        sent: Option<&Sent>,
-        counts: Counts,
-        newest: Option<OwnedEventId>,
-        receipt: Option<OwnedEventId>,
-        sync: u64,
-    ) -> Sent {
-        let at = newest.or_else(|| sent.and_then(|sent| sent.at.clone()));
-        match sent {
-            Some(sent) if sent.at == at && sent.counts == counts => sent.clone(),
-            _ => Sent {
-                counts,
-                at,
-                receipt,
-                sync,
-            },
+    /// Takes in what a sync said about a room. Counts come only with events:
+    /// a sync that brings the room for its receipts, a typing notice or its
+    /// account data says nothing new about them (and for the last two the
+    /// SDK reports counts of zero). It still tells that the events the
+    /// counts were about have arrived, unless the room was not in it at
+    /// all. A moved receipt takes the counts the room has now.
+    fn update(sent: Option<&Sent>, now: SentNow) -> Option<Sent> {
+        if let Some(newest) = now.newest {
+            return Some(Sent {
+                counts: now.counts,
+                at: Some(newest),
+                receipts: now.receipts.unwrap_or_default(),
+                settled: now.redaction,
+            });
+        }
+        let sent = sent?;
+        match now.receipts {
+            Some(receipts) if receipts != sent.receipts => Some(Sent {
+                counts: now.stored,
+                at: sent.at.clone(),
+                receipts,
+                settled: true,
+            }),
+            _ => Some(Sent {
+                settled: sent.settled || now.counts == now.stored,
+                ..sent.clone()
+            }),
         }
     }
 }
@@ -1125,32 +1345,29 @@ impl Sent {
 /// come only with the next sync, and the room's own count catches up when
 /// those arrive. They are no floor once later events are held, nor in an
 /// encrypted room, where the homeserver counts events the rules leave out
-/// and cannot see mentions, nor once the receipt has moved since they came
-/// (a room marked as read). Counts still above the room's after
-/// `SENT_FOR_SYNCS` more syncs are not about events to come: what they count
-/// beyond the room becomes the excess, taken off later counts until the
-/// receipt moves.
+/// and cannot see mentions, nor once a receipt has moved since they came (a
+/// room read here or elsewhere). Counts still above the room's once they
+/// have settled are not about events to come: what they count beyond the
+/// room becomes the excess, taken off later counts until a receipt moves.
 fn held_counts(
     own: Counts,
-    receipt: &EventId,
+    receipts: &Receipts,
     sent: Option<&Sent>,
     excess: Counts,
     newest: Option<&EventId>,
-    sync: u64,
     encrypted: bool,
 ) -> (Counts, Option<Counts>) {
     let Some(sent) = sent.filter(|_| !encrypted) else {
         return (own, None);
     };
-    if sent.at.is_none() || sent.at.as_deref() != newest || sent.receipt.as_deref() != Some(receipt)
-    {
+    if sent.at.is_none() || sent.at.as_deref() != newest || sent.receipts != *receipts {
         return (own, None);
     }
     let floor = sent.counts.minus(excess);
     if own.covers(floor) {
         return (own, None);
     }
-    if sync >= sent.sync + SENT_FOR_SYNCS {
+    if sent.settled {
         return (own, Some(excess.plus(floor.minus(own))));
     }
     (own.at_least(floor), None)
@@ -1181,17 +1398,15 @@ enum Chase {
 pub(crate) struct Chases {
     /// Per room: the receipt it was last paged back to, and how that went.
     chased: Arc<Mutex<HashMap<OwnedRoomId, (OwnedEventId, Chase)>>>,
-    /// Per room: its read receipt, and the counts last shown for it while
-    /// the receipt was held, or the highest shown since.
-    floors: Mutex<HashMap<OwnedRoomId, (OwnedEventId, Counts)>>,
+    /// Per room: its receipts, and the counts last shown for them while the
+    /// receipt was held, or the highest shown since.
+    floors: Mutex<HashMap<OwnedRoomId, (Receipts, Counts)>>,
     /// Per room: the homeserver's counts as the syncs of this run brought
     /// them.
     sent: Mutex<HashMap<OwnedRoomId, Sent>>,
     /// Per room: what the homeserver was found to count beyond the room, for
-    /// the read receipt it was found with.
-    excess: Mutex<HashMap<OwnedRoomId, (OwnedEventId, Counts)>>,
-    /// How many syncs with rooms in them have been taken in.
-    syncs: AtomicU64,
+    /// the receipts it was found with.
+    excess: Mutex<HashMap<OwnedRoomId, (Receipts, Counts)>>,
     /// Rooms a sync brought, once their counts from it are taken in; `None`
     /// when syncs were missed.
     synced: broadcast::Sender<Option<Vec<OwnedRoomId>>>,
@@ -1211,7 +1426,6 @@ impl Default for Chases {
             floors: Mutex::default(),
             sent: Mutex::default(),
             excess: Mutex::default(),
-            syncs: AtomicU64::default(),
             synced: broadcast::channel(64).0,
             matcher: Matcher::default(),
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
@@ -1221,16 +1435,33 @@ impl Default for Chases {
 }
 
 impl Chases {
+    /// Which rooms of a sync need their receipts looked up to take in what
+    /// it said about them: those it brought counts for with events, and
+    /// those whose counts it may settle or replace.
+    fn want_receipts(&self, updates: &RoomUpdates) -> Vec<OwnedRoomId> {
+        let sent = self.sent.lock().unwrap();
+        updates
+            .joined
+            .iter()
+            .filter(|(room_id, update)| {
+                let counted = update.unread_notifications.notification_count > 0
+                    || update.unread_notifications.highlight_count > 0;
+                (counted && !update.timeline.events.is_empty()) || sent.contains_key(*room_id)
+            })
+            .map(|(room_id, _)| room_id.clone())
+            .collect()
+    }
+
     /// Takes in a sync's counts: for each room, the homeserver's counts, the
-    /// newest event the sync delivered and the room's receipt after it
-    /// (`receipt_of`). Rooms whose counts from an earlier sync stop being a
-    /// floor now are counted again too.
+    /// newest event the sync delivered, the room's receipts after it (as
+    /// `want_receipts` asked for), and the counts the room took in
+    /// (`stored`). Gives the rooms to count again.
     fn take_in(
         &self,
         updates: &RoomUpdates,
-        receipt_of: impl Fn(&RoomId) -> Option<OwnedEventId>,
+        mut receipts: HashMap<OwnedRoomId, Receipts>,
+        stored: impl Fn(&RoomId) -> Counts,
     ) -> Vec<OwnedRoomId> {
-        let sync = self.syncs.fetch_add(1, Ordering::Relaxed) + 1;
         let mut sent = self.sent.lock().unwrap();
         for (room_id, update) in &updates.joined {
             let counts = update.unread_notifications;
@@ -1240,30 +1471,36 @@ impl Chases {
                 notifications,
                 mentions: clamp_u32(counts.highlight_count),
             };
-            let newest = update
-                .timeline
-                .events
+            let events = &update.timeline.events;
+            let newest = events
                 .iter()
                 .rev()
                 .find_map(|event| event.event_id().map(ToOwned::to_owned));
-            let receipt = receipt_of(room_id);
-            let updated = Sent::update(sent.get(room_id), counts, newest, receipt, sync);
-            sent.insert(room_id.clone(), updated);
+            let redaction = events.iter().any(|event| {
+                event
+                    .raw()
+                    .get_field::<String>("type")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some("m.room.redaction")
+            });
+            let now = SentNow {
+                counts,
+                newest,
+                redaction,
+                receipts: receipts.remove(room_id),
+                stored: stored(room_id),
+            };
+            match Sent::update(sent.get(room_id), now) {
+                Some(updated) => sent.insert(room_id.clone(), updated),
+                None => sent.remove(room_id),
+            };
         }
         for room_id in updates.left.keys() {
             sent.remove(room_id);
         }
-        let mut touched: Vec<OwnedRoomId> = updates.joined.keys().cloned().collect();
-        touched.extend(
-            sent.iter()
-                .filter(|(room_id, s)| {
-                    s.sync + SENT_FOR_SYNCS == sync
-                        && s.counts != Counts::default()
-                        && !updates.joined.contains_key(*room_id)
-                })
-                .map(|(room_id, _)| room_id.clone()),
-        );
-        touched
+        updates.joined.keys().cloned().collect()
     }
 
     /// Forgets the homeserver's counts for a room this device has just marked
@@ -1275,21 +1512,28 @@ impl Chases {
     }
 
     /// The homeserver's counts as a floor for a room that is behind: what
-    /// the syncs of this run brought, less what it was found to count beyond
-    /// the room; the stored counts before the first sync.
-    fn server_floor(&self, room: &Room, receipt: Option<&EventId>) -> Counts {
-        let sent = self.sent.lock().unwrap().get(room.room_id()).cloned();
-        let Some(sent) = sent else {
-            return server_counts(room);
-        };
-        sent.counts.minus(self.excess(room.room_id(), receipt))
+    /// the syncs of this run brought for the receipts the room has now, less
+    /// what it was found to count beyond the room; the stored counts before
+    /// a sync brought events of the room. None in an encrypted room, where
+    /// the homeserver counts events the rules leave out and cannot see
+    /// mentions.
+    fn server_floor(&self, room: &Room, receipts: &Receipts, encrypted: bool) -> Counts {
+        if encrypted {
+            return Counts::default();
+        }
+        let excess = self.excess(room.room_id(), receipts);
+        match self.sent.lock().unwrap().get(room.room_id()) {
+            Some(sent) if sent.receipts == *receipts => sent.counts.minus(excess),
+            Some(_) => Counts::default(),
+            None => server_counts(room).minus(excess),
+        }
     }
 
-    /// What the homeserver was found to count beyond the room, for this
-    /// receipt.
-    fn excess(&self, room_id: &RoomId, receipt: Option<&EventId>) -> Counts {
-        match (self.excess.lock().unwrap().get(room_id), receipt) {
-            (Some((at, excess)), Some(receipt)) if at == receipt => *excess,
+    /// What the homeserver was found to count beyond the room, for these
+    /// receipts.
+    fn excess(&self, room_id: &RoomId, receipts: &Receipts) -> Counts {
+        match self.excess.lock().unwrap().get(room_id) {
+            Some((at, excess)) if at == receipts => *excess,
             _ => Counts::default(),
         }
     }
@@ -1299,21 +1543,19 @@ impl Chases {
     fn held(
         &self,
         room_id: &RoomId,
-        receipt: &EventId,
+        receipts: &Receipts,
         own: Counts,
         newest: Option<&EventId>,
         encrypted: bool,
     ) -> Counts {
         let sent = self.sent.lock().unwrap().get(room_id).cloned();
-        let excess = self.excess(room_id, Some(receipt));
-        let sync = self.syncs.load(Ordering::Relaxed);
-        let (shown, found) =
-            held_counts(own, receipt, sent.as_ref(), excess, newest, sync, encrypted);
+        let excess = self.excess(room_id, receipts);
+        let (shown, found) = held_counts(own, receipts, sent.as_ref(), excess, newest, encrypted);
         if let Some(found) = found {
             self.excess
                 .lock()
                 .unwrap()
-                .insert(room_id.to_owned(), (receipt.to_owned(), found));
+                .insert(room_id.to_owned(), (receipts.clone(), found));
         }
         shown
     }
@@ -1414,29 +1656,29 @@ impl Chases {
         }));
     }
 
-    /// The counts to show for a room with the given receipt. `held`: the
+    /// The counts to show for a room with the given receipts. `held`: the
     /// receipt is held, so the counts are right, and they become the floor.
     /// Otherwise the room is behind, and its count is never lower than shown
-    /// before for the same receipt: what the SDK counts after a gap is only
+    /// before for the same receipts: what the SDK counts after a gap is only
     /// what came since, and the pages fetched meanwhile come in newest first.
-    /// A newer receipt (the room was read) starts afresh.
-    fn floor(&self, room_id: &RoomId, receipt: &EventId, counts: Counts, held: bool) -> Counts {
+    /// A moved receipt (the room was read) starts afresh.
+    fn floor(&self, room_id: &RoomId, receipts: &Receipts, counts: Counts, held: bool) -> Counts {
         let mut floors = self.floors.lock().unwrap();
         if held {
             if counts == Counts::default() {
                 floors.remove(room_id);
             } else {
-                floors.insert(room_id.to_owned(), (receipt.to_owned(), counts));
+                floors.insert(room_id.to_owned(), (receipts.clone(), counts));
             }
             return counts;
         }
         match floors.get_mut(room_id) {
-            Some((at, highest)) if *at == *receipt => {
+            Some((at, highest)) if at == receipts => {
                 *highest = highest.at_least(counts);
                 *highest
             }
             _ => {
-                floors.insert(room_id.to_owned(), (receipt.to_owned(), counts));
+                floors.insert(room_id.to_owned(), (receipts.clone(), counts));
                 counts
             }
         }
@@ -1459,21 +1701,29 @@ pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Recei
                 // list says the sync has been applied.
                 let live = active.has_synced();
                 forget_renamed(&active, &updates);
-                let touched = chases.take_in(&updates, |room_id| {
-                    let room = active.client.get_room(room_id)?;
-                    room.read_receipts().latest_active.map(|r| r.event_id)
+                let mut receipts = HashMap::new();
+                for room_id in chases.want_receipts(&updates) {
+                    if let Some(room) = active.client.get_room(&room_id) {
+                        receipts.insert(room_id, Receipts::of(&room).await);
+                    }
+                }
+                let touched = chases.take_in(&updates, receipts, |room_id| {
+                    active
+                        .client
+                        .get_room(room_id)
+                        .map(|room| server_counts(&room))
+                        .unwrap_or_default()
                 });
                 let _ = chases.synced.send(Some(touched));
                 if live {
                     super::notifications::announce(&active, &updates).await;
                 }
             }
-            Err(RecvError::Lagged(missed)) => {
-                // Counts that came with the missed syncs are not known: what
-                // was taken in before is older than it looks, and goes. So do
-                // the names, which may have changed.
-                chases.syncs.fetch_add(missed, Ordering::Relaxed);
-                chases.sent.lock().unwrap().clear();
+            Err(RecvError::Lagged(_)) => {
+                // What the missed syncs said is not known. Counts taken in
+                // before stay tied to where the room was and to its receipts,
+                // which tell whether they still hold. The names may have
+                // changed.
                 chases.matcher.forget_names();
                 let _ = chases.synced.send(None);
             }
@@ -1614,12 +1864,20 @@ impl Active {
             rx.changed().await.ok()?;
             Some((Touch::All, rx))
         });
+        // A display name the rules read.
+        let mut renamed_rx = self.chases.matcher.renamed();
+        renamed_rx.mark_unchanged();
+        let renamed = stream::unfold(renamed_rx, |mut rx| async move {
+            rx.changed().await.ok()?;
+            Some((Touch::All, rx))
+        });
         let all: Vec<BoxStream<Touch>> = vec![
             boxed(notable),
             boxed(events),
             boxed(synced),
             boxed(caught_up),
             boxed(rules),
+            boxed(renamed),
         ];
         stream::select_all(all)
     }
@@ -1627,7 +1885,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use dirac_protocol::notifications::LevelDefaults;
+    use dirac_protocol::notifications::{LevelDefaults, MatchKind};
 
     use super::*;
 
@@ -1923,12 +2181,31 @@ mod tests {
         assert_eq!((shown.notifications, shown.muted), (0, true));
     }
 
+    fn receipts(event_id: &str) -> Receipts {
+        Receipts::new(vec![OwnedEventId::try_from(event_id).unwrap()])
+    }
+
+    fn id(event_id: &str) -> OwnedEventId {
+        OwnedEventId::try_from(event_id).unwrap()
+    }
+
+    /// What a sync said about a room: `newest` when it delivered events.
+    fn now(counts: Counts, newest: Option<&str>, receipts: &Receipts, stored: Counts) -> SentNow {
+        SentNow {
+            counts,
+            newest: newest.map(id),
+            redaction: false,
+            receipts: Some(receipts.clone()),
+            stored,
+        }
+    }
+
     #[test]
     fn a_room_behind_never_shows_less_than_before() {
         let chases = Chases::default();
         let room_id = matrix_sdk::ruma::room_id!("!room:example.org");
-        let receipt = matrix_sdk::ruma::event_id!("$read:example.org");
-        let other = matrix_sdk::ruma::event_id!("$later:example.org");
+        let receipt = &receipts("$read:example.org");
+        let other = &receipts("$later:example.org");
         // Behind from the start: the count only climbs while pages come in.
         assert_eq!(
             chases.floor(room_id, receipt, counts(14, 0), false),
@@ -1978,100 +2255,247 @@ mod tests {
     }
 
     #[test]
-    fn the_homeservers_count_holds_until_later_events_arrive() {
-        let at = matrix_sdk::ruma::event_id!("$at:example.org");
-        let later = matrix_sdk::ruma::event_id!("$later:example.org");
-        let read = matrix_sdk::ruma::event_id!("$read:example.org");
-        // The sync delivered up to `$at` and counted one message more.
-        let sent = Sent {
-            counts: counts(122, 0),
-            at: Some(at.to_owned()),
-            receipt: Some(read.to_owned()),
-            sync: 7,
-        };
+    fn the_homeservers_count_holds_until_the_events_it_counts_arrive() {
+        let read = &receipts("$read:example.org");
         let none = Counts::default();
-        let held = |own, newest, sync, encrypted| {
-            held_counts(own, read, Some(&sent), none, Some(newest), sync, encrypted)
+        // The sync delivered up to `$at` and counted one message more.
+        let sent = Sent::update(
+            None,
+            now(
+                counts(122, 0),
+                Some("$at:example.org"),
+                read,
+                counts(122, 0),
+            ),
+        )
+        .unwrap();
+        let at = id("$at:example.org");
+        let held = |sent: &Sent, own, newest: &EventId| {
+            held_counts(own, read, Some(sent), none, Some(newest), false)
         };
-        assert_eq!(held(counts(121, 0), at, 7, false), (counts(122, 0), None));
-        assert_eq!(held(counts(121, 0), at, 8, false), (counts(122, 0), None));
-        // The message arrives with the next sync.
+        assert_eq!(held(&sent, counts(121, 0), &at), (counts(122, 0), None));
+        // A typing notice or account data of the room comes with counts of
+        // zero and no events: it says nothing about them.
+        let typing = Sent::update(Some(&sent), now(none, None, read, counts(122, 0))).unwrap();
+        assert_eq!(typing, sent);
+        // Syncs about other rooms leave it alone, however many: nothing
+        // here ages.
+        assert_eq!(held(&typing, counts(121, 0), &at), (counts(122, 0), None));
+        // The message arrives with the next sync of the room.
+        let arrived = Sent::update(
+            Some(&typing),
+            now(
+                counts(122, 0),
+                Some("$later:example.org"),
+                read,
+                counts(122, 0),
+            ),
+        )
+        .unwrap();
+        let later = id("$later:example.org");
         assert_eq!(
-            held(counts(122, 0), later, 8, false),
+            held(&arrived, counts(122, 0), &later),
             (counts(122, 0), None)
         );
+        // Until the room's own count has the new events, the old place is no
+        // floor.
+        assert_eq!(held(&sent, counts(121, 0), &later), (counts(121, 0), None));
         // A count of the room's own above the homeserver's stands.
-        assert_eq!(held(counts(125, 1), at, 7, false), (counts(125, 1), None));
+        assert_eq!(held(&sent, counts(125, 1), &at), (counts(125, 1), None));
         // In an encrypted room the homeserver's count is no floor.
-        assert_eq!(held(counts(121, 0), at, 7, true), (counts(121, 0), None));
-        // Nothing came after two more syncs: the homeserver counts one beyond
-        // the room (a redacted message, say), and that is taken off.
         assert_eq!(
-            held(counts(121, 0), at, 9, false),
+            held_counts(counts(121, 0), read, Some(&sent), none, Some(&at), true),
+            (counts(121, 0), None)
+        );
+        // Nor once a receipt has moved: the room was read.
+        assert_eq!(
+            held_counts(
+                counts(0, 0),
+                &receipts("$at:example.org"),
+                Some(&sent),
+                none,
+                Some(&at),
+                false
+            ),
+            (counts(0, 0), None)
+        );
+    }
+
+    #[test]
+    fn a_reaction_before_the_counted_message_keeps_the_count() {
+        let read = &receipts("$receipt:example.org");
+        let none = Counts::default();
+        let pings = Counts {
+            messages: 2,
+            notifications: 2,
+            mentions: 2,
+        };
+        let one = Counts {
+            messages: 1,
+            notifications: 1,
+            mentions: 1,
+        };
+        // The homeserver counted two pings and delivered one.
+        let sent = Sent::update(None, now(pings, Some("$first:example.org"), read, pings)).unwrap();
+        let first = id("$first:example.org");
+        assert_eq!(
+            held_counts(one, read, Some(&sent), none, Some(&first), false).0,
+            pings
+        );
+        // A reaction comes before the second ping, the homeserver's count
+        // still two: the count stays.
+        let reacted = Sent::update(
+            Some(&sent),
+            now(pings, Some("$reaction:example.org"), read, pings),
+        )
+        .unwrap();
+        let reaction = id("$reaction:example.org");
+        assert_eq!(
+            held_counts(one, read, Some(&reacted), none, Some(&reaction), false).0,
+            pings
+        );
+        // Then the second ping arrives.
+        let arrived = Sent::update(
+            Some(&reacted),
+            now(pings, Some("$second:example.org"), read, pings),
+        )
+        .unwrap();
+        let second = id("$second:example.org");
+        assert_eq!(
+            held_counts(pings, read, Some(&arrived), none, Some(&second), false).0,
+            pings
+        );
+        // Had the homeserver counted one with the reaction, one it is: the
+        // homeserver no longer counts the other.
+        let lowered = Sent::update(
+            Some(&sent),
+            now(one, Some("$reaction:example.org"), read, one),
+        )
+        .unwrap();
+        assert_eq!(
+            held_counts(one, read, Some(&lowered), none, Some(&reaction), false).0,
+            one
+        );
+    }
+
+    #[test]
+    fn a_count_settles_when_the_room_comes_without_new_events() {
+        let read = &receipts("$read:example.org");
+        let none = Counts::default();
+        let sent = Sent::update(
+            None,
+            now(
+                counts(122, 0),
+                Some("$at:example.org"),
+                read,
+                counts(122, 0),
+            ),
+        )
+        .unwrap();
+        let at = id("$at:example.org");
+        // The room comes again with its receipts and the same counts: every
+        // event the count is about has arrived, and one counted is not in
+        // the room (redacted, say). That one is taken off from now on.
+        let settled =
+            Sent::update(Some(&sent), now(counts(122, 0), None, read, counts(122, 0))).unwrap();
+        assert!(settled.settled);
+        assert_eq!(
+            held_counts(counts(121, 0), read, Some(&settled), none, Some(&at), false),
             (counts(121, 0), Some(counts(1, 0)))
         );
         assert_eq!(
             held_counts(
                 counts(121, 0),
                 read,
-                Some(&sent),
+                Some(&settled),
                 counts(1, 0),
-                Some(at),
-                9,
+                Some(&at),
                 false
             ),
             (counts(121, 0), None)
         );
-        // A count without a place in the room is no floor once it is held.
-        let unplaced = Sent {
-            at: None,
-            ..sent.clone()
-        };
+        // A later count still has it, and it stays taken off.
+        let later = Sent::update(
+            Some(&settled),
+            now(
+                counts(124, 0),
+                Some("$later:example.org"),
+                read,
+                counts(124, 0),
+            ),
+        )
+        .unwrap();
+        assert!(!later.settled);
         assert_eq!(
             held_counts(
-                counts(121, 0),
+                counts(122, 0),
                 read,
-                Some(&unplaced),
-                none,
-                Some(at),
-                7,
+                Some(&later),
+                counts(1, 0),
+                Some(&id("$later:example.org")),
                 false
             ),
-            (counts(121, 0), None)
+            (counts(123, 0), None)
         );
-        // Nor are counts from before the room was marked as read.
+        // A sync that delivers a redaction settles the count at once:
+        // Tuwunel and Continuwuity keep counting the redacted message.
+        let redacted = Sent::update(
+            None,
+            SentNow {
+                redaction: true,
+                ..now(
+                    counts(2, 0),
+                    Some("$redaction:example.org"),
+                    read,
+                    counts(2, 0),
+                )
+            },
+        )
+        .unwrap();
         assert_eq!(
-            held_counts(counts(0, 0), at, Some(&sent), none, Some(at), 7, false),
-            (counts(0, 0), None)
+            held_counts(
+                counts(1, 0),
+                read,
+                Some(&redacted),
+                none,
+                Some(&id("$redaction:example.org")),
+                false
+            ),
+            (counts(1, 0), Some(counts(1, 0)))
         );
     }
 
     #[test]
-    fn counts_sent_again_without_new_events_keep_their_age() {
-        let at = matrix_sdk::ruma::event_id!("$at:example.org");
-        let later = matrix_sdk::ruma::event_id!("$later:example.org");
-        let read = || Some(matrix_sdk::ruma::event_id!("$read:example.org").to_owned());
-        let moved_on = || Some(at.to_owned());
-        let first = Sent::update(None, counts(3, 0), Some(at.to_owned()), read(), 1);
-        assert_eq!(first.at.as_deref(), Some(at));
-        // The same counts again with a typing notice, or with the receipt
-        // moved: they were counted before it moved.
-        let again = Sent::update(Some(&first), counts(3, 0), None, read(), 2);
-        assert_eq!(again, first);
-        let again = Sent::update(Some(&first), counts(3, 0), None, moved_on(), 2);
-        assert_eq!(again, first);
-        // New counts without new events are new.
-        let raised = Sent::update(Some(&first), counts(4, 0), None, read(), 3);
-        assert_eq!((raised.at.as_deref(), raised.sync), (Some(at), 3));
-        // New events move the place, whatever the counts.
-        let moved = Sent::update(
-            Some(&raised),
-            counts(4, 0),
-            Some(later.to_owned()),
-            read(),
-            4,
+    fn a_moved_receipt_takes_the_rooms_counts() {
+        let read = &receipts("$read:example.org");
+        let moved = &receipts("$at:example.org");
+        let sent = Sent::update(
+            None,
+            now(counts(5, 1), Some("$at:example.org"), read, counts(5, 1)),
+        )
+        .unwrap();
+        // Read on another device: the receipt moves with no new events, and
+        // the counts the room took in are those after it.
+        let read_elsewhere = Sent::update(Some(&sent), now(none(), None, moved, none())).unwrap();
+        assert_eq!(read_elsewhere.receipts, *moved);
+        assert_eq!(read_elsewhere.counts, none());
+        assert_eq!(
+            held_counts(
+                none(),
+                moved,
+                Some(&read_elsewhere),
+                none(),
+                Some(&id("$at:example.org")),
+                false
+            ),
+            (none(), None)
         );
-        assert_eq!((moved.at.as_deref(), moved.sync), (Some(later), 4));
+        // Without counts taken in before, a sync without events adds none.
+        assert_eq!(Sent::update(None, now(none(), None, read, none())), None);
+    }
+
+    fn none() -> Counts {
+        Counts::default()
     }
 
     #[test]
@@ -2101,6 +2525,143 @@ mod tests {
             Chases::finish(&chases.chased, room_id, other, false);
         }
         assert!(!chases.begin(room_id, other));
+    }
+
+    fn text_event(id: &str, sender: &str, ts: u64, content: serde_json::Value) -> TimelineEvent {
+        event(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "sender": sender,
+            "origin_server_ts": ts,
+            "content": content,
+        }))
+    }
+
+    fn edit_content(target: &str, body: &str, mentions: Option<&str>) -> serde_json::Value {
+        let mut new_content = serde_json::json!({ "msgtype": "m.text", "body": body });
+        let mut content = serde_json::json!({
+            "msgtype": "m.text",
+            "body": format!("* {body}"),
+            "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+        });
+        if let Some(user) = mentions {
+            new_content["m.mentions"] = serde_json::json!({ "user_ids": [user] });
+            content["m.mentions"] = serde_json::json!({ "user_ids": [user] });
+        }
+        content["m.new_content"] = new_content;
+        content
+    }
+
+    fn edit(id: &str, sender: &str, ts: u64, content: serde_json::Value) -> Edit {
+        Edit {
+            id: OwnedEventId::try_from(id).unwrap(),
+            target: OwnedEventId::try_from("$original:example.org").unwrap(),
+            sender: sender.to_owned(),
+            ts,
+            event_type: "m.room.message".to_owned(),
+            content,
+        }
+    }
+
+    #[test]
+    fn an_edit_is_checked_against_the_message_it_edits() {
+        let friend = "@friend:example.org";
+        let original = text_event(
+            "$original:example.org",
+            friend,
+            1,
+            serde_json::json!({ "msgtype": "m.text", "body": "the motor" }),
+        );
+        let first = edit_content("$original:example.org", "the engine", None);
+        let second = edit_content("$original:example.org", "the engine!", None);
+        let related = vec![
+            text_event("$first:example.org", friend, 2, first.clone()),
+            text_event("$second:example.org", friend, 3, second.clone()),
+        ];
+        let found = (original.clone(), related);
+        let first_edit = edit("$first:example.org", friend, 2, first.clone());
+        // The message is not held: nothing to check against.
+        assert!(matches!(
+            check_edit(None, &first_edit, false),
+            Checked::Unknown
+        ));
+        // A later edit replaced it: no news, though for the unread count it
+        // stands, against the message before it and the latest revision now.
+        assert!(matches!(
+            check_edit(Some(&found), &first_edit, false),
+            Checked::Invalid
+        ));
+        match check_edit(Some(&found), &first_edit, true) {
+            Checked::Valid { previous, current } => {
+                assert_eq!(previous.unwrap()["body"], "the motor");
+                assert_eq!(current["body"], "the engine!");
+            }
+            _ => panic!("a valid edit"),
+        }
+        let second_edit = edit("$second:example.org", friend, 3, second);
+        match check_edit(Some(&found), &second_edit, false) {
+            Checked::Valid { previous, current } => {
+                assert_eq!(previous.unwrap()["body"], "the engine");
+                assert_eq!(current["body"], "the engine!");
+            }
+            _ => panic!("a valid edit"),
+        }
+        // Someone else's edit, or an edit of a removed message, is none.
+        let forged = edit(
+            "$forged:example.org",
+            "@mallory:example.org",
+            4,
+            first.clone(),
+        );
+        assert!(matches!(
+            check_edit(Some(&found), &forged, true),
+            Checked::Invalid
+        ));
+        let mut removed = serde_json::to_value(original.raw()).unwrap();
+        removed["unsigned"] = serde_json::json!({ "redacted_because": {} });
+        let removed = (event(removed), Vec::new());
+        assert!(matches!(
+            check_edit(Some(&removed), &first_edit, true),
+            Checked::Invalid
+        ));
+    }
+
+    #[test]
+    fn what_an_edit_adds_counts_while_the_message_shows_it() {
+        let rules = Rules::new(UnreadRules {
+            keywords: vec!["engine".to_owned()],
+            ..UnreadRules::default()
+        });
+        let me = Me {
+            user_id: matrix_sdk::ruma::user_id!("@ada:example.org"),
+            display_name: None,
+        };
+        let before = serde_json::json!({ "msgtype": "m.text", "body": "the motor" });
+        let adds = edit_content("$original:example.org", "the engine", None);
+        let traits = matching::traits("m.room.message", &adds, Some(&before), &me, &rules).unwrap();
+        assert_eq!(traits.keywords, vec!["engine".to_owned()]);
+        // A later edit that fixes a typo keeps it.
+        let fixed = serde_json::json!({ "msgtype": "m.text", "body": "the engine!" });
+        let kept = matching::retained(traits.clone(), &fixed, &me, &rules);
+        assert_eq!(kept.kinds, vec![MatchKind::Keyword]);
+        // One that takes it out again ends it.
+        let gone = matching::retained(traits, &before, &me, &rules);
+        assert!(gone.kinds.is_empty());
+        // A mention the edit adds stays while the message mentions the user.
+        let mentions = edit_content("$original:example.org", "you", Some("@ada:example.org"));
+        let traits =
+            matching::traits("m.room.message", &mentions, Some(&before), &me, &rules).unwrap();
+        assert_eq!(traits.kinds, vec![MatchKind::UserMention]);
+        let still = mentions["m.new_content"].clone();
+        assert_eq!(
+            matching::retained(traits.clone(), &still, &me, &rules).kinds,
+            vec![MatchKind::UserMention]
+        );
+        assert!(
+            matching::retained(traits, &before, &me, &rules)
+                .kinds
+                .is_empty()
+        );
     }
 
     #[test]

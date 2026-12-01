@@ -140,12 +140,19 @@ fn user_ref(user_id: &str, profile: &TimelineDetails<Profile>) -> Option<UserRef
 }
 
 /// What a timeline marks in its events: what names the user or matches a
-/// keyword, by the rules as they were when it was opened.
+/// keyword, by the rules and the account's display name. When either
+/// changes, the timeline marks its events again.
 struct Marks {
     rules: Arc<super::unread::Rules>,
     room_id: OwnedRoomId,
     user_id: OwnedUserId,
     name: Option<String>,
+}
+
+impl PartialEq for Marks {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rules, &other.rules) && self.name == other.name
+    }
 }
 
 impl Marks {
@@ -592,28 +599,59 @@ impl Active {
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
         let room = self.room(&params.room_id)?;
-        let marks = Marks {
-            rules: self.rules(),
-            room_id: room.room_id().to_owned(),
-            user_id: self.user_id.clone(),
-            name: self.chases.matcher.name(&room).await,
+        let mut rules = self.unread_rules.subscribe();
+        let mut renamed = self.chases.matcher.renamed();
+        rules.mark_unchanged();
+        renamed.mark_unchanged();
+        let marks_now = || async {
+            Marks {
+                rules: self.rules(),
+                room_id: room.room_id().to_owned(),
+                user_id: self.user_id.clone(),
+                name: self.chases.matcher.name(&room).await,
+            }
         };
-        let (items, mut diffs) = timeline.subscribe().await;
+        let mut marks = marks_now().await;
+        let (mut items, mut diffs) = timeline.subscribe().await;
         emitter.snap(
             &items
                 .iter()
                 .map(|item| self.item(item, &marks))
                 .collect::<Vec<_>>(),
         );
-        while let Some(batch) = diffs.next().await {
-            emitter.diff(
-                &batch
-                    .into_iter()
-                    .map(|diff| self.list_op(diff, &marks))
-                    .collect::<Vec<_>>(),
-            );
+        loop {
+            let changed = tokio::select! {
+                batch = diffs.next() => {
+                    let Some(batch) = batch else {
+                        return Ok(());
+                    };
+                    // The items as the UI has them, to mark again when the
+                    // rules or the name change.
+                    for diff in &batch {
+                        diff.clone().apply(&mut items);
+                    }
+                    emitter.diff(
+                        &batch
+                            .into_iter()
+                            .map(|diff| self.list_op(diff, &marks))
+                            .collect::<Vec<_>>(),
+                    );
+                    false
+                }
+                Ok(()) = rules.changed() => true,
+                Ok(()) = renamed.changed() => true,
+            };
+            if !changed {
+                continue;
+            }
+            let now = marks_now().await;
+            if now != marks {
+                marks = now;
+                emitter.diff(&[ListOp::Reset {
+                    values: items.iter().map(|item| self.item(item, &marks)).collect(),
+                }]);
+            }
         }
-        Ok(())
     }
 
     pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {

@@ -112,7 +112,11 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
 /// What to tell the user about an event, if it notifies by the rules.
 async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
-    if parsed.sender == active.user_id || parsed.event_type == ENCRYPTED {
+    // The creation of a room makes it unread, but tells the user nothing.
+    if parsed.sender == active.user_id
+        || parsed.event_type == ENCRYPTED
+        || parsed.event_type == "m.room.create"
+    {
         return None;
     }
     if parsed.unsigned.get("redacted_because").is_some() {
@@ -138,17 +142,24 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         user_id: &active.user_id,
         display_name: name.as_deref(),
     };
+    // An edit is checked against the message it edits first: an edit of a
+    // removed message or of someone else's, or one a later edit replaced
+    // already, tells nothing. Without the message, only what the edit itself
+    // says (its `m.mentions`) counts.
     let previous = match super::unread::edited(&parsed.content) {
-        Some(target) => {
-            super::unread::revision_before_edit(
-                room,
-                &target,
-                &parsed.event_id,
-                parsed.sender.as_str(),
-                event,
-            )
-            .await
-        }
+        Some(target) => match super::unread::check_new_edit(
+            room,
+            &target,
+            &parsed.event_id,
+            parsed.sender.as_str(),
+            event,
+        )
+        .await
+        {
+            super::unread::Checked::Invalid => return None,
+            super::unread::Checked::Unknown => None,
+            super::unread::Checked::Valid { previous, .. } => previous,
+        },
         None => None,
     };
     let traits = matching::traits(

@@ -29,10 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use dirac_protocol::notifications::{KeywordMatch, MatchKind, Matched, MessageLevel, SpecialLevel};
-use matrix_sdk::ruma::{
-    EventId, MatrixToUri, MatrixUri, OwnedEventId, OwnedRoomId, RoomId, UserId, html::Html,
-    matrix_uri::MatrixId,
-};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, html::Html};
 use serde_json::Value;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -60,6 +57,9 @@ pub(crate) struct Traits {
 /// What an event does by the rules.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Effect {
+    /// Makes the room unread: every message, and every event that names the
+    /// user, at whatever level, even `disable`.
+    pub unread: bool,
     /// Counted in the room's count, where the room's level counts ordinary
     /// messages or the event is special: every ordinary message, and every
     /// special one whose level is not `disable`.
@@ -74,6 +74,12 @@ pub(crate) struct Effect {
     /// (a direct chat that notifies, or a room that notifies with a sound).
     pub ping: bool,
     pub matched: Option<Matched>,
+}
+
+/// The kinds of event that make a room unread: what people write to
+/// others, and the creation of the room, as in the web client before.
+pub(crate) fn unread_type(event_type: &str) -> bool {
+    event_type == "m.room.create" || notifying_type(event_type)
 }
 
 /// The kinds of event a person writes to others, which can notify.
@@ -94,8 +100,15 @@ pub(crate) fn traits(
     me: &Me<'_>,
     rules: &Rules,
 ) -> Option<Traits> {
-    if !notifying_type(event_type) {
+    if !unread_type(event_type) {
         return None;
+    }
+    if event_type == "m.room.create" {
+        // Unread as an ordinary message, with no text to name anyone.
+        return Some(Traits {
+            message: true,
+            ..Traits::default()
+        });
     }
     let relation = content.get("m.relates_to");
     let rel_type = relation
@@ -184,6 +197,23 @@ fn edit_traits(
     })
 }
 
+/// What of an edit's additions the message still shows in `current`, its
+/// latest revision: an edit that names the user stays unread through later
+/// edits that fix a typo, and stops counting once a later one takes the
+/// naming out again.
+pub(crate) fn retained(mut traits: Traits, current: &Value, me: &Me<'_>, rules: &Rules) -> Traits {
+    let shown: HashSet<String> = keywords_in(&text_of(current), rules).into_iter().collect();
+    traits.keywords.retain(|keyword| shown.contains(keyword));
+    let keywords = !traits.keywords.is_empty();
+    traits.kinds.retain(|kind| match kind {
+        MatchKind::UserMention => mentions_user(current, me.user_id),
+        MatchKind::RoomMention => mentions_room(current),
+        MatchKind::Keyword => keywords,
+        _ => true,
+    });
+    traits
+}
+
 /// What an event does in a room, by the rules.
 pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &Traits) -> Effect {
     let rule = rules.room(room_id.as_str());
@@ -202,6 +232,7 @@ pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &T
         });
         let on = level != SpecialLevel::Disable;
         return Effect {
+            unread: true,
             counted: on,
             special: on,
             notify: level >= SpecialLevel::NotifySilent,
@@ -216,6 +247,7 @@ pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &T
     let level = level_of(rules, room_id.as_str(), kind);
     let notify = matches!(level, MessageLevel::NotifyLoud | MessageLevel::NotifySilent);
     Effect {
+        unread: true,
         counted: true,
         special: false,
         notify,
@@ -268,12 +300,10 @@ fn shown(
 }
 
 /// What in an event names the user, as the room's rules show it; `None`
-/// where nothing does or the room is muted.
+/// where nothing does. A muted room still marks it in its timeline: muting
+/// silences the room, it does not hide what names the user.
 pub(crate) fn matched(rules: &Rules, room_id: &RoomId, traits: &Traits) -> Option<Matched> {
     let rule = rules.room(room_id.as_str());
-    if rule.is_some_and(|rule| rule.muted) {
-        return None;
-    }
     let kinds = unsuppressed(rule.is_some_and(|rule| rule.suppress_at_room), traits);
     shown(rules, rule.and_then(|rule| rule.special), &kinds, traits)
 }
@@ -318,7 +348,28 @@ pub(crate) fn prepare_keywords(keywords: &[String]) -> Vec<(String, String)> {
 /// of white space one space, none at either end.
 pub(crate) fn normalize(text: &str) -> String {
     let composed: String = text.nfc().collect::<String>().to_lowercase();
-    composed.split_whitespace().collect::<Vec<_>>().join(" ")
+    composed
+        .split(space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// White space, as the web's text handling (and so the web client the
+/// settings come from) knows it: the Unicode spaces, the line and paragraph
+/// separators, and the byte order mark, but not the "next line" control.
+fn space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// Whether a character continues a word: a letter, a digit, a combining
@@ -334,10 +385,14 @@ pub(crate) fn contains(text: &str, query: &str, mode: KeywordMatch) -> bool {
     }
     match mode {
         KeywordMatch::Substring => text.contains(query),
-        KeywordMatch::WholeWord => text.match_indices(query).any(|(start, found)| {
-            let before = text[..start].chars().next_back();
-            let after = text[start + found.len()..].chars().next();
-            !before.is_some_and(word_char) && !after.is_some_and(word_char)
+        // Every place the query starts counts, overlapping ones too: in
+        // "xa+a+a!", "a+a" stands alone at its second place.
+        KeywordMatch::WholeWord => text.char_indices().any(|(start, _)| {
+            text[start..].starts_with(query) && {
+                let before = text[..start].chars().next_back();
+                let after = text[start + query.len()..].chars().next();
+                !before.is_some_and(word_char) && !after.is_some_and(word_char)
+            }
         }),
     }
 }
@@ -360,8 +415,12 @@ pub(crate) fn mentions_user(content: &Value, user_id: &UserId) -> bool {
 }
 
 /// Whether `m.mentions` lists the user; `None` when the event has none.
+/// Malformed metadata (an array, say) is still metadata: it lists nobody,
+/// and the text is not read for links instead.
 fn listed_in_mentions(content: &Value, user_id: &UserId) -> Option<bool> {
-    let mentions = content.get("m.mentions")?.as_object()?;
+    let mentions = content
+        .get("m.mentions")
+        .filter(|m| m.is_object() || m.is_array())?;
     Some(
         mentions
             .get("user_ids")
@@ -408,16 +467,22 @@ fn links_to(
     false
 }
 
-/// The user a `matrix.to` or `matrix:` link points at.
+/// The user a link points at: exactly `https://matrix.to/#/@user:server`,
+/// as pills of older clients write it. Nothing else: the web client drops
+/// `matrix:` links when it shows a message, so they name nobody.
 fn links_to_user(href: &str) -> Option<matrix_sdk::ruma::OwnedUserId> {
-    let id = match MatrixToUri::parse(href) {
-        Ok(uri) => uri.id().clone(),
-        Err(_) => MatrixUri::parse(href).ok()?.id().clone(),
+    let rest = href
+        .strip_prefix("https://matrix.to/#/")
+        .or_else(|| href.strip_prefix("http://matrix.to/#/"))?;
+    let id = rest.strip_suffix('/').unwrap_or(rest);
+    let (local, server) = id.strip_prefix('@')?.split_once(':')?;
+    let plain = |part: &str, more: &[char]| {
+        !part.is_empty() && !part.chars().any(|c| c.is_whitespace() || more.contains(&c))
     };
-    match id {
-        MatrixId::User(user_id) => Some(user_id),
-        _ => None,
+    if !plain(local, &[':']) || !plain(server, &['?', '/']) {
+        return None;
     }
+    matrix_sdk::ruma::OwnedUserId::try_from(id).ok()
 }
 
 fn formatted_body(content: &Value) -> Option<&str> {
@@ -478,8 +543,9 @@ fn shown_text(nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, out:
         };
         let name = &*element.name.local;
         match name {
-            "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript" | "head"
-            | "title" => continue,
+            // What the web client leaves out when it shows a message; other
+            // elements it does not show (`title`, `head`) keep their text.
+            "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript" => continue,
             "br" => {
                 out.push('\n');
                 continue;
@@ -509,11 +575,16 @@ fn shown_text(nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, out:
 }
 
 /// A plain body without the quote of the message it replies to: the lines
-/// starting with `> ` that begin the body, the first naming the sender as
+/// starting with `>` that begin the body, the first naming the sender as
 /// `> <@user:server>`, up to the empty line after them. A quote later in a
-/// message is the message's own.
+/// message is the message's own, and so is one whose first line names no
+/// sender between `<` and `>`.
 fn without_reply_quote(body: &str) -> &str {
-    if !body.starts_with("> <") {
+    let Some(first) = body.strip_prefix("> <") else {
+        return body;
+    };
+    let first = first.split(['\r', '\n']).next().unwrap_or("");
+    if first.find('>').is_none_or(|end| end == 0) {
         return body;
     }
     let mut rest = body;
@@ -540,40 +611,93 @@ const TRAITS_KEPT: usize = 20_000;
 /// What events were found to be, and the account's display names in its
 /// rooms, as the rules read them. A name is looked up once and kept until a
 /// sync brings a new member event of the account for the room.
-#[derive(Default)]
 pub(crate) struct Matcher {
+    /// The account's display name in each room, where it has one of its own.
     names: Mutex<HashMap<OwnedRoomId, Option<String>>>,
+    /// The account's own display name, which rooms without one of their own
+    /// go by.
+    global: Mutex<Option<String>>,
+    /// Changes whenever a name the rules read may have changed.
+    renamed: tokio::sync::watch::Sender<u64>,
     /// By event: what the traits depend on besides the event, and the
     /// traits.
     traits: Mutex<HashMap<OwnedEventId, (u64, Option<Traits>)>>,
 }
 
-impl Matcher {
-    /// The display name in the room, looked up when not known.
-    pub async fn name(&self, room: &matrix_sdk::Room) -> Option<String> {
-        if let Some(name) = self.names.lock().unwrap().get(room.room_id()) {
-            return name.clone();
+/// The name the rules read: the account's name in the room, unless it has
+/// none there (or only its user ID), and then its own display name.
+fn chosen_name(in_room: Option<&str>, user_id: &UserId, global: &Option<String>) -> Option<String> {
+    in_room
+        .filter(|name| !name.trim().is_empty() && *name != user_id.as_str())
+        .map(str::to_owned)
+        .or_else(|| global.clone())
+}
+
+impl Default for Matcher {
+    fn default() -> Self {
+        Self {
+            names: Mutex::default(),
+            global: Mutex::default(),
+            renamed: tokio::sync::watch::channel(0).0,
+            traits: Mutex::default(),
         }
-        let name = room
-            .get_member_no_sync(room.own_user_id())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|member| member.display_name().map(str::to_owned))
-            .filter(|name| !name.trim().is_empty());
-        self.names
-            .lock()
-            .unwrap()
-            .insert(room.room_id().to_owned(), name.clone());
-        name
+    }
+}
+
+impl Matcher {
+    /// The display name the rules read in the room: the account's name in
+    /// the room, unless it has none there (or only its user ID), and then
+    /// its own display name.
+    pub async fn name(&self, room: &matrix_sdk::Room) -> Option<String> {
+        let known = self.names.lock().unwrap().get(room.room_id()).cloned();
+        let name = match known {
+            Some(name) => name,
+            None => {
+                let user_id = room.own_user_id();
+                let member = room.get_member_no_sync(user_id).await.ok().flatten();
+                let name = chosen_name(
+                    member.as_ref().and_then(|m| m.display_name()),
+                    user_id,
+                    &None,
+                );
+                self.names
+                    .lock()
+                    .unwrap()
+                    .insert(room.room_id().to_owned(), name.clone());
+                name
+            }
+        };
+        chosen_name(
+            name.as_deref(),
+            room.own_user_id(),
+            &self.global.lock().unwrap(),
+        )
     }
 
     pub fn forget_name(&self, room_id: &RoomId) {
         self.names.lock().unwrap().remove(room_id);
+        self.renamed.send_modify(|n| *n += 1);
     }
 
     pub fn forget_names(&self) {
         self.names.lock().unwrap().clear();
+        self.renamed.send_modify(|n| *n += 1);
+    }
+
+    /// Takes in the account's own display name.
+    pub fn set_global_name(&self, name: Option<String>) {
+        let name = name.filter(|name| !name.trim().is_empty());
+        let mut global = self.global.lock().unwrap();
+        if *global != name {
+            *global = name;
+            drop(global);
+            self.renamed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Changes whenever a name the rules read may have changed.
+    pub fn renamed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.renamed.subscribe()
     }
 
     /// The traits of an event, worked out with `find` unless they are kept
@@ -816,7 +940,13 @@ mod tests {
         // A kind turned off leaves the message unread only, even in a room
         // where every message notifies, and not a ping.
         let off = super::effect(&rules, room_id, DM, &found(&[MatchKind::AtRoom]));
-        assert_eq!(off, Effect::default());
+        assert_eq!(
+            off,
+            Effect {
+                unread: true,
+                ..Effect::default()
+            }
+        );
     }
 
     #[test]
@@ -877,5 +1007,104 @@ mod tests {
         // An edit that adds nothing does nothing.
         let edit = Traits::default();
         assert_eq!(super::effect(&rules, room_id, DM, &edit), Effect::default());
+    }
+
+    /// The cases the matcher was compared on with the web client before it
+    /// (v1.9.2), each with what that client did: whether the event is looked
+    /// at, the kinds of naming found, and what the event does by the rules
+    /// (unread, notification, sound, ping, and the mark in the timeline).
+    #[test]
+    fn the_corpus_reads_as_the_web_client_read_it() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("matching_corpus.json")).unwrap();
+        assert_eq!(cases.len(), 73);
+        let room_id = room_id!("!corpus:example.org");
+        let mut wrong = Vec::new();
+        for case in &cases {
+            let flag = |key: &str| case[key].as_bool().unwrap_or(false);
+            let mut raw = UnreadRules {
+                rooms: vec![RoomUnreadRule {
+                    room_id: room_id.to_string(),
+                    level: None,
+                    special: None,
+                    suppress_at_room: flag("suppress"),
+                    muted: flag("muted"),
+                }],
+                keyword_match: if case["mode"] == "substring" {
+                    KeywordMatch::Substring
+                } else {
+                    KeywordMatch::WholeWord
+                },
+                keywords: serde_json::from_value(case["keywords"].clone()).unwrap(),
+                ..UnreadRules::default()
+            };
+            if flag("disabled") {
+                raw.specials.user_mention = SpecialLevel::Disable;
+            }
+            let rules = Rules::new(raw);
+            // Without a name in the room, the account's own one.
+            let name = case["display"].as_str().or(case["globalDisplay"].as_str());
+            let me = Me {
+                user_id: user_id!("@reader:test"),
+                display_name: name,
+            };
+            let event_type = case["kind"].as_str().unwrap();
+            let content = &case["content"];
+            let previous = case["previous"].as_object().map(|_| &case["previous"]);
+            // A thread reply that only falls back to a reply is the
+            // thread's, not the room's.
+            let relation = &content["m.relates_to"];
+            let fallback =
+                relation["rel_type"] == "m.thread" && relation["is_falling_back"] == true;
+            let found = traits(event_type, content, previous, &me, &rules).filter(|_| !fallback);
+            let effect = found
+                .as_ref()
+                .map(|t| effect(&rules, room_id, ROOM, t))
+                .unwrap_or_default();
+            let mut kinds: Vec<Value> = match &found {
+                Some(t) if !flag("muted") => unsuppressed(flag("suppress"), t)
+                    .into_iter()
+                    .map(|kind| serde_json::to_value(kind).unwrap())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            // The timeline marks what the message shows: an edit's new text.
+            let shown = content.get("m.new_content").unwrap_or(content);
+            let highlight = traits(event_type, shown, None, &me, &rules)
+                .is_some_and(|t| matched(&rules, room_id, &t).is_some());
+            let got = json!({
+                "eligible": found.is_some(),
+                "kinds": kinds,
+                "unread": effect.unread,
+                "notify": effect.notify,
+                "sound": effect.sound,
+                "ping": effect.ping,
+                "highlight": highlight,
+            });
+            if got != case["expected"] {
+                wrong.push(format!(
+                    "{}: expected {}, got {got}",
+                    case["name"], case["expected"]
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_room_without_a_name_of_its_own_reads_the_accounts_name() {
+        let user_id = user_id!("@ada:example.org");
+        let global = Some("Ada".to_owned());
+        assert_eq!(
+            chosen_name(Some("Countess"), user_id, &global),
+            Some("Countess".to_owned())
+        );
+        assert_eq!(chosen_name(None, user_id, &global), global);
+        assert_eq!(chosen_name(Some(" "), user_id, &global), global);
+        assert_eq!(
+            chosen_name(Some("@ada:example.org"), user_id, &global),
+            global
+        );
+        assert_eq!(chosen_name(None, user_id, &None), None);
     }
 }
