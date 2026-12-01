@@ -4,7 +4,9 @@ use dirac_protocol::{
     BackendError,
     media::{UploadParams, Uploaded},
 };
+use eyeball::SharedObservable;
 use matrix_sdk::{
+    TransmissionProgress,
     media::{MediaFormat, MediaRequestParameters},
     reqwest::Method,
     ruma::{OwnedMxcUri, events::room::MediaSource},
@@ -14,7 +16,13 @@ use super::Active;
 use crate::error::{Context, Result};
 
 impl Active {
-    pub(super) async fn upload(&self, params: UploadParams, data: Vec<u8>) -> Result<Uploaded> {
+    /// Uploads a file, telling `progress` how much of it went.
+    pub(super) async fn upload(
+        &self,
+        params: UploadParams,
+        data: Vec<u8>,
+        progress: SharedObservable<TransmissionProgress>,
+    ) -> Result<Uploaded> {
         let mime_type = params
             .mime_type
             .parse()
@@ -26,6 +34,7 @@ impl Active {
             .client
             .media()
             .upload(&mime_type, data, None)
+            .with_send_progress_observable(progress)
             .await
             .context("uploading")?;
         Ok(Uploaded {

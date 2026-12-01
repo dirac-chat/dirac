@@ -19,6 +19,22 @@ pub struct UploadParams {
     pub file: FileRef,
     /// The media type the homeserver stores the file under.
     pub mime_type: String,
+    /// A name for this upload, to hear how far it got: while it runs, the
+    /// connection that asked gets `uploadProgress` events
+    /// ([`UploadProgress`]) that carry this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<String>,
+}
+
+/// The data of an `uploadProgress` event: how much of the file named
+/// `progress` went to the homeserver.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadProgress {
+    pub progress: String,
+    pub current: u64,
+    pub total: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

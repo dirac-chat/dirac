@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { BackendClient } from '../../backend/client';
 import { useAccount, useBackend } from '../../backend/hooks';
+import { UploadProgress } from '../../backend/protocol.gen';
 
 /** An upload in flight. */
 export type UploadTask = {
@@ -19,6 +20,8 @@ export type UploadOptions = {
    * when absent. An encrypted file says nothing about what it holds.
    */
   mimeType?: string;
+  /** Hears how many bytes went to the homeserver, as they go. */
+  onProgress?: (progress: { loaded: number; total: number }) => void;
 };
 
 /** Uploads a file to the account's homeserver. */
@@ -36,12 +39,26 @@ export const makeUploader =
 
     const upload = async (): Promise<string> => {
       const ref = await backend.stage(file, account);
-      const { url } = await backend.request(
-        'media.upload',
-        { file: ref, mimeType: options?.mimeType || file.type || ENCRYPTED_MIME_TYPE },
-        account
-      );
-      return url;
+      const onProgress = options?.onProgress;
+      const progress = onProgress ? window.crypto.randomUUID() : undefined;
+      const stopListening = onProgress
+        ? backend.onEvent((event) => {
+            if (event.kind !== 'uploadProgress' || event.account !== account) return;
+            const data = event.data as UploadProgress;
+            if (data.progress !== progress || cancelled) return;
+            onProgress({ loaded: data.current, total: data.total });
+          })
+        : undefined;
+      try {
+        const { url } = await backend.request(
+          'media.upload',
+          { file: ref, mimeType: options?.mimeType || file.type || ENCRYPTED_MIME_TYPE, progress },
+          account
+        );
+        return url;
+      } finally {
+        stopListening?.();
+      }
     };
 
     const promise = new Promise<string>((resolve, reject) => {

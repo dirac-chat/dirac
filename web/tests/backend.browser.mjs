@@ -3,9 +3,9 @@
 // needs a homeserver and accounts; see the README.
 
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';
+import { uploadGate } from './support/uploadGate.mjs';
 
 // The version the app's own code greets the backend with, read from the
 // generated protocol, so a version bump does not strand this suite.
@@ -32,44 +32,10 @@ const browser = engines[browserName]
 
 const PATIENCE = 60_000;
 
-// The accounts reach the homeserver through this proxy, which can hold file
-// uploads. Playwright's routing does not see what shared workers fetch. It
-// listens on the port after the web server's.
-const uploads = { held: undefined, seen: 0 };
-const proxy = http.createServer((incoming, outgoing) => {
-  const target = new URL(incoming.url, upstream);
-  // Without a well-known file, the accounts stay on the proxy's address.
-  if (target.pathname.startsWith('/.well-known/')) {
-    outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
-    outgoing.end();
-    return;
-  }
-  const forward = () => {
-    const request = http.request(
-      target,
-      { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
-      (response) => {
-        outgoing.writeHead(response.statusCode, response.headers);
-        response.pipe(outgoing);
-      }
-    );
-    request.on('error', () => outgoing.destroy());
-    incoming.pipe(request);
-  };
-  if (incoming.method === 'POST' && /\/media\/.*\/upload/.test(target.pathname)) {
-    uploads.seen += 1;
-    if (uploads.held) {
-      uploads.held.then(forward);
-      return;
-    }
-  }
-  forward();
-});
-const proxyPort = Number(process.env.PORT ?? 8096) + 1;
-await new Promise((resolve) => {
-  proxy.listen(proxyPort, '127.0.0.1', resolve);
-});
-const homeserver = `http://127.0.0.1:${proxyPort}`;
+// The accounts reach the homeserver through a gate that can hold uploads, on
+// the port after the web server's.
+const uploads = await uploadGate(upstream, Number(process.env.PORT ?? 8096) + 1);
+const homeserver = uploads.url;
 
 /** Opens a tab on the harness page. */
 const openTab = async (context, errors) => {
@@ -214,10 +180,7 @@ try {
 
   // An attachment is in the timeline at once, its file served from the
   // account's worker while the upload is under way (held here).
-  let releaseUploads;
-  uploads.held = new Promise((resolve) => {
-    releaseUploads = resolve;
-  });
+  uploads.mode = 'hold';
   const picture = Array.from({ length: 5000 }, (_, i) => (i * 7) % 256);
   const file = await first.evaluate(
     ([bytes, a]) => window.backendHarness.stage(bytes, 'image/png', a),
@@ -246,7 +209,7 @@ try {
   );
   const local = echo.items.find((i) => i.body?.content?.body === 'held.png');
   assert.equal(local.sendState.t, 'pending');
-  // The file went to the proxy, which holds it: the item says so.
+  // The file went to the gate, which holds it: the item says so.
   const progressed = await until(first, aliceTimeline, 'the upload progress', (s) =>
     s.items.some(
       (i) =>
@@ -272,8 +235,7 @@ try {
   );
   assert.deepEqual(served.bytes, picture);
   assert.equal(served.mimeType, 'image/png');
-  uploads.held = undefined;
-  releaseUploads();
+  uploads.release();
   await until(first, aliceTimeline, 'the attachment to be sent', (s) =>
     s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
   );
@@ -700,6 +662,5 @@ try {
   await context.close();
 } finally {
   await browser.close();
-  proxy.closeAllConnections();
-  proxy.close();
+  uploads.close();
 }

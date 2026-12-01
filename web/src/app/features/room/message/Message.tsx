@@ -8,6 +8,7 @@ import {
   Line,
   Menu,
   MenuItem,
+  ProgressBar,
   RectCords,
   Text,
   as,
@@ -91,6 +92,22 @@ export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 export const isLocalEcho = (item: EventItem): boolean => !item.eventId;
 
 export const isFailedToSend = (item: EventItem): boolean => item.sendState?.t === 'failed';
+
+/** Where the send queue keeps a file it has not uploaded yet. */
+const LOCAL_MEDIA_PREFIX = 'mxc://send-queue.localhost/';
+
+/**
+ * An attachment the send queue has not sent yet: its file is still going up,
+ * or waits for its turn.
+ */
+export const isUploading = (item: EventItem): boolean => {
+  if (item.sendState?.t !== 'pending') return false;
+  if (item.sendState.progress) return true;
+  if (item.body.t !== 'message') return false;
+  const content = item.body.content as { url?: unknown; file?: { url?: unknown } };
+  const url = content.url ?? content.file?.url;
+  return typeof url === 'string' && url.startsWith(LOCAL_MEDIA_PREFIX);
+};
 
 type ItemProps = {
   roomId: string;
@@ -577,6 +594,53 @@ function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   );
 }
 
+/** How far an attachment's upload is, with a way to give up on it. */
+function MessageUploading({ roomId, focus, item }: EchoProps) {
+  const { discard } = useEchoActions(roomId, focus, item);
+  const progress = item.sendState?.t === 'pending' ? item.sendState.progress : undefined;
+  const total = progress?.total ?? 0;
+  const done = progress && total > 0 && progress.current >= total;
+  let label = 'Waiting to upload';
+  if (done) label = 'Sending';
+  else if (progress && total > 0) {
+    label = `Uploading ${Math.floor((progress.current / total) * 100)}%`;
+  }
+
+  return (
+    <Box
+      className={css.MessageUploading}
+      alignItems="Center"
+      gap="200"
+      data-upload-state={done ? 'sending' : 'uploading'}
+    >
+      <Box grow="Yes" direction="Column" gap="100">
+        <Text as="span" size="T200" priority="300">
+          {label}
+        </Text>
+        <ProgressBar
+          variant="Secondary"
+          size="300"
+          min={0}
+          max={total > 0 ? total : 1}
+          value={progress ? progress.current : 0}
+        />
+      </Box>
+      <Box className={css.MessageFailedToSendActions} alignItems="Center" shrink="No">
+        <button
+          className={css.MessageFailedToSendAction}
+          type="button"
+          onClick={discard}
+          aria-label="Cancel upload"
+        >
+          <Text as="span" size="T200">
+            Cancel
+          </Text>
+        </button>
+      </Box>
+    </Box>
+  );
+}
+
 export const MessageResendItem = as<'button', EchoProps & { onClose?: () => void }>(
   ({ roomId, focus, item, onClose, ...props }, ref) => {
     const { resend } = useEchoActions(roomId, focus, item);
@@ -894,6 +958,7 @@ export const Message = as<'div', MessageProps>(
           )}
         </div>
         {failedToSend && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
+        {isUploading(item) && <MessageUploading roomId={roomId} focus={focus} item={item} />}
         {reactions}
         {threadSummary}
       </Box>

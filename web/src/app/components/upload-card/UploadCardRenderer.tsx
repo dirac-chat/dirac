@@ -180,9 +180,8 @@ export function UploadCardRenderer({
     heldStatusText = 'Waiting for your choice…';
   }
 
-  if (upload.status === UploadStatus.Idle && !fileSizeExceeded && !held) {
-    startUpload();
-  }
+  // A staged file goes nowhere until the message is sent: the backend's send
+  // queue uploads it then, and the timeline shows how far it got.
 
   const handleSpoiler = (marked: boolean) => {
     setMetadata(fileItem, { ...metadata, markedAsSpoiler: marked });
@@ -368,7 +367,9 @@ export function UploadCardRenderer({
               </MediaPreview>
             )}
             {upload.status === UploadStatus.Idle && !fileSizeExceeded && !held && (
-              <UploadCardProgress sentBytes={0} totalBytes={file.size} />
+              <Text size="T200" priority="300">
+                {bytesToSize(file.size)}
+              </Text>
             )}
             {held && (
               <Box alignItems="Center" gap="200">

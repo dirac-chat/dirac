@@ -32,6 +32,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop and Android apps, a download is written to disk by the app as it arrives, instead of being held in memory first, and a slow download is no longer cut off after 30 seconds. A file you choose to replace stays as it was if the save fails. When downloads go to your download folder, a file already there is never replaced: the new one gets a number, such as "report (2).pdf".
 - In the desktop app on Linux and macOS, a saved Recovery Key or exported encryption keys file can be read only by you, not by other users of the computer.
 - Messages waiting to be sent are kept when Dirac closes and go out at the next start, in every room, unless they are more than seven days old. A message held up by a lost connection or a homeserver that is down goes out by itself once it can; signing out deletes what is still waiting.
+- A file you send shows in the room at once, with how much of it has gone up and a Cancel button, instead of in a tray above the composer. Cancel stops the upload, and nothing of it reaches the room.
+- An upload cut off by closing Dirac or losing the connection starts again by itself, from the beginning, instead of waiting as "Interrupted" for you to resume it.
+- Files go up one at a time in each room, and a message with several files posts them one after the other, then its text. Text you send after a file waits until the file is sent; if the file fails, deleting it lets the text go.
+- Uploads start when you send the message, not while the files are still waiting in the composer.
+- Changing your avatar or a room's avatar shows how much of the image has gone up.
 
 ### Fixed
 

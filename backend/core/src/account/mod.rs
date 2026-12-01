@@ -46,6 +46,8 @@ use dirac_protocol::{
     TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
+    envelope::Down,
+    media::{UploadParams, UploadProgress},
     session::SyncState,
 };
 use eyeball::{SharedObservable, Subscriber};
@@ -54,7 +56,7 @@ use futures_util::{
     pin_mut,
 };
 use matrix_sdk::{
-    Client,
+    Client, TransmissionProgress,
     executor::{JoinHandle, spawn},
     ruma::{OwnedRoomId, OwnedUserId, RoomId},
 };
@@ -319,9 +321,19 @@ impl AccountBackend {
         self.inner.summary.get()
     }
 
-    pub fn request(&self, conn: &Arc<Connection>, id: u32, request: Request) {
+    /// Runs a command for the connection `conn`, which named the account
+    /// `key`.
+    pub fn request(&self, conn: &Arc<Connection>, id: u32, request: Request, key: Option<String>) {
         let inner = self.inner.clone();
         let conn = conn.clone();
+        if let Request::MediaUpload(params) = request {
+            spawn(async move {
+                let key = key.unwrap_or_else(|| inner.slot.clone());
+                let result = inner.upload(&conn, &key, params).await;
+                conn.respond(id, result);
+            });
+            return;
+        }
         spawn(async move {
             let asker = Asker::new(conn.clone(), id);
             let result = inner.dispatch(request, &asker).await;
@@ -437,6 +449,47 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 }
 
 impl Inner {
+    /// `media.upload`. With a progress name, the connection that asked
+    /// hears how far the upload got through `uploadProgress` events.
+    async fn upload(
+        &self,
+        conn: &Arc<Connection>,
+        key: &str,
+        params: UploadParams,
+    ) -> Result<Value> {
+        let data = self
+            .host
+            .take_file(&params.file.id)
+            .await
+            .ok_or_else(|| BackendError::not_found("the host does not have this file"))?;
+        let active = self.active().await?;
+        let progress = SharedObservable::new(TransmissionProgress::default());
+        if let Some(name) = params.progress.clone() {
+            let mut updates = progress.subscribe();
+            let conn = conn.clone();
+            // Under the name the connection gave the account.
+            let account = key.to_owned();
+            // Ends with the upload, which drops the last observable.
+            spawn(async move {
+                while let Some(update) = updates.next().await {
+                    let data = UploadProgress {
+                        progress: name.clone(),
+                        current: update.current as u64,
+                        total: update.total as u64,
+                    };
+                    if let Ok(data) = serde_json::to_value(data) {
+                        conn.send(Down::Event {
+                            account: Some(account.clone()),
+                            kind: "uploadProgress".to_owned(),
+                            data,
+                        });
+                    }
+                }
+            });
+        }
+        reply::<MediaUpload>(active.upload(params, data, progress).await?)
+    }
+
     /// The logged-in account, once a restore in progress has finished.
     pub(crate) async fn active(&self) -> Result<Arc<Active>> {
         let mut phase = self.phase.subscribe();
@@ -643,13 +696,8 @@ impl Inner {
             Request::DevicesDelete(p) => {
                 reply::<DevicesDelete>(self.active().await?.delete_devices(p, asker).await?)
             }
-            Request::MediaUpload(p) => {
-                let data =
-                    self.host.take_file(&p.file.id).await.ok_or_else(|| {
-                        BackendError::not_found("the host does not have this file")
-                    })?;
-                reply::<MediaUpload>(self.active().await?.upload(p, data).await?)
-            }
+            // Goes through `Account::request`, which knows who asked.
+            Request::MediaUpload(_) => Err(BackendError::internal("an upload went astray")),
             Request::ProfileSetDisplayName(p) => {
                 let name = self.active().await?.set_display_name(p).await?;
                 self.update_summary(|s| s.display_name = name);

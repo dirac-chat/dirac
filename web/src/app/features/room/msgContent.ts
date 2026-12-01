@@ -1,9 +1,7 @@
 /* eslint-disable no-console */
 
 import to from 'await-to-js';
-import { ENCRYPTED_MIME_TYPE, Uploader } from '../../utils/upload';
 import {
-  IThumbnailContent,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
@@ -15,7 +13,7 @@ import {
   loadImageElement,
   loadVideoElement,
 } from '../../utils/dom';
-import { encryptFile, getImageInfo, getThumbnailContent, getVideoInfo } from '../../utils/matrix';
+import { getImageInfo, getVideoInfo } from '../../utils/matrix';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { encodeBlurHash } from '../../utils/blurHash';
 import { scaleYDimension } from '../../utils/common';
@@ -29,16 +27,15 @@ import {
   isAnimatedThumbnailPrepFinal,
   isRunningAnimatedThumbnailPrep,
 } from '../../utils/media/animatedThumbnailPolicy';
-import { AnimatedImageInspection, AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnailTypes';
+import {
+  AnimatedImageInspection,
+  AnimatedThumbnailPrepResult,
+} from '../../utils/media/animatedThumbnailTypes';
 
 const IMAGE_SIZE_THRESHOLD_THUMBNAIL = 32768; // 32KB
 const IMAGE_THUMBNAIL_MIN_REDUCTION_SIZE = 65536; // 64KB
 const IMAGE_THUMBNAIL_MIN_REDUCTION_PERCENT = 0.1; // 10%
-const ALWAYS_INCLUDE_THUMBNAIL_MIME_TYPES = new Set([
-  'image/avif',
-  'image/webp',
-  'image/svg+xml',
-]);
+const ALWAYS_INCLUDE_THUMBNAIL_MIME_TYPES = new Set(['image/avif', 'image/webp', 'image/svg+xml']);
 
 const getElementThumbnailDimensions = (width: number, height: number): [number, number] => {
   const MAX_WIDTH = 800;
@@ -69,41 +66,29 @@ const MsgType = {
   File: 'm.file',
 } as const;
 
-const uploadThumbnailContent = async (
-  uploader: Uploader,
-  thumbnail: Blob,
-  dimensions: [number, number],
-  encrypt: boolean
-): Promise<IThumbnailContent> => {
-  const encThumbData = encrypt ? await encryptFile(thumbnail) : undefined;
-  const thumbnailFile = encThumbData?.file ?? thumbnail;
-  if (!thumbnailFile) throw new Error('Can not create thumbnail!');
-
-  const thumbMxc = await uploader(thumbnailFile, {
-    mimeType: encThumbData ? ENCRYPTED_MIME_TYPE : undefined,
-  }).promise;
-  if (!thumbMxc) throw new Error('Failed when uploading thumbnail!');
-  const thumbnailContent = getThumbnailContent({
-    thumbnail,
-    encInfo: encThumbData?.encInfo,
-    mxc: thumbMxc,
-    width: dimensions[0],
-    height: dimensions[1],
-  });
-  return thumbnailContent;
+/** A thumbnail the page made, for the backend to upload with its file. */
+export type PreparedThumbnail = {
+  blob: Blob;
+  mimeType: string;
+  width: number;
+  height: number;
 };
 
-const generateThumbnailContent = async (
-  uploader: Uploader,
-  img: HTMLImageElement | HTMLVideoElement,
-  dimensions: [number, number],
-  encrypt: boolean,
-  thumbnailMimeType?: string
-): Promise<IThumbnailContent> => {
-  const thumbnail = await getThumbnail(img, ...dimensions, thumbnailMimeType);
-  if (!thumbnail) throw new Error('Can not create thumbnail!');
-  return uploadThumbnailContent(uploader, thumbnail, dimensions, encrypt);
+/**
+ * What the page knows of a file it hands to the backend: the event's content
+ * without the file's address (the backend adds it, and in an encrypted room
+ * encrypts the file), and a thumbnail to go with it.
+ */
+export type PreparedAttachment = {
+  content: MsgContent;
+  thumbnail?: PreparedThumbnail;
 };
+
+const thumbnailOf = (
+  blob: Blob,
+  [width, height]: [number, number],
+  mimeType?: string
+): PreparedThumbnail => ({ blob, mimeType: mimeType || blob.type || 'image/png', width, height });
 
 const shouldIncludeStaticThumbnail = (originalFile: File | Blob, thumbnail: Blob): boolean =>
   ALWAYS_INCLUDE_THUMBNAIL_MIME_TYPES.has(originalFile.type)
@@ -121,8 +106,7 @@ const waitForAnimatedThumbnailResult = async (
   item: TUploadItem,
   animatedThumbnailClient?: AnimatedThumbnailWorkerClient
 ): Promise<AnimatedThumbnailPrepResult> => {
-  let current =
-    animatedThumbnailClient?.getLatest(item.id) ?? item.animatedThumbnail;
+  let current = animatedThumbnailClient?.getLatest(item.id) ?? item.animatedThumbnail;
   if (!isRunningAnimatedThumbnailPrep(current)) {
     return current;
   }
@@ -169,12 +153,10 @@ const waitForAnimatedThumbnailResult = async (
 };
 
 export const getImageMsgContent = async (
-  uploader: Uploader,
   item: TUploadItem,
-  mxc: string,
   animatedThumbnailClient?: AnimatedThumbnailWorkerClient
-): Promise<MsgContent> => {
-  const { file, originalFile, encInfo, metadata } = item;
+): Promise<PreparedAttachment> => {
+  const { file, originalFile, metadata } = item;
   const imageUrl = getImageFileUrl(originalFile);
   const [imgError, imgEl] = await to(loadImageElement(imageUrl));
   if (imgError) console.warn(imgError);
@@ -185,19 +167,14 @@ export const getImageMsgContent = async (
     body: getFileName(file),
     [MATRIX_SPOILER_PROPERTY_NAME]: metadata.markedAsSpoiler,
   };
+  let thumbnail: PreparedThumbnail | undefined;
   try {
     if (imgEl) {
-      const blurHash = encodeBlurHash(
-        imgEl,
-        512,
-        scaleYDimension(imgEl.width, 512, imgEl.height)
-      );
+      const blurHash = encodeBlurHash(imgEl, 512, scaleYDimension(imgEl.width, 512, imgEl.height));
       const thumbnailType = getImageThumbnailMimeType(originalFile.type);
       const thumbnailDimensions = getElementThumbnailDimensions(imgEl.width, imgEl.height);
       const inspection: AnimatedImageInspection =
         item.animatedImage ?? (await inspectAnimatedImageFile(originalFile));
-
-      let thumbContent: IThumbnailContent | undefined;
 
       if (inspection.animated) {
         const animatedPrep = await waitForAnimatedThumbnailResult(item, animatedThumbnailClient);
@@ -217,52 +194,23 @@ export const getImageMsgContent = async (
           typeof animatedPrep.width === 'number' &&
           typeof animatedPrep.height === 'number'
         ) {
-          const [uploadThumbError, uploadedThumbContent] = await to(
-            uploadThumbnailContent(
-              uploader,
-              animatedPrep.blob,
-              [animatedPrep.width, animatedPrep.height],
-              !!encInfo
-            )
-          );
-          if (uploadThumbError) {
-            console.warn(uploadThumbError);
-          } else {
-            thumbContent = uploadedThumbContent;
-          }
+          thumbnail = thumbnailOf(animatedPrep.blob, [animatedPrep.width, animatedPrep.height]);
         } else if (decision.kind === 'static') {
           const [thumbError, thumbBlob] = await to(
             getThumbnail(imgEl, ...thumbnailDimensions, thumbnailType)
           );
-          if (thumbError) {
-            console.warn(thumbError);
-          } else if (thumbBlob) {
-            const [uploadThumbError, uploadedThumbContent] = await to(
-              uploadThumbnailContent(uploader, thumbBlob, thumbnailDimensions, !!encInfo)
-            );
-            if (uploadThumbError) {
-              console.warn(uploadThumbError);
-            } else {
-              thumbContent = uploadedThumbContent;
-            }
-          }
+          if (thumbError) console.warn(thumbError);
+          else if (thumbBlob)
+            thumbnail = thumbnailOf(thumbBlob, thumbnailDimensions, thumbnailType);
         }
       } else {
         const [thumbError, thumbBlob] = await to(
           getThumbnail(imgEl, ...thumbnailDimensions, thumbnailType)
         );
-
         if (thumbError) {
           console.warn(thumbError);
         } else if (thumbBlob && shouldIncludeStaticThumbnail(originalFile, thumbBlob)) {
-          const [uploadThumbError, uploadedThumbContent] = await to(
-            uploadThumbnailContent(uploader, thumbBlob, thumbnailDimensions, !!encInfo)
-          );
-          if (uploadThumbError) {
-            console.warn(uploadThumbError);
-          } else {
-            thumbContent = uploadedThumbContent;
-          }
+          thumbnail = thumbnailOf(thumbBlob, thumbnailDimensions, thumbnailType);
         }
       }
 
@@ -270,29 +218,16 @@ export const getImageMsgContent = async (
         ...getImageInfo(imgEl, originalFile),
         [MATRIX_BLUR_HASH_PROPERTY_NAME]: blurHash,
         is_animated: inspection.animated,
-        ...thumbContent,
       };
     }
   } finally {
     URL.revokeObjectURL(imageUrl);
   }
-  if (encInfo) {
-    content.file = {
-      ...encInfo,
-      url: mxc,
-    };
-  } else {
-    content.url = mxc;
-  }
-  return content;
+  return { content, thumbnail };
 };
 
-export const getVideoMsgContent = async (
-  uploader: Uploader,
-  item: TUploadItem,
-  mxc: string
-): Promise<MsgContent> => {
-  const { file, originalFile, encInfo, metadata } = item;
+export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAttachment> => {
+  const { file, originalFile, metadata } = item;
 
   const [videoError, videoEl] = await to(loadVideoElement(getVideoFileUrl(originalFile)));
   if (videoError) console.warn(videoError);
@@ -303,79 +238,68 @@ export const getVideoMsgContent = async (
     body: getFileName(file),
     [MATRIX_SPOILER_PROPERTY_NAME]: metadata.markedAsSpoiler,
   };
+  let thumbnail: PreparedThumbnail | undefined;
   if (videoEl) {
-    const [thumbError, thumbContent] = await to(
-      generateThumbnailContent(
-        uploader,
-        videoEl,
-        getThumbnailDimensions(videoEl.videoWidth, videoEl.videoHeight),
-        !!encInfo
-      )
-    );
-    if (thumbContent && thumbContent.thumbnail_info) {
-      thumbContent.thumbnail_info[MATRIX_BLUR_HASH_PROPERTY_NAME] = encodeBlurHash(
-        videoEl,
-        512,
-        scaleYDimension(videoEl.videoWidth, 512, videoEl.videoHeight)
-      );
-    }
+    const dimensions = getThumbnailDimensions(videoEl.videoWidth, videoEl.videoHeight);
+    const [thumbError, thumbBlob] = await to(getThumbnail(videoEl, ...dimensions));
     if (thumbError) console.warn(thumbError);
-    content.info = {
-      ...getVideoInfo(videoEl, file),
-      ...thumbContent,
-    };
+    content.info = getVideoInfo(videoEl, file);
+    if (thumbBlob) {
+      thumbnail = thumbnailOf(thumbBlob, dimensions);
+      // The backend fills in the rest of the thumbnail's details.
+      content.info = {
+        ...(content.info as MsgContent),
+        thumbnail_info: {
+          [MATRIX_BLUR_HASH_PROPERTY_NAME]: encodeBlurHash(
+            videoEl,
+            512,
+            scaleYDimension(videoEl.videoWidth, 512, videoEl.videoHeight)
+          ),
+        },
+      };
+    }
   }
-  if (encInfo) {
-    content.file = {
-      ...encInfo,
-      url: mxc,
-    };
-  } else {
-    content.url = mxc;
-  }
-  return content;
+  return { content, thumbnail };
 };
 
-export const getAudioMsgContent = (item: TUploadItem, mxc: string): MsgContent => {
-  const { file, encInfo } = item;
-  const content: MsgContent = {
-    msgtype: MsgType.Audio,
-    filename: getFileName(file),
-    body: getFileName(file),
-    info: {
-      mimetype: file.type,
-      size: file.size,
+export const getAudioMsgContent = (item: TUploadItem): PreparedAttachment => {
+  const { file } = item;
+  return {
+    content: {
+      msgtype: MsgType.Audio,
+      filename: getFileName(file),
+      body: getFileName(file),
+      info: {
+        mimetype: file.type,
+        size: file.size,
+      },
     },
   };
-  if (encInfo) {
-    content.file = {
-      ...encInfo,
-      url: mxc,
-    };
-  } else {
-    content.url = mxc;
-  }
-  return content;
 };
 
-export const getFileMsgContent = (item: TUploadItem, mxc: string): MsgContent => {
-  const { file, encInfo } = item;
-  const content: MsgContent = {
-    msgtype: MsgType.File,
-    body: getFileName(file),
-    filename: getFileName(file),
-    info: {
-      mimetype: file.type,
-      size: file.size,
+export const getFileMsgContent = (item: TUploadItem): PreparedAttachment => {
+  const { file } = item;
+  return {
+    content: {
+      msgtype: MsgType.File,
+      body: getFileName(file),
+      filename: getFileName(file),
+      info: {
+        mimetype: file.type,
+        size: file.size,
+      },
     },
   };
-  if (encInfo) {
-    content.file = {
-      ...encInfo,
-      url: mxc,
-    };
-  } else {
-    content.url = mxc;
-  }
-  return content;
+};
+
+/** Prepares a staged file for the backend, by its media type. */
+export const prepareAttachment = (
+  item: TUploadItem,
+  animatedThumbnailClient?: AnimatedThumbnailWorkerClient
+): Promise<PreparedAttachment> => {
+  const { type } = item.file;
+  if (type.startsWith('image')) return getImageMsgContent(item, animatedThumbnailClient);
+  if (type.startsWith('video')) return getVideoMsgContent(item);
+  if (type.startsWith('audio')) return Promise.resolve(getAudioMsgContent(item));
+  return Promise.resolve(getFileMsgContent(item));
 };

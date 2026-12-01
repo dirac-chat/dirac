@@ -157,6 +157,11 @@ export const MessageFailedToSendAction = style([
 
 // Retry sits next to an irreversible Delete, so they get a wider-than-usual gap
 // on top of the padding above — a mis-tap here cannot be undone.
+export const MessageUploading = style({
+  marginTop: config.space.S100,
+  maxWidth: toRem(400),
+});
+
 export const MessageFailedToSendActions = style({
   // Cancel the first action's own left padding so the row still reads as text
   // aligned with the message body above it.

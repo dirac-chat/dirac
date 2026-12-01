@@ -85,6 +85,10 @@ export function AvatarUpload({
         setStatus('Uploading…');
         const task = uploader(media.file, {
           mimeType: media.info.mimetype || media.file.type,
+          onProgress: ({ loaded, total }) => {
+            if (controller.signal.aborted || total <= 0) return;
+            setStatus(`Uploading ${Math.floor((Math.min(loaded, total) / total) * 100)}%`);
+          },
         });
         controller.signal.addEventListener('abort', task.cancel);
         const mxc = await task.promise;

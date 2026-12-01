@@ -143,8 +143,6 @@ interface RoomInputProps {
   /** Dropping files anywhere on this element attaches them. */
   fileDropContainerRef: RefObject<HTMLElement | null>;
   roomName: string;
-  /** Files for an encrypted room are encrypted before they leave the device. */
-  encrypted: boolean;
   roomId: string;
   direct: boolean;
   /** The message being edited, as it was when editing began. */
@@ -170,7 +168,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       fileDropContainerRef,
       roomId,
       roomName,
-      encrypted,
       direct,
       editItem,
       editFocus = LIVE,
@@ -254,7 +251,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       rescue: rescueCompression,
       dialog: compressionDialog,
     } = useImageCompression({
-      encrypted,
       selectedFiles,
       selectedFilesRef,
       replaceUploadItem,
@@ -629,10 +625,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // pure no-op — nothing is consumed, so the text, the files and the reply
       // all survive untouched:
       //
-      // - a compression-held item: its `file` is still the plaintext,
-      //   unconverted staging blob (encryption and HEIC→JPEG only happen when
-      //   the hold resolves), so enqueueing it would ship plaintext into an
-      //   encrypted room. The card is showing why, and it resolves in seconds.
+      // - a compression-held item: its `file` is still the unconverted
+      //   staging blob (HEIC→JPEG and compression only happen when the hold
+      //   resolves). The card is showing why, and it resolves in seconds.
       // - an oversize item: the card's "Compress to send" rescue is the way
       //   out, and it only exists while the item is still staged.
       if (
@@ -645,9 +640,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
 
       // Hand the staged files (and the composer text folded onto the first one)
-      // to the outbox, which owns uploading, content building and sending from
-      // here on. Everything below is synchronous, so the composer is free the
-      // instant the user hits send — including while uploads are still running.
+      // to the outbox, which prepares them and hands them to the backend's
+      // send queue. Everything below is synchronous, so the composer is free
+      // the instant the user hits send.
       const enqueueAttachments = (caption?: TUploadCaption) => {
         const items = selectedFilesRef.current;
         if (items.length === 0) return;
@@ -661,8 +656,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
         setOutbox({ type: 'ADD', entry });
         // Ownership hand-off, deliberately not `handleRemoveUpload`: the entry
-        // still needs these files' upload atoms (adopting an upload the board
-        // already started) and their animated-thumbnail jobs, so neither may be
+        // still needs these files' animated-thumbnail jobs, so they may not be
         // torn down here. The manager releases them when the entry leaves.
         selectedFilesRef.current = [];
         setSelectedFiles({ type: 'DELETE', item: items });

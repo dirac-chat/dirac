@@ -1,7 +1,7 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import classNames from 'classnames';
-import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Text } from 'folds';
+import { Badge, Box, Icon, IconButton, Icons, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
 import { useObjectURL } from '../../hooks/useObjectURL';
@@ -12,8 +12,7 @@ import {
   resumeOutboxEntry,
   roomOutboxAtomFamily,
 } from '../../state/outbox';
-import { TUploadItem, roomUploadAtomFamily } from '../../state/room/roomInputDrafts';
-import { UploadStatus, createUploadFamilyObserverAtom } from '../../state/upload';
+import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { TUploadContent } from '../../utils/matrix';
 import { getFileTypeIcon } from '../../utils/common';
 
@@ -76,43 +75,14 @@ type OutboxEntryCardProps = {
 };
 function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps) {
   const store = useStore();
-
-  // `entry.items` is frozen at submit time, so this atom is created once.
-  const uploadsAtom = useMemo(
-    () =>
-      createUploadFamilyObserverAtom(
-        roomUploadAtomFamily,
-        entry.items.map((item) => item.file)
-      ),
-    [entry.items]
-  );
-  const uploads = useAtomValue(uploadsAtom);
-
-  const progress = uploads.reduce(
-    (acc, upload) => {
-      acc.total += upload.file.size;
-      if (upload.status === UploadStatus.Loading) {
-        acc.loaded += upload.progress.loaded;
-      }
-      if (upload.status === UploadStatus.Success) {
-        acc.loaded += upload.file.size;
-      }
-      return acc;
-    },
-    { loaded: 0, total: 0 }
-  );
-  const uploaded = uploads.filter((upload) => upload.status === UploadStatus.Success).length;
   const failed = entry.status === 'failed';
-  const done = entry.status === 'finishing' || entry.status === 'sending';
-  const barValue = done ? 1 : progress.loaded;
+  // Files the backend already has are in the timeline; the card is about the
+  // rest.
+  const left = entry.items.length - Math.min(entry.issued, entry.items.length);
 
   const statusText = (): string => {
-    if (entry.status === 'waitingForConnection') return 'Waiting for connection…';
-    if (entry.status === 'finishing') return 'Finishing…';
-    if (entry.status === 'sending') return 'Sending…';
-    // An upload does not say how far it is, so the count of files is all
-    // there is to show.
-    return `Uploading ${Math.min(uploaded + 1, uploads.length)} of ${uploads.length}…`;
+    if (left <= 1) return 'Preparing…';
+    return `Preparing ${left} files…`;
   };
 
   const handleDiscard = useCallback(() => {
@@ -159,13 +129,6 @@ function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps
           <Icon src={Icons.Cross} size="100" />
         </IconButton>
       </div>
-      <ProgressBar
-        variant={failed ? 'Critical' : 'Secondary'}
-        size="300"
-        min={0}
-        max={done ? 1 : progress.total}
-        value={barValue}
-      />
       {failed && (
         <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
           <Box alignItems="Center" gap="100" shrink="No">
@@ -190,9 +153,12 @@ function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps
       )}
       {!failed && (
         <div className={css.OutboxStatus}>
-          <Text size="T200" priority="300">
-            {statusText()}
-          </Text>
+          <Box alignItems="Center" gap="100">
+            <Spinner size="100" variant="Secondary" />
+            <Text size="T200" priority="300">
+              {statusText()}
+            </Text>
+          </Box>
         </div>
       )}
     </div>
@@ -206,8 +172,9 @@ type RoomOutboxTrayProps = {
   onRestoreEntry: (entry: MediaOutboxEntry) => void;
 };
 /**
- * The in-flight attachment messages of a room, anchored between the timeline
- * and the composer. Rendered in `RoomInput`'s root div, which the timeline's
+ * The attachment messages of a room that the page is still preparing, or
+ * could not hand over, anchored between the timeline and the composer. Once
+ * the backend has a file, the timeline shows it, with its upload's progress. Rendered in `RoomInput`'s root div, which the timeline's
  * composer-resize observer already watches — so the timeline re-pins to bottom
  * as cards appear and go without any new scroll plumbing.
  */

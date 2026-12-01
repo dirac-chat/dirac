@@ -74,6 +74,8 @@ pub fn generate() -> String {
     }
     let asks = crate::ask::collect(&mut collector);
     collector.visit::<crate::BackendError>();
+    // The data of the one-off events.
+    collector.visit::<crate::media::UploadProgress>();
     collector.visit::<crate::ListOp<()>>();
     collector.visit::<crate::KeyedOp<()>>();
 

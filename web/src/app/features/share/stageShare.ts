@@ -2,8 +2,6 @@ import { Descendant, Element, Node } from 'slate';
 import { Room } from 'matrix-js-sdk';
 import { createStore } from 'jotai';
 import { safeFile } from '../../utils/mimeTypes';
-import { encryptFile } from '../../utils/matrix';
-import { fulfilledPromiseSettledResult } from '../../utils/common';
 import {
   roomIdToMsgDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -20,39 +18,18 @@ export type PendingShare = {
   receivedAt?: number;
 };
 
-// Mirrors RoomInput.handleFiles: wrap each File in a TUploadItem (encrypting
-// first for E2E rooms) so it lands in the room's normal upload board.
-const buildUploadItems = async (room: Room, files: File[]): Promise<TUploadItem[]> => {
-  const safeFiles = files.map(safeFile);
-  const items: TUploadItem[] = [];
-
-  if (room.hasEncryptionStateEvent()) {
-    const encFiles = fulfilledPromiseSettledResult(
-      await Promise.allSettled(safeFiles.map((f) => encryptFile(f)))
-    );
-    encFiles.forEach((ef) =>
-      items.push({
-        id: window.crypto.randomUUID(),
-        ...ef,
-        metadata: { markedAsSpoiler: false },
-        animatedThumbnail: { status: 'idle' },
-      })
-    );
-  } else {
-    safeFiles.forEach((f) =>
-      items.push({
-        id: window.crypto.randomUUID(),
-        file: f,
-        originalFile: f,
-        encInfo: undefined,
-        metadata: { markedAsSpoiler: false },
-        animatedThumbnail: { status: 'idle' },
-      })
-    );
-  }
-
-  return items;
-};
+// Mirrors RoomInput.handleFiles: wrap each File in a TUploadItem so it lands
+// in the room's normal upload board. In an encrypted room the backend
+// encrypts the file when it uploads it.
+const buildUploadItems = (files: File[]): TUploadItem[] =>
+  files.map(safeFile).map((f) => ({
+    id: window.crypto.randomUUID(),
+    file: f,
+    originalFile: f,
+    encInfo: undefined,
+    metadata: { markedAsSpoiler: false },
+    animatedThumbnail: { status: 'idle' },
+  }));
 
 export const textToDraft = (text: string): Descendant[] =>
   text.split('\n').map((line) => ({
@@ -98,7 +75,7 @@ export const stageShareToRoom = async (
   share: PendingShare
 ): Promise<void> => {
   if (share.files.length > 0) {
-    const items = await buildUploadItems(room, share.files);
+    const items = buildUploadItems(share.files);
     store.set(roomIdToUploadItemsAtomFamily(room.roomId), { type: 'PUT', item: items });
   }
   if (share.text) {

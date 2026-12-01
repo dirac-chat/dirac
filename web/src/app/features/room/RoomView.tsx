@@ -206,7 +206,6 @@ export function RoomView({
                     fileDropContainerRef={roomViewRef}
                     roomId={roomId}
                     roomName={room.name}
-                    encrypted={room.encrypted}
                     direct={direct}
                     editItem={editItem}
                     editFocus={focus}

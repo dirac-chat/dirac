@@ -132,7 +132,7 @@ impl Backend {
                         });
                     }
                     Scope::Account => match self.inner.account(account.as_deref()) {
-                        Ok(account) => account.request(conn, id, request),
+                        Ok(backend) => backend.request(conn, id, request, account),
                         Err(error) => conn.respond::<()>(id, Err(error)),
                     },
                 }

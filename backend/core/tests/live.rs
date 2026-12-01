@@ -717,17 +717,33 @@ async fn spaces_list_their_children() {
     .await;
 
     // A file handed to the host is uploaded once, and gone from the host.
+    // Asked to, the backend says how far the upload got.
     host.put_file("picture", b"not really a picture".to_vec());
     let upload = UploadParams {
         file: FileRef {
             id: "picture".to_owned(),
         },
         mime_type: "image/png".to_owned(),
+        progress: Some("avatar".to_owned()),
     };
     let uploaded = ui
         .request::<p::MediaUpload>(Some(&carol), upload.clone())
         .await;
     assert!(uploaded.url.starts_with("mxc://"), "{}", uploaded.url);
+    let size = b"not really a picture".len() as u64;
+    ui.until("the upload's progress", |ui| {
+        ui.events
+            .iter()
+            .any(|(account, kind, data)| {
+                account.as_deref() == Some(carol.as_str())
+                    && kind == "uploadProgress"
+                    && data["progress"] == "avatar"
+                    && data["current"] == size
+                    && data["total"] == size
+            })
+            .then_some(())
+    })
+    .await;
     let again = ui.try_request::<p::MediaUpload>(Some(&carol), upload).await;
     assert!(again.is_err(), "a file is used once");
 
@@ -745,6 +761,7 @@ async fn spaces_list_their_children() {
                     id: "notes".to_owned(),
                 },
                 mime_type: "text/plain".to_owned(),
+                progress: None,
             },
         )
         .await;
@@ -768,6 +785,7 @@ async fn spaces_list_their_children() {
                     id: "empty".to_owned(),
                 },
                 mime_type: "text/plain".to_owned(),
+                progress: None,
             },
         )
         .await;
@@ -803,6 +821,7 @@ async fn spaces_list_their_children() {
                     id: "secret".to_owned(),
                 },
                 mime_type: "application/octet-stream".to_owned(),
+                progress: None,
             },
         )
         .await;
@@ -904,6 +923,7 @@ async fn spaces_list_their_children() {
                     id: "large".to_owned(),
                 },
                 mime_type: "application/octet-stream".to_owned(),
+                progress: None,
             },
         )
         .await;

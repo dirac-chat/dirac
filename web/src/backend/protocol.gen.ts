@@ -1224,7 +1224,19 @@ export type UploadParams = { file: FileRef,
 /**
  * The media type the homeserver stores the file under.
  */
-mimeType: string, };
+mimeType: string, 
+/**
+ * A name for this upload, to hear how far it got: while it runs, the
+ * connection that asked gets `uploadProgress` events
+ * ([`UploadProgress`]) that carry this name.
+ */
+progress?: string, };
+
+/**
+ * The data of an `uploadProgress` event: how much of the file named
+ * `progress` went to the homeserver.
+ */
+export type UploadProgress = { progress: string, current: number, total: number, };
 
 export type Uploaded = { 
 /**

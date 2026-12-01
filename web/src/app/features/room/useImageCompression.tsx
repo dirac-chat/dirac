@@ -4,7 +4,7 @@ import { getDefaultStore } from 'jotai';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { safeFile } from '../../utils/mimeTypes';
-import { encryptFile, TUploadContent } from '../../utils/matrix';
+import { TUploadContent } from '../../utils/matrix';
 import {
   TUploadCompression,
   TUploadItem,
@@ -26,8 +26,6 @@ import {
 import { ImageCompressionDialog } from './ImageCompressionDialog';
 
 type UseImageCompressionParams = {
-  /** Whether the room the files are for is encrypted. */
-  encrypted: boolean;
   selectedFiles: TUploadItem[];
   selectedFilesRef: React.MutableRefObject<TUploadItem[]>;
   replaceUploadItem: (itemId: string, replace: (item: TUploadItem) => TUploadItem) => void;
@@ -46,7 +44,6 @@ const optionsFromSettings = (
 });
 
 export const useImageCompression = ({
-  encrypted: isEncrypted,
   selectedFiles,
   selectedFilesRef,
   replaceUploadItem,
@@ -80,15 +77,14 @@ export const useImageCompression = ({
     [selectedFilesRef]
   );
 
+  // The file is staged as it is: in an encrypted room the backend encrypts it
+  // when it uploads it.
   const materialize = useCallback(
-    async (blob: File): Promise<{ file: TUploadContent; encInfo: TUploadItem['encInfo'] }> => {
-      if (isEncrypted) {
-        const enc = await encryptFile(blob);
-        return { file: enc.file, encInfo: enc.encInfo };
-      }
-      return { file: blob, encInfo: undefined };
-    },
-    [isEncrypted]
+    async (blob: File): Promise<{ file: TUploadContent; encInfo: TUploadItem['encInfo'] }> => ({
+      file: blob,
+      encInfo: undefined,
+    }),
+    []
   );
 
   const cancelUploadFor = useCallback((file: TUploadContent) => {
