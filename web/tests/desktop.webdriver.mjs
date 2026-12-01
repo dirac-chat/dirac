@@ -77,16 +77,23 @@ const js = (script, ...args) => session.execute(script, ...args);
 const exists = (css) => js('return !!document.querySelector(arguments[0])', css);
 const waitFor = (css, options = PATIENCE) =>
   eventually(() => exists(css), { ...options, what: css });
-const click = async (css) => {
-  const [element] = await eventually(
+// React may render the element again between finding and clicking it, so a
+// stale element is looked up afresh.
+const click = (css) =>
+  eventually(
     async () => {
-      const found = await session.find(css);
-      return found.length > 0 ? found : undefined;
+      const [element] = await session.find(css);
+      if (!element) return undefined;
+      try {
+        await session.click(element);
+      } catch (error) {
+        if (String(error.message).includes('stale element reference')) return undefined;
+        throw error;
+      }
+      return true;
     },
     { ...PATIENCE, what: css }
   );
-  await session.click(element);
-};
 /** Clicks the element under `css` that shows `text`. */
 const clickText = async (css, text) => {
   const element = await eventually(
@@ -288,6 +295,18 @@ const answerSaveDialog = async (path) => {
 const downloaded = () => readdirSync(downloads).filter((name) => !name.startsWith('.'));
 
 /**
+ * Reloads the page and waits for the new one: the old page can answer for a
+ * moment after the reload is asked for.
+ */
+const reload = async () => {
+  await js('window.__diracReloading = true; location.reload();');
+  await eventually(() => js('return window.__diracReloading ? null : true'), {
+    ...PATIENCE,
+    what: 'the page to reload',
+  });
+};
+
+/**
  * Sets how downloads are saved ('ask' or 'default') and reloads the page,
  * which reads the setting when it starts.
  */
@@ -295,10 +314,10 @@ const setSaveMode = async (mode) => {
   await js(
     `const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
      settings.downloadSaveMode = arguments[0];
-     localStorage.setItem('settings', JSON.stringify(settings));
-     location.reload();`,
+     localStorage.setItem('settings', JSON.stringify(settings));`,
     mode
   );
+  await reload();
 };
 
 /**
@@ -679,7 +698,7 @@ const run = async () => {
     sha256(sunsetPng),
     'the picture saved from the viewer'
   );
-  await js('location.reload()');
+  await reload();
   await waitFor(`[data-room-id="${talk}"]`);
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
   await eventually(() => timelineHas('field-notes.txt'), { what: 'the room again' });
@@ -769,6 +788,15 @@ const run = async () => {
     }
   }
   await shot('5-encrypted');
+  // The clip is short, so it plays on its own and loops. WebKitGTK 2.52 can
+  // deadlock the page when a loop's seek (HTMLMediaElement's restart at the
+  // end, on the main thread) meets the video sink waiting for the main thread
+  // to draw a frame (MediaPlayerPrivateGStreamer::triggerRepaint): the window
+  // then stops answering for good. Nothing later needs it playing.
+  await js(`document.querySelectorAll('video').forEach((v) => {
+    v.loop = false;
+    v.pause();
+  })`);
 
   // Recovery is set up, and its key saved with the dialog's Download
   // button.
@@ -817,7 +845,7 @@ const run = async () => {
   );
 
   // A reload attaches the page again; the session and the lists are there.
-  await js('location.reload()');
+  await reload();
   await waitFor(`[data-room-id="${talk}"]`);
   await eventually(() => js("return document.body.innerText.includes('Talk')"), {
     what: 'the room list after a reload',
