@@ -1,10 +1,17 @@
-import { useSpecVersions } from './useSpecVersions';
+import { useCallback, useEffect } from 'react';
+import { AsyncStatus, useAsyncCallback } from './useAsyncCallback';
+import { useCommand } from '../../backend/hooks';
 
+/** Whether the account's homeserver takes reports of rooms (Matrix 1.13). */
 export const useReportRoomSupported = (): boolean => {
-  const { versions, unstable_features: unstableFeatures } = useSpecVersions();
+  const command = useCommand();
+  const [state, load] = useAsyncCallback(
+    useCallback(async () => (await command('homeserver.features', {})).reportRoom, [command])
+  );
 
-  // report room is introduced in spec version 1.13
-  const supported = unstableFeatures?.['org.matrix.msc4151'] || versions.includes('v1.13');
+  useEffect(() => {
+    load().catch(() => undefined);
+  }, [load]);
 
-  return supported;
+  return state.status === AsyncStatus.Success && state.data;
 };

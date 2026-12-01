@@ -1,14 +1,40 @@
 //! `raw.request`: any client-server API request, so that rare features need
-//! no protocol change.
+//! no protocol change; and `homeserver.features`, so that the UI offers them
+//! only where the homeserver has them.
 
-use dirac_protocol::{BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams};
-use matrix_sdk::reqwest::{Method, header::CONTENT_TYPE};
+use dirac_protocol::{
+    BackendError, ErrorCode, HomeserverFeatures, Json, MatrixErrorInfo, RawRequestParams,
+};
+use matrix_sdk::{
+    reqwest::{Method, header::CONTENT_TYPE},
+    ruma::api::{MatrixVersion, SupportedVersions},
+};
 use serde_json::Value;
 
 use super::Active;
-use crate::error::Result;
+use crate::error::{Context, Result};
+
+/// What a homeserver with these versions and features offers.
+fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
+    let since = |version: MatrixVersion| supported.versions.iter().any(|v| *v >= version);
+    let unstable = |flag: &str| supported.features.iter().any(|f| f.as_str() == flag);
+    HomeserverFeatures {
+        report_room: since(MatrixVersion::V1_13) || unstable("org.matrix.msc4151"),
+    }
+}
 
 impl Active {
+    /// The SDK keeps the homeserver's `/versions` answer, so this asks the
+    /// homeserver at most once.
+    pub(crate) async fn homeserver_features(&self) -> Result<HomeserverFeatures> {
+        let supported = self
+            .client
+            .supported_versions()
+            .await
+            .context("asking the homeserver for its versions")?;
+        Ok(features_of(&supported))
+    }
+
     pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
         if !params.path.starts_with("/_matrix/") {
             return Err(BackendError::bad_request(
@@ -110,5 +136,32 @@ impl Active {
                 retry_after_ms,
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::api::FeatureFlag;
+
+    use super::*;
+
+    fn supported(versions: &[MatrixVersion], features: &[&str]) -> SupportedVersions {
+        SupportedVersions {
+            versions: versions.iter().copied().collect(),
+            features: features.iter().map(|f| FeatureFlag::from(*f)).collect(),
+        }
+    }
+
+    #[test]
+    fn rooms_can_be_reported_from_matrix_1_13_or_with_the_unstable_flag() {
+        let report = |versions: &[MatrixVersion], features: &[&str]| {
+            features_of(&supported(versions, features)).report_room
+        };
+        assert!(!report(&[MatrixVersion::V1_11, MatrixVersion::V1_12], &[]));
+        assert!(report(&[MatrixVersion::V1_12, MatrixVersion::V1_13], &[]));
+        // A homeserver that lists only newer versions still has it.
+        assert!(report(&[MatrixVersion::V1_14], &[]));
+        assert!(report(&[MatrixVersion::V1_12], &["org.matrix.msc4151"]));
+        assert!(!report(&[MatrixVersion::V1_12], &["org.matrix.msc4150"]));
     }
 }

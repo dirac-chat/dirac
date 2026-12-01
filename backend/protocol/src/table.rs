@@ -347,6 +347,8 @@ commands! {
     "user.ignore" => UserIgnore(UsersParams) -> (), Account;
     "user.unignore" => UserUnignore(UsersParams) -> (), Account;
 
+    /// What the homeserver offers, as its `/versions` answer says.
+    "homeserver.features" => HomeserverFeaturesOf(Empty) -> HomeserverFeatures, Account;
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }
 

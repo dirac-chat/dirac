@@ -187,6 +187,15 @@ pub struct HelloParams {
     pub protocol_version: u32,
 }
 
+/// `homeserver.features`: what the account's homeserver offers, for the
+/// features the UI shows only where they work.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeserverFeatures {
+    /// Rooms can be reported to the homeserver's admins (Matrix 1.13).
+    pub report_room: bool,
+}
+
 /// `raw.request`: any client-server API request, for the rare features that
 /// do not deserve a command of their own.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

@@ -29,13 +29,13 @@ use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
     CryptoRecover, CryptoResetIdentity, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    MediaUpload, NotificationsList, NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
-    RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
-    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest,
+    HomeserverFeaturesOf, MediaUpload, NotificationsList, NotificationsMuteRoom,
+    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
+    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -444,6 +444,9 @@ impl Inner {
             }
             Request::UserUnignore(p) => {
                 reply::<UserUnignore>(self.active().await?.ignore(p, false).await?)
+            }
+            Request::HomeserverFeaturesOf(_) => {
+                reply::<HomeserverFeaturesOf>(self.active().await?.homeserver_features().await?)
             }
             Request::RawRequest(p) => {
                 reply::<RawRequest>(self.active().await?.raw_request(p).await?)

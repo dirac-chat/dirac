@@ -336,6 +336,16 @@ from?: string,
 limit: number, };
 
 /**
+ * `homeserver.features`: what the account's homeserver offers, for the
+ * features the UI shows only where they work.
+ */
+export type HomeserverFeatures = { 
+/**
+ * Rooms can be reported to the homeserver's admins (Matrix 1.13).
+ */
+reportRoom: boolean, };
+
+/**
  * What kind of process the backend runs in.
  */
 export type HostKind = "web" | "native" | "bouncer";
@@ -1146,6 +1156,7 @@ export interface Commands {
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
+  'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 
@@ -1227,6 +1238,7 @@ export const COMMANDS = {
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
+  'homeserver.features': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
 

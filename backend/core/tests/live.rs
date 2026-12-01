@@ -3322,6 +3322,47 @@ async fn a_room_is_muted_with_the_standard_push_rule() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_homeserver_features_follow_its_versions() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("features");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let features = ui
+        .request::<p::HomeserverFeaturesOf>(Some(&me), Empty {})
+        .await;
+    let versions = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/versions".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    // Room reports came with Matrix 1.13, after MSC4151.
+    let listed = |version: &str| {
+        versions["versions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|v| v == version))
+    };
+    let report_room = ["v1.13", "v1.14", "v1.15", "v1.16", "v1.17", "v1.18"]
+        .iter()
+        .any(|version| listed(version))
+        || versions["unstable_features"]["org.matrix.msc4151"] == true;
+    eprintln!(
+        "room reports: {report_room}; versions {}",
+        versions["versions"]
+    );
+    assert_eq!(features.report_room, report_room, "{versions}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restart_announces_only_what_comes_after_it() {
     const AWAY: usize = 5;
     let Some((homeserver, accounts)) = live() else {

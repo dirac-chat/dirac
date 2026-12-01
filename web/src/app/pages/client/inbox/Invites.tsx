@@ -48,6 +48,7 @@ import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { memberName } from '../../../hooks/useMembers';
 import { roomAvatarMxc } from '../../../state/rooms';
 import { rateLimited } from '../../../utils/rateLimited';
+import { useReportRoomSupported } from '../../../hooks/useReportRoomSupported';
 
 const COMPACT_CARD_WIDTH = 548;
 
@@ -503,6 +504,7 @@ function SpamInvites({
 }: SpamInvitesProps) {
   const command = useCommand();
   const [showInvites, setShowInvites] = useState(false);
+  const reportRoomSupported = useReportRoomSupported();
 
   const [declineAllStatus, declineAll] = useAsyncCallback(
     useCallback(async () => {
@@ -577,7 +579,7 @@ function SpamInvites({
                       Decline All
                     </Text>
                   </Button>
-                  {reportAllStatus.status !== AsyncStatus.Success && (
+                  {reportRoomSupported && reportAllStatus.status !== AsyncStatus.Success && (
                     <Button
                       size="300"
                       variant="Secondary"
