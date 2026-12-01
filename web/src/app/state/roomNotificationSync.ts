@@ -20,6 +20,7 @@ export const EMPTY_ROOM_NOTIFICATION_OVERRIDES: RoomNotificationOverrides = {};
 /** A push rule as `m.push_rules` carries it: only what a mute is told by. */
 export type PushRule = {
   rule_id: string;
+  enabled?: boolean;
   actions?: unknown[];
   conditions?: Array<{ kind?: string; key?: string; pattern?: string }>;
 };
@@ -34,18 +35,29 @@ export type SetRoomMuted = (roomId: string, muted: boolean) => Promise<void>;
 
 // The sync reader below is the only thing in dirac that interprets a push
 // rule at all.
+/**
+ * Whether an `override` rule is the mute of the room it is named after. The
+ * backend reads a mute the same way before it deletes one (`is_mute` in
+ * `notifications.rs`); the two must agree, or an unmute here leaves the room
+ * muted there. A mute is:
+ *
+ * - enabled (a disabled rule silences nothing);
+ * - exactly one condition, `event_match` on `room_id` with the rule's own ID:
+ *   a rule that also matches on something else silences only part of the
+ *   room, and one that matches on something else entirely (a msgtype, a
+ *   sender) is somebody's hand-written rule, not a mute. Adopting it would
+ *   mute a room nobody muted, and deleting it on unmute would throw it away;
+ * - no action that notifies. No actions (current spec), `dont_notify`
+ *   (deprecated) and missing actions all qualify.
+ */
 export const isMutedRule = (rule: PushRule): boolean => {
-  // Empty actions (current spec) or `dont_notify` (deprecated).
+  if (rule.enabled === false) return false;
   const actions = Array.isArray(rule.actions) ? rule.actions : [];
-  if (actions.length !== 0 && actions[0] !== 'dont_notify') return false;
-
-  // And the condition has to be the one the mute shape carries: this rule
-  // silences THIS room. An `!`-keyed override matching on anything else —
-  // a msgtype, a sender — is somebody's hand-written rule, not a mute, and
-  // adopting it would mute a room nobody muted (and deleting it on unmute
-  // would throw it away).
-  const condition = rule.conditions?.[0];
+  if (actions.some((action) => action === 'notify' || action === 'coalesce')) return false;
+  const conditions = Array.isArray(rule.conditions) ? rule.conditions : [];
+  const condition = conditions[0];
   return (
+    conditions.length === 1 &&
     condition?.kind === 'event_match' &&
     condition.key === 'room_id' &&
     condition.pattern === rule.rule_id

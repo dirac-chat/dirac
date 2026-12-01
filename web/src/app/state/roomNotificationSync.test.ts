@@ -280,6 +280,35 @@ test('readRemote: non-mute override rules are ignored, room-keyed or not', async
   assert.equal(readRemoteOverrides(client.asSource()), undefined);
 });
 
+test('isMutedRule: one definition of a whole-room mute', async () => {
+  const { isMutedRule } = await loadSync();
+  const room = '!m:test';
+  const condition = { kind: 'event_match', key: 'room_id', pattern: room };
+  const rule = (fields: Record<string, unknown>) =>
+    ({ rule_id: room, enabled: true, actions: [], conditions: [condition], ...fields } as PushRule);
+  // The same table as the backend's `only_the_standard_mute_of_the_room_is_a_mute`.
+  assert.equal(isMutedRule(rule({})), true);
+  assert.equal(isMutedRule(rule({ actions: ['dont_notify'] })), true);
+  assert.equal(isMutedRule(rule({ actions: undefined })), true);
+  assert.equal(isMutedRule(rule({ actions: [{ set_tweak: 'sound', value: 'x' }] })), true);
+  assert.equal(isMutedRule(rule({ actions: ['notify'] })), false);
+  assert.equal(isMutedRule(rule({ actions: ['dont_notify', 'notify'] })), false);
+  assert.equal(isMutedRule(rule({ enabled: false })), false);
+  assert.equal(
+    isMutedRule(
+      rule({ conditions: [condition, { kind: 'event_match', key: 'sender', pattern: '@a:test' }] })
+    ),
+    false
+  );
+  assert.equal(
+    isMutedRule(
+      rule({ conditions: [{ kind: 'event_match', key: 'content.msgtype', pattern: 'm.notice' }] })
+    ),
+    false
+  );
+  assert.equal(isMutedRule(rule({ rule_id: '!other:test' })), false);
+});
+
 test('readRemote composes the dirac event with the mute rules', async () => {
   const { readRemoteOverrides } = await loadSync();
   const client = new FakeClient();
