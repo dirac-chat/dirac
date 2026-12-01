@@ -55,12 +55,29 @@ const run = async (context, page) => {
     existing.push([await me.createRoom({ name, preset: 'public_chat' }), name]);
   }
 
+  // A second tab that is on the login page as well.
+  const late = await context.newPage();
+  late.on('pageerror', (error) => errors.push(error.message));
+  late.on('console', (message) => consoleLines.push(`late ${message.type()}: ${message.text()}`));
+  await late.goto(`${base}/`);
+  await late.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+
   // The right password opens the client on the home list.
   await fillLogin(page, accounts[0].user, accounts[0].password);
   for (const [roomId, name] of existing) {
     await row(page, roomId).getByText(name, { exact: true }).waitFor(PATIENCE);
   }
   assert.match(page.url(), /#\/home\//);
+
+  // Signing in to the same account in the other tab goes to the account
+  // this device has, and says so, instead of signing it in twice.
+  await fillLogin(late, accounts[0].user, accounts[0].password);
+  const notice = late.getByTestId('already-signed-in-notice');
+  await notice.getByText(/^Switched to @.+, which was already signed in\.$/).waitFor(PATIENCE);
+  await notice.getByRole('button', { name: 'OK' }).click();
+  await row(late, existing[0][0]).waitFor(PATIENCE);
+  assert.match(late.url(), /#\/home\//);
+  await late.close();
 
   // Rooms made on another device show up without a reload: a room in the
   // home list, a space in the sidebar, and a direct chat under its tab.
@@ -191,10 +208,12 @@ try {
     await run(context, page);
   } catch (error) {
     // What the page showed when a step failed says more than the failure.
-    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
-    console.error(['URL', page.url()].join(': '));
-    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    for (const open of context.pages()) {
+      const text = await open.evaluate(() => document.body.innerText).catch(() => '');
+      console.error(['URL', open.url()].join(': '));
+      console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    }
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
     console.error(['CONSOLE', ...lines].join(' | '));
     throw error;

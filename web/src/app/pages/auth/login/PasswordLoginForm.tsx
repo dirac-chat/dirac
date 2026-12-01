@@ -30,7 +30,7 @@ import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
-  ALREADY_SIGNED_IN_MESSAGE,
+  alreadySignedInMessage,
   LoginError,
   LoginFailure,
   PasswordLogin,
@@ -38,6 +38,7 @@ import {
   rateLimitedMessage,
   useLoginComplete,
 } from './loginUtil';
+import type { LoggedIn } from '../../../../backend/protocol.gen';
 import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
 import { getResetPasswordPath } from '../../pathUtils';
@@ -125,7 +126,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   const backend = useAppBackend();
   const { account, info, server: lookedUpServer } = useServerInfo();
 
-  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, [PasswordLogin]>(
+  const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
       (login) => loginWithPassword(backend, clientConfig, account, login),
       [backend, clientConfig, account]
@@ -216,7 +217,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
                 <FieldError message={rateLimitedMessage(loginState.error)} />
               )}
               {loginState.error.errcode === LoginError.AlreadySignedIn && (
-                <FieldError message={ALREADY_SIGNED_IN_MESSAGE} />
+                <FieldError message={alreadySignedInMessage(loginState.error.detail)} />
               )}
               {loginState.error.errcode === LoginError.UnsupportedServer && (
                 <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />

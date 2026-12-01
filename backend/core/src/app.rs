@@ -7,7 +7,7 @@
 //! account on the web) creates and removes the accounts themselves.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::{
+    account::Claim,
     conn::Emitter,
     error::{Context, Result},
     host::Host,
@@ -72,6 +73,8 @@ struct State {
     registry: Registry,
     /// What each account last reported, by slot.
     summaries: HashMap<String, AccountSummary>,
+    /// Slots whose removal has started and not finished.
+    removing: HashSet<String>,
 }
 
 pub struct AppBackend {
@@ -135,6 +138,7 @@ impl AppBackend {
             state: Mutex::new(State {
                 registry,
                 summaries: HashMap::new(),
+                removing: HashSet::new(),
             }),
             changed: watch::channel(0).0,
             saving: tokio::sync::Mutex::new(()),
@@ -219,31 +223,47 @@ impl AppBackend {
     }
 
     /// Records that a slot is signed in as `user_id`, for the login
-    /// `attempt`, before it starts on the new session. Refused while another
-    /// account on this device is that user, whether its session is live or
-    /// has ended: an MXID is the key of one account only.
-    pub async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()> {
-        self.commit(|registry| {
-            let entries = &mut registry.accounts;
-            if entries
-                .iter()
-                .any(|e| e.slot != slot && e.user_id.as_deref() == Some(user_id))
-            {
-                return Err(BackendError::new(
-                    ErrorCode::Conflict,
-                    format!("{user_id} is already signed in on this device"),
-                ));
-            }
-            let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
-                return Err(BackendError::not_found("no such account"));
-            };
-            entry.user_id = Some(user_id.to_owned());
-            entry.attempt = Some(attempt.to_owned());
-            Ok(())
-        })
-        .await?;
-        self.notify();
-        Ok(())
+    /// `attempt`, before it starts on the new session. When another account
+    /// on this device is that user already (an MXID is the key of one
+    /// account only), nothing is recorded: the login switches to that
+    /// account if it is signed in, and is refused while it is being removed
+    /// or its session has ended.
+    pub async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim> {
+        // Read before the registry is: an account cannot be added or
+        // removed between the two, which both happen on `saving`.
+        let summaries: HashMap<String, AccountSummary> = self
+            .accounts()
+            .into_iter()
+            .map(|summary| (summary.slot.clone(), summary))
+            .collect();
+        let removing = self.state.lock().unwrap().removing.clone();
+        let claim = self
+            .commit(|registry| {
+                let entries = &mut registry.accounts;
+                if let Some(existing) = entries
+                    .iter()
+                    .find(|e| e.slot != slot && e.user_id.as_deref() == Some(user_id))
+                {
+                    return switch_to(user_id, &existing.slot, &summaries, &removing);
+                }
+                let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
+                    return Err(BackendError::not_found("no such account"));
+                };
+                entry.user_id = Some(user_id.to_owned());
+                entry.attempt = Some(attempt.to_owned());
+                Ok(Claim::Made)
+            })
+            .await?;
+        if claim == Claim::Made {
+            self.notify();
+        }
+        Ok(claim)
+    }
+
+    /// Notes that a slot's removal has started: a login of its user does
+    /// not switch to it from here on.
+    pub fn removing(&self, slot: &str) {
+        self.state.lock().unwrap().removing.insert(slot.to_owned());
     }
 
     /// Gives a slot's user up: its login did not go through after all, or
@@ -313,7 +333,11 @@ impl AppBackend {
                 Ok(removed.is_some())
             })
             .await?;
-        self.state.lock().unwrap().summaries.remove(slot);
+        {
+            let mut state = self.state.lock().unwrap();
+            state.summaries.remove(slot);
+            state.removing.remove(slot);
+        }
         if removed {
             self.notify();
         }
@@ -484,10 +508,45 @@ impl AppBackend {
     }
 }
 
+/// Whether a login of `user_id` may switch to the account in `slot`, which
+/// is that user already: only while it is signed in and staying.
+fn switch_to(
+    user_id: &str,
+    slot: &str,
+    summaries: &HashMap<String, AccountSummary>,
+    removing: &HashSet<String>,
+) -> Result<Claim> {
+    let refused = |why: &str| {
+        Err(BackendError::new(
+            ErrorCode::Conflict,
+            format!("{user_id} {why}"),
+        ))
+    };
+    if removing.contains(slot) {
+        return refused("is being removed from this device. Try again once it is gone.");
+    }
+    let Some(summary) = summaries.get(slot) else {
+        return refused("is already on this device.");
+    };
+    let signed_in = matches!(summary.phase, AccountPhase::Ready | AccountPhase::Restoring)
+        && !matches!(
+            summary.attention,
+            Some(Attention::LoggedOut | Attention::TeardownUnfinished)
+        );
+    if !signed_in {
+        return refused(
+            "is already on this device, but signed out. Remove it from this device, then sign in again.",
+        );
+    }
+    Ok(Claim::Existing {
+        device_id: summary.device_id.clone(),
+    })
+}
+
 #[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 impl crate::account::Claims for AppBackend {
-    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()> {
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim> {
         AppBackend::claim(self, slot, user_id, attempt).await
     }
 
@@ -532,6 +591,72 @@ mod tests {
         host.fail_saving(Some(REGISTRY_KEY));
         app.release(&second, None).await.expect_err("not stored");
         assert_eq!(app.slot_of("@me:example.org"), Some(second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_second_login_of_a_user_switches_to_its_account() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let first = app.begin_login().await.unwrap();
+        let second = app.begin_login().await.unwrap();
+        let me = "@me:example.org";
+        assert_eq!(app.claim(&first, me, "a").await.unwrap(), Claim::Made);
+        let mut summary = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == first)
+            .unwrap();
+        summary.phase = AccountPhase::Ready;
+        summary.device_id = Some("FIRSTDEVICE".to_owned());
+        app.update_summary(summary.clone()).await.unwrap();
+
+        // The second slot stays a blank login; the login goes to the first.
+        assert_eq!(
+            app.claim(&second, me, "b").await.unwrap(),
+            Claim::Existing {
+                device_id: Some("FIRSTDEVICE".to_owned())
+            }
+        );
+        assert_eq!(app.slot_of(me), Some(first.clone()));
+        let blank = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == second)
+            .unwrap();
+        assert_eq!(blank.phase, AccountPhase::Pending);
+
+        // Not to an account whose session has ended, nor to one whose
+        // sign-out stopped part way.
+        for attention in [Attention::LoggedOut, Attention::TeardownUnfinished] {
+            let mut ended = summary.clone();
+            ended.phase = AccountPhase::Failed;
+            ended.attention = Some(attention);
+            app.update_summary(ended).await.unwrap();
+            let refused = app.claim(&second, me, "c").await.unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Conflict);
+            assert!(
+                refused.message.contains("signed out"),
+                "{}",
+                refused.message
+            );
+        }
+
+        // Nor to one being removed.
+        app.update_summary(summary).await.unwrap();
+        app.removing(&first);
+        let refused = app.claim(&second, me, "d").await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(
+            refused.message.contains("being removed"),
+            "{}",
+            refused.message
+        );
+        // Once it is gone, the user is free.
+        app.remove(&first).await.unwrap();
+        assert_eq!(app.claim(&second, me, "e").await.unwrap(), Claim::Made);
+        assert_eq!(app.slot_of(me), Some(second));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -281,7 +281,9 @@ impl Inner {
                     .slot_of(&p.account)
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
                 // The account stays until it is wiped: a removal that stops
-                // part way is finished by the next.
+                // part way is finished by the next. A login of its user no
+                // longer switches to it.
+                self.app.removing(&slot);
                 let account = self.accounts.lock().unwrap().get(&slot).cloned();
                 let session_ended = match account {
                     Some(account) => account.wipe().await?,

@@ -130,9 +130,17 @@ pub struct LoginSsoParams {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoggedIn {
-    /// The MXID, which replaces the pending key from here on.
+    /// The MXID, which replaces the pending key from here on; or, when
+    /// `switched`, the key of the account this device had already.
     pub account: String,
+    /// This device's session of the account; empty when `switched` to an
+    /// account whose device is not known yet.
     pub device_id: String,
+    /// The account was signed in on this device already, as another of its
+    /// accounts: the session the login made was ended, the pending account
+    /// stays a blank login, and the UI goes to the existing account.
+    #[serde(default)]
+    pub switched: bool,
 }
 
 /// The result of a registration.
@@ -148,6 +156,10 @@ pub struct Registered {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub device_id: Option<String>,
+    /// As for a login: the account was signed in on this device already,
+    /// and the registration's session was ended.
+    #[serde(default)]
+    pub switched: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

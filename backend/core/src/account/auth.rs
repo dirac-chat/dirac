@@ -42,7 +42,7 @@ use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Active, Closing, Inner, Phase, notifications,
+    Active, Claim, Closing, Inner, Phase, notifications,
     timeline::Timelines,
     uia::{EmailPurpose, Refusal, Uia},
     unread, verification,
@@ -637,6 +637,7 @@ impl Inner {
                 account: response.user_id.to_string(),
                 signed_in: false,
                 device_id: None,
+                switched: false,
             });
         };
         let session = MatrixSession {
@@ -652,6 +653,15 @@ impl Inner {
         let homeserver = discovered.info.base_url.clone();
         let logged_in = self.start_session(&homeserver, session).await?;
         drop(turn);
+        if logged_in.switched {
+            // An account this device has already: its identity is set up.
+            return Ok(Registered {
+                account: logged_in.account,
+                signed_in: true,
+                device_id: Some(logged_in.device_id),
+                switched: true,
+            });
+        }
         // The homeserver may want the password again for the identity.
         let identifier =
             UserIdentifier::Matrix(MatrixUserIdentifier::new(logged_in.account.clone()));
@@ -661,6 +671,7 @@ impl Inner {
             account: logged_in.account,
             signed_in: true,
             device_id: Some(logged_in.device_id),
+            switched: false,
         })
     }
 
@@ -886,9 +897,11 @@ impl Inner {
 
     /// Takes a session the homeserver has just handed out (a login or a
     /// registration) and starts on it, unless this device has the account
-    /// already. A session that cannot start is ended on the homeserver, so
-    /// that it does not stay behind as a device nobody uses. The caller
-    /// holds the slot's lifecycle.
+    /// already: then the session is ended and the login switches to that
+    /// account (`switched`), or is refused while it cannot be switched to.
+    /// A session that cannot start is ended on the homeserver, so that it
+    /// does not stay behind as a device nobody uses. The caller holds the
+    /// slot's lifecycle.
     async fn start_session(
         self: &Arc<Self>,
         homeserver: &str,
@@ -897,22 +910,36 @@ impl Inner {
         let logged_in = LoggedIn {
             account: session.meta.user_id.to_string(),
             device_id: session.meta.device_id.to_string(),
+            switched: false,
         };
         // The claim is this login's: giving it up below cannot give up one
         // made since by anything else.
         let attempt = random_id();
-        if let Err(error) = self
+        match self
             .claims
             .claim(&self.slot, &logged_in.account, &attempt)
             .await
         {
-            // A claim the registry made but did not answer in time is given
-            // up as well.
-            if let Err(error) = self.claims.release(&self.slot, Some(&attempt)).await {
-                tracing::warn!(%error, "could not give the account's user up");
+            Ok(Claim::Made) => {}
+            Ok(Claim::Existing { device_id }) => {
+                // The device has the account: this slot stays a blank
+                // login, and the session made for it is not kept.
+                self.abandon_session(homeserver, session).await;
+                return Ok(LoggedIn {
+                    device_id: device_id.unwrap_or_default(),
+                    switched: true,
+                    ..logged_in
+                });
             }
-            self.abandon_session(homeserver, session).await;
-            return Err(error);
+            Err(error) => {
+                // A claim the registry made but did not answer in time is
+                // given up as well.
+                if let Err(error) = self.claims.release(&self.slot, Some(&attempt)).await {
+                    tracing::warn!(%error, "could not give the account's user up");
+                }
+                self.abandon_session(homeserver, session).await;
+                return Err(error);
+            }
         }
         let started = async {
             let client = self.build_client(homeserver).await?;
@@ -1329,7 +1356,7 @@ mod tests {
     use super::*;
     use crate::{
         AccountBackend, Connection,
-        account::{Claims, fake},
+        account::{Claim, Claims, fake},
         host::{Host, native::DirHost},
     };
 
@@ -1339,12 +1366,12 @@ mod tests {
 
     #[matrix_sdk::async_trait]
     impl Claims for Recorded {
-        async fn claim(&self, slot: &str, user_id: &str, _attempt: &str) -> Result<()> {
+        async fn claim(&self, slot: &str, user_id: &str, _attempt: &str) -> Result<Claim> {
             self.0
                 .lock()
                 .unwrap()
                 .push(format!("claim {slot} {user_id}"));
-            Ok(())
+            Ok(Claim::Made)
         }
 
         async fn release(&self, slot: &str, _attempt: Option<&str>) -> Result<()> {
@@ -1415,6 +1442,7 @@ mod tests {
                 account: "@new:example.org".to_owned(),
                 signed_in: false,
                 device_id: None,
+                switched: false,
             }
         );
         // The slot is still a blank login, with nothing claimed or stored.

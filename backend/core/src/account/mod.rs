@@ -75,13 +75,24 @@ pub use auth::{end_unended, has_unended, stranded_key, wipe_stored};
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 'static {
     /// Records that `slot` is signed in as `user_id`, for the login
-    /// `attempt`. Fails `conflict` when another account on this device is
-    /// that user.
-    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()>;
+    /// `attempt`; or, when another account on this device is that user and
+    /// signed in, records nothing and names it. Fails `conflict` when that
+    /// account is being removed or signed out.
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim>;
 
     /// Gives the slot's user up: the slot is a blank login again. With an
     /// `attempt`, only if the claim is still that login's.
     async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()>;
+}
+
+/// What a login's claim on its user came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// The slot is the user's.
+    Made,
+    /// Another account on this device is the user, signed in: the login
+    /// switches to it, and its own session is not used.
+    Existing { device_id: Option<String> },
 }
 
 /// Whether an account may still start, and if not, why.

@@ -27,7 +27,7 @@ import type { JsonValue, Registered, UiaAnswer } from '../../../../backend/proto
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { LoginPathSearchParams } from '../../paths';
-import { pendingAccountUsed, useLoginComplete } from '../login/loginUtil';
+import { pendingAccountUsed, usablePendingAccount, useLoginComplete } from '../login/loginUtil';
 import {
   RegisterError,
   RegisterFailure,
@@ -112,6 +112,7 @@ export function PasswordRegisterForm({
           return undefined;
         };
         try {
+          const target = await usablePendingAccount(backend, account, server);
           const registered = await run(
             (onAsk) =>
               backend.client.request(
@@ -122,15 +123,15 @@ export function PasswordRegisterForm({
                   password: formData.password,
                   deviceName: displayName,
                 },
-                account,
+                target,
                 { onAsk }
               ),
             { picked: pickStages(flows, formData), given }
           );
           if (!registered) return undefined;
-          // Without a session the slot is still a blank login, for the
-          // login that follows.
-          if (registered.signedIn) pendingAccountUsed();
+          // Without a session, or when it switched to an account this device
+          // has, the slot is still a blank login, for the login that follows.
+          if (registered.signedIn && !registered.switched) pendingAccountUsed();
           return registered;
         } catch (error) {
           throw toRegisterFailure(error);
@@ -143,7 +144,11 @@ export function PasswordRegisterForm({
     registerState.status === AsyncStatus.Error ? registerState.error : undefined;
   const generalFailure = registerError && registerFailureMessage(registerError);
   const registered = registerState.status === AsyncStatus.Success ? registerState.data : undefined;
-  useLoginComplete(registered?.signedIn ? registered.account : undefined);
+  useLoginComplete(
+    registered?.signedIn
+      ? { account: registered.account, switched: registered.switched }
+      : undefined
+  );
   // The homeserver made the account without logging in to it: the user logs
   // in to it next, with the username filled in.
   const navigate = useNavigate();

@@ -16,13 +16,14 @@ import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
-  ALREADY_SIGNED_IN_MESSAGE,
+  alreadySignedInMessage,
   LoginError,
   LoginFailure,
   loginWithToken,
   rateLimitedMessage,
   useLoginComplete,
 } from './loginUtil';
+import type { LoggedIn } from '../../../../backend/protocol.gen';
 
 export function LoginTokenError({ message }: { message: string }) {
   return (
@@ -56,7 +57,7 @@ export function TokenLogin({ token }: TokenLoginProps) {
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
 
-  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, []>(
+  const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
     useCallback(
       () => loginWithToken(backend, account, server, token, displayName),
       [backend, account, server, token, displayName]
@@ -87,7 +88,7 @@ export function TokenLogin({ token }: TokenLoginProps) {
             <LoginTokenError message={rateLimitedMessage(loginState.error)} />
           )}
           {loginState.error.errcode === LoginError.AlreadySignedIn && (
-            <LoginTokenError message={ALREADY_SIGNED_IN_MESSAGE} />
+            <LoginTokenError message={alreadySignedInMessage(loginState.error.detail)} />
           )}
           {loginState.error.errcode === LoginError.UnsupportedServer && (
             <LoginTokenError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />

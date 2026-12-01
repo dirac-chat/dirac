@@ -8,9 +8,9 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
-import type { SsoAction } from '../../../../backend/protocol.gen';
+import type { LoggedIn, SsoAction } from '../../../../backend/protocol.gen';
 import {
-  ALREADY_SIGNED_IN_MESSAGE,
+  alreadySignedInMessage,
   LoginError,
   LoginFailure,
   loginWithSso,
@@ -25,7 +25,8 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.InvalidRequest]: 'Failed to login. Part of your request data is invalid.',
   // Said with the time to wait, below.
   [LoginError.RateLimited]: undefined,
-  [LoginError.AlreadySignedIn]: ALREADY_SIGNED_IN_MESSAGE,
+  // Said with the reason, below.
+  [LoginError.AlreadySignedIn]: undefined,
   [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
   [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
   // Said with the reason, below.
@@ -66,7 +67,7 @@ export function BrowserSSOLogin({
   const [choosing, setChoosing] = useState<{ idpId?: string }>();
 
   const [loginState, startLogin] = useAsyncCallback<
-    string,
+    LoggedIn,
     LoginFailure,
     [string | undefined, boolean]
   >(
@@ -91,7 +92,9 @@ export function BrowserSSOLogin({
   if (loginState.status === AsyncStatus.Error) {
     const { error } = loginState;
     if (error.errcode === LoginError.RateLimited) failure = rateLimitedMessage(error);
-    else if (error.errcode === LoginError.InAppUnavailable) {
+    else if (error.errcode === LoginError.AlreadySignedIn) {
+      failure = alreadySignedInMessage(error.detail);
+    } else if (error.errcode === LoginError.InAppUnavailable) {
       failure = `The sign-in window cannot open: ${error.detail ?? 'unknown reason'}.`;
     } else failure = FAILURES[error.errcode];
   }

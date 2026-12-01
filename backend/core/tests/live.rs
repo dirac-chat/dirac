@@ -2800,8 +2800,9 @@ async fn a_login_waits_for_its_slot_to_start() {
         },
     )
     .await;
+    // Signing in to it again switches to it, on its own slot.
     let twice = ui
-        .try_request::<p::AuthLoginPassword>(
+        .request::<p::AuthLoginPassword>(
             Some(&again),
             LoginPasswordParams {
                 server: homeserver.clone(),
@@ -2811,7 +2812,8 @@ async fn a_login_waits_for_its_slot_to_start() {
             },
         )
         .await;
-    assert!(twice.is_err(), "the account signed in a second time");
+    assert!(twice.switched, "the account signed in a second time");
+    assert_eq!(twice.account, mxid);
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -3497,16 +3499,18 @@ async fn an_account_signs_in_once_per_device() {
         .expect("the first login")
         .account;
 
+    // A second login of the account switches to the account this device
+    // has: the second slot stays a blank login.
     let second = begin(&mut ui).await;
-    let refused = sign_in(&mut ui, &second, "second")
+    let switched = sign_in(&mut ui, &second, "second")
         .await
-        .expect_err("a second login of the account is refused");
-    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
-    assert!(refused.message.contains(&mxid), "{}", refused.message);
+        .expect("a second login of the account switches to it");
+    assert!(switched.switched, "{switched:?}");
+    assert_eq!(switched.account, mxid);
     assert_eq!(
         devices(&mut ui, &mxid).await,
         ["first"],
-        "the refused login's device is signed out again"
+        "the second login's device is signed out again"
     );
     // The account still works on its first slot.
     ui.request::<p::RawRequest>(

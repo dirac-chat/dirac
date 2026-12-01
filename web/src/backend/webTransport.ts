@@ -243,10 +243,13 @@ export class WebTransport implements Transport {
         // The account's key is its MXID from here on; the hub learns of it
         // a moment later, and the UI may use it at once.
         const result = message.ok
-          ? (message.result as { account?: string; signedIn?: boolean } | null)
+          ? (message.result as { account?: string; signedIn?: boolean; switched?: boolean } | null)
           : undefined;
-        // A registration may leave the slot a blank login.
-        const account = result?.signedIn === false ? undefined : result?.account;
+        // A registration may leave the slot a blank login, and so does a
+        // login that switched to an account on another slot, which the
+        // hub has named already.
+        const account =
+          result?.signedIn === false || result?.switched ? undefined : result?.account;
         if (account) this.slots.set(account, slot);
       }
     }

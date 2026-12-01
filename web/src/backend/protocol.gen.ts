@@ -450,9 +450,21 @@ senderName?: string, senderAvatarUrl?: string, };
  */
 export type LoggedIn = { 
 /**
- * The MXID, which replaces the pending key from here on.
+ * The MXID, which replaces the pending key from here on; or, when
+ * `switched`, the key of the account this device had already.
  */
-account: string, deviceId: string, };
+account: string, 
+/**
+ * This device's session of the account; empty when `switched` to an
+ * account whose device is not known yet.
+ */
+deviceId: string, 
+/**
+ * The account was signed in on this device already, as another of its
+ * accounts: the session the login made was ended, the pending account
+ * stays a blank login, and the UI goes to the existing account.
+ */
+switched: boolean, };
 
 /**
  * `Debug` leaves the secrets out; see `redact`.
@@ -717,7 +729,12 @@ account: string,
  * Whether the homeserver logged in to the new account, which it may
  * decline to do. Without it, the user logs in next.
  */
-signedIn: boolean, deviceId?: string, };
+signedIn: boolean, deviceId?: string, 
+/**
+ * As for a login: the account was signed in on this device already,
+ * and the registration's session was ended.
+ */
+switched: boolean, };
 
 export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
 

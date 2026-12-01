@@ -9,6 +9,7 @@ import React, {
 import { BackendProvider } from '../../backend/hooks';
 import { AppBackend, BackendStartError, startBackend } from '../state/backend';
 import { SessionLeftNotice } from './SessionLeftNotice';
+import { AlreadySignedInNotice } from './AlreadySignedInNotice';
 
 const AppBackendContext = createContext<AppBackend | null>(null);
 
@@ -59,6 +60,7 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
       <BackendProvider replica={state.backend.replica}>
         {children(state.backend)}
         <SessionLeftNotice />
+        <AlreadySignedInNotice />
       </BackendProvider>
     </AppBackendContext.Provider>
   );

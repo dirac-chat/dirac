@@ -1,7 +1,7 @@
 import { BackendError } from '../../../../backend/client';
 import { ErrorCode } from '../../../cs-errorcode';
 import { tryAgainIn } from '../tryAgainIn';
-import { ALREADY_SIGNED_IN_MESSAGE } from '../login/loginUtil';
+import { alreadySignedInMessage } from '../login/loginUtil';
 
 export enum RegisterError {
   UserTaken = 'UserTaken',
@@ -34,7 +34,9 @@ export class RegisterFailure extends Error {
 export const toRegisterFailure = (error: unknown): RegisterFailure => {
   if (error instanceof RegisterFailure) return error;
   if (!(error instanceof BackendError)) return new RegisterFailure(RegisterError.Unknown);
-  if (error.code === 'conflict') return new RegisterFailure(RegisterError.AlreadySignedIn);
+  if (error.code === 'conflict') {
+    return new RegisterFailure(RegisterError.AlreadySignedIn, error.message);
+  }
   const homeserverSaid = error.matrix ? error.message : undefined;
   switch (error.errcode) {
     case ErrorCode.M_USER_IN_USE:
@@ -68,7 +70,9 @@ export const registerFailureMessage = (failure: RegisterFailure): string | undef
     case RegisterError.InvalidRequest:
       return 'Failed to register. Invalid request.';
     case RegisterError.AlreadySignedIn:
-      return ALREADY_SIGNED_IN_MESSAGE;
+      return alreadySignedInMessage(
+        failure.message !== RegisterError.AlreadySignedIn ? failure.message : undefined
+      );
     case RegisterError.Unknown:
       return failure.message && failure.message !== RegisterError.Unknown
         ? failure.message

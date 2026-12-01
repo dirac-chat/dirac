@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
-    account::{Claims, wipe_stored},
+    account::{Claim, Claims, wipe_stored},
     app::pending_key,
 };
 use dirac_protocol::{
@@ -209,13 +209,42 @@ enum Bus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<String>,
     },
-    /// The hub's answer to `Claim` or `Release`.
+    /// The hub's answer to `Claim` or `Release`. `existing` when another
+    /// account is the user and the login switches to it: then nothing was
+    /// recorded.
     Claimed {
         slot: String,
         nonce: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<BackendError>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        existing: Option<Existing>,
     },
+}
+
+/// The account a login switches to, as `Bus::Claimed` names it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Existing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
+}
+
+impl Bus {
+    /// The hub's answer to a claim or a release.
+    fn claimed(slot: String, nonce: u32, answer: Result<Claim, BackendError>) -> Self {
+        let (error, existing) = match answer {
+            Ok(Claim::Made) => (None, None),
+            Ok(Claim::Existing { device_id }) => (None, Some(Existing { device_id })),
+            Err(error) => (Some(error), None),
+        };
+        Bus::Claimed {
+            slot,
+            nonce,
+            error,
+            existing,
+        }
+    }
 }
 
 /// How long an account waits for the hub to answer a claim.
@@ -225,11 +254,11 @@ const CLAIM_PATIENCE: Duration = Duration::from_secs(10);
 struct BusClaims {
     channel: RefCell<std::rc::Weak<Channel>>,
     next: std::cell::Cell<u32>,
-    waiting: RefCell<HashMap<u32, oneshot::Sender<Option<BackendError>>>>,
+    waiting: RefCell<HashMap<u32, oneshot::Sender<Result<Claim, BackendError>>>>,
 }
 
 impl BusClaims {
-    async fn ask(&self, message: impl FnOnce(u32) -> Bus) -> Result<(), BackendError> {
+    async fn ask(&self, message: impl FnOnce(u32) -> Bus) -> Result<Claim, BackendError> {
         let nonce = self.next.get();
         self.next.set(nonce.wrapping_add(1));
         let (answer, answered) = oneshot::channel();
@@ -241,8 +270,7 @@ impl BusClaims {
         let timeout = sleep(CLAIM_PATIENCE);
         pin_mut!(answered, timeout);
         match select(answered, timeout).await {
-            Either::Left((Ok(None), _)) => Ok(()),
-            Either::Left((Ok(Some(error)), _)) => Err(error),
+            Either::Left((Ok(answer), _)) => answer,
             Either::Left((Err(_), _)) | Either::Right(_) => {
                 self.waiting.borrow_mut().remove(&nonce);
                 Err(BackendError::internal(
@@ -252,16 +280,16 @@ impl BusClaims {
         }
     }
 
-    fn answered(&self, nonce: u32, error: Option<BackendError>) {
-        if let Some(answer) = self.waiting.borrow_mut().remove(&nonce) {
-            let _ = answer.send(error);
+    fn answered(&self, nonce: u32, answer: Result<Claim, BackendError>) {
+        if let Some(waiting) = self.waiting.borrow_mut().remove(&nonce) {
+            let _ = waiting.send(answer);
         }
     }
 }
 
 #[async_trait(?Send)]
 impl Claims for BusClaims {
-    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<(), BackendError> {
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim, BackendError> {
         // A claim the hub records after this stopped waiting is given up by
         // the account, by its attempt (see `Inner::start_session`).
         self.ask(|nonce| Bus::Claim {
@@ -280,6 +308,7 @@ impl Claims for BusClaims {
             attempt: attempt.map(str::to_owned),
         })
         .await
+        .map(|_| ())
     }
 }
 
@@ -526,8 +555,20 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
                     }
                 });
             }
-            Bus::Claimed { slot, nonce, error } if slot == account.slot() => {
-                claims.answered(nonce, error);
+            Bus::Claimed {
+                slot,
+                nonce,
+                error,
+                existing,
+            } if slot == account.slot() => {
+                claims.answered(
+                    nonce,
+                    match (error, existing) {
+                        (Some(error), _) => Err(error),
+                        (None, Some(Existing { device_id })) => Ok(Claim::Existing { device_id }),
+                        (None, None) => Ok(Claim::Made),
+                    },
+                );
             }
             _ => {}
         })
@@ -614,8 +655,8 @@ impl Hub {
                     attempt,
                 } => {
                     spawn(async move {
-                        let error = hub.app.claim(&slot, &user_id, &attempt).await.err();
-                        hub.post(&Bus::Claimed { slot, nonce, error });
+                        let answer = hub.app.claim(&slot, &user_id, &attempt).await;
+                        hub.post(&Bus::claimed(slot, nonce, answer));
                     });
                 }
                 Bus::Release {
@@ -624,8 +665,8 @@ impl Hub {
                     attempt,
                 } => {
                     spawn(async move {
-                        let error = hub.app.release(&slot, attempt.as_deref()).await.err();
-                        hub.post(&Bus::Claimed { slot, nonce, error });
+                        let answer = hub.app.release(&slot, attempt.as_deref()).await;
+                        hub.post(&Bus::claimed(slot, nonce, answer.map(|()| Claim::Made)));
                     });
                 }
                 Bus::Hello | Bus::Wipe { .. } | Bus::Claimed { .. } => {}
@@ -646,6 +687,8 @@ impl Hub {
     /// worker runs it. The account stays listed until its data is gone, so
     /// a removal that fails can be tried again.
     async fn remove(&self, slot: &str) -> Result<bool, BackendError> {
+        // A login of the account's user no longer switches to it.
+        self.app.removing(slot);
         let (taken, was_taken) = oneshot::channel();
         let (done, finished) = oneshot::channel();
         self.wiping.borrow_mut().insert(

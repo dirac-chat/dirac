@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
-import { ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
+import { LoggedIn, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
 import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
 import { ErrorCode } from '../../../cs-errorcode';
 import {
@@ -13,6 +13,7 @@ import { AppBackend, waitForAccount } from '../../../state/backend';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
+import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -54,14 +55,22 @@ export class LoginFailure extends Error {
 export const rateLimitedMessage = (failure: LoginFailure): string =>
   `Too many attempts to log in. ${tryAgainIn(failure.retryAfterMs)}`;
 
-export const ALREADY_SIGNED_IN_MESSAGE = 'This account is already signed in on this device.';
+/**
+ * What the forms say when the account is on this device already and the
+ * login cannot switch to it: the backend says why (it is being removed, or
+ * signed out).
+ */
+export const alreadySignedInMessage = (detail?: string): string =>
+  detail ?? 'This account is already on this device.';
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
-  if (error.code === 'conflict') return new LoginFailure(LoginError.AlreadySignedIn);
+  if (error.code === 'conflict') {
+    return new LoginFailure(LoginError.AlreadySignedIn, undefined, error.message);
+  }
   const status = error.matrix?.status;
   if (status === 400) return new LoginFailure(LoginError.InvalidRequest);
   if (status === 429) {
@@ -98,6 +107,34 @@ export const pendingAccountUsed = () => {
   pending = undefined;
 };
 
+/**
+ * The pending account a login or registration runs on: the page's, unless
+ * a login in another tab has used it up since. Then a fresh one, pointed at
+ * the same server, so that this login goes through as a login of its own
+ * (and switches to the account if it is the one that tab signed in).
+ */
+export const usablePendingAccount = async (
+  backend: AppBackend,
+  account: string,
+  server: string
+): Promise<string> => {
+  if (backend.accounts.get(account)?.phase === 'pending') return account;
+  pending = undefined;
+  const fresh = await pendingAccount(backend);
+  await backend.client.request('auth.discover', { server }, fresh);
+  return fresh;
+};
+
+/**
+ * A login went through. The pending account is used up, unless the login
+ * switched to an account this device had already: then it stays a blank
+ * login for the next.
+ */
+const loggedIn = (result: LoggedIn): LoggedIn => {
+  if (!result.switched) pending = undefined;
+  return result;
+};
+
 export type PasswordLogin = {
   /** The server picked on the page, as it was looked up. */
   server: string;
@@ -115,10 +152,11 @@ export type PasswordLogin = {
 export const loginWithPassword = async (
   backend: AppBackend,
   clientConfig: ClientConfig,
-  account: string,
+  pageAccount: string,
   { server, user, password, deviceName, otherServer }: PasswordLogin
-): Promise<string> => {
+): Promise<LoggedIn> => {
   try {
+    const account = await usablePendingAccount(backend, pageAccount, server);
     if (otherServer) {
       if (!clientAllowedServer(clientConfig, otherServer)) {
         throw new LoginFailure(LoginError.ServerNotAllowed);
@@ -136,8 +174,7 @@ export const loginWithPassword = async (
       { server: otherServer ?? server, user, password, deviceName },
       account
     );
-    pending = undefined;
-    return result.account;
+    return loggedIn(result);
   } catch (error) {
     throw toLoginFailure(error);
   }
@@ -149,15 +186,14 @@ export const loginWithToken = async (
   server: string,
   token: string,
   deviceName: string
-): Promise<string> => {
+): Promise<LoggedIn> => {
   try {
     const result = await backend.client.request(
       'auth.loginToken',
       { server, token, deviceName },
-      account
+      await usablePendingAccount(backend, account, server)
     );
-    pending = undefined;
-    return result.account;
+    return loggedIn(result);
   } catch (error) {
     throw toLoginFailure(error);
   }
@@ -174,15 +210,14 @@ export const loginWithSso = async (
   idpId: string | undefined,
   deviceName: string,
   action?: SsoAction
-): Promise<string> => {
+): Promise<LoggedIn> => {
   try {
     const result = await backend.client.request(
       'auth.loginSso',
       { server, idpId, deviceName, action },
-      account
+      await usablePendingAccount(backend, account, server)
     );
-    pending = undefined;
-    return result.account;
+    return loggedIn(result);
   } catch (error) {
     throw toLoginFailure(error);
   }
@@ -200,7 +235,7 @@ export const loginWithSsoInApp = async (
   idpId: string | undefined,
   deviceName: string,
   action?: SsoAction
-): Promise<string> => {
+): Promise<LoggedIn> => {
   // Never loaded: the window stops there.
   const back = `http://127.0.0.1/dirac-sso/${crypto.randomUUID()}`;
   let token: string;
@@ -222,24 +257,33 @@ export const loginWithSsoInApp = async (
   return loginWithToken(backend, account, server, token, deviceName);
 };
 
-/** Opens the app once the account that just logged in is ready. */
-export const useLoginComplete = (account?: string) => {
+/**
+ * Opens the app once the account that just logged in is ready. A login
+ * that switched to an account this device had signed in already opens
+ * that account at once, as it is, and says so.
+ */
+export const useLoginComplete = (done?: Pick<LoggedIn, 'account' | 'switched'>) => {
   const navigate = useNavigate();
   const backend = useAppBackend();
+  const account = done?.account;
+  const switched = done?.switched ?? false;
 
   useEffect(() => {
     if (!account) return undefined;
     let alive = true;
-    waitForAccount(backend, account).then(() => {
+    const open = () => {
       if (!alive) return;
       backend.lastActive = account;
       backend.client.request('accounts.setActive', { account }).catch(() => undefined);
       const afterLoginRedirectUrl = getAfterLoginRedirectPath();
       deleteAfterLoginRedirectPath();
       navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true });
-    });
+      if (switched) tellAlreadySignedIn(account);
+    };
+    if (switched) open();
+    else waitForAccount(backend, account).then(open);
     return () => {
       alive = false;
     };
-  }, [account, backend, navigate]);
+  }, [account, switched, backend, navigate]);
 };
