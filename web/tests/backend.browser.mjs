@@ -4,6 +4,15 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { readFileSync } from 'node:fs';
+
+// The version the app's own code greets the backend with, read from the
+// generated protocol, so a version bump does not strand this suite.
+const PROTOCOL_VERSION = Number(
+  /export const PROTOCOL_VERSION = (\d+);/.exec(
+    readFileSync(new URL('../src/backend/protocol.gen.ts', import.meta.url), 'utf8')
+  )[1]
+);
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -111,7 +120,7 @@ try {
   // First tab: both accounts log in.
   const first = await openTab(context, errors);
   const sharedWorkers = await first.evaluate(() => window.backendHarness.sharedWorkers);
-  const hello = await request(first, 'app.hello', { protocolVersion: 1 });
+  const hello = await request(first, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
   assert.equal(hello.host, 'web');
   const accountsSub = await open(first, 'accounts', {});
   await until(first, accountsSub, 'the account list', (s) => s.status === 'ready');
