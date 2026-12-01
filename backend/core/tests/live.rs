@@ -1261,7 +1261,12 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .expect_err("a wrong key is refused");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
     second
-        .request::<p::CryptoRecover>(Some(&erin), RecoverParams { key: recovery_key })
+        .request::<p::CryptoRecover>(
+            Some(&erin),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
         .await;
     second
         .wait(session, "the second device to be verified", |r| {
@@ -1270,6 +1275,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
 
     read_diary(&mut second, &erin, &room_id).await;
+    recovery_and_backup_are_managed(&mut second, &erin, session, &room_id, &recovery_key).await;
 
     // With the member list open, the room says when the list is complete.
     let vault = RoomParams {
@@ -1449,6 +1455,123 @@ async fn a_new_device_recovers_the_encrypted_history() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// The key backup as a device that opened recovery sees it: details, every
+/// key fetched again, room by room. Then recovery gets a new key, and is
+/// turned off, set up again without a backup (the user turned it off), and
+/// turned off once more.
+async fn recovery_and_backup_are_managed(
+    ui: &mut Ui,
+    account: &str,
+    session: u32,
+    room_id: &str,
+    old_key: &str,
+) {
+    let backup = ui
+        .subscribe::<p::KeyBackupStream>(Some(account), Empty {})
+        .await;
+    ui.wait(backup, "the device to back keys up", |r| {
+        (r.value["state"] == "enabled").then_some(())
+    })
+    .await;
+    let info = ui
+        .request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    let version = info.version.clone().expect("the homeserver's backup");
+    assert!(info.count.is_some_and(|count| count >= 1), "{info:?}");
+    let restored = ui
+        .request::<p::CryptoRestoreBackup>(Some(account), Empty {})
+        .await;
+    assert_eq!(
+        restored.rooms, 1,
+        "the diary is the account's encrypted room"
+    );
+    ui.wait(backup, "the restore to be over", |r| {
+        r.value.get("restore").is_none().then_some(())
+    })
+    .await;
+    read_diary(ui, account, room_id).await;
+
+    // A new key opens recovery; the old one no longer does.
+    let new_key = ui
+        .request::<p::CryptoChangeRecoveryKey>(
+            Some(account),
+            EnableRecoveryParams {
+                passphrase: Some("lantern by the gate".to_owned()),
+            },
+        )
+        .await
+        .recovery_key;
+    let refused = ui
+        .try_request::<p::CryptoRecover>(
+            Some(account),
+            RecoverParams {
+                key: old_key.to_owned(),
+            },
+        )
+        .await
+        .expect_err("the old key is refused");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    ui.request::<p::CryptoRecover>(Some(account), RecoverParams { key: new_key })
+        .await;
+    ui.request::<p::CryptoRecover>(
+        Some(account),
+        RecoverParams {
+            key: "lantern by the gate".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        backup_and_recovery(ui, account).await.0,
+        json!(version),
+        "a new key keeps the backup"
+    );
+
+    // Turning recovery off deletes the backup and the secret storage, and
+    // records the backup as turned off.
+    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .await;
+    ui.wait(session, "recovery to be off", |r| {
+        (r.value["recovery"] == "disabled").then_some(())
+    })
+    .await;
+    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
+    assert!(no_backup.is_null(), "no key backup: {no_backup}");
+    assert_eq!(default_key, json!({}));
+    let setting = raw_get(
+        ui,
+        account,
+        format!("/_matrix/client/v3/user/{account}/account_data/m.key_backup"),
+    )
+    .await;
+    assert_eq!(setting, json!({ "enabled": false }));
+    ui.wait(backup, "the device to stop backing keys up", |r| {
+        (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
+    let refused = ui
+        .try_request::<p::CryptoRestoreBackup>(Some(account), Empty {})
+        .await
+        .expect_err("no backup to restore from");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+
+    // Recovery set up again keeps the backup off, and turns off again.
+    ui.request::<p::CryptoEnableRecovery>(Some(account), EnableRecoveryParams::default())
+        .await;
+    ui.wait(session, "recovery to be on", |r| {
+        (r.value["recovery"] == "enabled").then_some(())
+    })
+    .await;
+    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
+    assert!(no_backup.is_null(), "still no key backup: {no_backup}");
+    assert!(default_key["key"].is_string(), "{default_key}");
+    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .await;
+    ui.wait(session, "recovery to be off again", |r| {
+        (r.value["recovery"] == "disabled").then_some(())
+    })
+    .await;
 }
 
 /// A new device is verified by one the account has already: one asks, the

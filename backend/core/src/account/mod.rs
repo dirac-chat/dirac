@@ -3,6 +3,7 @@
 //! hosts every account lives in the same process.
 
 mod auth;
+mod backup;
 mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
@@ -36,7 +37,8 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoRecover, CryptoResetIdentity,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoEnableRecovery,
+    CryptoExportKeys, CryptoImportKeys, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup,
     DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
     MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
     NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
@@ -170,6 +172,10 @@ pub(crate) struct Active {
     pub ended: SharedObservable<bool>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
+    /// How far a `crypto.restoreBackup` has come, while one runs.
+    pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
+    /// Held while the keys of the backup are being restored.
+    pub restoring: tokio::sync::Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -745,6 +751,18 @@ impl Inner {
             Request::CryptoResetIdentity(p) => {
                 reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p, asker).await?)
             }
+            Request::CryptoChangeRecoveryKey(p) => {
+                reply::<CryptoChangeRecoveryKey>(self.active().await?.change_recovery_key(p).await?)
+            }
+            Request::CryptoDisableRecovery(_) => {
+                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)
+            }
+            Request::CryptoBackupInfo(_) => {
+                reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
+            }
+            Request::CryptoRestoreBackup(_) => {
+                reply::<CryptoRestoreBackup>(self.active().await?.restore_backup().await?)
+            }
             Request::CryptoExportKeys(p) => {
                 reply::<CryptoExportKeys>(self.active().await?.export_keys(p, &self.host).await?)
             }
@@ -822,6 +840,7 @@ impl Inner {
         let run = async {
             match subscribe {
                 Subscribe::SessionStream(_) => active.session_stream(emitter).await,
+                Subscribe::KeyBackupStream(_) => active.key_backup_stream(emitter).await,
                 Subscribe::Rooms(_) => active.rooms_stream(emitter).await,
                 Subscribe::Spaces(_) => active.spaces_stream(emitter).await,
                 Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,

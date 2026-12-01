@@ -96,6 +96,19 @@ export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "tea
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
+/**
+ * The homeserver's latest key backup.
+ */
+export type BackupInfo = { 
+/**
+ * `null` when the homeserver has no backup.
+ */
+version: string | null, 
+/**
+ * How many keys it holds.
+ */
+count: number | null, };
+
 export type BeginLogin = { 
 /**
  * The pending account key that the `auth.*` commands then use.
@@ -415,6 +428,30 @@ export type InReplyTo = { eventId: string, event: Embedded, };
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
 export type JoinParams = { idOrAlias: string, via: Array<string>, };
+
+/**
+ * The `keyBackup` stream: this device's part in the account's backup of room
+ * keys on the homeserver.
+ */
+export type KeyBackup = { state: KeyBackupState, 
+/**
+ * Room keys of this device that are not in the backup yet, while they
+ * are being uploaded; 0 once all are in.
+ */
+waiting: number, 
+/**
+ * The last upload failed. It is tried again when new keys arrive.
+ */
+uploadFailed: boolean, 
+/**
+ * How far `crypto.restoreBackup` has come, while it runs.
+ */
+restore?: RestoreProgress, };
+
+/**
+ * Where this device stands with the key backup.
+ */
+export type KeyBackupState = "unknown" | "creating" | "enabling" | "resuming" | "enabled" | "downloading" | "disabling";
 
 /**
  * One change to a keyed stream. A value carries its own key, so `upsert`
@@ -816,6 +853,22 @@ server: string,
  * An address the account has, where the homeserver mails its link.
  */
 email: string, newPassword: string, };
+
+export type RestoreProgress = { 
+/**
+ * Rooms whose keys have been fetched.
+ */
+done: number, 
+/**
+ * Rooms to fetch keys for.
+ */
+total: number, };
+
+export type RestoredBackup = { 
+/**
+ * The rooms whose keys were fetched.
+ */
+rooms: number, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.
@@ -1435,6 +1488,10 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
+  'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
+  'crypto.disableRecovery': { params: Empty; result: null };
+  'crypto.backupInfo': { params: Empty; result: BackupInfo };
+  'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
   'devices.rename': { params: RenameDeviceParams; result: null };
@@ -1464,6 +1521,7 @@ export interface Asks {
 export interface Streams {
   'accounts': { params: Empty; shape: 'keyed'; item: AccountSummary; snapshot: Array<AccountSummary>; op: KeyedOp<AccountSummary> };
   'session': { params: Empty; shape: 'value'; item: Session; snapshot: Session; op: never };
+  'keyBackup': { params: Empty; shape: 'value'; item: KeyBackup; snapshot: KeyBackup; op: never };
   'rooms': { params: Empty; shape: 'keyed'; item: RoomSummary; snapshot: Array<RoomSummary>; op: KeyedOp<RoomSummary> };
   'spaces': { params: Empty; shape: 'keyed'; item: SpaceNode; snapshot: Array<SpaceNode>; op: KeyedOp<SpaceNode> };
   'room': { params: RoomParams; shape: 'value'; item: RoomDetails; snapshot: RoomDetails; op: never };
@@ -1529,6 +1587,10 @@ export const COMMANDS = {
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
+  'crypto.changeRecoveryKey': { scope: 'account' },
+  'crypto.disableRecovery': { scope: 'account' },
+  'crypto.backupInfo': { scope: 'account' },
+  'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
   'crypto.importKeys': { scope: 'account' },
   'devices.rename': { scope: 'account' },
@@ -1552,6 +1614,7 @@ export const COMMANDS = {
 export const STREAMS = {
   'accounts': { scope: 'app', shape: 'keyed', key: 'account' },
   'session': { scope: 'account', shape: 'value' },
+  'keyBackup': { scope: 'account', shape: 'value' },
   'rooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'spaces': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'room': { scope: 'account', shape: 'value' },

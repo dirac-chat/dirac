@@ -160,6 +160,55 @@ const run = async () => {
   const listed = await outside.get('/devices');
   assert.ok(listed.devices.some((entry) => entry.display_name === 'Harbor laptop'));
 
+  // The encryption backup: this device backs keys up, says what the
+  // homeserver holds, and fetches every key from it again.
+  const backup = second.locator('[data-testid="key-backup"][data-state="enabled"]');
+  await backup.waitFor(PATIENCE);
+  await backup.getByLabel('Backup Options').click();
+  await second
+    .getByTestId('backup-details')
+    .getByText(/Keys: [1-9]/)
+    .waitFor(PATIENCE);
+  await second.getByRole('button', { name: 'Restore Backup' }).click();
+  await second
+    .getByTestId('backup-restored')
+    .getByText(/^Restored the keys of [1-9]\d* rooms?\.$/)
+    .waitFor(PATIENCE);
+
+  // Recovery gets a new key, shown once.
+  const security = second.getByTestId('device-security');
+  await security.getByLabel('Verification Options').click();
+  await second.getByText('Change Recovery Key', { exact: true }).click();
+  const change = second.getByTestId('change-recovery-key');
+  await change.getByRole('button', { name: 'Continue' }).click();
+  const newKey = change.getByTestId('recovery-key');
+  await newKey.waitFor(PATIENCE);
+  await change.getByText('Show', { exact: true }).click();
+  const changedKey = (await newKey.innerText()).trim();
+  assert.match(changedKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  assert.notEqual(changedKey, recoveryKey);
+  await change.getByRole('button', { name: 'I Have Saved It' }).click();
+  await change.waitFor({ state: 'detached', ...PATIENCE });
+
+  // Turning recovery off deletes the backup on the homeserver.
+  await security.getByLabel('Verification Options').click();
+  await second.getByText('Turn Off Recovery', { exact: true }).click();
+  const off = second.getByTestId('disable-recovery');
+  await off.getByRole('button', { name: 'Turn Off', exact: true }).click();
+  await off.waitFor({ state: 'detached', ...PATIENCE });
+  await second
+    .locator('[data-testid="device-security"][data-recovery="disabled"]')
+    .waitFor(PATIENCE);
+  await eventually(
+    () =>
+      outside.get('/room_keys/version').then(
+        () => false,
+        () => true
+      ),
+    PATIENCE
+  );
+  await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
+
   // Both other devices are signed out at once. A homeserver that asks who is
   // there gets the password: a wrong one is refused, the right one goes
   // through.
@@ -216,6 +265,9 @@ try {
       verify: true,
       history: true,
       devices: true,
+      backup: true,
+      changeKey: true,
+      turnOff: true,
       password: asked,
     })
   );

@@ -1,0 +1,206 @@
+//! The account's backup of room keys on the homeserver: what this device
+//! does with it, fetching every key it holds, and turning recovery off or
+//! giving it a new key.
+
+use dirac_protocol::{
+    BackendError,
+    crypto::{
+        BackupInfo, EnableRecoveryParams, KeyBackup, KeyBackupState, RecoveryKey, RestoreProgress,
+        RestoredBackup,
+    },
+};
+use futures_util::{StreamExt, stream::select_all};
+use matrix_sdk::{
+    encryption::{
+        backups::{BackupState, UploadState},
+        recovery::RecoveryState,
+    },
+    ruma::api::{client::backup::get_latest_backup_info, error::ErrorKind},
+};
+
+use super::{Active, crypto::recovery_error};
+use crate::{
+    conn::Emitter,
+    error::{Context, IntoBackendError, Result},
+    util::boxed,
+};
+
+fn backup_state(state: BackupState) -> KeyBackupState {
+    match state {
+        BackupState::Unknown => KeyBackupState::Unknown,
+        BackupState::Creating => KeyBackupState::Creating,
+        BackupState::Enabling => KeyBackupState::Enabling,
+        BackupState::Resuming => KeyBackupState::Resuming,
+        BackupState::Enabled => KeyBackupState::Enabled,
+        BackupState::Downloading => KeyBackupState::Downloading,
+        BackupState::Disabling => KeyBackupState::Disabling,
+    }
+}
+
+/// What the upload task last said, as the stream shows it.
+#[derive(Default)]
+struct Upload {
+    waiting: u64,
+    failed: bool,
+}
+
+impl Upload {
+    fn update(&mut self, state: &UploadState) {
+        match state {
+            UploadState::Uploading(counts) => {
+                self.waiting = counts.total.saturating_sub(counts.backed_up) as u64;
+                self.failed = false;
+            }
+            UploadState::Done => {
+                self.waiting = 0;
+                self.failed = false;
+            }
+            // Keys that failed to go up still wait.
+            UploadState::Error => self.failed = true,
+            UploadState::Idle => {}
+        }
+    }
+}
+
+enum Change {
+    Upload(UploadState),
+    Other,
+}
+
+impl Active {
+    pub(super) async fn key_backup_stream(&self, emitter: &Emitter) -> Result<()> {
+        let backups = self.client.encryption().backups();
+        // The upload task's state, starting with the current one.
+        let uploads = backups
+            .wait_for_steady_state()
+            .subscribe_to_progress()
+            .filter_map(|state| async move { state.ok().map(Change::Upload) });
+        let mut changes = select_all([
+            boxed(uploads),
+            boxed(backups.state_stream().map(|_| Change::Other)),
+            boxed(self.restore.subscribe().map(|_| Change::Other)),
+        ]);
+        let mut upload = Upload::default();
+        let mut last = None;
+        loop {
+            let value = KeyBackup {
+                state: backup_state(backups.state()),
+                waiting: upload.waiting,
+                upload_failed: upload.failed,
+                restore: self.restore.get(),
+            };
+            if last.as_ref() != Some(&value) {
+                emitter.snap(&value);
+                last = Some(value);
+            }
+            match changes.next().await {
+                Some(Change::Upload(state)) => upload.update(&state),
+                Some(Change::Other) => {}
+                None => return Ok(()),
+            }
+        }
+    }
+
+    pub(super) async fn backup_info(&self) -> Result<BackupInfo> {
+        match self
+            .client
+            .send(get_latest_backup_info::v3::Request::new())
+            .await
+        {
+            Ok(info) => Ok(BackupInfo {
+                version: Some(info.version),
+                count: Some(info.count.into()),
+            }),
+            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
+                Ok(BackupInfo::default())
+            }
+            Err(error) => Err(error.into_backend_error()),
+        }
+    }
+
+    /// Fetches the keys of every encrypted room the account is in from the
+    /// backup, a room at a time. One restore runs at a time; a second call
+    /// waits for it and goes through the rooms again, which costs little.
+    pub(super) async fn restore_backup(&self) -> Result<RestoredBackup> {
+        let _restoring = self.restoring.lock().await;
+        let backups = self.client.encryption().backups();
+        if backups.state() != BackupState::Enabled {
+            return Err(BackendError::bad_request(
+                "this device does not use the key backup",
+            ));
+        }
+        let mut rooms = Vec::new();
+        for room in self.client.joined_rooms() {
+            if room
+                .latest_encryption_state()
+                .await
+                .is_ok_and(|state| state.is_encrypted())
+            {
+                rooms.push(room.room_id().to_owned());
+            }
+        }
+        let total = rooms.len() as u32;
+        let progress = |done| {
+            self.restore.set(Some(RestoreProgress { done, total }));
+        };
+        progress(0);
+        let result = async {
+            for (done, room_id) in rooms.iter().enumerate() {
+                match backups.download_room_keys_for_room(room_id).await {
+                    Ok(()) => {}
+                    // A room the backup has no keys for.
+                    Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
+                    Err(error) => {
+                        return Err(error.into_backend_error())
+                            .context("fetching keys from the backup");
+                    }
+                }
+                progress(done as u32 + 1);
+            }
+            Ok(RestoredBackup { rooms: total })
+        }
+        .await;
+        self.restore.set(None);
+        result
+    }
+
+    /// Gives recovery a new key. Only a device that holds every secret can
+    /// store them again under the new key.
+    pub(super) async fn change_recovery_key(
+        &self,
+        params: EnableRecoveryParams,
+    ) -> Result<RecoveryKey> {
+        let _resetting = self.resetting.lock().await;
+        let recovery = self.client.encryption().recovery();
+        if recovery.state() != RecoveryState::Enabled {
+            return Err(BackendError::bad_request(
+                "recovery is not set up, or this device has not opened it",
+            ));
+        }
+        let reset = recovery.reset_key();
+        let recovery_key = match params.passphrase.as_deref() {
+            Some(passphrase) => reset.with_passphrase(passphrase).await,
+            None => reset.await,
+        }
+        .map_err(recovery_error)?;
+        Ok(RecoveryKey { recovery_key })
+    }
+
+    /// Turns recovery and the key backup off for the account.
+    pub(super) async fn disable_recovery(&self) -> Result<()> {
+        let _resetting = self.resetting.lock().await;
+        let recovery = self.client.encryption().recovery();
+        match recovery.state() {
+            RecoveryState::Disabled => return Ok(()),
+            RecoveryState::Enabled => {}
+            // A device without every secret would leave a backup behind that
+            // only another device could still open.
+            RecoveryState::Incomplete | RecoveryState::Unknown => {
+                return Err(BackendError::bad_request(
+                    "this device has not opened recovery",
+                ));
+            }
+        }
+        recovery.disable().await.map_err(recovery_error)
+    }
+}

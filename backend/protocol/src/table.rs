@@ -343,6 +343,22 @@ commands! {
     /// the next one only tries recovery again. A command that waited for
     /// another one to reset the identity fails `cancelled`.
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
+    /// Gives recovery a new key, or passphrase, in place of the old one,
+    /// which no longer opens it. Only on a device that holds every secret
+    /// recovery keeps (`recovery` is `enabled`); returns the new key.
+    "crypto.changeRecoveryKey" => CryptoChangeRecoveryKey(EnableRecoveryParams) -> RecoveryKey, Account;
+    /// Turns recovery off: deletes the key backup on the homeserver and the
+    /// secrets recovery keeps there, and records the backup as turned off,
+    /// so that no client of the account makes a new one by itself. The
+    /// account's identity and this device's keys stay.
+    "crypto.disableRecovery" => CryptoDisableRecovery(Empty) -> (), Account;
+    /// The homeserver's latest key backup.
+    "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;
+    /// Fetches from the key backup the keys of every room the account is in,
+    /// room by room; the `keyBackup` stream shows how far it has come. Only
+    /// while the device backs keys up (`enabled`). Keys are otherwise fetched
+    /// when a message cannot be read.
+    "crypto.restoreBackup" => CryptoRestoreBackup(Empty) -> RestoredBackup, Account;
     /// Writes the room keys this device holds to a key export file protected
     /// by a passphrase, which any Matrix client can import.
     "crypto.exportKeys" => CryptoExportKeys(ExportKeysParams) -> ExportedKeys, Account;
@@ -392,6 +408,8 @@ streams! {
     "accounts" => Accounts(Empty) -> Shape::Keyed { key: "account" }, AccountSummary, App;
 
     "session" => SessionStream(Empty) -> Shape::Value, Session, Account;
+    /// This device's part in the account's backup of room keys.
+    "keyBackup" => KeyBackupStream(Empty) -> Shape::Value, KeyBackup, Account;
     /// Every room the account has not left.
     "rooms" => Rooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomSummary, Account;
     /// Every joined space with its children.

@@ -308,6 +308,116 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
   );
 }
 
+type ChangeRecoveryKeyProps = {
+  onClose: () => void;
+};
+/** Gives recovery a new key in place of the old one, and shows it once. */
+export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
+  const command = useCommand();
+  const [state, change] = useAsyncCallback<string, unknown, [string | undefined]>(
+    useCallback(
+      async (passphrase) => (await command('crypto.changeRecoveryKey', { passphrase })).recoveryKey,
+      [command]
+    )
+  );
+  const loading = state.status === AsyncStatus.Loading;
+
+  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (loading) return;
+    const input = (evt.target as HTMLFormElement).passphraseInput as HTMLInputElement | undefined;
+    change(input?.value || undefined).catch(() => undefined);
+  };
+
+  if (state.status === AsyncStatus.Success) {
+    // The old key no longer works, so only the button closes this.
+    return (
+      <RecoveryDialog title="Change Recovery Key" testId="change-recovery-key">
+        <RecoveryKeyDisplay recoveryKey={state.data} onDone={onClose} />
+      </RecoveryDialog>
+    );
+  }
+
+  return (
+    <RecoveryDialog
+      title="Change Recovery Key"
+      onClose={loading ? undefined : onClose}
+      testId="change-recovery-key"
+    >
+      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+        <Text size="T300">
+          Generate a new <b>Recovery Key</b>. Your old Recovery Key and passphrase stop working;
+          your encrypted messages and your devices stay as they are. Additionally, set a passphrase
+          as a memorable alternative.
+        </Text>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Passphrase (Optional)</Text>
+          <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
+        </Box>
+        <Button
+          type="submit"
+          variant="Primary"
+          disabled={loading}
+          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
+        >
+          <Text size="B400">Continue</Text>
+        </Button>
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+          </Text>
+        )}
+      </Box>
+    </RecoveryDialog>
+  );
+}
+
+type DisableRecoveryProps = {
+  onClose: () => void;
+};
+/** Turns recovery and the key backup off, after saying what that costs. */
+export function DisableRecovery({ onClose }: DisableRecoveryProps) {
+  const command = useCommand();
+  const [state, disable] = useAsyncCallback(
+    useCallback(() => command('crypto.disableRecovery', {}), [command])
+  );
+  const loading = state.status === AsyncStatus.Loading;
+
+  useEffect(() => {
+    if (state.status === AsyncStatus.Success) onClose();
+  }, [state, onClose]);
+
+  return (
+    <RecoveryDialog
+      title="Turn Off Recovery"
+      onClose={loading ? undefined : onClose}
+      testId="disable-recovery"
+    >
+      <Box direction="Column" gap="400">
+        <Text size="T300">
+          Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
+          <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
+          messages only if you verify it with a device you are logged in on.
+        </Text>
+        <Text size="T300">Recovery and the backup stay off until you set recovery up again.</Text>
+        <Button
+          variant="Critical"
+          disabled={loading}
+          onClick={() => disable().catch(() => undefined)}
+          before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+        >
+          <Text size="B400">Turn Off</Text>
+        </Button>
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+          </Text>
+        )}
+      </Box>
+    </RecoveryDialog>
+  );
+}
+
 type UnverifiedNoticeProps = {
   onClose: () => void;
 };

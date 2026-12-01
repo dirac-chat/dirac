@@ -27,7 +27,7 @@ use crate::{
     host::Host,
 };
 
-fn recovery_error(error: RecoveryError) -> BackendError {
+pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
     match error {
         RecoveryError::Sdk(error) => error.into_backend_error(),
         // What the user typed does not open the storage. Everything else in

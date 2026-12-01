@@ -49,12 +49,15 @@ import {
 import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
+  ChangeRecoveryKey,
+  DisableRecovery,
   ResetIdentity,
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
 } from '../../recovery/RecoveryDialogs';
 import { LocalBackup } from './LocalBackup';
+import { KeyBackupTile } from './KeyBackup';
 
 function DeviceTilePlaceholder() {
   return (
@@ -353,23 +356,25 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   );
 }
 
-type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset';
+type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' | 'disable';
 
 type VerificationOptionsProps = {
-  onReset: () => void;
+  /** Recovery is set up and this device holds what it keeps. */
+  recoveryOpen: boolean;
+  onPick: (dialog: RecoveryDialog) => void;
 };
 /** The rarely wanted things to do about the account's identity. */
-function VerificationOptions({ onReset }: VerificationOptionsProps) {
+function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps) {
   const [menuCords, setMenuCords] = useState<RectCords>();
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (event) => {
     setMenuCords(event.currentTarget.getBoundingClientRect());
   };
 
-  const handleReset = () => {
+  const pick = (dialog: RecoveryDialog) => () => {
     setMenuCords(undefined);
     // Let the menu's focus trap go before the dialog sets up its own.
-    setTimeout(onReset, 100);
+    setTimeout(() => onPick(dialog), 100);
   };
 
   return (
@@ -405,9 +410,29 @@ function VerificationOptions({ onReset }: VerificationOptionsProps) {
           >
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                {recoveryOpen && (
+                  <>
+                    <MenuItem onClick={pick('changeKey')} size="300" radii="300" fill="None">
+                      <Text as="span" size="T300" truncate>
+                        Change Recovery Key
+                      </Text>
+                    </MenuItem>
+                    <MenuItem
+                      variant="Critical"
+                      onClick={pick('disable')}
+                      size="300"
+                      radii="300"
+                      fill="None"
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Turn Off Recovery
+                      </Text>
+                    </MenuItem>
+                  </>
+                )}
                 <MenuItem
                   variant="Critical"
-                  onClick={handleReset}
+                  onClick={pick('reset')}
                   size="300"
                   radii="300"
                   fill="None"
@@ -522,7 +547,10 @@ export function Devices({ requestClose }: DevicesProps) {
                             </Text>
                           </Button>
                         )}
-                        <VerificationOptions onReset={() => setDialog('reset')} />
+                        <VerificationOptions
+                          recoveryOpen={session?.recovery === 'enabled'}
+                          onPick={setDialog}
+                        />
                       </Box>
                     }
                   />
@@ -531,6 +559,14 @@ export function Devices({ requestClose }: DevicesProps) {
               <Box direction="Column" gap="100" data-testid="current-device">
                 <Text size="L400">Current</Text>
                 {current ? <DeviceTile device={current} /> : <DeviceTilePlaceholder />}
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  <KeyBackupTile />
+                </SequenceCard>
               </Box>
               {status !== 'ready' && devices.length === 0 && (
                 <Box direction="Column" gap="100">
@@ -563,6 +599,8 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
       {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
       {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
+      {dialog === 'changeKey' && <ChangeRecoveryKey onClose={() => setDialog(undefined)} />}
+      {dialog === 'disable' && <DisableRecovery onClose={() => setDialog(undefined)} />}
     </Page>
   );
 }

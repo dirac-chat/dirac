@@ -95,3 +95,68 @@ pub struct ImportedKeys {
     /// Every key in the export.
     pub total: u32,
 }
+
+/// The `keyBackup` stream: this device's part in the account's backup of room
+/// keys on the homeserver.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyBackup {
+    pub state: KeyBackupState,
+    /// Room keys of this device that are not in the backup yet, while they
+    /// are being uploaded; 0 once all are in.
+    pub waiting: u64,
+    /// The last upload failed. It is tried again when new keys arrive.
+    pub upload_failed: bool,
+    /// How far `crypto.restoreBackup` has come, while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restore: Option<RestoreProgress>,
+}
+
+/// Where this device stands with the key backup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyBackupState {
+    /// Not backing keys up, and not known whether the homeserver has a
+    /// backup.
+    #[default]
+    Unknown,
+    /// Making a new backup.
+    Creating,
+    /// Taking up a backup whose key arrived.
+    Enabling,
+    /// Taking up again, after a start, the backup used before.
+    Resuming,
+    /// Backing keys up.
+    Enabled,
+    /// Fetching every key of a backup this device just took up.
+    Downloading,
+    /// Turning the backup off.
+    Disabling,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreProgress {
+    /// Rooms whose keys have been fetched.
+    pub done: u32,
+    /// Rooms to fetch keys for.
+    pub total: u32,
+}
+
+/// The homeserver's latest key backup.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    /// `null` when the homeserver has no backup.
+    pub version: Option<String>,
+    /// How many keys it holds.
+    pub count: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredBackup {
+    /// The rooms whose keys were fetched.
+    pub rooms: u32,
+}
