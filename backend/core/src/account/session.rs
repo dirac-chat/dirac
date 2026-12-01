@@ -156,11 +156,13 @@ impl Active {
 
 /// Keeps the account's summary current for as long as it is logged in.
 pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
-    // The profile comes from the server once per run; the stored copy from
-    // the last run is shown until then.
+    // The profile comes from the server once per run, and then as the syncs
+    // bring changes; the stored copy from the last run is shown until then.
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
     let profile = async move {
+        // Listened to before the fetch, so that no change is missed.
+        let changes = profile_client.subscribe_to_own_profile().ok();
         if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await {
             profile_inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
         }
@@ -180,6 +182,28 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 });
             }
             Err(error) => tracing::debug!(%error, "could not fetch the account's profile"),
+        }
+        // Then every change the syncs bring, made here or on another device,
+        // where the homeserver sends profiles with the sync (MSC4262). The
+        // first value is the stored one, which the fetch has replaced.
+        let Some(changes) = changes else {
+            return;
+        };
+        futures_util::pin_mut!(changes);
+        let _stored = changes.next().await;
+        while let Some(profile) = changes.next().await {
+            let display_name = profile
+                .get_static::<matrix_sdk::ruma::api::client::profile::DisplayName>()
+                .ok()
+                .flatten();
+            let avatar_url = profile
+                .get_static::<matrix_sdk::ruma::api::client::profile::AvatarUrl>()
+                .ok()
+                .flatten();
+            profile_inner.update_summary(|s| {
+                s.display_name = display_name;
+                s.avatar_url = avatar_url.map(|u| u.to_string());
+            });
         }
     };
 
