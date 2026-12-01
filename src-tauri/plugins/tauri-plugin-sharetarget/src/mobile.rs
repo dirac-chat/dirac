@@ -30,6 +30,15 @@ impl<R: Runtime> ShareTarget<R> {
             .run_mobile_plugin("popShareQueue", ())
             .map_err(Into::into)
     }
+
+    /// Copy a shared stream into the app's cache (`shares/<id>`), where the
+    /// backend takes it from. Each stream is copied at most once.
+    pub fn copy_share(&self, payload: CopyShareRequest) -> crate::Result<CopyShareResponse> {
+        self
+            .0
+            .run_mobile_plugin("copyShare", payload)
+            .map_err(Into::into)
+    }
 }
 
 /// Initialize the Kotlin class attached to this plugin.

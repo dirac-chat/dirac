@@ -2,8 +2,8 @@
 // real homeserver: the UI loaded from Tauri's own origin, login, the room
 // list, a room's history, receiving and sending, a picture and a video served
 // by the backend's `dirac-media` scheme, a range request, sound larger than
-// one range answer played through and seeked, a file that reaches the
-// backend in parts, and an empty file.
+// one range answer played through and seeked, a picture shared from another
+// app, a file that reaches the backend in parts, and an empty file.
 //
 // It needs the app installed and started on a device or emulator that adb
 // sees, with WebView debugging on (the app's `devtools` feature turns it on),
@@ -17,7 +17,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
-import { device, png } from './support/homeserver.mjs';
+import { device, eventually, png } from './support/homeserver.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -256,10 +256,13 @@ const run = async () => {
   }
   assert.match(probes.exists, /not allowed by ACL/);
   assert.match(probes.openDialog, /not allowed by ACL/);
-  // The page writes nothing anywhere: the backend saves files.
-  ['writeData', 'writeConfig', 'writeFileUrl', 'writeContent', 'saveDialog'].forEach((what) => {
-    assert.match(probes[what], /not allowed by ACL/, `${what}: ${probes[what]}`);
-  });
+  // The page reads and writes nothing through the fs plugin: the share
+  // target copies shared files for the backend, and the backend saves files.
+  ['readKeys', 'writeData', 'writeConfig', 'writeFileUrl', 'writeContent', 'saveDialog'].forEach(
+    (what) => {
+      assert.match(probes[what], /not allowed by ACL/, `${what}: ${probes[what]}`);
+    }
+  );
 
   // Plain http goes only to the hosts the app's network security config
   // names (scripts/prepare-android.mjs). If wry ever gives up on a media
@@ -308,6 +311,77 @@ const run = async () => {
       setTimeout(resolve, 500);
     });
   }
+
+  // A picture shared from another app goes to a room: the share target
+  // copies it into the app's cache, and the backend takes it from there by
+  // its ID, deletes the copy, and sends it.
+  const sharedPicture = png(80, [30, 90, 160]);
+  const sharedName = `dirac-share-${Date.now()}.png`;
+  const sharedPath = `/sdcard/Pictures/${sharedName}`;
+  await phone.push(sharedPicture, sharedPath);
+  await phone.shell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`
+  );
+  const sharedId = await eventually(async () => {
+    const found = await phone.shell(
+      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${sharedName}'"`
+    );
+    return /_id=(\d+)/.exec(found.toString())?.[1];
+  });
+  const sharedUri = `content://media/external/images/media/${sharedId}`;
+  // Which hand-overs the page makes, to see that the file went by its ID.
+  await page.evaluate(() => {
+    const internals = window.__TAURI_INTERNALS__;
+    const { invoke } = internals;
+    window.shareCalls = [];
+    internals.invoke = (cmd, args, options) => {
+      if (/sharetarget\|copy_share|dirac-host-tauri\|(stage|stage_share|shared_file)$/.test(cmd)) {
+        window.shareCalls.push({ cmd, share: args?.share ?? args?.payload?.id });
+      }
+      return invoke(cmd, args, options);
+    };
+  });
+  await phone.shell(
+    `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
+  );
+  const picker = page.getByText('Share', { exact: true }).first();
+  await picker.waitFor(PATIENCE);
+  await page.getByText('Talk', { exact: true }).last().click();
+  await page.getByText(sharedName).first().waitFor(PATIENCE);
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.type('shared from another app');
+  await page.keyboard.press('Enter');
+  const sharedEvent = await eventually(
+    async () =>
+      (
+        await friend.latest(talk)
+      ).find((e) => e.sender === me.userId && e.content?.body === 'shared from another app'),
+    { timeout: PATIENCE.timeout, every: 500 }
+  );
+  assert.equal(sharedEvent.content.msgtype, 'm.image');
+  assert.equal(sharedEvent.content.filename, sharedName);
+  assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
+  const handOvers = await page.evaluate(() => window.shareCalls);
+  console.log(`share hand-overs: ${JSON.stringify(handOvers)}`);
+  const share = handOvers.find((c) => c.cmd.endsWith('|copy_share'))?.share;
+  assert.ok(share, JSON.stringify(handOvers));
+  assert.ok(
+    handOvers.some((c) => c.cmd.endsWith('|stage_share') && c.share === share),
+    JSON.stringify(handOvers)
+  );
+  // The picture itself went by its ID; only its thumbnail, if any, by bytes.
+  assert.ok(handOvers.filter((c) => c.cmd.endsWith('|stage')).length <= 1);
+  // The backend deleted the copy once it had read it.
+  const copyLeft = await page.evaluate(
+    (id) =>
+      window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
+        () => 'still there',
+        (e) => String(e)
+      ),
+    share
+  );
+  assert.match(copyLeft, /gone/);
+  await phone.shell(`rm ${sharedPath}`);
 
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);

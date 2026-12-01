@@ -12,13 +12,14 @@ pub struct PingResponse {
   pub value: Option<String>,
 }
 
-/// A single shared stream (file/media) referenced by a `content://` URI. The
-/// bytes are read on the JS side via `@tauri-apps/plugin-fs`.
+/// A single shared stream (file/media). The page never sees its `content://`
+/// URI: it names the stream by `id`, and `copy_share` copies it into the
+/// app's cache under that name, for the backend to take.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareItem {
-  /// The `content://` URI granting temporary read access to the payload.
-  pub uri: String,
+  /// The ID the native side gave the stream.
+  pub id: String,
   /// Display name resolved from the content provider, when available.
   pub name: Option<String>,
   /// MIME type resolved per-item from the content provider, when available.
@@ -47,4 +48,18 @@ pub struct SharePayload {
 #[serde(rename_all = "camelCase")]
 pub struct ShareQueueResponse {
   pub shares: Vec<SharePayload>,
+}
+
+/// Request for the `copy_share` command: the stream to copy, by its ID.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyShareRequest {
+  pub id: String,
+}
+
+/// Response for the `copy_share` command: the size of the copy, in bytes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyShareResponse {
+  pub size: u64,
 }

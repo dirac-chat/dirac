@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RAW_PARTS, stageInParts } from './tauriTransport';
+import { RAW_PARTS, markSharedCopy, stageFile, stageInParts } from './tauriTransport';
 import type { FileRef } from './protocol.gen';
 
 type Call = { cmd: string; data: Uint8Array; headers: Record<string, string> };
@@ -81,4 +81,50 @@ test('parts can travel as base64 where calls are JSON', async () => {
   };
   await stageInParts(call, new Blob(['abcdefghij']), encoding);
   assert.deepEqual(sent, [{ base64: 'YWJjZA==' }, { base64: 'ZWZnaA==' }, { base64: 'aWo=' }]);
+});
+
+test('a shared file goes by the ID of its copy, once, and by its bytes when the copy is gone', async () => {
+  const calls: { cmd: string; args: unknown }[] = [];
+  let copies = 1;
+  const call = (async (cmd: string, args?: unknown) => {
+    calls.push({ cmd, args });
+    if (cmd === 'plugin:dirac-host-tauri|stage_share') {
+      if (copies === 0) throw new Error('the shared file is gone');
+      copies -= 1;
+      return { id: 'native-3' } satisfies FileRef;
+    }
+    return { id: 'native-4' } satisfies FileRef;
+  }) as unknown as Parameters<typeof stageFile>[0];
+
+  const shared = new Blob([bytes(10)]);
+  markSharedCopy(shared, '4f0c-shared');
+  assert.deepEqual(await stageFile(call, shared, parts(10)), { id: 'native-3' });
+  assert.deepEqual(calls, [
+    { cmd: 'plugin:dirac-host-tauri|stage_share', args: { share: '4f0c-shared' } },
+  ]);
+  // The copy went with the first hand-over: the bytes go after it.
+  calls.length = 0;
+  assert.deepEqual(await stageFile(call, shared, parts(10)), { id: 'native-4' });
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    ['plugin:dirac-host-tauri|stage']
+  );
+
+  // A copy that is gone already falls back to the bytes too.
+  calls.length = 0;
+  const gone = new Blob([bytes(10)]);
+  markSharedCopy(gone, 'removed');
+  assert.deepEqual(await stageFile(call, gone, parts(10)), { id: 'native-4' });
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    ['plugin:dirac-host-tauri|stage_share', 'plugin:dirac-host-tauri|stage']
+  );
+
+  // Any other file goes by its bytes.
+  calls.length = 0;
+  await stageFile(call, new Blob([bytes(10)]), parts(10));
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    ['plugin:dirac-host-tauri|stage']
+  );
 });

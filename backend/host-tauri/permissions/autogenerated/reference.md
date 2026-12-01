@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.
+Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.
 
 #### This default permission set includes the following:
 
@@ -11,6 +11,8 @@ Lets the window run the backend: talk to it, hand it files, and save files where
 - `allow-download`
 - `allow-save`
 - `allow-cancel-save`
+- `allow-shared-file`
+- `allow-stage-share`
 
 ## Permission Table
 
@@ -180,6 +182,32 @@ Denies the send command without any pre-configured scope.
 <tr>
 <td>
 
+`dirac-host-tauri:allow-shared-file`
+
+</td>
+<td>
+
+Enables the shared_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-shared-file`
+
+</td>
+<td>
+
+Denies the shared_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `dirac-host-tauri:allow-stage`
 
 </td>
@@ -199,6 +227,32 @@ Enables the stage command without any pre-configured scope.
 <td>
 
 Denies the stage command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-stage-share`
+
+</td>
+<td>
+
+Enables the stage_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-stage-share`
+
+</td>
+<td>
+
+Denies the stage_share command without any pre-configured scope.
 
 </td>
 </tr>

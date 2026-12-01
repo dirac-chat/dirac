@@ -36,7 +36,7 @@ impl<R: Runtime, T: Manager<R>> crate::ShareTargetExt<R> for T {
 /// Initialize the plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("sharetarget")
-        .invoke_handler(tauri::generate_handler![commands::ping, commands::pop_share_queue])
+        .invoke_handler(tauri::generate_handler![commands::ping, commands::pop_share_queue, commands::copy_share])
         .setup(|app, api| {
             #[cfg(mobile)]
             let sharetarget = mobile::init(app, api)?;

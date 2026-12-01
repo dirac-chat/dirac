@@ -1,3 +1,13 @@
 [default]
-description = "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder."
-permissions = ["allow-connect", "allow-send", "allow-stage", "allow-begin-download", "allow-download", "allow-save", "allow-cancel-save"]
+description = "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder."
+permissions = [
+  "allow-connect",
+  "allow-send",
+  "allow-stage",
+  "allow-begin-download",
+  "allow-download",
+  "allow-save",
+  "allow-cancel-save",
+  "allow-shared-file",
+  "allow-stage-share",
+]

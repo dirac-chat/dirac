@@ -85,10 +85,12 @@ pub mod native {
 
     use super::Host;
 
-    /// A file handed to the host: its bytes, or where it is on disk.
+    /// A file handed to the host: its bytes, where it is on disk, or a copy
+    /// on disk that is the host's to delete.
     enum Staged {
         Bytes(Vec<u8>),
         Path(PathBuf),
+        Copy(PathBuf),
     }
 
     /// Opens an address in the system's browser.
@@ -143,12 +145,31 @@ pub mod native {
                 .insert(id.into(), Staged::Path(path.into()));
         }
 
+        /// Hands the host a copy of a file, made for it alone: the copy is
+        /// read when the command takes it, and deleted then.
+        pub fn put_copy(&self, id: impl Into<String>, path: impl Into<PathBuf>) {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(id.into(), Staged::Copy(path.into()));
+        }
+
         fn value_path(&self, key: &str) -> PathBuf {
             let name: String = key
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                 .collect();
             self.root.join("values").join(format!("{name}.json"))
+        }
+    }
+
+    async fn read_staged(path: &std::path::Path) -> Option<Vec<u8>> {
+        match tokio::fs::read(path).await {
+            Ok(data) => Some(data),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not read a staged file");
+                None
+            }
         }
     }
 
@@ -229,13 +250,14 @@ pub mod native {
             let staged = self.files.lock().unwrap().remove(id)?;
             match staged {
                 Staged::Bytes(data) => Some(data),
-                Staged::Path(path) => match tokio::fs::read(&path).await {
-                    Ok(data) => Some(data),
-                    Err(error) => {
-                        tracing::warn!(path = %path.display(), %error, "could not read a staged file");
-                        None
+                Staged::Path(path) => read_staged(&path).await,
+                Staged::Copy(path) => {
+                    let data = read_staged(&path).await;
+                    if let Err(error) = tokio::fs::remove_file(&path).await {
+                        tracing::warn!(path = %path.display(), %error, "could not delete a staged copy");
                     }
-                },
+                    data
+                }
             }
         }
 

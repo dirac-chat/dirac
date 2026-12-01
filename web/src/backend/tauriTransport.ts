@@ -80,9 +80,46 @@ export const stageInParts = async (
   return { id };
 };
 
-/** Hands a file to the backend of the desktop or mobile app, in parts. */
+/**
+ * Files that stand for a file shared to the app, by the ID of the copy the
+ * share target made of it. The backend takes such a file from its copy.
+ */
+const sharedCopies = new WeakMap<Blob, string>();
+
+/** Marks `file` as holding the bytes of the shared file `share`. */
+export const markSharedCopy = (file: Blob, share: string): void => {
+  sharedCopies.set(file, share);
+};
+
+/**
+ * Hands a file to the backend: a shared file by the ID of its copy, which
+ * the backend reads and deletes, so that its bytes need not go over from
+ * the page; any other file, or a shared one whose copy is gone, in parts.
+ */
+export const stageFile = async (
+  call: Invoke,
+  file: Blob,
+  encoding: PartEncoding = RAW_PARTS
+): Promise<FileRef> => {
+  const share = sharedCopies.get(file);
+  if (share !== undefined) {
+    // The copy goes with the first hand-over.
+    sharedCopies.delete(file);
+    try {
+      return await call<FileRef>(`${PLUGIN}|stage_share`, { share });
+    } catch {
+      // The page has the bytes as well.
+    }
+  }
+  return stageInParts(call, file, encoding);
+};
+
+/**
+ * Hands a file to the backend of the desktop or mobile app: a shared file
+ * from its copy, any other in parts.
+ */
 export const stageNative = (file: Blob): Promise<FileRef> =>
-  stageInParts(invoke, file, partEncoding());
+  stageFile(invoke, file, partEncoding());
 
 /** Whether the page runs in the desktop or mobile app. */
 export const nativeHostAvailable = (): boolean =>

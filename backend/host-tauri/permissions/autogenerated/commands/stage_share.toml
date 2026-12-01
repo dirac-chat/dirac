@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-stage-share"
+description = "Enables the stage_share command without any pre-configured scope."
+commands.allow = ["stage_share"]
+
+[[permission]]
+identifier = "deny-stage-share"
+description = "Denies the stage_share command without any pre-configured scope."
+commands.deny = ["stage_share"]

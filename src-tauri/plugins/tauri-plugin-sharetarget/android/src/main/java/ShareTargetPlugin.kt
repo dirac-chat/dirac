@@ -8,6 +8,8 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.WebView
+import java.io.File
+import java.util.UUID
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -21,6 +23,11 @@ private const val TAG = "ShareTarget"
 @InvokeArg
 class PingArgs {
     var value: String? = null
+}
+
+@InvokeArg
+class CopyShareArgs {
+    var id: String? = null
 }
 
 /**
@@ -43,6 +50,11 @@ class PingArgs {
  * The warm nudge is fire-and-forget and can get lost in the Kotlin → JNI →
  * webview chain, so [onResume] re-fires it while the queue is non-empty (the
  * JS side additionally drains on `visibilitychange` as its own fallback).
+ *
+ * The webview never sees a shared stream's `content://` URI. Each stream gets
+ * an ID instead, and [copyShare] copies it, once, into the app's cache as
+ * `shares/<id>`, where the backend takes it from and deletes it once read.
+ * Copies left behind (a share nobody sent) go when the plugin next loads.
  */
 @TauriPlugin
 class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
@@ -54,8 +66,21 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile
     private var launchIntentConsumed = false
 
+    // The streams handed to the webview and not copied yet, by ID.
+    private val streams = mutableMapOf<String, Uri>()
+
+    private val sharesDir: File
+        get() = File(activity.cacheDir, "shares")
+
     override fun load(webView: WebView) {
         super.load(webView)
+        // Nothing copied before this run can still be on its way to the
+        // backend.
+        val leftovers = sharesDir
+        val loadedAt = System.currentTimeMillis()
+        Thread {
+            leftovers.listFiles()?.filter { it.lastModified() < loadedAt }?.forEach { it.delete() }
+        }.start()
         // Diagnostic only — the launch intent is consumed lazily in
         // popShareQueue, not here (JS may not be ready at load time).
         Log.i(TAG, "load: launch action=${activity.intent?.action}")
@@ -125,6 +150,41 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(ret)
     }
 
+    /**
+     * Copy a shared stream into `shares/<id>` in the app's cache, off the
+     * main thread, and answer with its size. A stream is copied once; its ID
+     * is forgotten as the copy starts.
+     */
+    @Command
+    fun copyShare(invoke: Invoke) {
+        val id = invoke.parseArgs(CopyShareArgs::class.java).id
+        val uri = id?.let { synchronized(streams) { streams.remove(it) } }
+        if (id == null || uri == null) {
+            invoke.reject("no shared file by that ID")
+            return
+        }
+        val resolver = activity.applicationContext.contentResolver
+        val dir = sharesDir
+        Thread {
+            val target = File(dir, id)
+            val partial = File(dir, "$id.part")
+            try {
+                dir.mkdirs()
+                val input = resolver.openInputStream(uri)
+                    ?: throw java.io.IOException("the provider gave no stream")
+                input.use { from -> partial.outputStream().use { to -> from.copyTo(to) } }
+                if (!partial.renameTo(target)) throw java.io.IOException("could not keep the copy")
+                val ret = JSObject()
+                ret.put("size", target.length())
+                invoke.resolve(ret)
+            } catch (e: Exception) {
+                partial.delete()
+                Log.w(TAG, "copyShare failed: ${e.message}")
+                invoke.reject("the shared file could not be read: ${e.message}")
+            }
+        }.start()
+    }
+
     @Command
     fun ping(invoke: Invoke) {
         val args = invoke.parseArgs(PingArgs::class.java)
@@ -187,7 +247,9 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun uriToItem(context: Context, uri: Uri): JSObject {
         val item = JSObject()
-        item.put("uri", uri.toString())
+        val id = UUID.randomUUID().toString()
+        synchronized(streams) { streams[id] = uri }
+        item.put("id", id)
         item.put("mime", context.contentResolver.getType(uri))
         item.put("name", getNameFromUri(context, uri))
         return item

@@ -13,6 +13,11 @@
 //! - `stage` hands the backend a file for a command to name. Its bytes come
 //!   as the raw body of one call or of several in a row, so that a large file
 //!   never has to be read into the page whole.
+//! - `shared_file` and `stage_share` take a file shared to the app on
+//!   Android, which the share target copied into the app's cache and named
+//!   by an ID: the first gives the page its bytes, for the composer to show,
+//!   and the second hands the copy itself to the backend, which deletes it
+//!   once read, so that the bytes need not come back from the page.
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
@@ -93,6 +98,9 @@ struct HostState {
     staged: Mutex<HashMap<String, save::Owner>>,
     media: media::Cache,
     saves: Arc<save::Saves>,
+    /// Where the share target leaves its copies of shared files, if the app
+    /// takes shares.
+    shares: Option<PathBuf>,
 }
 
 impl HostState {
@@ -246,7 +254,37 @@ impl HostState {
         Ok(FileRef { id })
     }
 
-    fn new(host: DirHost, downloads: PathBuf) -> Self {
+    /// The copy of the shared file `share`. An ID is all the page can
+    /// name, so it reaches no other file.
+    fn share_path(&self, share: &str) -> Result<PathBuf, String> {
+        let valid = !share.is_empty()
+            && share.len() <= 64
+            && share.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !valid {
+            return Err("that does not name a shared file".to_owned());
+        }
+        let dir = self
+            .shares
+            .as_ref()
+            .ok_or_else(|| "this app takes no shared files".to_owned())?;
+        let path = dir.join(share);
+        if !path.is_file() {
+            return Err(format!("the shared file {share} is gone"));
+        }
+        Ok(path)
+    }
+
+    /// Hands the backend the copy of a shared file, which it deletes once
+    /// it has read it.
+    fn stage_share(&self, share: &str) -> Result<FileRef, String> {
+        let path = self.share_path(share)?;
+        let id = self.file_id();
+        tracing::debug!(%id, %share, "staged a shared file");
+        self.host.put_copy(id.clone(), path);
+        Ok(FileRef { id })
+    }
+
+    fn new(host: DirHost, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
         Self {
             host: Arc::new(host),
             backend: OnceCell::new(),
@@ -256,6 +294,7 @@ impl HostState {
             staged: Mutex::new(HashMap::new()),
             media: media::Cache::default(),
             saves: save::Saves::new(downloads),
+            shares,
         }
     }
 
@@ -449,6 +488,27 @@ fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostStat
     }
 }
 
+/// The bytes of a file shared to the app ([`HostState::share_path`]).
+#[tauri::command]
+async fn shared_file(
+    state: State<'_, HostState>,
+    share: String,
+) -> Result<tauri::ipc::Response, String> {
+    let path = state.share_path(&share)?;
+    let data = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("the shared file could not be read: {error}"))?;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// Hands the backend a file shared to the app, by the ID the share target
+/// gave its copy. Answers with the ID a command names it by.
+#[tauri::command]
+async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileRef, String> {
+    state.stage_share(&share)
+}
+
 fn default_device_name() -> String {
     let os = match std::env::consts::OS {
         "windows" => "Windows",
@@ -471,7 +531,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             begin_download,
             download,
             save,
-            cancel_save
+            cancel_save,
+            shared_file,
+            stage_share
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -526,7 +588,12 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 }));
             // Downloads wait in the cache until they are saved.
             let downloads = app.path().app_cache_dir()?.join("downloads");
-            let state = HostState::new(host, downloads);
+            // Android's share target copies what is shared to the app here
+            // (`Context.getCacheDir()`, which is the app's cache directory).
+            let shares = cfg!(target_os = "android")
+                .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
+                .transpose()?;
+            let state = HostState::new(host, downloads, shares);
             state.saves.clean();
             app.manage(state);
             let config = app.config();
@@ -614,7 +681,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         (
-            HostState::new(DirHost::new(&dir, "Dirac test"), dir.join("downloads")),
+            HostState::new(
+                DirHost::new(&dir, "Dirac test"),
+                dir.join("downloads"),
+                Some(dir.join("shares")),
+            ),
             dir,
         )
     }
@@ -673,6 +744,35 @@ mod tests {
             .is_err()
         );
         assert!(part_of(&InvokeBody::Json(serde_json::json!([1, 2, 3]))).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shared_file_is_staged_by_its_id_and_deleted_once_read() {
+        let (state, dir) = state();
+        let shares = dir.join("shares");
+        std::fs::create_dir_all(&shares).unwrap();
+        std::fs::write(shares.join("4f0c-shared"), b"a shared picture").unwrap();
+        std::fs::write(dir.join("keys"), b"not shared").unwrap();
+        // Only an ID of a copy the share target made names a file.
+        for name in ["../keys", "", "a/b", "nothing-by-this-name"] {
+            assert!(state.stage_share(name).is_err(), "{name:?}");
+        }
+        let staged = state.stage_share("4f0c-shared").unwrap();
+        assert_eq!(
+            state.host.take_file(&staged.id).await.as_deref(),
+            Some(&b"a shared picture"[..])
+        );
+        assert!(!shares.join("4f0c-shared").exists(), "the copy stays");
+        assert!(state.host.take_file(&staged.id).await.is_none());
+        assert!(state.stage_share("4f0c-shared").is_err());
+        // An app that takes no shares has none to stage.
+        let none = HostState::new(
+            DirHost::new(&dir, "Dirac test"),
+            dir.join("downloads"),
+            None,
+        );
+        assert!(none.stage_share("4f0c-shared").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

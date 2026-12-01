@@ -24,4 +24,9 @@ impl<R: Runtime> ShareTarget<R> {
   pub fn pop_share_queue(&self) -> crate::Result<ShareQueueResponse> {
     Ok(ShareQueueResponse::default())
   }
+
+  /// No share ever arrives here, so there is nothing to copy.
+  pub fn copy_share(&self, _payload: CopyShareRequest) -> crate::Result<CopyShareResponse> {
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such shared file").into())
+  }
 }

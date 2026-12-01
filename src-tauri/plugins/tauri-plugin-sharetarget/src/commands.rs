@@ -18,3 +18,11 @@ pub(crate) async fn pop_share_queue<R: Runtime>(
 ) -> Result<ShareQueueResponse> {
     app.sharetarget().pop_share_queue()
 }
+
+#[command]
+pub(crate) async fn copy_share<R: Runtime>(
+    app: AppHandle<R>,
+    payload: CopyShareRequest,
+) -> Result<CopyShareResponse> {
+    app.sharetarget().copy_share(payload)
+}
