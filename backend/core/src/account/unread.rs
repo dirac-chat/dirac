@@ -248,6 +248,8 @@ struct Peek {
     #[serde(default)]
     origin_server_ts: Option<u64>,
     #[serde(default)]
+    state_key: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
     content: PeekContent,
     #[serde(default)]
     unsigned: PeekUnsigned,
@@ -271,6 +273,16 @@ struct PeekRelation {
 struct PeekUnsigned {
     #[serde(default)]
     redacted_because: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "m.relations", default)]
+    relations: Option<PeekRelations>,
+}
+
+/// The relations the homeserver bundles with an event.
+#[derive(Deserialize)]
+struct PeekRelations {
+    /// The latest replacement of the event, as a whole event.
+    #[serde(rename = "m.replace", default)]
+    replace: Option<serde_json::Value>,
 }
 
 fn peek(event: &TimelineEvent) -> Option<Peek> {
@@ -483,17 +495,22 @@ impl<'a> Tally<'a> {
                 .await
                 .ok()
                 .flatten();
+            // The message and its revisions are put in order once, however
+            // many edits it has.
+            let chain = found
+                .as_ref()
+                .and_then(|(original, related)| Chain::of(original, related));
             let mut unread = false;
             // The latest edit that counts decides whether it is a ping.
-            let mut latest: Option<(u64, bool)> = None;
+            let mut latest: Option<(&Edit, bool)> = None;
             for edit in &edits {
-                let Some(traits) = self.edit_traits(found.as_ref(), edit) else {
+                let Some(traits) = self.edit_traits(chain.as_ref(), edit) else {
                     continue;
                 };
                 let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
                 unread |= effect.unread;
-                if effect.counted && latest.is_none_or(|(ts, _)| edit.ts >= ts) {
-                    latest = Some((edit.ts, effect.special));
+                if effect.counted && latest.is_none_or(|(last, _)| edit.order() >= last.order()) {
+                    latest = Some((edit, effect.special));
                 }
             }
             let these = Counts {
@@ -502,7 +519,7 @@ impl<'a> Tally<'a> {
                 mentions: u32::from(latest.is_some_and(|(_, special)| special)),
             };
             counts = counts.plus(these);
-            if let Some(edit) = edits.iter().max_by_key(|edit| edit.ts) {
+            if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
                 counted.push(Counted {
                     id: target,
                     ts: edit.ts,
@@ -515,29 +532,38 @@ impl<'a> Tally<'a> {
     }
 
     /// What an edit adds that the message still shows.
-    fn edit_traits(
-        &self,
-        found: Option<&(TimelineEvent, Vec<TimelineEvent>)>,
-        edit: &Edit,
-    ) -> Option<Traits> {
-        let (previous, current) = match check_edit(found, edit, true) {
-            Checked::Invalid => return None,
-            Checked::Unknown => (None, edit.content.get("m.new_content")?.clone()),
-            Checked::Valid { previous, current } => (previous, current),
+    fn edit_traits(&self, chain: Option<&Chain>, edit: &Edit) -> Option<Traits> {
+        let checked = match chain {
+            Some(chain) => chain.check(edit, true),
+            None => Checked::Unknown,
         };
-        let traits = matching::traits(
-            &edit.event_type,
-            &edit.content,
-            previous.as_ref(),
-            &self.me,
-            self.rules,
-        )?;
+        let (previous, after, current) = match checked {
+            Checked::Invalid => return None,
+            Checked::Unknown => (None, None, edit.content.get("m.new_content")?.clone()),
+            Checked::Valid {
+                previous,
+                after,
+                current,
+            } => (previous, after, current),
+        };
+        // What an edit adds depends on the revision before it.
+        let mut hasher = DefaultHasher::new();
+        (self.key, &after, previous.is_some()).hash(&mut hasher);
+        let traits = self.matcher.traits(&edit.id, hasher.finish(), || {
+            matching::traits(
+                &edit.event_type,
+                &edit.content,
+                previous.as_ref(),
+                &self.me,
+                self.rules,
+            )
+        })?;
         let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
         Some(matching::retained(traits, &current, &self.me, self.rules))
     }
 }
 
-/// A later revision of a message, as an edit gives it.
+/// A later revision of a message, as a replacement gives it.
 struct Revision {
     id: OwnedEventId,
     sender: String,
@@ -549,11 +575,12 @@ struct Revision {
 
 impl Revision {
     /// The revision an event gives, with the message it edits; `None` when
-    /// it is no edit, or a removed one.
+    /// it is no replacement, or a removed one.
     fn of(event: &TimelineEvent, peek: &Peek) -> Option<(OwnedEventId, Revision)> {
         let relation = peek.content.relates_to.as_ref()?;
         if relation.rel_type.as_deref() != Some("m.replace")
             || peek.unsigned.redacted_because.is_some()
+            || peek.state_key.is_some()
         {
             return None;
         }
@@ -573,23 +600,60 @@ impl Revision {
             },
         ))
     }
+
+    /// The latest replacement the homeserver bundled with a message, when it
+    /// gave it as a whole event, as the SDK shows the message: it need not
+    /// be among the events held.
+    fn bundled(original: &Peek) -> Option<Revision> {
+        let replace = original.unsigned.relations.as_ref()?.replace.as_ref()?;
+        let raw = serde_json::value::to_raw_value(replace).ok()?;
+        let event = TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw));
+        Revision::of(&event, &peek(&event)?).map(|(_, revision)| revision)
+    }
+
+    /// The order of the specification: the later by `origin_server_ts`, and
+    /// of two at the same time, the one with the greater event ID.
+    fn order(&self) -> (u64, &EventId) {
+        (self.ts, &self.id)
+    }
 }
 
-/// The latest of the revisions that can replace a message by `sender` of
-/// type `kind`: only its sender can edit a message, and only with an event
-/// of its own type.
+impl Edit {
+    fn order(&self) -> (u64, &EventId) {
+        (self.ts, &self.id)
+    }
+}
+
+/// Whether an event is a replacement of another.
+fn is_replacement(peek: &Peek) -> bool {
+    peek.content
+        .relates_to
+        .as_ref()
+        .and_then(|r| r.rel_type.as_deref())
+        == Some("m.replace")
+}
+
+/// Whether a revision may replace a message, as the specification has it:
+/// it comes from the message's sender, with the message's type; the message
+/// is no state event, not removed, and no replacement itself.
+fn replaces(original: &Peek, revision: &Revision) -> bool {
+    revision.sender == original.sender
+        && revision.kind == original.kind
+        && original.state_key.is_none()
+        && original.unsigned.redacted_because.is_none()
+        && !is_replacement(original)
+}
+
+/// The revision a message reads as: the latest of those that may replace
+/// it, in the order of the specification.
 fn latest_revision<'r>(
-    revisions: &'r [Revision],
-    sender: &str,
-    kind: &str,
+    original: &Peek,
+    revisions: impl IntoIterator<Item = &'r Revision>,
 ) -> Option<&'r Revision> {
     revisions
-        .iter()
-        .filter(|r| r.sender == sender && r.kind == kind)
-        .fold(None, |latest: Option<&Revision>, r| match latest {
-            Some(latest) if latest.ts >= r.ts => Some(latest),
-            _ => Some(r),
-        })
+        .into_iter()
+        .filter(|revision| replaces(original, revision))
+        .max_by(|a, b| a.order().cmp(&b.order()))
 }
 
 /// An edit, checked against the message it edits.
@@ -597,88 +661,121 @@ pub(crate) enum Checked {
     /// The message is not held here: nothing tells whether the edit may
     /// replace it, nor what it read before.
     Unknown,
-    /// The edit cannot count: the message was removed or is someone else's;
-    /// or, where a later edit must not be outdone, a later edit of the
-    /// sender's replaced it already.
+    /// The edit cannot count: it may not replace the message (the message
+    /// was removed, is someone else's or of another type); or, where a later
+    /// edit must not be outdone, a later revision replaced it already.
     Invalid,
     Valid {
-        /// What the message read before the edit: the latest earlier edit by
-        /// the sender, or the message itself. `None` when that is not known
-        /// (the message is no text message, or the edit gives it another
-        /// `msgtype`, or two edits came at the same time).
+        /// What the message read before the edit: the revision before it,
+        /// or the message itself. `None` when that is not known (the message
+        /// is no text message, or the edit gives it another `msgtype`).
         previous: Option<serde_json::Value>,
+        /// The revision before the edit; `None` for the message itself.
+        after: Option<OwnedEventId>,
         /// What it reads now: its latest revision.
         current: serde_json::Value,
     },
 }
 
+/// A message with the revisions that may replace it, in the order of the
+/// specification: the held replacements, and the one the homeserver
+/// bundled with it. The one rule for which edits count and which revision
+/// shows, for notifications, counts and the list of what is unread alike.
+struct Chain {
+    original: Peek,
+    /// The message's own content.
+    content: Option<serde_json::Value>,
+    revisions: Vec<Revision>,
+}
+
+impl Chain {
+    fn of(original: &TimelineEvent, related: &[TimelineEvent]) -> Option<Chain> {
+        let original_peek = peek(original)?;
+        let mut revisions: Vec<Revision> = related
+            .iter()
+            .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
+            .chain(Revision::bundled(&original_peek))
+            .filter(|revision| replaces(&original_peek, revision))
+            .collect();
+        revisions.sort_by(|a, b| a.order().cmp(&b.order()));
+        revisions.dedup_by(|a, b| a.id == b.id);
+        Some(Chain {
+            content: full_content(original),
+            original: original_peek,
+            revisions,
+        })
+    }
+
+    /// The revision the message reads as.
+    fn latest(&self) -> Option<&Revision> {
+        self.revisions.last()
+    }
+
+    /// Checks an edit against the message and its other revisions.
+    /// `superseded`: whether an edit that a later one replaced already still
+    /// counts, as it does for the unread count (what it added stays while
+    /// the message shows it), but not for a notification (it is no news).
+    fn check(&self, edit: &Edit, superseded: bool) -> Checked {
+        let Some(new_content) = edit.content.get("m.new_content").filter(|c| c.is_object()) else {
+            return Checked::Invalid;
+        };
+        let this = Revision {
+            id: edit.id.clone(),
+            sender: edit.sender.clone(),
+            ts: edit.ts,
+            kind: edit.event_type.clone(),
+            content: new_content.clone(),
+        };
+        if !replaces(&self.original, &this) {
+            return Checked::Invalid;
+        }
+        let at = self
+            .revisions
+            .partition_point(|revision| revision.order() < this.order());
+        let mut later = self.revisions[at..]
+            .iter()
+            .filter(|revision| revision.id != this.id);
+        let latest_later = later.next_back();
+        if !superseded && latest_later.is_some() {
+            return Checked::Invalid;
+        }
+        let current = latest_later.map_or(new_content, |revision| &revision.content);
+        let msgtype = |content: &serde_json::Value| {
+            content
+                .get("msgtype")
+                .and_then(|t| t.as_str())
+                .map(ToOwned::to_owned)
+        };
+        let earlier = self.revisions[..at].last();
+        let previous = self
+            .content
+            .as_ref()
+            .filter(|_| self.original.kind == "m.room.message")
+            .filter(|original| msgtype(original) == msgtype(new_content))
+            .and_then(|original| match earlier {
+                Some(revision) => (msgtype(&revision.content) == msgtype(original))
+                    .then(|| revision.content.clone()),
+                None => Some(original.clone()),
+            });
+        Checked::Valid {
+            previous,
+            after: earlier.map(|revision| revision.id.clone()),
+            current: current.clone(),
+        }
+    }
+}
+
 /// Checks an edit against the message it edits and that message's other
-/// edits, as the event cache holds them (`found`). `superseded`: whether an
-/// edit that a later one replaced already still counts, as it does for the
-/// unread count (what it added stays while the message shows it), but not
-/// for a notification (it is no news).
+/// edits, as the event cache holds them (`found`); see `Chain::check`.
 fn check_edit(
     found: Option<&(TimelineEvent, Vec<TimelineEvent>)>,
     edit: &Edit,
     superseded: bool,
 ) -> Checked {
-    let Some((original, related)) = found else {
-        return Checked::Unknown;
-    };
-    let Some(original_peek) = peek(original) else {
-        return Checked::Unknown;
-    };
-    if original_peek.sender != edit.sender || original_peek.unsigned.redacted_because.is_some() {
-        return Checked::Invalid;
+    match found.and_then(|(original, related)| Chain::of(original, related)) {
+        Some(chain) => chain.check(edit, superseded),
+        None => Checked::Unknown,
     }
-    let Some(new_content) = edit.content.get("m.new_content").filter(|c| c.is_object()) else {
-        return Checked::Invalid;
-    };
-    let others: Vec<Revision> = related
-        .iter()
-        .filter(|event| event.event_id() != Some(&*edit.id))
-        .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
-        .filter(|r| r.sender == edit.sender && r.kind == original_peek.kind)
-        .collect();
-    if !superseded && others.iter().any(|r| r.ts > edit.ts) {
-        return Checked::Invalid;
-    }
-    let current = latest_revision(&others, &edit.sender, &original_peek.kind)
-        .filter(|r| r.ts > edit.ts)
-        .map_or_else(|| new_content.clone(), |r| r.content.clone());
-    let msgtype = |content: &serde_json::Value| {
-        content
-            .get("msgtype")
-            .and_then(|t| t.as_str())
-            .map(ToOwned::to_owned)
-    };
-    let previous = (|| {
-        if original_peek.kind != "m.room.message" {
-            return None;
-        }
-        let original_content = full_content(original)?;
-        if msgtype(&original_content) != msgtype(new_content) {
-            return None;
-        }
-        if !superseded && others.iter().any(|r| r.ts == edit.ts) {
-            return None;
-        }
-        let earlier =
-            others
-                .iter()
-                .filter(|r| r.ts < edit.ts)
-                .fold(None, |latest: Option<&Revision>, r| match latest {
-                    Some(latest) if latest.ts >= r.ts => Some(latest),
-                    _ => Some(r),
-                });
-        match earlier {
-            Some(r) => {
-                (msgtype(&r.content) == msgtype(&original_content)).then(|| r.content.clone())
-            }
-            None => Some(original_content),
-        }
-    })();
-    Checked::Valid { previous, current }
 }
 
 /// The content of an event, decrypted.
@@ -714,11 +811,14 @@ pub(crate) async fn check_new_edit(
     sender: &str,
     edit: &TimelineEvent,
 ) -> Checked {
-    let (Some(ts), Ok(id), Some(content)) = (
-        ts_of(edit),
+    let (Some(peeked), Ok(id), Some(content)) = (
+        peek(edit),
         OwnedEventId::try_from(edit_id),
         full_content(edit),
     ) else {
+        return Checked::Invalid;
+    };
+    let Some(ts) = peeked.origin_server_ts else {
         return Checked::Invalid;
     };
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
@@ -734,7 +834,7 @@ pub(crate) async fn check_new_edit(
         target: target.to_owned(),
         sender: sender.to_owned(),
         ts,
-        event_type: String::new(),
+        event_type: peeked.kind,
         content,
     };
     check_edit(found.as_ref(), &edit, false)
@@ -899,6 +999,8 @@ struct Reply {
     own: bool,
     /// It was a message before it was redacted.
     redacted: bool,
+    /// The revision it was counted as.
+    revision: Option<(u64, OwnedEventId)>,
     /// What it adds to the counts when it is unread.
     counts: Counts,
 }
@@ -978,14 +1080,24 @@ impl Receipts {
     }
 }
 
+/// An event of the room's own timeline, as the look at the room found it.
+struct Entry {
+    ts: Option<u64>,
+    id: Option<OwnedEventId>,
+    tallied: Tallied,
+    /// It was a message before it was redacted.
+    redacted: bool,
+    /// The revision it was counted as.
+    revision: Option<(u64, OwnedEventId)>,
+}
+
 /// A room's events as the event cache held them at one moment, looked at
 /// once from the newest back.
 struct Snapshot {
     /// The room's own timeline after the read receipt the SDK counts from,
     /// back to the account's own latest message, or everything held when
-    /// neither is: newest first, each with its time, and whether it was a
-    /// message before it was redacted.
-    main: Vec<(Option<u64>, Option<OwnedEventId>, Tallied, bool)>,
+    /// neither is: newest first.
+    main: Vec<Entry>,
     /// The thread replies among the newest `SCAN_LIMIT` events, by thread.
     replies: BTreeMap<OwnedEventId, Vec<Reply>>,
     /// The receipts of `Receipts` whose events are held: (time, names a
@@ -1032,7 +1144,14 @@ impl Snapshot {
         let mut counts = Counts::default();
         let mut edits = Vec::new();
         let mut redacted = 0;
-        for (ts, id, tallied, was_message) in std::mem::take(&mut self.main) {
+        for Entry {
+            ts,
+            id,
+            tallied,
+            redacted: was_message,
+            ..
+        } in std::mem::take(&mut self.main)
+        {
             if let Some(read) = after
                 && ts.is_none_or(|ts| ts <= read)
             {
@@ -1124,10 +1243,10 @@ async fn snapshot(
             if let Some((target, revision)) = Revision::of(event, &peek) {
                 revisions.entry(target).or_default().push(revision);
             }
-            let revision = event
-                .event_id()
-                .and_then(|id| revisions.get(id))
-                .and_then(|revisions| latest_revision(revisions, &peek.sender, &peek.kind));
+            let bundled = Revision::bundled(&peek);
+            let held = event.event_id().and_then(|id| revisions.get(id));
+            let revision = latest_revision(&peek, held.into_iter().flatten().chain(&bundled));
+            let used = revision.map(|r| (r.ts, r.id.clone()));
             if let Some(root) = thread_root(&peek) {
                 if scanned <= SCAN_LIMIT
                     && let Some(ts) = peek.origin_server_ts
@@ -1142,6 +1261,7 @@ async fn snapshot(
                         ts,
                         own,
                         redacted: redacted_message(&peek),
+                        revision: used,
                         counts,
                     });
                 }
@@ -1155,18 +1275,78 @@ async fn snapshot(
                 main_done = true;
                 return None;
             }
-            snapshot.main.push((
-                peek.origin_server_ts,
-                event.event_id().map(ToOwned::to_owned),
-                tally.event(event, &peek, revision),
-                redacted_message(&peek),
-            ));
+            snapshot.main.push(Entry {
+                ts: peek.origin_server_ts,
+                id: event.event_id().map(ToOwned::to_owned),
+                tallied: tally.event(event, &peek, revision),
+                redacted: redacted_message(&peek),
+                revision: used,
+            });
             None
         })
         .await;
     if first {
         // Nothing held at all.
         snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+    }
+    // A replacement held before the message it replaces (delivered out of
+    // order) was not seen yet when the message was: such a message is
+    // counted again as its latest revision reads.
+    let later = |id: &Option<OwnedEventId>, used: &Option<(u64, OwnedEventId)>| {
+        let held = id.as_ref().and_then(|id| revisions.get(id))?;
+        held.iter()
+            .any(|r| {
+                used.as_ref()
+                    .is_none_or(|(ts, id)| (r.ts, &r.id) > (*ts, id))
+            })
+            .then(|| id.clone())
+            .flatten()
+    };
+    let mut again: Vec<OwnedEventId> = snapshot
+        .main
+        .iter()
+        .filter(|entry| matches!(entry.tallied, Tallied::Counts(_)))
+        .filter_map(|entry| later(&entry.id, &entry.revision))
+        .collect();
+    again.extend(
+        snapshot
+            .replies
+            .values()
+            .flatten()
+            .filter(|reply| !reply.own)
+            .filter_map(|reply| later(&reply.id, &reply.revision)),
+    );
+    for id in again {
+        let Ok(Some(event)) = cache.find_event(&id).await else {
+            continue;
+        };
+        let Some(peek) = peek(&event) else {
+            continue;
+        };
+        let bundled = Revision::bundled(&peek);
+        let held = revisions.get(&id).into_iter().flatten();
+        let revision = latest_revision(&peek, held.chain(&bundled));
+        let Tallied::Counts(counts) = tally.event(&event, &peek, revision) else {
+            continue;
+        };
+        let used = revision.map(|r| (r.ts, r.id.clone()));
+        if let Some(entry) = snapshot
+            .main
+            .iter_mut()
+            .find(|entry| entry.id.as_ref() == Some(&id))
+        {
+            entry.tallied = Tallied::Counts(counts);
+            entry.revision = used.clone();
+        }
+        if let Some(reply) = snapshot
+            .replies
+            .values_mut()
+            .flatten()
+            .find(|reply| reply.id.as_ref() == Some(&id))
+        {
+            reply.counts = counts;
+            reply.revision = used;
+        }
     }
     snapshot
 }
@@ -1292,19 +1472,15 @@ pub(crate) async fn as_it_reads(
         });
         return Some((sender.clone(), event));
     };
-    let original = peek(&event)?;
-    if original.kind == "m.room.encrypted" {
+    let chain = Chain::of(&event, &related)?;
+    if chain.original.kind == "m.room.encrypted" {
         return None;
     }
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
-    let revisions: Vec<Revision> = related
-        .iter()
-        .filter_map(|e| Revision::of(e, &peek(e)?).map(|(_, revision)| revision))
-        .collect();
-    if let Some(revision) = latest_revision(&revisions, &original.sender, &original.kind) {
+    if let Some(revision) = chain.latest() {
         json["content"] = revision.content.clone();
     }
-    Some((original.sender, json))
+    Some((chain.original.sender, json))
 }
 
 /// The SDK's counts of the room's own timeline.
@@ -2868,7 +3044,9 @@ mod tests {
             Checked::Invalid
         ));
         match check_edit(Some(&found), &first_edit, true) {
-            Checked::Valid { previous, current } => {
+            Checked::Valid {
+                previous, current, ..
+            } => {
                 assert_eq!(previous.unwrap()["body"], "the motor");
                 assert_eq!(current["body"], "the engine!");
             }
@@ -2876,7 +3054,9 @@ mod tests {
         }
         let second_edit = edit("$second:example.org", friend, 3, second);
         match check_edit(Some(&found), &second_edit, false) {
-            Checked::Valid { previous, current } => {
+            Checked::Valid {
+                previous, current, ..
+            } => {
                 assert_eq!(previous.unwrap()["body"], "the engine");
                 assert_eq!(current["body"], "the engine!");
             }
@@ -2899,6 +3079,116 @@ mod tests {
         assert!(matches!(
             check_edit(Some(&removed), &first_edit, true),
             Checked::Invalid
+        ));
+    }
+
+    #[test]
+    fn one_rule_tells_which_revision_a_message_reads_as() {
+        let friend = "@friend:example.org";
+        let original = text_event(
+            "$original:example.org",
+            friend,
+            1,
+            serde_json::json!({ "msgtype": "m.text", "body": "the motor" }),
+        );
+        let peeked = peek(&original).unwrap();
+        let revision = |id: &str, ts, body: &str| {
+            let event = text_event(
+                id,
+                friend,
+                ts,
+                edit_content("$original:example.org", body, None),
+            );
+            Revision::of(&event, &peek(&event).unwrap()).unwrap().1
+        };
+        // Two at the same time: the greater event ID wins, in whatever order
+        // they are looked at.
+        let a = revision("$a:example.org", 2, "the engine");
+        let z = revision("$z:example.org", 2, "the turbine");
+        let mut both = vec![a, z];
+        assert_eq!(
+            latest_revision(&peeked, &both).unwrap().id,
+            "$z:example.org"
+        );
+        both.reverse();
+        assert_eq!(
+            latest_revision(&peeked, &both).unwrap().id,
+            "$z:example.org"
+        );
+        // A replacement of another type replaces nothing: a message edit aimed
+        // at a sticker, or the other way around.
+        let sticker = event(serde_json::json!({
+            "type": "m.sticker", "event_id": "$original:example.org", "sender": friend,
+            "origin_server_ts": 1, "content": { "body": "a cat", "url": "mxc://example.org/cat" },
+        }));
+        let found = (sticker, Vec::new());
+        let aimed = edit(
+            "$edit:example.org",
+            friend,
+            2,
+            edit_content("$original:example.org", "engine", None),
+        );
+        assert!(matches!(
+            check_edit(Some(&found), &aimed, false),
+            Checked::Invalid
+        ));
+        // The replacement the homeserver bundled counts as one held.
+        let bundled = text_event(
+            "$new:example.org",
+            friend,
+            2,
+            edit_content("$original:example.org", "the engine", None),
+        );
+        let mut with_bundle = serde_json::to_value(original.raw()).unwrap();
+        with_bundle["unsigned"] = serde_json::json!({
+            "m.relations": { "m.replace": serde_json::to_value(bundled.raw()).unwrap() }
+        });
+        let with_bundle = event(with_bundle);
+        let peeked = peek(&with_bundle).unwrap();
+        let from_bundle = Revision::bundled(&peeked);
+        assert_eq!(
+            latest_revision(&peeked, &from_bundle).unwrap().content["body"],
+            "the engine"
+        );
+        let chain = Chain::of(&with_bundle, &[]).unwrap();
+        assert_eq!(chain.latest().unwrap().id, "$new:example.org");
+        // A later held one outdoes it, and one at the same time with a
+        // smaller ID does not.
+        let held = text_event(
+            "$b:example.org",
+            friend,
+            2,
+            edit_content("$original:example.org", "the boat", None),
+        );
+        let chain = Chain::of(&with_bundle, std::slice::from_ref(&held)).unwrap();
+        assert_eq!(chain.latest().unwrap().id, "$new:example.org");
+        let held = text_event(
+            "$b:example.org",
+            friend,
+            3,
+            edit_content("$original:example.org", "the boat", None),
+        );
+        let chain = Chain::of(&with_bundle, &[held]).unwrap();
+        assert_eq!(chain.latest().unwrap().id, "$b:example.org");
+        // So the message counts as the bundled revision reads.
+        let rules = Rules::new(UnreadRules {
+            keywords: vec!["engine".to_owned()],
+            ..UnreadRules::default()
+        });
+        let matcher = Matcher::default();
+        let me = Me {
+            user_id: matrix_sdk::ruma::user_id!("@ada:example.org"),
+            display_name: None,
+        };
+        let room_id = matrix_sdk::ruma::room_id!("!room:example.org");
+        let tally = Tally::new(&rules, GROUP, me, room_id, &matcher, false, None);
+        let revision = latest_revision(&peeked, &from_bundle);
+        assert!(matches!(
+            tally.event(&with_bundle, &peeked, revision),
+            Tallied::Counts(Counts {
+                notifications: 1,
+                ..
+            })
         ));
     }
 
