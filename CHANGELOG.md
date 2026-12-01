@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port.
 - Single sign-on in the desktop and Android apps happens in your web browser, which hands you back to the app once you are signed in.
 - Unread counts are worked out once for all open tabs. A muted room shows nothing, every message in a direct chat counts as a mention, a mention in a room where mentions are turned off is not counted, and replies in a thread count toward their room. After time offline, or when many messages arrive at once, a room counts everything you have not read, not only the latest messages; on some homeservers the count climbs to the full number over a few seconds, but it never goes back down on the way.
+- A message that names the whole room (@room) counts as a mention only when its sender may notify the whole room, as the room's power levels set.
 - Settings changed in one tab now take effect in Dirac's other open tabs at once, so an older tab can no longer undo them.
 - Mark as Read in a room's menu also marks the replies in its threads as read, and the room stays read on your other devices and after signing in again.
 - Mark as Read for a space, Home or Direct Messages keeps its menu open until every room is marked, and a menu closed and opened again meanwhile shows it still marking. If some rooms could not be marked, the menu says how many, and you can try again.

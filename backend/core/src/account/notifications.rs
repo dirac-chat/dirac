@@ -169,6 +169,8 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         &me,
         &rules,
     )?;
+    let power = active.chases.matcher.power(room).await;
+    let traits = matching::from_sender(traits, parsed.sender.as_str(), power.as_deref());
     let kind = RoomKind {
         direct: room.is_direct().await.unwrap_or(false),
         encrypted: room.encryption_state().is_encrypted(),

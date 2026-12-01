@@ -26,10 +26,13 @@
 //! ring again.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use dirac_protocol::notifications::{KeywordMatch, MatchKind, Matched, MessageLevel, SpecialLevel};
-use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, html::Html};
+use matrix_sdk::ruma::{
+    EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
+    events::room::power_levels::RoomPowerLevels, html::Html,
+};
 use serde_json::Value;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -211,6 +214,28 @@ pub(crate) fn retained(mut traits: Traits, current: &Value, me: &Me<'_>, rules: 
         MatchKind::Keyword => keywords,
         _ => true,
     });
+    traits
+}
+
+/// The traits less a mention of the whole room, for a sender who may not
+/// notify the room: the `notifications.room` power level, as the push rule
+/// `.m.rule.roomnotif` of the specification asks of `@room`, and as the
+/// homeserver's push rules ask of it too.
+pub(crate) fn from_sender(
+    mut traits: Traits,
+    sender: &str,
+    power: Option<&RoomPowerLevels>,
+) -> Traits {
+    let may = match (power, UserId::parse(sender)) {
+        (Some(power), Ok(sender)) => power.user_can_trigger_room_notification(&sender),
+        // Nothing known that says otherwise.
+        _ => true,
+    };
+    if !may {
+        traits
+            .kinds
+            .retain(|kind| !matches!(kind, MatchKind::RoomMention | MatchKind::AtRoom));
+    }
     traits
 }
 
@@ -622,6 +647,9 @@ pub(crate) struct Matcher {
     /// By event: what the traits depend on besides the event, and the
     /// traits.
     traits: Mutex<HashMap<OwnedEventId, (u64, Option<Traits>)>>,
+    /// The power levels of each room looked at, kept until a sync brings new
+    /// ones.
+    powers: Mutex<HashMap<OwnedRoomId, Option<Arc<RoomPowerLevels>>>>,
 }
 
 /// The name the rules read: the account's name in the room, unless it has
@@ -637,6 +665,7 @@ impl Default for Matcher {
     fn default() -> Self {
         Self {
             names: Mutex::default(),
+            powers: Mutex::default(),
             global: Mutex::default(),
             renamed: tokio::sync::watch::channel(0).0,
             traits: Mutex::default(),
@@ -681,6 +710,25 @@ impl Matcher {
 
     pub fn forget_names(&self) {
         self.names.lock().unwrap().clear();
+        self.powers.lock().unwrap().clear();
+        self.renamed.send_modify(|n| *n += 1);
+    }
+
+    /// The room's power levels, looked up when not known.
+    pub async fn power(&self, room: &matrix_sdk::Room) -> Option<Arc<RoomPowerLevels>> {
+        if let Some(power) = self.powers.lock().unwrap().get(room.room_id()) {
+            return power.clone();
+        }
+        let power = room.power_levels().await.ok().map(Arc::new);
+        self.powers
+            .lock()
+            .unwrap()
+            .insert(room.room_id().to_owned(), power.clone());
+        power
+    }
+
+    pub fn forget_power(&self, room_id: &RoomId) {
+        self.powers.lock().unwrap().remove(room_id);
         self.renamed.send_modify(|n| *n += 1);
     }
 
@@ -1106,5 +1154,37 @@ mod tests {
             global
         );
         assert_eq!(chosen_name(None, user_id, &None), None);
+    }
+
+    #[test]
+    fn only_a_sender_who_may_notify_the_room_mentions_it() {
+        use matrix_sdk::ruma::{
+            events::room::power_levels::RoomPowerLevelsEventContent,
+            room_version_rules::AuthorizationRules,
+        };
+        let content: RoomPowerLevelsEventContent = serde_json::from_value(json!({
+            "users": { "@mod:example.org": 50 },
+            "notifications": { "room": 50 },
+        }))
+        .unwrap();
+        let power =
+            RoomPowerLevels::new(content.into(), &AuthorizationRules::V1, std::iter::empty());
+        let traits = || Traits {
+            message: true,
+            kinds: vec![
+                MatchKind::UserMention,
+                MatchKind::RoomMention,
+                MatchKind::AtRoom,
+            ],
+            keywords: vec!["tea".to_owned()],
+        };
+        let anyone = from_sender(traits(), "@guest:example.org", Some(&power));
+        assert_eq!(anyone.kinds, vec![MatchKind::UserMention]);
+        assert_eq!(anyone.keywords, vec!["tea".to_owned()]);
+        let moderator = from_sender(traits(), "@mod:example.org", Some(&power));
+        assert_eq!(moderator.kinds, traits().kinds);
+        // Without power levels to go by, nothing is taken away.
+        let unknown = from_sender(traits(), "@guest:example.org", None);
+        assert_eq!(unknown.kinds, traits().kinds);
     }
 }

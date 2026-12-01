@@ -55,6 +55,7 @@ use matrix_sdk::{
         events::{
             receipt::{ReceiptThread, ReceiptType},
             relation::RelationType,
+            room::power_levels::RoomPowerLevels,
         },
     },
     sleep::sleep,
@@ -322,6 +323,8 @@ pub(crate) struct Tally<'a> {
     /// The room is muted: it shows nothing but whether it is unread, so
     /// nothing is matched.
     muted: bool,
+    /// The room's power levels: who may notify the whole room.
+    power: Option<Arc<RoomPowerLevels>>,
 }
 
 /// An edit to count once the text before it is found.
@@ -349,6 +352,7 @@ impl<'a> Tally<'a> {
         room_id: &'a RoomId,
         matcher: &'a Matcher,
         muted: bool,
+        power: Option<Arc<RoomPowerLevels>>,
     ) -> Self {
         let mut hasher = DefaultHasher::new();
         (rules.generation, me.display_name).hash(&mut hasher);
@@ -360,6 +364,7 @@ impl<'a> Tally<'a> {
             matcher,
             key: hasher.finish(),
             muted,
+            power,
         }
     }
 
@@ -433,6 +438,8 @@ impl<'a> Tally<'a> {
             };
             matching::traits(&peek.kind, &content, None, &self.me, self.rules)
         });
+        let traits =
+            traits.map(|traits| matching::from_sender(traits, &peek.sender, self.power.as_deref()));
         Tallied::Counts(self.counts(traits.as_ref(), message))
     }
 
@@ -511,6 +518,7 @@ impl<'a> Tally<'a> {
             &self.me,
             self.rules,
         )?;
+        let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
         Some(matching::retained(traits, &current, &self.me, self.rules))
     }
 }
@@ -1187,7 +1195,8 @@ pub(crate) async fn counts_into(
     };
     let room_id = room.room_id();
     let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted);
+    let power = chases.matcher.power(room).await;
+    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted, power);
     let receipts = Receipts::of(room).await;
     let mut snapshot = snapshot(room, &cache, &tally, &receipts).await;
     let replies = std::mem::take(&mut snapshot.replies);
@@ -1861,6 +1870,29 @@ fn forget_renamed(active: &Active, updates: &RoomUpdates) {
             .any(|key| key.ok().flatten().as_deref() == Some(own));
         if renamed {
             active.chases.matcher.forget_name(room_id);
+        }
+        // New power levels change who may notify the whole room.
+        let state_types = match &update.state {
+            matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
+                events.iter().map(|e| e.get_field::<String>("type"))
+            }
+        };
+        let powered = state_types
+            .chain(
+                update
+                    .timeline
+                    .events
+                    .iter()
+                    .map(|event| event.raw().get_field::<String>("type")),
+            )
+            .any(|kind| {
+                matches!(
+                    kind.ok().flatten().as_deref(),
+                    Some("m.room.power_levels" | "m.room.create")
+                )
+            });
+        if powered {
+            active.chases.matcher.forget_power(room_id);
         }
     }
 }
