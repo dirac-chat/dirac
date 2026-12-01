@@ -549,6 +549,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         .unwrap()
         .to_owned();
     assert!(dir.join("stores").join(&bob_slot).exists());
+    let before = ui.replica(accounts_sub).upserts.len();
     ui.request::<p::AccountsRemove>(
         None,
         AccountParams {
@@ -560,6 +561,13 @@ async fn two_accounts_talk_and_survive_a_restart() {
         (r.keyed.len() == 1 && r.keyed.contains_key(&alice)).then_some(())
     })
     .await;
+    // On its way out the slot is never a blank login, which a login page
+    // that opens meanwhile would take up and then lose.
+    let blank = ui.replica(accounts_sub).upserts[before..]
+        .iter()
+        .find(|s| s["slot"] == bob_slot.as_str() && s["phase"] == "pending")
+        .cloned();
+    assert_eq!(blank, None, "the removed slot showed as a blank login");
     assert!(
         !dir.join("stores").join(&bob_slot).exists(),
         "the removed account's stores are deleted"

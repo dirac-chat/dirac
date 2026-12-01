@@ -889,12 +889,39 @@ impl Inner {
     /// MXID is free for another login, and a login on it starts on new
     /// stores, not on the ones of a device that no longer exists.
     pub(super) async fn logout(&self) -> Result<()> {
+        if !self.sign_out().await? {
+            return Ok(());
+        }
+        let slot = self.slot.clone();
+        self.update_summary(|s| {
+            *s = AccountSummary {
+                account: crate::app::pending_key(&slot),
+                slot,
+                phase: AccountPhase::Pending,
+                user_id: None,
+                device_id: None,
+                homeserver: None,
+                display_name: None,
+                avatar_url: None,
+                label: None,
+                order: 0,
+                sync: Default::default(),
+                unread: Default::default(),
+                attention: None,
+            };
+        });
+        Ok(())
+    }
+
+    /// Everything a logout does but show the slot as a blank login: false
+    /// when there was no session to end.
+    async fn sign_out(&self) -> Result<bool> {
         // A session still being restored is ended once it is, so that the
         // restore does not carry on on stores this deleted.
         self.until_restored().await;
         let phase = self.phase.borrow().clone();
         let Phase::Active(active) = phase else {
-            return Ok(());
+            return Ok(false);
         };
         super::stop_sync(&active.sync).await;
         // The session is gone on this device whatever the server says; a
@@ -920,29 +947,15 @@ impl Inner {
             .await
             .context("deleting the account's stores")?;
         self.claims.release(&self.slot).await?;
-        let slot = self.slot.clone();
-        self.update_summary(|s| {
-            *s = AccountSummary {
-                account: crate::app::pending_key(&slot),
-                slot,
-                phase: AccountPhase::Pending,
-                user_id: None,
-                device_id: None,
-                homeserver: None,
-                display_name: None,
-                avatar_url: None,
-                label: None,
-                order: 0,
-                sync: Default::default(),
-                unread: Default::default(),
-                attention: None,
-            };
-        });
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn wipe(&self) -> Result<()> {
-        self.logout().await?;
+        // The slot goes away after this. Shown as a blank login meanwhile,
+        // it would be picked up by a login page that opens as the account
+        // goes (the UI leaves for one as soon as nobody is signed in), and
+        // that login would run on a slot about to vanish.
+        self.sign_out().await?;
         self.discovered.lock().unwrap().clear();
         self.host
             .remove(&self.session_key())

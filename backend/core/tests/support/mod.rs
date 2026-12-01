@@ -167,6 +167,9 @@ pub struct Replica {
     pub values: Vec<Value>,
     pub list: Vec<Value>,
     pub keyed: HashMap<String, Value>,
+    /// Every value a keyed stream upserted, in order, for a test that cares
+    /// about the steps on the way and not only where they ended.
+    pub upserts: Vec<Value>,
     pub snapshots: u32,
     pub ended: Option<BackendError>,
     next_seq: u32,
@@ -263,6 +266,7 @@ impl Ui {
                             .unwrap()
                         {
                             KeyedOp::Upsert { value } => {
+                                replica.upserts.push(value.clone());
                                 replica
                                     .keyed
                                     .insert(value[*key].as_str().expect("a key").to_owned(), value);
