@@ -114,6 +114,32 @@ test('upgrades both AGP dependencies and the Rust task, retaining local configur
   for (const [path, content] of Object.entries(updated)) assert.equal(readFileSync(join(f.root, path), 'utf8'), content);
 });
 
+test('takes the Tauri 2.12 template, which applies its dependency script through file()', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, `plugins {\n    id("com.android.application")\n}\nandroid {\n    namespace = "chat.dirac.dev"\n}\nkotlin {\n    compilerOptions {\n        jvmTarget = JvmTarget.JVM_1_8\n    }\n}\napply(from = file("tauri.build.gradle.kts"))\n`);
+  const task = join(f.root, 'buildSrc/src/main/java/BuildTask.kt');
+  const abstractTask = 'abstract class BuildTask : DefaultTask() {\n    @get:Inject\n    abstract val execOperations: ExecOperations\n fun run() { execOperations.exec { executable("npm") } }\n}\n';
+  writeFileSync(task, abstractTask);
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes('apply(from = "tauri-dependencies.gradle")'));
+  assert.ok(!updated.includes('tauri.build.gradle.kts'));
+  assert.ok(updated.includes('jvmTarget = JvmTarget.JVM_1_8'));
+  assert.equal(readFileSync(task, 'utf8'), abstractTask);
+  prepareAndroidToolchain(f.root);
+  assert.equal(readFileSync(app, 'utf8'), updated);
+});
+
+test('a template without the dependency script fails before changing any tooling files', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, readFileSync(app, 'utf8').replace('apply(from = "tauri.build.gradle.kts")', 'apply(from = deps("tauri.build.gradle.kts"))'));
+  const before = readFileSync(join(f.root, 'build.gradle.kts'), 'utf8');
+  assert.throws(() => prepareAndroidToolchain(f.root), /app Tauri dependency script missing/);
+  assert.equal(readFileSync(join(f.root, 'build.gradle.kts'), 'utf8'), before);
+});
+
 test('unrecognized Rust task fails before changing any tooling files', (t) => {
   const f = fixture(t);
   writeFileSync(join(f.root, 'buildSrc/src/main/java/BuildTask.kt'), 'unexpected task');

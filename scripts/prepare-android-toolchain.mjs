@@ -44,7 +44,11 @@ export function prepareAndroidToolchain(genDir) {
     if (text.includes('kotlinOptions')) throw new Error('Unrecognized app Kotlin configuration');
     // AGP's lint Kotlin analyzer crashes on applied .gradle.kts scripts
     // (Android issue 430991549). Keep lint enabled and use equivalent Groovy.
-    text = text.replace('apply(from = "tauri.build.gradle.kts")', 'apply(from = "tauri-dependencies.gradle")');
+    // Tauri 2.12 writes the path as file("..."), earlier versions as a string.
+    text = text.replace(/apply\(from = (?:file\()?"tauri\.build\.gradle\.kts"\)?\)/, 'apply(from = "tauri-dependencies.gradle")');
+    if (!text.includes('apply(from = "tauri-dependencies.gradle")')) {
+      throw new Error('Cannot update Android tooling: app Tauri dependency script missing');
+    }
     if (!text.includes('compileOptions {')) {
       text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
     }
