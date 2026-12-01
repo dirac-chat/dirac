@@ -82,6 +82,19 @@ impl<T: PartialEq + Clone> Default for KeyedDiffer<T> {
     }
 }
 
+/// The event cache of a room, and the handles that keep the event cache's
+/// tasks running while it is in use. `None` if the client runs without an
+/// event cache, which the backend never asks for, or if the cache cannot be
+/// opened.
+pub async fn room_event_cache(
+    room: &matrix_sdk::Room,
+) -> Option<(
+    matrix_sdk::event_cache::RoomEventCache,
+    std::sync::Arc<matrix_sdk::event_cache::EventCacheDropHandles>,
+)> {
+    room.client().event_cache()?.room(room.room_id()).await.ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -170,8 +170,8 @@ impl Active {
             Some(handle) => match self.confirm_reset(&handle, password).await {
                 Ok(()) => None,
                 Err(error) => {
-                    // Gives this device the old identity back, unless the
-                    // homeserver took the new one.
+                    // The SDK stores the new identity only once the
+                    // homeserver has taken it; this device keeps the old one.
                     handle.cancel().await;
                     Some(error)
                 }
@@ -179,9 +179,10 @@ impl Active {
             None => None,
         };
         // Ask for the account's keys as they are now, and see that this device
-        // holds the private half of them. Our SDK fork keeps them when a
-        // key query crosses the reset, also one whose answer arrives after
-        // the homeserver took the new identity (see `backend/sdk`).
+        // holds the private half of them. They stay when a key query crosses
+        // the reset, and our SDK fork keeps them also when the answer to one
+        // arrives after the homeserver took the new identity (see
+        // `backend/sdk`).
         let after = self.master_key_on_homeserver().await;
         if let Some(error) = failed {
             // What comes after the homeserver took the new identity can fail
@@ -349,7 +350,7 @@ impl Active {
                 ));
             }
         };
-        if !password_is_enough(info) {
+        if !password_is_enough(info.auth_info()) {
             return Err(BackendError::new(
                 ErrorCode::Unsupported,
                 "the homeserver asks for more than the password",
@@ -362,9 +363,15 @@ impl Active {
             UserIdentifier::Matrix(MatrixUserIdentifier::new(self.user_id.to_string())),
             password,
         );
-        auth.session = info.session.clone();
-        match handle.auth(Some(AuthData::Password(auth))).await {
-            Ok(()) => Ok(()),
+        auth.session = Some(info.session().to_owned());
+        match handle.auth(AuthData::Password(auth)).await {
+            Ok(true) => Ok(()),
+            // Only this call uses the handle, so nothing else canceled the
+            // reset or completed it.
+            Ok(false) => Err(BackendError::new(
+                ErrorCode::Cancelled,
+                "the reset was canceled",
+            )),
             Err(error) if error.as_uiaa_response().is_some() => {
                 Err(unauthorized("the homeserver did not accept the password"))
             }

@@ -52,6 +52,7 @@ impl Active {
         let mut request = self
             .client
             .http_client()
+            .raw()
             .request(method, url)
             .bearer_auth(token);
         let length = body.as_ref().map_or(0, |(_, bytes)| bytes.len());

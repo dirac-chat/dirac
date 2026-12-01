@@ -156,7 +156,7 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let cache = room.event_cache().await.ok();
+        let cache = crate::util::room_event_cache(&room).await;
         // The receipt goes on the newest event held, thread replies included:
         // a receipt for the room as a whole marks everything before it read,
         // its threads too, as other clients mark a room read. A threaded

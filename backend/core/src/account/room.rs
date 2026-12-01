@@ -22,6 +22,7 @@ use matrix_sdk::{
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, GlobalAccountDataEventType,
             RoomAccountDataEventType, StateEventType,
+            fully_read::FullyReadEventContent,
             room::{member::MembershipState, power_levels::UserPowerLevel},
         },
         serde::Raw,
@@ -213,6 +214,15 @@ async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
         Ok(level) => power_level(level),
         Err(_) => Some(0),
     };
+    // The `m.fully_read` marker, from the room's account data in the store.
+    // A change to it comes with a sync, which touches the room.
+    let fully_read_event_id = match room.account_data_static::<FullyReadEventContent>().await {
+        Ok(Some(raw)) => raw
+            .deserialize()
+            .ok()
+            .map(|event| event.content.event_id.to_string()),
+        _ => None,
+    };
     RoomDetails {
         summary: summarize(room, rules, chases).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
@@ -234,7 +244,7 @@ async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
             .iter()
             .map(|e| e.to_string())
             .collect(),
-        fully_read_event_id: room.fully_read_event_id().map(|e| e.to_string()),
+        fully_read_event_id,
         members_loaded: room.are_members_synced(),
     }
 }

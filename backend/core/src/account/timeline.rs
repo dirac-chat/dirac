@@ -384,8 +384,11 @@ impl Active {
             thread_root: msg_like
                 .and_then(|m| m.thread_root.as_ref())
                 .map(|id| id.to_string()),
+            // The SDK keeps the summary of a thread whose replies were all
+            // redacted, with no replies; the UI shows none for it.
             thread_summary: msg_like
                 .and_then(|m| m.thread_summary.as_ref())
+                .filter(|summary| summary.num_replies > 0)
                 .map(|summary| ThreadSummary {
                     count: summary.num_replies,
                     latest: embedded(&summary.latest_event),

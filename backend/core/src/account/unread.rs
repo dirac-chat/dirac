@@ -496,7 +496,7 @@ pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts 
         notifications: clamp_u32(room.num_unread_notifications()),
         mentions: clamp_u32(room.num_unread_mentions()),
     };
-    let Ok((cache, _handles)) = room.event_cache().await else {
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return sdk();
     };
     // Most rooms hold no thread reply, and then no receipt can name one.
@@ -844,11 +844,12 @@ impl Active {
         let events = stream::unfold(
             self.client
                 .event_cache()
-                .subscribe_to_room_generic_updates(),
-            |mut rx| async move {
+                .map(|cache| cache.subscribe_to_room_generic_updates()),
+            |rx| async move {
+                let mut rx = rx?;
                 match rx.recv().await {
-                    Ok(update) => Some((Touch::Room(update.room_id), rx)),
-                    Err(RecvError::Lagged(_)) => Some((Touch::All, rx)),
+                    Ok(update) => Some((Touch::Room(update.room_id), Some(rx))),
+                    Err(RecvError::Lagged(_)) => Some((Touch::All, Some(rx))),
                     Err(RecvError::Closed) => None,
                 }
             },

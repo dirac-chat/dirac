@@ -92,7 +92,7 @@ impl Inner {
             .homeserver_url(homeserver)
             // The backend requires simplified sliding sync; asking for it
             // outright keeps a restart from needing the network.
-            .sliding_sync_version_builder(VersionBuilder::Native)
+            .sliding_sync_version_builder(VersionBuilder::Unstable)
             .handle_refresh_tokens()
             // Threads are kept apart from the room's own timeline, with a
             // summary on the message each starts at. Subscribing to threads

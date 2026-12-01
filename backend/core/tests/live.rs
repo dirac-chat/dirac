@@ -4,6 +4,9 @@
 //! set (see `backend/README.md`), with accounts made for the purpose: the
 //! tests create rooms and devices and never clean them up.
 
+// The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
+#![recursion_limit = "256"]
+
 mod support;
 
 use std::sync::Arc;
@@ -3228,13 +3231,14 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
 /// canceled. The new identity's also when the answer naming the old identity
 /// arrives only after the homeserver has taken the new one.
 ///
-/// The SDK makes the new identity's private keys first and asks the
-/// homeserver to take the public ones after. The answer to a key query in
-/// between still names the old identity, and the SDK then drops the new
-/// private keys as no longer the account's. On a busy homeserver the sync
-/// sends such queries at any time; here they are sent on purpose, straight
-/// through the SDK, and one answer is held back by a proxy until the reset
-/// is done, so that every crossing always happens.
+/// The SDK makes the new identity's private keys first, asks the homeserver
+/// to take the public ones, and stores the new identity once it has. An
+/// answer to a key query sent before that still names the old identity, and
+/// the SDK would then drop the new private keys as no longer the account's.
+/// On a busy homeserver the sync sends such queries at any time; here they
+/// are sent on purpose, straight through the SDK, and one answer is held
+/// back by a proxy until the reset is done, so that every crossing always
+/// happens.
 async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recovery_key: &str) {
     use matrix_sdk::{
         Client,
@@ -3339,8 +3343,8 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
             UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
             password.to_owned(),
         );
-        auth.session = info.session.clone();
-        Some(AuthData::Password(auth))
+        auth.session = Some(info.session().to_owned());
+        AuthData::Password(auth)
     };
 
     // Refused: a wrong password.
@@ -3377,10 +3381,11 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
     });
     proxy.wait_for_held().await;
     let handle = crossed_reset(&client).await;
-    handle
+    let taken = handle
         .auth(password(&account.password, &handle))
         .await
         .expect("the new identity is taken");
+    assert!(taken, "the reset was completed by this call");
     proxy.release();
     held.await
         .expect("the key query's task")
