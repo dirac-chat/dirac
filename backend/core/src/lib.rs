@@ -166,9 +166,9 @@ impl Backend {
             .values()
             .cloned()
             .collect();
-        for account in accounts {
-            account.shutdown().await;
-        }
+        // Together, so that an account that is slow to stop does not take
+        // the time the others have.
+        futures_util::future::join_all(accounts.iter().map(AccountBackend::shutdown)).await;
     }
 }
 

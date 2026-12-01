@@ -131,6 +131,36 @@ impl Active {
     }
 }
 
+/// How long stopping an account's sync may take before the account goes on
+/// without it.
+pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stops a sync service, waiting for it for `STOP_PATIENCE` at most, and
+/// says whether it stopped.
+///
+/// A stop reaches both sync loops at once and cancels their requests, so it
+/// normally takes moments. Should it not end in time, what waits for it (a
+/// logout, an exit, a session the homeserver ended) goes on without it. The
+/// SDK has no way to abort its supervisor: giving up on the stop leaves the
+/// supervisor and whatever is left of the two loops running on their own
+/// until they next yield, and the sync service reports itself running until
+/// then. A logout ends the session on the homeserver right after, so any
+/// request they still make fails.
+pub(crate) async fn stop_sync(sync: &SyncService) -> bool {
+    stop_within(sync.stop(), STOP_PATIENCE).await
+}
+
+async fn stop_within(
+    stop: impl std::future::Future<Output = ()>,
+    patience: std::time::Duration,
+) -> bool {
+    if matrix_sdk::timeout::timeout(stop, patience).await.is_ok() {
+        return true;
+    }
+    tracing::warn!("the sync did not stop in time; going on without it");
+    false
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         self.stop_tasks();
@@ -234,7 +264,7 @@ impl AccountBackend {
     pub async fn shutdown(&self) {
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
-            active.sync.stop().await;
+            stop_sync(&active.sync).await;
             active.stop_tasks();
         }
         self.inner.phase.send_replace(Phase::NoSession);
@@ -459,5 +489,25 @@ impl Inner {
             Either::Left((result, _)) => result,
             Either::Right(_) => Err(BackendError::new(ErrorCode::Cancelled, "logged out")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::stop_within;
+
+    #[tokio::test]
+    async fn a_stop_that_never_ends_is_given_up() {
+        let started = std::time::Instant::now();
+        assert!(!stop_within(std::future::pending(), Duration::from_millis(200)).await);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_stop_that_ends_is_waited_for() {
+        let stop = tokio::time::sleep(Duration::from_millis(50));
+        assert!(stop_within(stop, Duration::from_secs(5)).await);
     }
 }

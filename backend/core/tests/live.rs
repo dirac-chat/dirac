@@ -1654,7 +1654,7 @@ async fn power_level_tags_come_with_the_sync() {
     let frank = login(&mut ui, &homeserver, &accounts[5]).await;
     // Grace's device talks to the homeserver through a proxy that counts the
     // state requests made apart from the sync.
-    let proxy = StateRequestCount::start(&homeserver).await;
+    let proxy = SyncProxy::start(&homeserver).await;
     let grace = login(&mut ui, &proxy.url, &accounts[6]).await;
 
     let room_id = ui
@@ -1758,6 +1758,39 @@ async fn power_level_tags_come_with_the_sync() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_logout_does_not_wait_for_a_sync_that_hangs() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("logout-held-sync");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    // Every sync request of this device goes unanswered from the start.
+    let proxy = SyncProxy::start(&homeserver).await;
+    proxy.hold_syncs();
+    let mxid = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let deadline = tokio::time::Instant::now() + support::PATIENCE;
+    while proxy.held() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for both syncs to be held"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let started = std::time::Instant::now();
+    ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(8),
+        "the logout took {took:?}"
+    );
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -4039,14 +4072,25 @@ impl KeyQueryHold {
 }
 
 /// A proxy to the homeserver that counts the sync requests made on the
-/// backend's own state connection, and passes everything on. It has no
-/// well-known file, so that a client that looks for one stays with it.
-struct StateRequestCount {
+/// backend's own state connection and can hold every sync request without
+/// answering, and passes everything else on. It has no well-known file, so
+/// that a client that looks for one stays with it.
+struct SyncProxy {
     url: String,
-    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    counts: std::sync::Arc<SyncProxyCounts>,
 }
 
-impl StateRequestCount {
+#[derive(Default)]
+struct SyncProxyCounts {
+    /// Sync requests on the backend's state connection.
+    state: std::sync::atomic::AtomicUsize,
+    /// Whether sync requests are held.
+    hold: std::sync::atomic::AtomicBool,
+    /// Sync requests held.
+    held: std::sync::atomic::AtomicUsize,
+}
+
+impl SyncProxy {
     async fn start(homeserver: &str) -> Self {
         let upstream = url::Url::parse(homeserver).expect("the homeserver's URL");
         let upstream = format!(
@@ -4064,25 +4108,38 @@ impl StateRequestCount {
                 "http://{}",
                 listener.local_addr().expect("the proxy's port")
             ),
-            count: Default::default(),
+            counts: Default::default(),
         };
-        let count = proxy.count.clone();
+        let counts = proxy.counts.clone();
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
-                tokio::spawn(Self::relay(client, upstream.clone(), count.clone()));
+                tokio::spawn(Self::relay(client, upstream.clone(), counts.clone()));
             }
         });
         proxy
     }
 
+    /// The sync requests made on the backend's state connection so far.
     fn count(&self) -> usize {
-        self.count.load(std::sync::atomic::Ordering::SeqCst)
+        self.counts.state.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Holds every sync request from now on, without an answer.
+    fn hold_syncs(&self) {
+        self.counts
+            .hold
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The sync requests held so far.
+    fn held(&self) -> usize {
+        self.counts.held.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn relay(
         mut client: tokio::net::TcpStream,
         upstream: String,
-        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        counts: std::sync::Arc<SyncProxyCounts>,
     ) -> std::io::Result<()> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -4122,8 +4179,19 @@ impl StateRequestCount {
             request.extend_from_slice(&buffer[..read]);
         }
         let body = String::from_utf8_lossy(&request[head_end..]);
-        if head.contains("/sync") && body.contains(r#""conn_id":"dirac-state""#) {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sync = head.contains("/sync");
+        if sync && body.contains(r#""conn_id":"dirac-state""#) {
+            counts
+                .state
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if sync && counts.hold.load(std::sync::atomic::Ordering::SeqCst) {
+            counts
+                .held
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // No answer: the connection stays open until the client gives up.
+            while client.read(&mut buffer).await? > 0 {}
+            return Ok(());
         }
         let line_end = request
             .windows(2)
