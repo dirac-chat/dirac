@@ -143,15 +143,29 @@ const run = async (context, page) => {
   await page.locator(`[data-room-id="${bench}"][data-highlight="false"]`).waitFor(PATIENCE);
 
   // Logging out returns to the login page, and the session is gone for good.
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Logout', exact: true }).click();
-  await page
-    .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
-    .click();
-  await page.waitForURL(/#\/login\//, PATIENCE);
+  const logOut = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Logout', exact: true }).click();
+    await page
+      .getByTestId('logout-dialog')
+      .getByRole('button', { name: 'Logout', exact: true })
+      .click();
+    await page.waitForURL(/#\/login\//, PATIENCE);
+  };
+  await logOut();
   await page.goto(`${base}/#/home/`);
   await page.waitForURL(/#\/login\//);
+
+  // Signing in again works, as the same account and then as another: each
+  // login starts on stores of its own, not on the ones the logout left.
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await fillLogin(page, accounts[0].user, accounts[0].password);
+  await row(page, lounge).waitFor(PATIENCE);
+  await logOut();
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await fillLogin(page, accounts[1].user, accounts[1].password);
+  await row(page, lounge).waitFor(PATIENCE);
+  await logOut();
 
   assert.deepEqual(errors, []);
 };
@@ -186,7 +200,14 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, login: true, lists: true, restore: true, logout: true })
+    JSON.stringify({
+      browser: browserName,
+      login: true,
+      lists: true,
+      restore: true,
+      logout: true,
+      loginAgain: true,
+    })
   );
   await context.close();
 } finally {

@@ -3325,7 +3325,9 @@ async fn a_limited_login_says_when_to_try_again() {
 /// An account is signed in once per device. A second login of it is
 /// refused with a message that says so, and the device the homeserver made
 /// for it is signed out again. Logging out frees the account, and the slot
-/// that logged out signs in again on new stores.
+/// that logged out signs in again on new stores, as the same account or as
+/// another; before, the old stores stayed, and the SDK refused them as
+/// another device's.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_signs_in_once_per_device() {
     let Some((homeserver, accounts)) = live() else {
@@ -3432,6 +3434,30 @@ async fn an_account_signs_in_once_per_device() {
     })
     .await;
     ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    // Another account signs in on that slot too, on stores of its own.
+    let other = &accounts[1];
+    let fourth = ui
+        .try_request::<p::AuthLoginPassword>(
+            Some(&first),
+            LoginPasswordParams {
+                server: homeserver.clone(),
+                user: other.user.clone(),
+                password: other.password.clone(),
+                device_name: Some(format!("fourth {tag}")),
+            },
+        )
+        .await
+        .expect("another account's login on the first slot");
+    assert_ne!(fourth.account, mxid);
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&fourth.account), Empty {})
+        .await;
+    ui.wait(session, "the other account's room list", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    ui.request::<p::AuthLogout>(Some(&fourth.account), Empty {})
+        .await;
 
     drop(ui);
     backend.shutdown().await;
