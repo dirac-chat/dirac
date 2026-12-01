@@ -20,9 +20,9 @@ if (!upstream || accounts.length < 2) {
   process.exit(0);
 }
 
-// The app reaches the homeserver through the gate, on the port after the web
-// server's; the other side talks to the homeserver directly.
-const gate = await uploadGate(upstream, Number(process.env.PORT ?? 8096) + 1);
+// The app reaches the homeserver through the gate; the other side talks to
+// the homeserver directly.
+const gate = await uploadGate(upstream);
 const homeserver = gate.url;
 
 const engines = { chromium, firefox, webkit };

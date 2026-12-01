@@ -37,7 +37,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | animation-review | `npm run test:animation-review:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | app | `node tests/app.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | avatar-media | `npm run test:avatar-media:browser` | 8087 | `AVATAR_TEST_URL` | `AVATAR_TEST_BROWSER` |
-| backend | `node tests/backend.browser.mjs` | 8096 (and the next port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| backend | `node tests/backend.browser.mjs` | 8096 (and a free port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | bundles | `node tests/bundles.browser.mjs` | 8096, and the next two | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `BUNDLES_PORT`, `BUNDLES_PROXY_PORT` |
 | client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | |
 | crypto | `node tests/crypto.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
@@ -76,7 +76,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
 | uia-fallback | `node tests/uia-fallback.browser.mjs` | 8096 | `UIA_TEST_URL` | `UIA_TEST_BROWSER` |
 | unread | `node tests/unread.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
-| uploads | `node tests/uploads.browser.mjs` | 8096 (and the next port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `PORT` |
+| uploads | `node tests/uploads.browser.mjs` | 8096 (and a free port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | verification | `node tests/verification.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 
 `pack-media-latency` shares `PACK_TEST_URL` with the other pack suites but defaults to port 8089. `message-index` loads the blank page `perf/fts-benchmark.html`, which is why it reads `FTS_BENCH_URL`. `indexed-mentions` and `room-display-name` use the `recent-mentions` harness page, and `sticker-animation`, `animation-review` and `pack-media-latency` use the `pack-media` one.

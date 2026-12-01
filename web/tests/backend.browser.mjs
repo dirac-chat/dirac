@@ -32,9 +32,8 @@ const browser = engines[browserName]
 
 const PATIENCE = 60_000;
 
-// The accounts reach the homeserver through a gate that can hold uploads, on
-// the port after the web server's.
-const uploads = await uploadGate(upstream, Number(process.env.PORT ?? 8096) + 1);
+// The accounts reach the homeserver through a gate that can hold uploads.
+const uploads = await uploadGate(upstream);
 const homeserver = uploads.url;
 
 /** Opens a tab on the harness page. */

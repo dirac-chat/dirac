@@ -6,17 +6,18 @@
 import http from 'node:http';
 
 /**
- * Starts the gate on `port`, in front of `upstream`. It serves no
- * well-known file, so that accounts signed in through it stay on it.
+ * Starts the gate in front of `upstream`, on a free port of the loopback
+ * address. It serves no well-known file, so that accounts signed in through
+ * it stay on it.
  *
  * `gate.mode` decides what happens to the next uploads: `'pass'` (the
  * default), `'hold'` (they wait until the mode changes to `'pass'`, or are
  * dropped by `gate.drop()`), or a status code to answer them with.
  */
-export const uploadGate = async (upstream, port) => {
+export const uploadGate = async (upstream) => {
   const held = [];
   const gate = {
-    url: `http://127.0.0.1:${port}`,
+    url: '',
     mode: 'pass',
     /** How many uploads reached the gate. */
     seen: 0,
@@ -86,8 +87,9 @@ export const uploadGate = async (upstream, port) => {
     forward();
   });
   await new Promise((resolve) => {
-    server.listen(port, '127.0.0.1', resolve);
+    server.listen(0, '127.0.0.1', resolve);
   });
+  gate.url = `http://127.0.0.1:${server.address().port}`;
   gate.close = () => {
     server.closeAllConnections();
     server.close();
