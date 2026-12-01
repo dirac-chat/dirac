@@ -1654,7 +1654,15 @@ async fn recovery_and_backup_are_managed(
     .await;
     let (no_backup, default_key) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "no key backup: {no_backup}");
-    assert_eq!(default_key, json!({}));
+    // Written empty; Tuwunel takes empty account data for none at all.
+    assert!(
+        default_key == json!({})
+            || default_key["errcode"] == "M_NOT_FOUND"
+            || default_key["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("M_NOT_FOUND")),
+        "no default secret storage key: {default_key}"
+    );
     let setting = raw_get(
         ui,
         account,
