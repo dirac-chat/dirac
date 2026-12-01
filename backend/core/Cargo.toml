@@ -25,7 +25,7 @@ mime = "0.3"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
 tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time"] }
-getrandom = "0.3"
+getrandom = "0.4"
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
