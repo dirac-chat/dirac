@@ -303,6 +303,20 @@ fn is_message(peek: &Peek) -> bool {
         && peek.unsigned.redacted_because.is_none()
 }
 
+/// Whether an event was a message before it was redacted. Tuwunel and
+/// Continuwuity keep counting a redacted message until it is read.
+fn redacted_message(peek: &Peek) -> bool {
+    peek.unsigned.redacted_because.is_some()
+        && matches!(
+            peek.kind.as_str(),
+            "m.room.message"
+                | "m.room.encrypted"
+                | "m.sticker"
+                | "m.poll.start"
+                | "org.matrix.msc3381.poll.start"
+        )
+}
+
 fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
     let relation = peek.content.relates_to.as_ref()?;
     if relation.rel_type.as_deref() != Some("m.thread") {
@@ -883,12 +897,15 @@ struct Reply {
     id: Option<OwnedEventId>,
     ts: u64,
     own: bool,
+    /// It was a message before it was redacted.
+    redacted: bool,
     /// What it adds to the counts when it is unread.
     counts: Counts,
 }
 
 /// Counts the thread replies the account has not read, among those the
-/// look at the room found, and gives the unread ones. A reply is read when
+/// look at the room found, and gives the unread ones, with how many unread
+/// replies were redacted. A reply is read when
 /// it is no later than the room's unthreaded receipt, the thread's own
 /// receipt, or the account's own latest reply in the thread.
 async fn thread_counts(
@@ -896,10 +913,11 @@ async fn thread_counts(
     cache: &RoomEventCache,
     threads: BTreeMap<OwnedEventId, Vec<Reply>>,
     counted: &mut Vec<Counted>,
-) -> Counts {
+) -> (Counts, u32) {
     let mut counts = Counts::default();
+    let mut redacted = 0;
     if threads.is_empty() {
-        return counts;
+        return (counts, redacted);
     }
     let user = room.own_user_id();
     // A receipt for the room as a whole covers the thread replies before it.
@@ -911,6 +929,7 @@ async fn thread_counts(
         for reply in &replies {
             if !reply.own && read.is_none_or(|read| reply.ts > read) {
                 counts = counts.plus(reply.counts);
+                redacted += u32::from(reply.redacted);
                 if let Some(id) = reply.id.clone() {
                     counted.push(Counted {
                         id,
@@ -922,7 +941,7 @@ async fn thread_counts(
             }
         }
     }
-    counts
+    (counts, redacted)
 }
 
 /// The account's read receipts for a room as a whole, public and private,
@@ -964,8 +983,9 @@ impl Receipts {
 struct Snapshot {
     /// The room's own timeline after the read receipt the SDK counts from,
     /// back to the account's own latest message, or everything held when
-    /// neither is: newest first, each with its time.
-    main: Vec<(Option<u64>, Option<OwnedEventId>, Tallied)>,
+    /// neither is: newest first, each with its time, and whether it was a
+    /// message before it was redacted.
+    main: Vec<(Option<u64>, Option<OwnedEventId>, Tallied, bool)>,
     /// The thread replies among the newest `SCAN_LIMIT` events, by thread.
     replies: BTreeMap<OwnedEventId, Vec<Reply>>,
     /// The receipts of `Receipts` whose events are held: (time, names a
@@ -1006,16 +1026,19 @@ impl Snapshot {
     }
 
     /// The room's own timeline: all of what was looked at, or only what came
-    /// after the given time. The messages counted go into `counted`.
-    fn main(&mut self, after: Option<u64>, counted: &mut Vec<Counted>) -> (Counts, Vec<Edit>) {
+    /// after the given time, with how many of its messages were redacted.
+    /// The messages counted go into `counted`.
+    fn main(&mut self, after: Option<u64>, counted: &mut Vec<Counted>) -> (Counts, Vec<Edit>, u32) {
         let mut counts = Counts::default();
         let mut edits = Vec::new();
-        for (ts, id, tallied) in std::mem::take(&mut self.main) {
+        let mut redacted = 0;
+        for (ts, id, tallied, was_message) in std::mem::take(&mut self.main) {
             if let Some(read) = after
                 && ts.is_none_or(|ts| ts <= read)
             {
                 continue;
             }
+            redacted += u32::from(was_message);
             match tallied {
                 Tallied::Counts(more) => {
                     counts = counts.plus(more);
@@ -1031,7 +1054,7 @@ impl Snapshot {
                 Tallied::Edit(edit) => edits.push(edit),
             }
         }
-        (counts, edits)
+        (counts, edits, redacted)
     }
 }
 
@@ -1118,6 +1141,7 @@ async fn snapshot(
                         id: event.event_id().map(ToOwned::to_owned),
                         ts,
                         own,
+                        redacted: redacted_message(&peek),
                         counts,
                     });
                 }
@@ -1135,6 +1159,7 @@ async fn snapshot(
                 peek.origin_server_ts,
                 event.event_id().map(ToOwned::to_owned),
                 tally.event(event, &peek, revision),
+                redacted_message(&peek),
             ));
             None
         })
@@ -1200,18 +1225,21 @@ pub(crate) async fn counts_into(
     let receipts = Receipts::of(room).await;
     let mut snapshot = snapshot(room, &cache, &tally, &receipts).await;
     let replies = std::mem::take(&mut snapshot.replies);
-    let threads = thread_counts(room, &cache, replies, counted).await;
+    let (threads, redacted_replies) = thread_counts(room, &cache, replies, counted).await;
     let encrypted = room.encryption_state().is_encrypted();
     let newest = snapshot.newest.clone();
     if let Some(read) = snapshot.read_on_thread_reply() {
         // The receipt's event is held, and the history after it with it.
-        let (main, edits) = snapshot.main(Some(read), counted);
+        let (main, edits, redacted) = snapshot.main(Some(read), counted);
         let edits = tally.edits(&cache, edits, counted).await;
         let own = main.plus(edits).plus(threads);
-        let shown = chases.held(room_id, &receipts, own, newest.as_deref(), encrypted);
-        return chases.floor(room_id, &receipts, shown, true);
+        let held = Own {
+            counts: own,
+            redacted: redacted + redacted_replies,
+        };
+        return chases.held(room_id, &receipts, held, newest.as_deref(), encrypted);
     }
-    let (main, edits) = snapshot.main(None, counted);
+    let (main, edits, redacted) = snapshot.main(None, counted);
     let own = main
         .plus(tally.edits(&cache, edits, counted).await)
         .plus(threads);
@@ -1227,8 +1255,11 @@ pub(crate) async fn counts_into(
         return own.at_least(chases.server_floor(room, &receipts, encrypted));
     };
     if snapshot.held {
-        let shown = chases.held(room_id, &receipts, own, newest.as_deref(), encrypted);
-        return chases.floor(room_id, &receipts, shown, true);
+        let held = Own {
+            counts: own,
+            redacted: redacted + redacted_replies,
+        };
+        return chases.held(room_id, &receipts, held, newest.as_deref(), encrypted);
     }
     if chase {
         chases.start(room_id, &receipt, cache.clone());
@@ -1372,8 +1403,7 @@ struct Sent {
     /// counts are about has arrived: a homeserver delivers a room's events
     /// in order, and the next sync about the room starts where the counts
     /// were taken. Counts still above the room's are not about events to
-    /// come then (a redacted message, which Tuwunel and Continuwuity keep
-    /// counting, or rules that differ from the SDK's).
+    /// come then (rules that differ from the SDK's, say).
     settled: bool,
 }
 
@@ -1383,9 +1413,6 @@ struct SentNow {
     counts: Counts,
     /// The newest event it delivered, if it delivered any.
     newest: Option<OwnedEventId>,
-    /// It delivered a redaction. Tuwunel and Continuwuity keep counting a
-    /// redacted message, so counts above the room's are no news then.
-    redaction: bool,
     /// The account's receipts after it; `None` when they were not looked up,
     /// as for counts of zero, which are no floor.
     receipts: Option<Receipts>,
@@ -1408,7 +1435,7 @@ impl Sent {
                 counts: now.counts,
                 at: Some(newest),
                 receipts: now.receipts.unwrap_or_default(),
-                settled: now.redaction,
+                settled: false,
             });
         }
         let sent = sent?;
@@ -1427,6 +1454,15 @@ impl Sent {
     }
 }
 
+/// What a room whose history is held back to the receipt counts itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Own {
+    counts: Counts,
+    /// How many of the events after the receipt were messages before they
+    /// were redacted. Tuwunel and Continuwuity keep counting them.
+    redacted: u32,
+}
+
 /// The counts to show for a room whose history is held back to the receipt
 /// (`own`), given what the homeserver last sent and what it was found to
 /// count beyond the room before (`excess`); and the excess, if it is found
@@ -1438,17 +1474,23 @@ impl Sent {
 /// those arrive. They are no floor once later events are held, nor in an
 /// encrypted room, where the homeserver counts events the rules leave out
 /// and cannot see mentions, nor once a receipt has moved since they came (a
-/// room read here or elsewhere). Counts still above the room's once they
-/// have settled are not about events to come: what they count beyond the
-/// room becomes the excess, taken off later counts until a receipt moves.
+/// room read here or elsewhere). A redacted message the room holds unread
+/// accounts for one counted beyond the room. Counts still above the room's
+/// once they have settled are not about events to come: what they count
+/// beyond the room becomes the excess, taken off later counts until a
+/// receipt moves.
 fn held_counts(
-    own: Counts,
+    own: Own,
     receipts: &Receipts,
     sent: Option<&Sent>,
     excess: Counts,
     newest: Option<&EventId>,
     encrypted: bool,
 ) -> (Counts, Option<Counts>) {
+    let Own {
+        counts: own,
+        redacted,
+    } = own;
     let Some(sent) = sent.filter(|_| !encrypted) else {
         return (own, None);
     };
@@ -1456,6 +1498,12 @@ fn held_counts(
         return (own, None);
     }
     let floor = sent.counts.minus(excess);
+    let beyond = floor.minus(own);
+    let floor = floor.minus(Counts {
+        messages: beyond.messages.min(redacted),
+        notifications: beyond.notifications.min(redacted),
+        mentions: beyond.mentions.min(redacted),
+    });
     if own.covers(floor) {
         return (own, None);
     }
@@ -1563,24 +1611,15 @@ impl Chases {
                 notifications,
                 mentions: clamp_u32(counts.highlight_count),
             };
-            let events = &update.timeline.events;
-            let newest = events
+            let newest = update
+                .timeline
+                .events
                 .iter()
                 .rev()
                 .find_map(|event| event.event_id().map(ToOwned::to_owned));
-            let redaction = events.iter().any(|event| {
-                event
-                    .raw()
-                    .get_field::<String>("type")
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some("m.room.redaction")
-            });
             let now = SentNow {
                 counts,
                 newest,
-                redaction,
                 receipts: receipts.remove(room_id),
                 stored: stored(room_id),
             };
@@ -1631,16 +1670,34 @@ impl Chases {
     }
 
     /// The counts to show for a room whose history is held back to the
-    /// receipt; see `held_counts`.
+    /// receipt; see `held_counts`. They become the floor.
+    ///
+    /// The SDK puts a sync's events into the event cache before it sends the
+    /// sync's rooms on, so the room can be counted with events whose counts
+    /// have not been taken in yet: its newest event is not the one the counts
+    /// came with. The counts from before are no floor for those events, and
+    /// the ones for them are on their way; until they are taken in, the
+    /// count does not go down for the same receipts, and nothing is learned
+    /// from it.
     fn held(
         &self,
         room_id: &RoomId,
         receipts: &Receipts,
-        own: Counts,
+        own: Own,
         newest: Option<&EventId>,
         encrypted: bool,
     ) -> Counts {
         let sent = self.sent.lock().unwrap().get(room_id).cloned();
+        if let Some(sent) = &sent
+            && newest.is_some()
+            && sent.at.as_deref() != newest
+        {
+            let before = match self.floors.lock().unwrap().get(room_id) {
+                Some((at, shown)) if at == receipts => *shown,
+                _ => Counts::default(),
+            };
+            return own.counts.at_least(before);
+        }
         let excess = self.excess(room_id, receipts);
         let (shown, found) = held_counts(own, receipts, sent.as_ref(), excess, newest, encrypted);
         if let Some(found) = found {
@@ -1649,7 +1706,7 @@ impl Chases {
                 .unwrap()
                 .insert(room_id.to_owned(), (receipts.clone(), found));
         }
-        shown
+        self.floor(room_id, receipts, shown, true)
     }
 
     /// Whether the room may be paged back to the receipt now: it is not
@@ -1829,10 +1886,10 @@ pub(super) async fn sync_task(
                 }
             }
             Err(RecvError::Lagged(_)) => {
-                // What the missed syncs said is not known. Counts taken in
-                // before stay tied to where the room was and to its receipts,
-                // which tell whether they still hold. The names may have
-                // changed.
+                // What the missed syncs said is not known: the counts taken
+                // in before are no floor any more, and the events they came
+                // with are no longer the newest. The names may have changed.
+                chases.sent.lock().unwrap().clear();
                 chases.matcher.forget_names();
                 let _ = chases.synced.send(None);
             }
@@ -2326,10 +2383,25 @@ mod tests {
         SentNow {
             counts,
             newest: newest.map(id),
-            redaction: false,
             receipts: Some(receipts.clone()),
             stored,
         }
+    }
+
+    /// `held_counts` for a room that holds no redacted messages.
+    fn held_counts(
+        own: Counts,
+        receipts: &Receipts,
+        sent: Option<&Sent>,
+        excess: Counts,
+        newest: Option<&EventId>,
+        encrypted: bool,
+    ) -> (Counts, Option<Counts>) {
+        let own = Own {
+            counts: own,
+            redacted: 0,
+        };
+        super::held_counts(own, receipts, sent, excess, newest, encrypted)
     }
 
     #[test]
@@ -2569,31 +2641,128 @@ mod tests {
             ),
             (counts(123, 0), None)
         );
-        // A sync that delivers a redaction settles the count at once:
-        // Tuwunel and Continuwuity keep counting the redacted message.
-        let redacted = Sent::update(
-            None,
-            SentNow {
-                redaction: true,
-                ..now(
-                    counts(2, 0),
-                    Some("$redaction:example.org"),
-                    read,
-                    counts(2, 0),
-                )
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            held_counts(
-                counts(1, 0),
+    }
+
+    #[test]
+    fn events_ahead_of_their_sync_do_not_lower_the_count() {
+        let chases = Chases::default();
+        let room_id = matrix_sdk::ruma::room_id!("!room:example.org");
+        let read = &receipts("$read:example.org");
+        let own = |counts| Own {
+            counts,
+            redacted: 0,
+        };
+        let first = id("$first:example.org");
+        let reaction = id("$reaction:example.org");
+        let take_in = |count, newest: &str| {
+            let mut sent = chases.sent.lock().unwrap();
+            let now = now(
+                counts(count, count),
+                Some(newest),
                 read,
-                Some(&redacted),
-                none,
-                Some(&id("$redaction:example.org")),
+                counts(count, count),
+            );
+            let updated = Sent::update(sent.get(room_id), now).unwrap();
+            sent.insert(room_id.to_owned(), updated);
+        };
+        // The homeserver counted two and delivered one.
+        take_in(2, "$first:example.org");
+        assert_eq!(
+            chases.held(room_id, read, own(counts(1, 1)), Some(&first), false),
+            counts(2, 2)
+        );
+        // The event cache has the reaction of the next sync before the sync's
+        // rooms come: the count stays until its counts are taken in.
+        assert_eq!(
+            chases.held(room_id, read, own(counts(1, 1)), Some(&reaction), false),
+            counts(2, 2)
+        );
+        // They still say two: two it is.
+        take_in(2, "$reaction:example.org");
+        assert_eq!(
+            chases.held(room_id, read, own(counts(1, 1)), Some(&reaction), false),
+            counts(2, 2)
+        );
+        // A count that goes up shows at once.
+        let second = id("$second:example.org");
+        assert_eq!(
+            chases.held(room_id, read, own(counts(3, 3)), Some(&second), false),
+            counts(3, 3)
+        );
+        // Once they say one, one it is: the homeserver counts no more.
+        take_in(1, "$second:example.org");
+        assert_eq!(
+            chases.held(room_id, read, own(counts(1, 1)), Some(&second), false),
+            counts(1, 1)
+        );
+        // A receipt that moved meanwhile lowers it at once.
+        let later = id("$later:example.org");
+        assert_eq!(
+            chases.held(
+                room_id,
+                &receipts("$second:example.org"),
+                own(counts(0, 0)),
+                Some(&later),
                 false
             ),
-            (counts(1, 0), Some(counts(1, 0)))
+            counts(0, 0)
+        );
+    }
+
+    #[test]
+    fn a_redacted_unread_message_accounts_for_one_counted() {
+        let read = &receipts("$read:example.org");
+        let none = Counts::default();
+        let at = id("$redaction:example.org");
+        let sent = Sent::update(
+            None,
+            now(
+                counts(3, 1),
+                Some("$redaction:example.org"),
+                read,
+                counts(3, 1),
+            ),
+        )
+        .unwrap();
+        let own = |counts, redacted| Own { counts, redacted };
+        // Tuwunel and Continuwuity keep counting a redacted message: the room
+        // holds it unread, so the count drops at once, without the floor
+        // being given up or anything learned.
+        assert_eq!(
+            super::held_counts(
+                own(counts(2, 0), 1),
+                read,
+                Some(&sent),
+                none,
+                Some(&at),
+                false
+            ),
+            (counts(2, 0), None)
+        );
+        // A redaction of something else (a reaction, a message read before)
+        // accounts for nothing: the count may be about an event to come.
+        assert_eq!(
+            super::held_counts(
+                own(counts(1, 0), 0),
+                read,
+                Some(&sent),
+                none,
+                Some(&at),
+                false
+            ),
+            (counts(3, 1), None)
+        );
+        // One redacted message accounts for one, not for more.
+        assert_eq!(
+            super::held_counts(
+                own(counts(1, 0), 1),
+                read,
+                Some(&sent),
+                none,
+                Some(&at),
+                false
+            ),
+            (counts(2, 0), None)
         );
     }
 
