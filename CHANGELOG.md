@@ -23,6 +23,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.
+- A download with a very long name keeps its file extension when the name is shortened.
 - Resetting device verification changes nothing until your homeserver has accepted your password: if you stop at the password step, or type a wrong one, your account and this device stay as they were.
 - If you close the dialog while device verification is being reset, the reset goes on and the dialog comes back to show your new Recovery Key. A reset started in two windows at once happens only once, and the other window says so.
 

@@ -46,6 +46,37 @@ test('short extensions and extensionless download fallbacks still work', () => {
   assert.equal(resolveDownloadName({ filename: 'Modpack', kind: 'file' }), 'Modpack.bin');
 });
 
+test('long attachment names are shortened in the stem and keep their extension', () => {
+  const versioned = ' v0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.json';
+  [70, 90, 110, 300].forEach((prefixLength) => {
+    const name = `${'Some Long Document Title'.repeat(15).slice(0, prefixLength)}${versioned}`;
+    [{ filename: name, body: 'A caption' }, { body: name }].forEach((source) => {
+      const resolved = resolveDownloadName({
+        ...source,
+        mimeType: 'application/json',
+        url: 'mxc://example/doc',
+        kind: 'file',
+      });
+      assert.ok(resolved.length <= 120, resolved);
+      assert.match(resolved, /[^. ]\.json$/);
+      assert.ok(name.startsWith(resolved.slice(0, -'.json'.length)), resolved);
+    });
+  });
+
+  assert.match(
+    resolveDownloadName({
+      filename: `${'x'.repeat(200)}.json`,
+      suffixMode: 'all',
+      stableId: 'mxc://example/doc',
+    }),
+    /^x+-[a-z0-9]{4}\.json$/
+  );
+  assert.equal(
+    resolveDownloadName({ filename: 'y'.repeat(200), kind: 'file' }),
+    `${'y'.repeat(120)}.bin`
+  );
+});
+
 test('URL-derived downloads retain the final extension after dots in the stem', () => {
   ['image.abcdef.png', 'My.Modpack.mrpack', 'photo.v2.png'].forEach((name) => {
     const url = `https://example.com/${name}`;
