@@ -11,7 +11,8 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+# The crate is empty on other targets.
+[target.'cfg(target_family = "wasm")'.dependencies]
 dirac-core = { path = "../core" }
 dirac-protocol.workspace = true
 matrix-sdk.workspace = true
