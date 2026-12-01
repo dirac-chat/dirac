@@ -21,18 +21,16 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FILE_LIMIT, MiB } from './check-web-dist.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const MiB = 1024 * 1024;
-
 /**
- * The most the shipped module may weigh. The web client is deployed to
- * Cloudflare Workers, which refuses any file over 25 MiB; the build stops a
- * little before that, so a module that grows is caught here and not by a
- * failed deployment.
+ * The most the shipped module may weigh: what any file of the web client's
+ * deployment may (see check-web-dist.mjs). Checked here as well, so a module
+ * that grows stops its own build.
  */
-export const SHIPPED_LIMIT = 24 * MiB;
+export const SHIPPED_LIMIT = FILE_LIMIT;
 
 /** Why a shipped module of this many bytes is refused, or nothing. */
 export function sizeProblem(bytes, limit = SHIPPED_LIMIT) {
