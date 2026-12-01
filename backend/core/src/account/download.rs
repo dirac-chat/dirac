@@ -1,43 +1,103 @@
 //! Downloads of a whole file, a part at a time, for a native host that
 //! writes them to disk: the file never sits in memory whole, decrypted or not.
+//!
+//! A download always comes from the homeserver, never from a media cache:
+//! the SDK's cache knows a file by its MXC address alone, so what it holds
+//! for an address may have come from another event naming the same address
+//! with another key, or from a request for the ciphertext. Only bytes read
+//! from the homeserver in this download are checked against the event's
+//! hash and handed out.
+
+use std::{borrow::Cow, sync::Weak, time::Duration};
 
 use aes::{
     Aes256,
     cipher::{KeyIvInit, StreamCipher},
 };
 use dirac_protocol::{BackendError, ErrorCode, MatrixErrorInfo};
+use matrix_sdk::media::store::IgnoreMediaRetentionPolicy;
 use matrix_sdk::{
     encryption::MediaEncryptionInfo,
-    media::{MediaFormat, MediaRequestParameters},
-    reqwest::{Response, StatusCode},
+    media::MediaRequestParameters,
+    reqwest::{self, Response, StatusCode},
     ruma::{
         MxcUri,
-        api::{Metadata, client::authenticated_media::get_content},
+        api::{
+            Metadata, OutgoingRequestExt,
+            auth_scheme::SendAccessToken,
+            client::{authenticated_media::get_content, media::get_content as legacy},
+        },
         events::room::{
             EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
         },
     },
 };
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
-use super::Active;
+use super::{Active, Phase};
 use crate::error::{Context, Result};
 
 type Aes256Ctr = ctr::Ctr128BE<Aes256>;
+
+/// How long the homeserver has to start answering (connection, request and
+/// the answer's headers). A file can take as long as it takes after that.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(60);
+/// How long the homeserver may send nothing while the file comes.
+pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(60);
+/// The most of a refusal's body that is read, for its error code.
+const ERROR_BODY: usize = 64 * 1024;
 
 /// A file being downloaded, handed out a part at a time by
 /// [`MediaDownload::next_part`]. An encrypted file comes decrypted, and its
 /// last part only once its hash matched.
 pub struct MediaDownload {
-    total: Option<u64>,
-    from: From,
+    response: Response,
+    /// What the homeserver said the size is.
+    length: Option<u64>,
+    /// What the event said the size is.
+    declared: Option<u64>,
+    received: u64,
+    idle: Duration,
     decrypt: Option<Decrypt>,
 }
 
-enum From {
-    /// The file was in the account's media cache, already decrypted.
-    Cached(Option<Vec<u8>>),
-    Homeserver(Response),
+/// A whole file, or what is known of its size when it is too large.
+pub enum Within {
+    Body(Vec<u8>),
+    TooLarge(Option<u64>),
+}
+
+/// The session a download was made in, to learn when it ends (a logout, the
+/// account's removal), and with it what the host keeps for it.
+#[derive(Clone)]
+pub struct Session {
+    phase: watch::Receiver<Phase>,
+    active: Weak<Active>,
+}
+
+impl Session {
+    pub(super) fn new(phase: watch::Receiver<Phase>, active: &std::sync::Arc<Active>) -> Self {
+        Self {
+            phase,
+            active: std::sync::Arc::downgrade(active),
+        }
+    }
+
+    /// Whether the session is still the account's.
+    pub fn is_current(&self) -> bool {
+        matches!(&*self.phase.borrow(), Phase::Active(active)
+            if std::ptr::eq(std::sync::Arc::as_ptr(active), self.active.as_ptr()))
+    }
+
+    /// Resolves once the session is over.
+    pub async fn ended(mut self) {
+        while self.is_current() {
+            if self.phase.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// The state of the decryption of an attachment (AES-256-CTR), and the hash
@@ -82,73 +142,107 @@ impl Decrypt {
         if self.sha.finalize_reset().as_slice() == self.expected.as_slice() {
             Ok(())
         } else {
-            Err(BackendError::new(
-                ErrorCode::Internal,
-                "the file does not match its hash: it was changed or damaged",
-            ))
+            Err(damaged("the file does not match its hash"))
         }
     }
 }
 
+fn damaged(what: &str) -> BackendError {
+    BackendError::new(
+        ErrorCode::Internal,
+        format!("{what}: it was changed or damaged on the way"),
+    )
+}
+
 impl MediaDownload {
-    /// The size of the file, when the homeserver says.
+    /// The size of the file, when the homeserver or the event says.
     pub fn total(&self) -> Option<u64> {
-        self.total
+        self.length.or(self.declared)
     }
 
-    /// The next part of the file, or `None` once it is complete (and, for an
-    /// encrypted file, its hash matched). A part is never empty.
+    /// The next part of the file, or `None` once it is complete: as long as
+    /// the homeserver and the event said, and, for an encrypted file, with
+    /// its hash matched. A part is never empty.
     pub async fn next_part(&mut self) -> Result<Option<Vec<u8>>> {
-        match &mut self.from {
-            From::Cached(body) => Ok(body.take().filter(|body| !body.is_empty())),
-            From::Homeserver(response) => {
-                let part = response
-                    .chunk()
-                    .await
-                    .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
-                match part {
-                    Some(part) if part.is_empty() => Box::pin(self.next_part()).await,
-                    Some(part) => {
-                        let mut part = part.to_vec();
-                        if let Some(decrypt) = &mut self.decrypt {
-                            decrypt.part(&mut part);
-                        }
-                        Ok(Some(part))
-                    }
-                    None => {
-                        if let Some(decrypt) = &mut self.decrypt {
-                            decrypt.finish()?;
-                        }
-                        Ok(None)
+        loop {
+            let part = next_chunk(&mut self.response, self.idle).await?;
+            let Some(part) = part else {
+                for expected in [self.length, self.declared].into_iter().flatten() {
+                    if self.received != expected {
+                        return Err(damaged(&format!(
+                            "the file ended after {} of {expected} bytes",
+                            self.received
+                        )));
                     }
                 }
+                if let Some(decrypt) = &mut self.decrypt {
+                    decrypt.finish()?;
+                }
+                return Ok(None);
+            };
+            if part.is_empty() {
+                continue;
             }
+            self.received += part.len() as u64;
+            if let Some(limit) = self.length.or(self.declared)
+                && self.received > limit
+            {
+                return Err(damaged(&format!("the file is longer than {limit} bytes")));
+            }
+            let mut part = part.to_vec();
+            if let Some(decrypt) = &mut self.decrypt {
+                decrypt.part(&mut part);
+            }
+            return Ok(Some(part));
         }
+    }
+}
+
+/// The next chunk of an answer's body, waiting at most `idle` for it.
+async fn next_chunk(
+    response: &mut Response,
+    idle: Duration,
+) -> Result<Option<matrix_sdk::bytes::Bytes>> {
+    match tokio::time::timeout(idle, response.chunk()).await {
+        Ok(Ok(chunk)) => Ok(chunk),
+        Ok(Err(e)) => Err(BackendError::new(ErrorCode::Network, e.to_string())),
+        Err(_) => Err(BackendError::new(
+            ErrorCode::Network,
+            format!("the homeserver sent nothing for {} s", idle.as_secs()),
+        )),
+    }
+}
+
+/// Sends `request` with no limit on how long the whole answer takes: the
+/// SDK's client gives every request 30 s in all, which a large file on a
+/// slow link outlasts. The answer has to start within `wait` instead, and
+/// [`next_chunk`] bounds each pause in the body.
+async fn send(
+    client: &reqwest::Client,
+    mut request: reqwest::Request,
+    wait: Duration,
+) -> Result<Response> {
+    *request.timeout_mut() = Some(Duration::MAX);
+    match tokio::time::timeout(wait, client.execute(request)).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(e)) => Err(BackendError::new(ErrorCode::Network, e.to_string())),
+        Err(_) => Err(BackendError::new(
+            ErrorCode::Network,
+            format!("the homeserver did not answer within {} s", wait.as_secs()),
+        )),
     }
 }
 
 impl Active {
-    /// Starts downloading a file whole, from the account's media cache or
-    /// the homeserver, decrypted when the source is encrypted. Unlike
-    /// [`Active::media_content`], the file comes a part at a time and is not
-    /// added to the media cache.
-    pub(super) async fn download(&self, source: &MediaSource) -> Result<MediaDownload> {
-        let cached = self
-            .client
-            .media()
-            .get_cached_media_content(&MediaRequestParameters {
-                source: source.clone(),
-                format: MediaFormat::File,
-            })
-            .await
-            .context("reading the media cache")?;
-        if let Some(body) = cached {
-            return Ok(MediaDownload {
-                total: Some(body.len() as u64),
-                from: From::Cached(Some(body)),
-                decrypt: None,
-            });
-        }
+    /// Starts downloading a file whole from the homeserver, decrypted when
+    /// the source is encrypted. `declared` is the size the event gives, which
+    /// the file must have. Unlike [`Active::media_content`], the file comes a
+    /// part at a time, and the media cache is neither read nor written.
+    pub(super) async fn download(
+        &self,
+        source: &MediaSource,
+        declared: Option<u64>,
+    ) -> Result<MediaDownload> {
         let (mxc, decrypt) = match source {
             MediaSource::Plain(mxc) => (mxc.as_ref(), None),
             MediaSource::Encrypted(file) => (
@@ -157,63 +251,137 @@ impl Active {
             ),
         };
         let response = self.download_response(mxc).await?;
+        let length = response.content_length();
+        if let (Some(length), Some(declared)) = (length, declared)
+            && length != declared
+        {
+            return Err(damaged(&format!(
+                "the homeserver has {length} bytes for a file of {declared}"
+            )));
+        }
         Ok(MediaDownload {
-            total: response.content_length(),
-            from: From::Homeserver(response),
+            response,
+            length,
+            declared,
+            received: 0,
+            idle: IDLE_WAIT,
             decrypt,
         })
     }
 
-    /// The homeserver's answer to a download of `mxc`, as the account: the
-    /// authenticated endpoint where the homeserver has it. A token that
-    /// expired is refreshed once.
-    async fn download_response(&self, mxc: &MxcUri) -> Result<Response> {
-        let (server, media_id) = mxc
-            .parts()
-            .map_err(|_| BackendError::bad_request(format!("not a valid mxc address: {mxc}")))?;
+    /// A whole file, decrypted, as [`Active::media_content`] answers it, but
+    /// only if it has at most `limit` bytes: a larger one is not read past
+    /// the limit (nor at all when the homeserver states its length).
+    /// A file read from the homeserver goes into the media cache.
+    pub(super) async fn media_content_within(
+        &self,
+        request: &MediaRequestParameters,
+        limit: u64,
+    ) -> Result<Within> {
+        let media = self.client.media();
+        if let Some(body) = media
+            .get_cached_media_content(request)
+            .await
+            .context("reading the media cache")?
+        {
+            return Ok(if body.len() as u64 > limit {
+                Within::TooLarge(Some(body.len() as u64))
+            } else {
+                Within::Body(body)
+            });
+        }
+        let mut download = self.download(&request.source, None).await?;
+        if let Some(total) = download.total()
+            && total > limit
+        {
+            return Ok(Within::TooLarge(Some(total)));
+        }
+        let mut body = Vec::new();
+        while let Some(part) = download.next_part().await? {
+            body.extend_from_slice(&part);
+            if body.len() as u64 > limit {
+                return Ok(Within::TooLarge(download.total()));
+            }
+        }
+        self.client
+            .media_store()
+            .lock()
+            .await
+            .map_err(|e| BackendError::internal(format!("locking the media cache: {e}")))?
+            .add_media_content(request, body.clone(), IgnoreMediaRetentionPolicy::No)
+            .await
+            .map_err(|e| BackendError::internal(format!("writing the media cache: {e}")))?;
+        Ok(Within::Body(body))
+    }
+
+    /// The request for `mxc` on the endpoint the homeserver has: the
+    /// authenticated one (stable or unstable, as Ruma chooses), or the
+    /// legacy one.
+    async fn download_request(&self, mxc: &MxcUri) -> Result<reqwest::Request> {
         let versions = self
             .client
             .supported_versions()
             .await
             .context("asking the homeserver what it supports")?;
-        let authenticated = get_content::v1::Request::PATH_BUILDER.is_supported(&versions);
-        let mut url = self.client.homeserver();
-        {
-            let mut path = url
-                .path_segments_mut()
-                .map_err(|_| BackendError::internal("the homeserver's address has no path"))?;
-            path.pop_if_empty();
-            if authenticated {
-                path.extend(["_matrix", "client", "v1", "media", "download"]);
-            } else {
-                path.extend(["_matrix", "media", "v3", "download"]);
-            }
-            path.extend([server.as_str(), media_id]);
-        }
-        let mut refreshed = false;
-        loop {
-            // A file as it is, with its length for the progress: an encoding
-            // the client would undo hides the length (Tuwunel compresses).
-            let mut request = self
-                .client
-                .http_client()
-                .raw()
-                .get(url.clone())
-                .header(matrix_sdk::reqwest::header::ACCEPT_ENCODING, "identity");
-            if authenticated {
+        let homeserver = self.client.homeserver().to_string();
+        let bad = |e: &dyn std::fmt::Display| {
+            BackendError::bad_request(format!("not a valid mxc address {mxc}: {e}"))
+        };
+        let http: matrix_sdk::ruma::exports::http::Request<Vec<u8>> =
+            if get_content::v1::Request::PATH_BUILDER.is_supported(&versions) {
                 let token = self
                     .client
                     .access_token()
                     .ok_or_else(|| BackendError::internal("no access token"))?;
-                request = request.bearer_auth(token);
-            }
-            let response = request
-                .send()
-                .await
-                .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+                get_content::v1::Request::from_uri(mxc)
+                    .map_err(|e| bad(&e))?
+                    .try_into_http_request(
+                        &homeserver,
+                        SendAccessToken::Always(&token),
+                        Cow::Borrowed(&versions),
+                    )
+                    .map_err(|e| bad(&e))?
+            } else {
+                #[allow(deprecated)]
+                let request = legacy::v3::Request::from_url(mxc).map_err(|e| bad(&e))?;
+                request
+                    .try_into_http_request(
+                        &homeserver,
+                        SendAccessToken::None,
+                        Cow::Borrowed(&versions),
+                    )
+                    .map_err(|e| bad(&e))?
+            };
+        let mut request = reqwest::Request::try_from(http.map(reqwest::Body::from))
+            .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
+        // A file as it is, with its length for the progress: an encoding the
+        // client would undo hides the length (Tuwunel compresses).
+        request.headers_mut().insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        );
+        Ok(request)
+    }
+
+    /// The homeserver's answer to a download of `mxc`, as the account. Only
+    /// the whole file is taken (200). A token that expired is refreshed once.
+    async fn download_response(&self, mxc: &MxcUri) -> Result<Response> {
+        let mut refreshed = false;
+        loop {
+            let request = self.download_request(mxc).await?;
+            let authenticated = request
+                .headers()
+                .contains_key(reqwest::header::AUTHORIZATION);
+            let response = send(self.client.http_client().raw(), request, ANSWER_WAIT).await?;
             let status = response.status();
-            if status.is_success() {
+            if status == StatusCode::OK {
                 return Ok(response);
+            }
+            if status.is_success() {
+                return Err(BackendError::new(
+                    ErrorCode::Internal,
+                    format!("the homeserver answered {status} instead of the whole file"),
+                ));
             }
             if status == StatusCode::UNAUTHORIZED && authenticated && !refreshed {
                 refreshed = true;
@@ -226,12 +394,17 @@ impl Active {
     }
 }
 
-/// The error of a homeserver that refused a download.
-async fn refusal(status: StatusCode, response: Response) -> BackendError {
-    let body: serde_json::Value = match response.bytes().await {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => serde_json::Value::Null,
-    };
+/// The error of a homeserver that refused a download, from at most
+/// [`ERROR_BODY`] bytes of its answer.
+async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
+    let mut bytes = Vec::new();
+    while bytes.len() < ERROR_BODY {
+        match next_chunk(&mut response, Duration::from_secs(10)).await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     BackendError {
         code: ErrorCode::Matrix,
@@ -252,6 +425,10 @@ mod tests {
     use std::io::Read;
 
     use matrix_sdk_base::crypto::AttachmentEncryptor;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
 
     use super::*;
 
@@ -287,5 +464,64 @@ mod tests {
         let mut decrypt = Decrypt::new(info).unwrap();
         decrypt.part(&mut cipher);
         assert!(decrypt.finish().is_err());
+    }
+
+    /// Serves one answer whose body comes in `parts` parts of `size` bytes,
+    /// one every `every`; answers the address it listens on.
+    async fn trickle(parts: usize, size: usize, every: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let _ = socket.read(&mut head).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\r\n",
+                parts * size
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            for _ in 0..parts {
+                tokio::time::sleep(every).await;
+                if socket.write_all(&vec![7u8; size]).await.is_err() {
+                    return;
+                }
+            }
+        });
+        format!("http://{address}/file")
+    }
+
+    /// A client like the SDK's: every request has 30 s in all.
+    fn sdk_like_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap()
+    }
+
+    async fn read_all(url: &str, idle: Duration) -> Result<u64> {
+        let client = sdk_like_client();
+        let request = client.get(url).build().unwrap();
+        let mut response = send(&client, request, ANSWER_WAIT).await?;
+        let mut received = 0;
+        while let Some(chunk) = next_chunk(&mut response, idle).await? {
+            received += chunk.len() as u64;
+        }
+        Ok(received)
+    }
+
+    #[tokio::test]
+    async fn a_download_outlasts_the_clients_thirty_seconds() {
+        // 36 s in all, never more than 2 s without a byte.
+        let url = trickle(18, 1024, Duration::from_secs(2)).await;
+        let started = std::time::Instant::now();
+        assert_eq!(read_all(&url, IDLE_WAIT).await.unwrap(), 18 * 1024);
+        assert!(started.elapsed() > Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn a_download_that_stalls_ends() {
+        let url = trickle(3, 10, Duration::from_secs(3)).await;
+        let error = read_all(&url, Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
     }
 }

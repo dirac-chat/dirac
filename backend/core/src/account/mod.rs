@@ -8,7 +8,7 @@ mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
 #[cfg(not(target_family = "wasm"))]
-pub use download::MediaDownload;
+pub use download::{MediaDownload, Session, Within};
 mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
@@ -273,8 +273,46 @@ impl AccountBackend {
     pub async fn download(
         &self,
         source: &matrix_sdk::ruma::events::room::MediaSource,
+        declared: Option<u64>,
     ) -> Result<download::MediaDownload> {
-        self.inner.active().await?.download(source).await
+        self.inner.active().await?.download(source, declared).await
+    }
+
+    /// A whole file, as [`Self::media_content`] answers it, if it has at
+    /// most `limit` bytes; a larger one is not fetched.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn media_content_within(
+        &self,
+        request: &matrix_sdk::media::MediaRequestParameters,
+        limit: u64,
+    ) -> Result<download::Within> {
+        self.inner
+            .active()
+            .await?
+            .media_content_within(request, limit)
+            .await
+    }
+
+    /// The account's session, when it is logged in now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn session(&self) -> Option<download::Session> {
+        let phase = self.inner.phase.borrow().clone();
+        match phase {
+            Phase::Active(active) => Some(download::Session::new(
+                self.inner.phase.subscribe(),
+                &active,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether the account is logged in, or may be once the session it
+    /// stored is restored.
+    pub fn may_be_logged_in(&self) -> bool {
+        matches!(
+            &*self.inner.phase.borrow(),
+            Phase::Active(_) | Phase::Starting
+        )
     }
 
     /// Stops syncing. The stores stay.

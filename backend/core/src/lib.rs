@@ -27,7 +27,7 @@ use std::{
 
 pub use account::AccountBackend;
 #[cfg(not(target_family = "wasm"))]
-pub use account::MediaDownload;
+pub use account::{MediaDownload, Session, Within};
 pub use app::AppBackend;
 pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
@@ -159,16 +159,48 @@ impl Backend {
     }
 
     /// Starts a download of a whole file of an account, named by its MXID, a
-    /// part at a time: what a native host writes to disk when the user saves
-    /// an attachment.
+    /// part at a time, from the homeserver: what a native host writes to disk
+    /// when the user saves an attachment. `declared` is the size the event
+    /// gives, which the file must have.
     #[cfg(not(target_family = "wasm"))]
     pub async fn download(
         &self,
         account: &str,
         source: &matrix_sdk::ruma::events::room::MediaSource,
+        declared: Option<u64>,
     ) -> Result<MediaDownload> {
         let account = self.inner.account(Some(account))?;
-        account.download(source).await
+        account.download(source, declared).await
+    }
+
+    /// A whole file of an account, named by its MXID, as
+    /// [`Self::media_content`] answers it, if it has at most `limit` bytes:
+    /// a larger one is not fetched, and its size is answered when known.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn media_content_within(
+        &self,
+        account: &str,
+        request: &matrix_sdk::media::MediaRequestParameters,
+        limit: u64,
+    ) -> Result<Within> {
+        let account = self.inner.account(Some(account))?;
+        account.media_content_within(request, limit).await
+    }
+
+    /// Whether an account, named by its MXID, is logged in or being
+    /// restored: what a host checks before it answers from what it keeps
+    /// for the account.
+    pub fn may_be_logged_in(&self, account: &str) -> bool {
+        self.inner
+            .account(Some(account))
+            .is_ok_and(|account| account.may_be_logged_in())
+    }
+
+    /// The session of an account, named by its MXID, when it is logged in
+    /// now: what a host ties what it keeps for the account to.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn session(&self, account: &str) -> Option<Session> {
+        self.inner.account(Some(account)).ok()?.session()
     }
 
     /// Stops every account's sync, before the process exits.
