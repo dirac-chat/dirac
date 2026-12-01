@@ -223,7 +223,8 @@ test('a file too large to be answered whole is asked for in ranges', async () =>
       });
     }) as typeof fetch;
     assert.equal((await fetchNative(src)).status, MEDIA_TOO_LARGE);
-    assert.deepEqual(ranges, [null]);
+    // Typed, so that the assertion does not narrow `ranges` to nulls only.
+    assert.deepEqual(ranges, [null] as Array<string | null>);
     ranges.length = 0;
     globalThis.fetch = (async (_input: string, init?: RequestInit) => {
       const range = new Headers(init?.headers).get('Range');
