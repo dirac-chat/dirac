@@ -183,17 +183,27 @@ const run = async () => {
       writeData: await outcome(write(`${data}/backend/values/probe`)),
       writeConfig: await outcome(write(`${config}/probe`)),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
+      openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
     };
   });
   console.log(`fs probes: ${JSON.stringify(probes)}`);
+  // This release build words a deny and a missing allow alike
+  // ("forbidden path: <path>"); the desktop suite tells them apart.
   for (const [what, result] of Object.entries(probes)) {
     assert.match(result, /^refused: .*(forbidden|not allowed)/i, `${what}: ${result}`);
   }
+  assert.match(probes.exists, /not allowed by ACL/);
+  assert.match(probes.openDialog, /not allowed by ACL/);
 
   // Plain http goes only to the hosts the app's network security config
   // names (scripts/prepare-android.mjs). If wry ever gives up on a media
   // answer, the webview asks the network for http://dirac-media.localhost/
   // itself: a *.localhost name on the homeserver's port must not get through.
+  const blocked = [];
+  const onFailed = (request) => {
+    if (request.url().includes('dirac-probe.localhost')) blocked.push(request.failure()?.errorText);
+  };
+  page.on('requestfailed', onFailed);
   const cleartext = await page.evaluate(async (port) => {
     const get = (host) =>
       fetch(`http://${host}:${port}/_matrix/client/versions`).then(
@@ -205,6 +215,10 @@ const run = async () => {
   console.log(`cleartext: ${JSON.stringify(cleartext)}`);
   assert.equal(cleartext.named, 'status 200');
   assert.match(cleartext.other, /^failed/);
+  // The name resolves to this device, where the homeserver answers: what
+  // stops the request is the cleartext policy, as the webview reports it.
+  page.off('requestfailed', onFailed);
+  assert.deepEqual(blocked, ['net::ERR_CLEARTEXT_NOT_PERMITTED']);
 
   // What the system's Save picker hands over (a content:// address) can be
   // written and read back, as saving a download and reading a share do.
