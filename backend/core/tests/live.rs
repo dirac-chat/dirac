@@ -3229,6 +3229,30 @@ async fn messages_that_name_the_user_follow_the_device_settings() {
         marks[3],
         Some(json!({ "kinds": ["userMention"], "keywords": [] }))
     );
+
+    // New rules mark the open timeline again where a mark changes.
+    let mut rules = p::notifications::UnreadRules {
+        keywords: vec!["Lantern oil".to_owned(), "sold out".to_owned()],
+        ..Default::default()
+    };
+    rules.specials.display_name = p::notifications::SpecialLevel::Disable;
+    rules.specials.username = p::notifications::SpecialLevel::Disable;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+    let again = ui
+        .wait(timeline, "the new keyword on the timeline", |r| {
+            let marks = [&keyword, &named, &partial, &mention].map(|id| matched_on_timeline(r, id));
+            (marks[2] != Some(Value::Null)).then_some(marks)
+        })
+        .await;
+    assert_eq!(
+        again[2],
+        Some(json!({ "kinds": ["keyword"], "keywords": ["sold out"] }))
+    );
+    assert_eq!(
+        [&again[0], &again[1], &again[3]],
+        [&marks[0], &marks[1], &marks[3]]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

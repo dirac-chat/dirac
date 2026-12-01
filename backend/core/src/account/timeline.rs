@@ -446,6 +446,17 @@ impl Active {
         }
     }
 
+    /// What an item marks by these marks, as `event_item` gives it.
+    fn mark(&self, item: &SdkItem, marks: &Marks) -> Option<Matched> {
+        let event = item.as_event().filter(|event| !event.is_own())?;
+        let content = shown_content(event).or_else(|| {
+            event
+                .transaction_id()
+                .and_then(|txn| self.timelines.sent_content(txn.as_str()))
+        })?;
+        marks.matched(event, &content)
+    }
+
     fn item(&self, item: &SdkItem, marks: &Marks) -> TimelineItem {
         let id = item.unique_id().0.clone();
         match item.kind() {
@@ -658,10 +669,20 @@ impl Active {
             }
             let now = marks_now().await;
             if now != marks {
+                // Only the items whose marks changed are sent again.
+                let changed: Vec<ListOp<TimelineItem>> = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| self.mark(item, &marks) != self.mark(item, &now))
+                    .map(|(index, item)| ListOp::Set {
+                        index: index as u32,
+                        value: self.item(item, &now),
+                    })
+                    .collect();
                 marks = now;
-                emitter.diff(&[ListOp::Reset {
-                    values: items.iter().map(|item| self.item(item, &marks)).collect(),
-                }]);
+                if !changed.is_empty() {
+                    emitter.diff(&changed);
+                }
             }
         }
     }
