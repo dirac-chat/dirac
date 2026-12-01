@@ -128,6 +128,78 @@ const run = async () => {
   await prompt.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
+
+  // The page cannot read or write the app's own directories through the fs
+  // plugin: the backend keeps account data and keys there.
+  const probes = await page.evaluate(async () => {
+    const { invoke } = window.__TAURI_INTERNALS__;
+    const outcome = (p) =>
+      p.then(
+        () => 'allowed',
+        (e) => `refused: ${String(e)}`
+      );
+    const data = await invoke('plugin:path|resolve_directory', { directory: 14 });
+    const config = await invoke('plugin:path|resolve_directory', { directory: 13 });
+    const write = (path) =>
+      invoke('plugin:fs|write_file', new Uint8Array([1, 2, 3]), {
+        headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+      });
+    const registry = `${data}/backend/values/registry.json`;
+    return {
+      readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
+      writeData: await outcome(write(`${data}/backend/values/probe`)),
+      writeConfig: await outcome(write(`${config}/probe`)),
+      exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
+    };
+  });
+  console.log(`fs probes: ${JSON.stringify(probes)}`);
+  for (const [what, result] of Object.entries(probes)) {
+    assert.match(result, /^refused: .*(forbidden|not allowed)/i, `${what}: ${result}`);
+  }
+
+  // Plain http goes only to the hosts the app's network security config
+  // names (scripts/prepare-android.mjs). If wry ever gives up on a media
+  // answer, the webview asks the network for http://dirac-media.localhost/
+  // itself: a *.localhost name on the homeserver's port must not get through.
+  const cleartext = await page.evaluate(async (port) => {
+    const get = (host) =>
+      fetch(`http://${host}:${port}/_matrix/client/versions`).then(
+        (r) => `status ${r.status}`,
+        (e) => `failed: ${String(e)}`
+      );
+    return { named: await get('127.0.0.1'), other: await get('dirac-probe.localhost') };
+  }, new URL(homeserver).port);
+  console.log(`cleartext: ${JSON.stringify(cleartext)}`);
+  assert.equal(cleartext.named, 'status 200');
+  assert.match(cleartext.other, /^failed/);
+
+  // What the system's Save picker hands over (a content:// address) can be
+  // written and read back, as saving a download and reading a share do.
+  await page.evaluate(() => {
+    window.saveProbe = window.__TAURI_INTERNALS__
+      .invoke('plugin:dialog|save', { options: { defaultPath: 'dirac-save-probe.txt' } })
+      .then(
+        (path) => ({ path }),
+        (e) => ({ error: String(e) })
+      );
+  });
+  await phone.tap({ text: /^save$/i }, PATIENCE);
+  const saved = await page.evaluate(async () => {
+    const { invoke } = window.__TAURI_INTERNALS__;
+    const { path, error } = await window.saveProbe;
+    if (!path) return { error };
+    try {
+      await invoke('plugin:fs|write_file', new TextEncoder().encode('dirac'), {
+        headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+      });
+      const back = await invoke('plugin:fs|read_file', { path });
+      return { path, text: new TextDecoder().decode(new Uint8Array(back)) };
+    } catch (e) {
+      return { path, error: String(e) };
+    }
+  });
+  assert.match(saved.path ?? '', /^content:\/\//, JSON.stringify(saved));
+  assert.equal(saved.text, 'dirac', JSON.stringify(saved));
   await row.click();
   const timeline = page.getByTestId('timeline');
   await timeline.getByText('morning from the other side').waitFor(PATIENCE);
@@ -254,19 +326,23 @@ const run = async () => {
         };
         // A range from the middle comes back as exactly those bytes. Android's
         // webview skips to a range's first byte in the answer it is given;
-        // wry keeps that skip off the body.
-        const middle = await fetch(
-          `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
-          { headers: { Range: 'bytes=5000000-5000099' } }
-        );
-        return {
-          ...opened,
-          middle: {
-            status: middle.status,
-            range: middle.headers.get('Content-Range'),
-            bytes: Array.from(new Uint8Array(await middle.arrayBuffer())),
-          },
-        };
+        // wry keeps that skip off the body. Without wry's part, the skip
+        // would run past the end of the 100 bytes and the fetch would fail.
+        let middle;
+        try {
+          const answer = await fetch(
+            `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
+            { headers: { Range: 'bytes=5000000-5000099' } }
+          );
+          middle = {
+            status: answer.status,
+            range: answer.headers.get('Content-Range'),
+            bytes: Array.from(new Uint8Array(await answer.arrayBuffer())),
+          };
+        } catch (error) {
+          middle = { error: String(error) };
+        }
+        return { ...opened, middle };
       },
       [base, me.userId, sound]
     );
@@ -274,9 +350,97 @@ const run = async () => {
     delete open.waited;
     const { middle } = open;
     delete open.middle;
-    assert.equal(middle.status, 206);
+    assert.equal(middle.status, 206, JSON.stringify(middle).slice(0, 300));
     assert.equal(middle.range, `bytes 5000000-5000099/${longSound.length}`);
     assert.deepEqual(middle.bytes, Array.from(longSound.subarray(5_000_000, 5_000_100)));
+
+    // Every other way of writing a range: the right bytes, or a clean
+    // failure (a refused fetch or a 416), never other bytes or a wrong
+    // length. The webview reads a Range more leniently than wry does.
+    const len = longSound.length;
+    const shapes = await page.evaluate(
+      async ([media, account, mxc, size, max]) => {
+        const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+        const src = `${media}${encodeURIComponent(account)}/download/${server}/${id}`;
+        const ask = async (range, method = 'GET') => {
+          try {
+            const answer = await fetch(src, {
+              method,
+              headers: range === undefined ? {} : { Range: range },
+            });
+            const bytes = new Uint8Array(await answer.arrayBuffer());
+            return {
+              status: answer.status,
+              range: answer.headers.get('Content-Range'),
+              length: answer.headers.get('Content-Length'),
+              size: bytes.length,
+              head: Array.from(bytes.subarray(0, 16)),
+              tail: Array.from(bytes.subarray(Math.max(0, bytes.length - 16))),
+            };
+          } catch (error) {
+            return { failed: String(error) };
+          }
+        };
+        const out = {};
+        for (const range of [
+          'bytes= 100-199',
+          'bytes=100 - 199',
+          'Bytes=100-199',
+          'bytes=100-199,300-399',
+          `bytes=${size}-`,
+          `bytes=${size + 10}-${size + 20}`,
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          out[range] = await ask(range);
+        }
+        out.suffix = await ask('bytes=-100');
+        out.longSuffix = await ask(`bytes=-${max + 5}`);
+        out.head = await ask('bytes=5000000-5000099', 'HEAD');
+        out.wholeHead = await ask(undefined, 'HEAD');
+        return out;
+      },
+      [base, me.userId, sound, len, MAX_RANGE]
+    );
+    console.log(
+      `range shapes: ${JSON.stringify(shapes, (k, v) =>
+        k === 'head' || k === 'tail' ? undefined : v
+      )}`
+    );
+    const slice = (from, to) => ({
+      head: Array.from(longSound.subarray(from, Math.min(to, from + 16))),
+      tail: Array.from(longSound.subarray(Math.max(from, to - 16), to)),
+    });
+    for (const range of [
+      'bytes= 100-199',
+      'bytes=100 - 199',
+      'Bytes=100-199',
+      'bytes=100-199,300-399',
+      `bytes=${len}-`,
+      `bytes=${len + 10}-${len + 20}`,
+    ]) {
+      const got = shapes[range];
+      const clean = got.failed !== undefined || (got.status === 416 && got.size === 0);
+      assert.ok(clean, `${range}: ${JSON.stringify(got)}`);
+    }
+    const { suffix, longSuffix, head, wholeHead } = shapes;
+    assert.equal(suffix.status, 206, JSON.stringify(suffix));
+    assert.equal(suffix.range, `bytes ${len - 100}-${len - 1}/${len}`);
+    assert.equal(suffix.size, 100);
+    assert.deepEqual({ head: suffix.head, tail: suffix.tail }, slice(len - 100, len));
+    const from = len - MAX_RANGE - 5;
+    assert.equal(longSuffix.status, 206, JSON.stringify(longSuffix));
+    assert.equal(longSuffix.range, `bytes ${from}-${from + MAX_RANGE - 1}/${len}`);
+    assert.equal(longSuffix.size, MAX_RANGE);
+    assert.deepEqual(
+      { head: longSuffix.head, tail: longSuffix.tail },
+      slice(from, from + MAX_RANGE)
+    );
+    assert.equal(head.status, 206, JSON.stringify(head));
+    assert.equal(head.range, `bytes 5000000-5000099/${len}`);
+    assert.equal(head.size, 0);
+    assert.ok(head.length === null || head.length === '100', JSON.stringify(head));
+    assert.equal(wholeHead.status, 200, JSON.stringify(wholeHead));
+    assert.equal(wholeHead.size, 0);
     assert.deepEqual(open, {
       status: 206,
       range: `bytes 0-${MAX_RANGE - 1}/${longSound.length}`,
