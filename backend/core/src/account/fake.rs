@@ -1,0 +1,109 @@
+//! A homeserver for unit tests: a socket on the loopback address that
+//! answers each request with what a test's function says.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// One request as the fake homeserver received it.
+pub(crate) struct Received {
+    pub method: String,
+    pub path: String,
+    pub body: Value,
+}
+
+type Answer = dyn Fn(&Received) -> (u16, Value) + Send + Sync;
+
+/// Starts the homeserver and returns its base URL. It runs until the test's
+/// runtime ends.
+pub(crate) async fn homeserver(
+    answer: impl Fn(&Received) -> (u16, Value) + Send + Sync + 'static,
+) -> String {
+    let answer: Arc<Answer> = Arc::new(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let Some(received) = read(&mut socket).await else {
+                    return;
+                };
+                let (status, body) = answer(&received);
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{address}")
+}
+
+async fn read(socket: &mut tokio::net::TcpStream) -> Option<Received> {
+    let mut data = Vec::new();
+    let mut buffer = [0; 8192];
+    let head_end = loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        match socket.read(&mut buffer).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => data.extend_from_slice(&buffer[..read]),
+        }
+    };
+    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while data.len() < head_end + length {
+        match socket.read(&mut buffer).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => data.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let mut request_line = head.lines().next()?.split_whitespace();
+    let method = request_line.next()?.to_owned();
+    let target = request_line.next()?;
+    let path = target.split('?').next()?.to_owned();
+    let body = serde_json::from_slice(&data[head_end..head_end + length]).unwrap_or(Value::Null);
+    Some(Received { method, path, body })
+}
+
+/// What every homeserver here answers before a login: its versions, with
+/// simplified sliding sync, and the password login.
+pub(crate) fn basics(received: &Received) -> Option<(u16, Value)> {
+    Some(match received.path.as_str() {
+        "/_matrix/client/versions" => (
+            200,
+            serde_json::json!({
+                "versions": ["v1.11"],
+                "unstable_features": { "org.matrix.simplified_msc3575": true },
+            }),
+        ),
+        "/_matrix/client/v3/login" if received.method == "GET" => (
+            200,
+            serde_json::json!({ "flows": [{ "type": "m.login.password" }] }),
+        ),
+        _ if received.path.starts_with("/.well-known/")
+            || received.path.contains("auth_metadata")
+            || received.path.contains("auth_issuer") =>
+        {
+            (
+                404,
+                serde_json::json!({ "errcode": "M_UNRECOGNIZED", "error": "no" }),
+            )
+        }
+        _ => return None,
+    })
+}

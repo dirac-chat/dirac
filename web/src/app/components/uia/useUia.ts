@@ -18,8 +18,14 @@ export const REGISTER_STAGES: ReadonlySet<string> = new Set([
   'm.login.dummy',
 ]);
 
-/** The stage of a password reset: the link the homeserver mailed. */
-export const RESET_PASSWORD_STAGES: ReadonlySet<string> = new Set(['m.login.email.identity']);
+/**
+ * The stages of a password reset: the link the homeserver mailed, and the
+ * password, which some homeservers ask for after it.
+ */
+export const RESET_PASSWORD_STAGES: ReadonlySet<string> = new Set([
+  'm.login.email.identity',
+  'm.login.password',
+]);
 
 /** A question of the homeserver, waiting for the user. */
 export type UiaQuestion = {

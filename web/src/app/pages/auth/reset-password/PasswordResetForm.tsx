@@ -84,13 +84,21 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   const [resetState, reset] = useAsyncCallback<boolean, unknown, [string, string]>(
     useCallback(
       async (address, newPassword) => {
-        const done = await run((onAsk) =>
-          backend.client.request(
-            'auth.resetPassword',
-            { server: lookedUpServer, email: address, newPassword },
-            account,
-            { onAsk }
-          )
+        const done = await run(
+          (onAsk) =>
+            backend.client.request(
+              'auth.resetPassword',
+              { server: lookedUpServer, email: address, newPassword },
+              account,
+              { onAsk }
+            ),
+          {
+            // A homeserver that asks for the password once the link was
+            // followed gets the new one from the form, as before; asked
+            // again, the user answers.
+            given: (_, stage) =>
+              stage === 'm.login.password' ? { stage, password: newPassword } : undefined,
+          }
         );
         // Undefined when the user gave up waiting for the email.
         return done !== undefined;

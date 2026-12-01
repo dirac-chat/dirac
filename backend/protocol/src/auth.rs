@@ -135,6 +135,21 @@ pub struct LoggedIn {
     pub device_id: String,
 }
 
+/// The result of a registration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Registered {
+    /// The new account's MXID: the account's key from here on when
+    /// `signed_in`.
+    pub account: String,
+    /// Whether the homeserver logged in to the new account, which it may
+    /// decline to do. Without it, the user logs in next.
+    pub signed_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterFlowsParams {

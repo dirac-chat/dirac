@@ -9,6 +9,8 @@ mod devices;
 mod download;
 #[cfg(not(target_family = "wasm"))]
 pub use download::{MediaDownload, Session, Within};
+#[cfg(test)]
+mod fake;
 mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;

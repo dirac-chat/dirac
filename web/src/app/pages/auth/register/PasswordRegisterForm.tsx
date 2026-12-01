@@ -1,4 +1,5 @@
-import React, { ChangeEventHandler, Fragment, useCallback } from 'react';
+import React, { ChangeEventHandler, Fragment, useCallback, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Button,
@@ -22,7 +23,10 @@ import { FieldError } from '../FiledError';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { UIAFlowOverlay } from '../../../components/UIAFlowOverlay';
 import { REGISTER_STAGES, UiaStep, termsPolicies, useUia } from '../../../components/uia';
-import type { JsonValue, UiaAnswer } from '../../../../backend/protocol.gen';
+import type { JsonValue, Registered, UiaAnswer } from '../../../../backend/protocol.gen';
+import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
+import { getLoginPath, withSearchParam } from '../../pathUtils';
+import { LoginPathSearchParams } from '../../paths';
 import { pendingAccountUsed, useLoginComplete } from '../login/loginUtil';
 import {
   RegisterError,
@@ -93,7 +97,7 @@ export function PasswordRegisterForm({
   const policies = termsPolicies({ params });
 
   const [registerState, register] = useAsyncCallback<
-    string | undefined,
+    Registered | undefined,
     RegisterFailure,
     [FormData]
   >(
@@ -124,8 +128,10 @@ export function PasswordRegisterForm({
             { picked: pickStages(flows, formData), given }
           );
           if (!registered) return undefined;
-          pendingAccountUsed();
-          return registered.account;
+          // Without a session the slot is still a blank login, for the
+          // login that follows.
+          if (registered.signedIn) pendingAccountUsed();
+          return registered;
         } catch (error) {
           throw toRegisterFailure(error);
         }
@@ -136,7 +142,22 @@ export function PasswordRegisterForm({
   const registerError =
     registerState.status === AsyncStatus.Error ? registerState.error : undefined;
   const generalFailure = registerError && registerFailureMessage(registerError);
-  useLoginComplete(registerState.status === AsyncStatus.Success ? registerState.data : undefined);
+  const registered = registerState.status === AsyncStatus.Success ? registerState.data : undefined;
+  useLoginComplete(registered?.signedIn ? registered.account : undefined);
+  // The homeserver made the account without logging in to it: the user logs
+  // in to it next, with the username filled in.
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!registered || registered.signedIn) return;
+    const username = getMxIdLocalPart(registered.account);
+    navigate(
+      withSearchParam<LoginPathSearchParams>(
+        getLoginPath(getMxIdServer(registered.account) ?? server),
+        { username }
+      ),
+      { replace: true }
+    );
+  }, [registered, navigate, server]);
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();

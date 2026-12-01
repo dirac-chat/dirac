@@ -712,6 +712,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_password_stage_of_a_reset_names_the_address() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = Vec::new();
+        let run = Uia::new(&asker, homeserver())
+            .identity(UserIdentifier::Email(
+                matrix_sdk::ruma::api::client::uiaa::EmailUserIdentifier::new(
+                    "someone@example.org".to_owned(),
+                ),
+            ))
+            .run_after(
+                questions(
+                    &["m.login.email.identity", "m.login.password"],
+                    &["m.login.email.identity"],
+                    Some("s"),
+                    false,
+                ),
+                |auth| {
+                    sent.push(serde_json::to_value(&auth).unwrap());
+                    ready(Ok(()))
+                },
+            );
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.password", "password": "new" }),
+            );
+        };
+        let (result, ()) = tokio::join!(run, answering);
+        result.unwrap();
+        assert_eq!(
+            sent[0]["identifier"],
+            json!({ "type": "m.id.thirdparty", "medium": "email", "address": "someone@example.org" })
+        );
+    }
+
+    #[tokio::test]
     async fn the_user_giving_up_ends_the_command() {
         let (conn, mut received) = ui();
         let asker = Asker::new(conn.clone(), 1);

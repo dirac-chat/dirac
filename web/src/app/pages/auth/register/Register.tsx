@@ -69,9 +69,12 @@ export function Register() {
   }
   const registration = flowsState.data;
   const open = registration.status === 'open';
-  const supportedFlows = registration.flows.filter((flow) =>
-    flow.every((stage) => REGISTER_STAGES.has(stage))
-  );
+  // Every flow can be gone through: the stages the app has no form for on
+  // the homeserver's own pages. The flows the app can do itself come first.
+  const supportedFlows = [
+    ...registration.flows.filter((flow) => flow.every((stage) => REGISTER_STAGES.has(stage))),
+    ...registration.flows.filter((flow) => !flow.every((stage) => REGISTER_STAGES.has(stage))),
+  ].filter((flow) => flow.length > 0);
 
   return (
     <Box direction="Column" gap="500">

@@ -704,6 +704,21 @@ username: string, password: string,
  */
 deviceName?: string, };
 
+/**
+ * The result of a registration.
+ */
+export type Registered = { 
+/**
+ * The new account's MXID: the account's key from here on when
+ * `signed_in`.
+ */
+account: string, 
+/**
+ * Whether the homeserver logged in to the new account, which it may
+ * decline to do. Without it, the user logs in next.
+ */
+signedIn: boolean, deviceId?: string, };
+
 export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
 
 export type RenameDeviceParams = { deviceId: string, displayName: string, };
@@ -1240,7 +1255,7 @@ export interface Commands {
   'auth.loginToken': { params: LoginTokenParams; result: LoggedIn };
   'auth.loginSso': { params: LoginSsoParams; result: LoggedIn };
   'auth.registerFlows': { params: RegisterFlowsParams; result: RegisterFlows };
-  'auth.register': { params: RegisterParams; result: LoggedIn };
+  'auth.register': { params: RegisterParams; result: Registered };
   'auth.resetPassword': { params: ResetPasswordParams; result: null };
   'auth.logout': { params: Empty; result: null };
   'timeline.paginate': { params: PaginateParams; result: Paginated };

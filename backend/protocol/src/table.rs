@@ -234,12 +234,15 @@ commands! {
     /// Asks (`uia`) for every stage the homeserver wants: a registration
     /// token, accepting its terms, a CAPTCHA, the link of an email
     /// (answer `sendTo` first to have it sent). Fails `cancelled` when the
-    /// user gives up.
-    "auth.register" => AuthRegister(RegisterParams) -> LoggedIn, Account;
+    /// user gives up. A homeserver that makes the account without logging
+    /// in to it leaves the slot a blank login (`signedIn` false): the user
+    /// logs in next.
+    "auth.register" => AuthRegister(RegisterParams) -> Registered, Account;
     /// Sets a new password for the account behind an email address, without
     /// logging in. The homeserver mails a link first; the command then asks
-    /// (`uia`, with `emailSentTo`) until the user has followed it. Other
-    /// devices stay signed in.
+    /// (`uia`, with `emailSentTo`) until the user has followed it, and for
+    /// the password (the password stage names the address) if the
+    /// homeserver wants it. Other devices stay signed in.
     "auth.resetPassword" => AuthResetPassword(ResetPasswordParams) -> (), Account;
     /// Ends the session on the homeserver. `accounts.remove` then deletes
     /// what is stored on this device.

@@ -154,7 +154,12 @@ export class WebTransport implements Transport {
 
   private deliver(worker: string, up: Up) {
     if (up.t === 'sub') this.subWorkers.set(up.id, worker);
-    if (up.t === 'req' && (up.method === 'auth.loginPassword' || up.method === 'auth.loginToken')) {
+    if (
+      up.t === 'req' &&
+      (up.method === 'auth.loginPassword' ||
+        up.method === 'auth.loginToken' ||
+        up.method === 'auth.register')
+    ) {
       this.logins.set(up.id, worker.slice(ACCOUNT_PREFIX.length));
     }
     this.port(worker).postMessage(up);
@@ -215,7 +220,11 @@ export class WebTransport implements Transport {
         this.logins.delete(message.id);
         // The account's key is its MXID from here on; the hub learns of it
         // a moment later, and the UI may use it at once.
-        const account = message.ok ? (message.result as { account?: string })?.account : undefined;
+        const result = message.ok
+          ? (message.result as { account?: string; signedIn?: boolean } | null)
+          : undefined;
+        // A registration may leave the slot a blank login.
+        const account = result?.signedIn === false ? undefined : result?.account;
         if (account) this.slots.set(account, slot);
       }
     }

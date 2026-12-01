@@ -15,7 +15,7 @@ use dirac_protocol::{
     accounts::{AccountPhase, AccountSummary, Attention},
     auth::{
         DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
-        RegisterFlows, RegisterFlowsParams, RegisterParams, RegistrationStatus,
+        RegisterFlows, RegisterFlowsParams, RegisterParams, Registered, RegistrationStatus,
         ResetPasswordParams, ServerInfo, SsoAction, SsoInfo, SsoProvider, SsoUrl, SsoUrlParams,
     },
 };
@@ -398,12 +398,14 @@ impl Inner {
     }
 
     /// Creates the account, answering what the homeserver asks through the
-    /// user, and starts on the session the homeserver hands out with it.
+    /// user, and starts on the session the homeserver hands out with it. A
+    /// homeserver may make the account without a session; the slot stays a
+    /// blank login then, for the user to log in.
     pub(super) async fn register(
         self: &Arc<Self>,
         params: RegisterParams,
         asker: &Asker,
-    ) -> Result<LoggedIn> {
+    ) -> Result<Registered> {
         self.until_restored().await;
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(BackendError::bad_request("already logged in"));
@@ -438,9 +440,11 @@ impl Inner {
             .await?;
         let (Some(access_token), Some(device_id)) = (response.access_token, response.device_id)
         else {
-            return Err(BackendError::internal(
-                "the homeserver made the account without logging in to it",
-            ));
+            return Ok(Registered {
+                account: response.user_id.to_string(),
+                signed_in: false,
+                device_id: None,
+            });
         };
         let session = MatrixSession {
             meta: SessionMeta {
@@ -459,12 +463,17 @@ impl Inner {
             UserIdentifier::Matrix(MatrixUserIdentifier::new(logged_in.account.clone()));
         let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
         self.set_up_identity(Some(auth)).await;
-        Ok(logged_in)
+        Ok(Registered {
+            account: logged_in.account,
+            signed_in: true,
+            device_id: Some(logged_in.device_id),
+        })
     }
 
     /// Sets a new password for the account behind an email address: the
     /// homeserver mails a link, and takes the password once the user has
-    /// followed it. Other devices stay signed in.
+    /// followed it. A homeserver that also wants the password stage has it
+    /// name the address. Other devices stay signed in.
     pub(super) async fn reset_password(
         &self,
         params: ResetPasswordParams,
@@ -472,8 +481,11 @@ impl Inner {
     ) -> Result<()> {
         let discovered = self.discovered(&params.server)?;
         let probe = discovered.probe.clone();
-        let mut uia =
-            Uia::new(asker, probe.homeserver()).email(probe.clone(), EmailPurpose::ResetPassword);
+        let mut uia = Uia::new(asker, probe.homeserver())
+            .identity(UserIdentifier::Email(EmailUserIdentifier::new(
+                params.email.trim().to_owned(),
+            )))
+            .email(probe.clone(), EmailPurpose::ResetPassword);
         uia.send_email_first(&params.email).await?;
         let new_password = params.new_password;
         uia.run(|auth| {
@@ -976,7 +988,118 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use dirac_protocol::Down;
+    use serde_json::json;
+
     use super::*;
+    use crate::{
+        AccountBackend, Connection,
+        account::{Claims, fake},
+        host::native::DirHost,
+    };
+
+    /// The registry's side, recording what the account claimed.
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<String>>);
+
+    #[matrix_sdk::async_trait]
+    impl Claims for Recorded {
+        async fn claim(&self, slot: &str, user_id: &str) -> Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("claim {slot} {user_id}"));
+            Ok(())
+        }
+
+        async fn release(&self, slot: &str) -> Result<()> {
+            self.0.lock().unwrap().push(format!("release {slot}"));
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_registration_without_a_session_leaves_a_blank_login() {
+        let homeserver = fake::homeserver(|received| {
+            fake::basics(received).unwrap_or_else(|| {
+                match (received.method.as_str(), received.path.as_str()) {
+                    ("POST", "/_matrix/client/v3/register") if received.body["auth"].is_null() => (
+                        401,
+                        json!({ "flows": [{ "stages": ["m.login.dummy"] }], "session": "s" }),
+                    ),
+                    // Made, but not logged in to (`inhibit_login`, or a
+                    // homeserver that wants the email confirmed first).
+                    ("POST", "/_matrix/client/v3/register") => {
+                        (200, json!({ "user_id": "@new:example.org" }))
+                    }
+                    _ => (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })),
+                }
+            })
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-register-{}", crate::util::random_id()));
+        let claims = Arc::new(Recorded::default());
+        let account = AccountBackend::new(
+            Arc::new(DirHost::new(&dir, "Dirac test")),
+            "slot",
+            claims.clone(),
+        );
+        account
+            .inner
+            .discover(DiscoverParams {
+                server: homeserver.clone(),
+            })
+            .await
+            .expect("discovered");
+
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        let asker = Asker::new(conn.clone(), 1);
+        let registering = account.inner.register(
+            RegisterParams {
+                server: homeserver,
+                username: "new".to_owned(),
+                password: "a password".to_owned(),
+                device_name: None,
+            },
+            &asker,
+        );
+        let answering = async {
+            let Some(Down::Ask { id, .. }) = received.recv().await else {
+                panic!("expected a question");
+            };
+            conn.answer(id, json!({ "stage": "m.login.dummy" }));
+        };
+        let (registered, ()) = tokio::join!(registering, answering);
+        let registered = registered.expect("the account was made");
+        assert_eq!(
+            registered,
+            Registered {
+                account: "@new:example.org".to_owned(),
+                signed_in: false,
+                device_id: None,
+            }
+        );
+        // The slot is still a blank login, with nothing claimed or stored.
+        assert!(matches!(*account.inner.phase.borrow(), Phase::NoSession));
+        assert_eq!(account.current_summary().phase, AccountPhase::Pending);
+        assert!(
+            !claims
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("claim")),
+            "{:?}",
+            claims.0.lock().unwrap()
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_the_unstable_sliding_sync_can_be_synced_with() {

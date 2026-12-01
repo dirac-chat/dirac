@@ -3207,6 +3207,7 @@ async fn registration_signs_the_new_account_in() {
             "{registered:?}"
         );
         assert!(!asked.is_empty());
+        assert!(registered.signed_in, "{registered:?}");
         // Signed in: the account syncs and the homeserver knows the device.
         let whoami = raw_get(
             &mut ui,
@@ -3215,7 +3216,10 @@ async fn registration_signs_the_new_account_in() {
         )
         .await;
         assert_eq!(whoami["user_id"], registered.account);
-        assert_eq!(whoami["device_id"], registered.device_id);
+        assert_eq!(
+            whoami["device_id"].as_str(),
+            registered.device_id.as_deref()
+        );
         ui.request::<p::AuthLogout>(Some(&registered.account), Empty {})
             .await;
     } else {
