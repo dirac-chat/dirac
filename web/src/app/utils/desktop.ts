@@ -89,6 +89,8 @@ export const nativeDestinationFor = (mode: DownloadSaveMode): NativeDestination 
  */
 export type SaveFileOptions = {
   mode?: DownloadSaveMode;
+  /** A secret (a recovery key, exported keys): saved readable by the user alone. */
+  secret?: boolean;
 };
 
 export const saveFile = async (
@@ -99,10 +101,15 @@ export const saveFile = async (
   // Default silent so non-download callers (recovery key, key backup, PDF export)
   // keep their existing behavior; the media-download hook passes the user's
   // chosen mode explicitly.
-  const { mode = 'default' } = options;
+  const { mode = 'default', secret = false } = options;
   if (isTauriApp()) {
     try {
-      const saved = await nativeSaveBytes(await toBlob(data), filename, nativeDestinationFor(mode));
+      const saved = await nativeSaveBytes(
+        await toBlob(data),
+        filename,
+        nativeDestinationFor(mode),
+        secret
+      );
       return saved === 'saved';
     } catch (error) {
       // eslint-disable-next-line no-console

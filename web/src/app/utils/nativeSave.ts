@@ -66,12 +66,17 @@ export const nativeSaveDownload = (
 export const nativeCancelSave = (handle: string): Promise<void> =>
   invoke<void>(`${PLUGIN}|cancel_save`, { id: handle });
 
-/** Saves bytes the page holds (a key export, a picture it shows) as `name`. */
+/**
+ * Saves bytes the page holds (a key export, a picture it shows) as `name`. A
+ * `secret` (a recovery key, exported keys) is saved readable by the user
+ * alone.
+ */
 export const nativeSaveBytes = async (
   data: Blob,
   name: string,
-  destination: NativeDestination
+  destination: NativeDestination,
+  secret = false
 ): Promise<NativeSaved> => {
   const { id } = await stageNative(data);
-  return invoke<NativeSaved>(`${PLUGIN}|save`, { staged: id, name, destination });
+  return invoke<NativeSaved>(`${PLUGIN}|save`, { staged: id, name, destination, secret });
 };

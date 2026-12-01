@@ -399,14 +399,16 @@ async fn download<R: Runtime>(
 /// Saves the download of the handle `id`, or, when `staged` is given, the
 /// file this page staged under that ID, as `name`: where the user picks in
 /// the Save dialog, or with `destination: "downloads"` in the download
-/// folder where the platform allows. Answers `"saved"`, or `"dismissed"`
-/// when the user closed the dialog.
+/// folder where the platform allows. Staged bytes the page calls `secret`
+/// (a recovery key, exported keys) are saved readable by the user alone.
+/// Answers `"saved"`, or `"dismissed"` when the user closed the dialog.
 #[tauri::command]
 async fn save<R: Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, HostState>,
     id: Option<String>,
     staged: Option<String>,
+    secret: Option<bool>,
     name: String,
     destination: save::Destination,
 ) -> Result<save::Saved, String> {
@@ -423,7 +425,11 @@ async fn save<R: Runtime>(
             let (_stop, stopped) = tokio::sync::watch::channel(false);
             save::save(
                 &webview,
-                save::Content::Bytes(bytes),
+                if secret == Some(true) {
+                    save::Content::Secret(bytes)
+                } else {
+                    save::Content::Bytes(bytes)
+                },
                 &name,
                 destination,
                 stopped,

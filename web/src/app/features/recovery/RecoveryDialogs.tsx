@@ -201,7 +201,7 @@ function RecoveryKeyDisplay({ recoveryKey, onDone }: { recoveryKey: string; onDo
 
   const handleDownload = () => {
     const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
-    saveFile(blob, 'recovery-key.txt');
+    saveFile(blob, 'recovery-key.txt', { secret: true });
   };
 
   return (

@@ -36,7 +36,7 @@ function ExportKeys() {
         const blob = new Blob([data], {
           type: 'text/plain;charset=us-ascii',
         });
-        await saveFile(blob, 'dirac-keys.txt');
+        await saveFile(blob, 'dirac-keys.txt', { secret: true });
       },
       [command]
     )

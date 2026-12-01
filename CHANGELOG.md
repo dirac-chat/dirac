@@ -25,6 +25,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Mark as Read for a space, Home or Direct Messages keeps its menu open until every room is marked, and a menu closed and opened again meanwhile shows it still marking. If some rooms could not be marked, the menu says how many, and you can try again.
 - In the message composer, Ctrl+Backspace deletes Chinese, Japanese and Thai text one word at a time, instead of the whole run of text since the last space.
 - In the desktop and Android apps, a download is written to disk by the app as it arrives, instead of being held in memory first, and a slow download is no longer cut off after 30 seconds. A file you choose to replace stays as it was if the save fails. When downloads go to your download folder, a file already there is never replaced: the new one gets a number, such as "report (2).pdf".
+- In the desktop app on Linux and macOS, a saved Recovery Key or exported encryption keys file can be read only by you, not by other users of the computer.
 
 ### Fixed
 

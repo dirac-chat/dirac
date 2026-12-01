@@ -67,6 +67,9 @@ pub(crate) struct Owner {
 /// happens to the operation that made it, unless it was moved away.
 pub(crate) struct Part {
     path: PathBuf,
+    /// A handle to the file, through which its access is set before it is
+    /// published: the path is never opened again for that.
+    file: std::fs::File,
 }
 
 impl Drop for Part {
@@ -354,7 +357,8 @@ impl Saves {
         private_dir(&self.dir)?;
         let path = self.dir.join(format!("{}.part", new_handle()));
         let file = private_file(&path)?;
-        Ok((Part { path }, file))
+        let kept = file.try_clone()?;
+        Ok((Part { path, file: kept }, file))
     }
 }
 
@@ -400,23 +404,52 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// Gives a file the user saved the access a new file of theirs has, or the
-/// one of the file it replaces.
-fn publishable(path: &Path, like: Option<&Path>) -> std::io::Result<()> {
+/// Makes a new file at `path` for the user, with the access a new file of
+/// theirs gets (the usual mode less their umask), or, for a secret, readable
+/// and writable by them alone. The mode is given when the file is made, so
+/// that the umask applies and nothing is changed afterwards.
+fn new_file(path: &Path, secret: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = match like.and_then(|like| std::fs::metadata(like).ok()) {
-            Some(existing) => existing.permissions(),
-            None => std::fs::Permissions::from_mode(0o644),
-        };
-        std::fs::set_permissions(path, permissions)
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if secret { 0o600 } else { 0o666 });
     }
     #[cfg(not(unix))]
-    {
-        let _ = (path, like);
-        Ok(())
-    }
+    let _ = secret;
+    options.open(path)
+}
+
+/// The mode a new file of the user's gets: the usual one less their umask,
+/// found by making a file in `dir` (the app's own, private folder) and
+/// asking it, since the umask cannot be read without changing it.
+#[cfg(unix)]
+fn usual_mode(dir: &Path) -> std::io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = dir.join(format!(".{}.mode", new_handle()));
+    let file = new_file(&probe, false)?;
+    let mode = file.metadata().map(|m| m.permissions().mode() & 0o777);
+    drop(file);
+    let _ = std::fs::remove_file(&probe);
+    mode
+}
+
+/// Gives the file of `handle` the access `mode`, through that handle.
+#[cfg(unix)]
+fn set_mode(handle: &std::fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    handle.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// The mode of the file at `path`, if there is one: what a file that
+/// replaces it keeps.
+#[cfg(unix)]
+fn mode_of(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o7777)
 }
 
 /// Reads a `dirac-media` address, in either form a webview gives it.
@@ -511,12 +544,19 @@ pub(crate) enum Content {
     Downloaded(Part),
     /// Bytes the page staged.
     Bytes(Vec<u8>),
+    /// Bytes the page staged as a secret (a recovery key, exported keys):
+    /// saved readable by the user alone.
+    Secret(Vec<u8>),
 }
 
 /// How much is copied between two looks at the stop signal.
 const COPY_PART: usize = 1024 * 1024;
 
 impl Content {
+    fn is_secret(&self) -> bool {
+        matches!(self, Content::Secret(_))
+    }
+
     /// Writes the content to `file` and makes it durable, unless `stopped`
     /// says to stop first.
     fn copy_into(
@@ -535,7 +575,7 @@ impl Content {
             }
         };
         match self {
-            Content::Bytes(bytes) => {
+            Content::Bytes(bytes) | Content::Secret(bytes) => {
                 for chunk in bytes.chunks(COPY_PART) {
                     is_stopped()?;
                     file.write_all(chunk)?;
@@ -569,8 +609,12 @@ impl Content {
         name: &str,
         stopped: &watch::Receiver<bool>,
     ) -> std::io::Result<PathBuf> {
+        // A download is linked into place as it is: it gets the access of a
+        // new file of the user's first.
+        #[cfg(unix)]
         if let Content::Downloaded(part) = &self {
-            publishable(&part.path, None)?;
+            let cache = part.path.parent().unwrap_or(dir);
+            set_mode(&part.file, usual_mode(cache)?)?;
         }
         let mut linking = matches!(self, Content::Downloaded(_));
         for candidate in candidates(dir, name) {
@@ -589,14 +633,12 @@ impl Content {
                     Err(_) => linking = false,
                 }
             }
-            let mut file = match private_file(&candidate) {
+            let mut file = match new_file(&candidate, self.is_secret()) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             };
-            let written = self
-                .copy_into(&mut file, stopped)
-                .and_then(|()| publishable(&candidate, None));
+            let written = self.copy_into(&mut file, stopped);
             return match written {
                 Ok(()) => Ok(candidate),
                 Err(e) => {
@@ -616,8 +658,20 @@ impl Content {
     /// A failure leaves `dest` as it was.
     fn replace_at(self, dest: &Path, stopped: &watch::Receiver<bool>) -> std::io::Result<()> {
         let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, CANCELLED);
+        let secret = self.is_secret();
+        // The new file keeps the access of the one it replaces; a secret is
+        // the user's alone whatever it replaces.
+        #[cfg(unix)]
+        let keep = if secret { Some(0o600) } else { mode_of(dest) };
         if let Content::Downloaded(part) = &self {
-            publishable(&part.path, Some(dest).filter(|d| d.exists()))?;
+            #[cfg(unix)]
+            {
+                let mode = match keep {
+                    Some(mode) => mode,
+                    None => usual_mode(part.path.parent().unwrap_or(Path::new(".")))?,
+                };
+                set_mode(&part.file, mode)?;
+            }
             if *stopped.borrow() {
                 return Err(interrupted());
             }
@@ -630,10 +684,16 @@ impl Content {
             .parent()
             .ok_or_else(|| std::io::Error::other("no folder to save in"))?;
         let temporary = dir.join(format!(".{}.dirac-part", new_handle()));
-        let mut file = private_file(&temporary)?;
-        let written = self
-            .copy_into(&mut file, stopped)
-            .and_then(|()| publishable(&temporary, Some(dest).filter(|d| d.exists())))
+        let mut file = new_file(&temporary, secret)?;
+        #[cfg(unix)]
+        let kept = match keep {
+            Some(mode) if !secret => set_mode(&file, mode),
+            _ => Ok(()),
+        };
+        #[cfg(not(unix))]
+        let kept = Ok(());
+        let written = kept
+            .and_then(|()| self.copy_into(&mut file, stopped))
             .and_then(|()| {
                 if *stopped.borrow() {
                     Err(interrupted())
@@ -847,6 +907,14 @@ pub(crate) fn file_name(name: &str) -> String {
             .to_owned()
     };
     let mut cleaned = tidy(&cleaned);
+    if cleaned.is_empty() {
+        return "download".to_owned();
+    }
+    // The prefix that keeps a device's name from naming the device comes
+    // first, so that the bound below leaves room for it.
+    if is_device(cleaned.split('.').next().unwrap_or_default()) {
+        cleaned = format!("_{cleaned}");
+    }
     if cleaned.len() > NAME_BYTES {
         let (stem, ext) = split_extension(&cleaned);
         cleaned = if !ext.is_empty() && ext.len() <= EXTENSION_BYTES {
@@ -855,11 +923,8 @@ pub(crate) fn file_name(name: &str) -> String {
             tidy(cut(&cleaned, NAME_BYTES))
         };
     }
-    let stem = cleaned.split('.').next().unwrap_or_default();
-    if cleaned.is_empty() || cleaned.starts_with('.') {
+    if cleaned.is_empty() {
         "download".to_owned()
-    } else if is_device(stem) {
-        format!("_{}", cut(&cleaned, NAME_BYTES - 1))
     } else {
         cleaned
     }
@@ -886,8 +951,7 @@ mod tests {
         let path = dir.join(format!("{}.part", new_handle()));
         let mut file = private_file(&path).unwrap();
         file.write_all(bytes).unwrap();
-        drop(file);
-        Content::Downloaded(Part { path })
+        Content::Downloaded(Part { path, file })
     }
 
     fn owner(label: &str, connection: u64) -> Owner {
@@ -936,6 +1000,19 @@ mod tests {
         // Four bytes a character, cut on a boundary.
         let emoji = file_name(&"😀".repeat(100));
         assert!(emoji.len() <= NAME_BYTES && emoji.chars().all(|c| c == '😀'));
+        // A device's name gets its prefix within the bound, extension kept.
+        let device = file_name(&format!("CON.{}.jpg", "x".repeat(300)));
+        assert!(device.len() <= NAME_BYTES, "{}", device.len());
+        assert!(
+            device.starts_with("_CON.") && device.ends_with(".jpg"),
+            "{device}"
+        );
+        let device = file_name(&format!("CON.{}.jpg", "x".repeat(232)));
+        assert_eq!(device.len(), NAME_BYTES);
+        assert!(
+            device.starts_with("_CON.") && device.ends_with(".jpg"),
+            "{device}"
+        );
     }
 
     #[test]
@@ -1030,12 +1107,72 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir.join("downloads")), 0o700);
         assert_eq!(mode(&part.path), 0o600);
-        // Published: a file like any other of the user's.
-        let saved = Content::Downloaded(part)
-            .put_new(&dir, "x.txt", &go())
-            .unwrap();
-        assert_eq!(mode(&saved), 0o644);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Run under the umask in `DIRAC_TEST_UMASK` by
+    /// [`saved_files_follow_the_user_s_umask`].
+    #[test]
+    #[ignore = "run by saved_files_follow_the_user_s_umask"]
+    fn saved_files_under_a_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(umask) = std::env::var("DIRAC_TEST_UMASK") else {
+            return;
+        };
+        let usual = 0o666 & !u32::from_str_radix(&umask, 8).unwrap();
+        let dir = dir();
+        let saves = Saves::new(dir.join("downloads"));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let downloaded = |bytes: &[u8]| {
+            let (mut part, mut file) = saves.new_part().unwrap();
+            file.write_all(bytes).unwrap();
+            part.file = file;
+            Content::Downloaded(part)
+        };
+        // New files: the user's usual access, but a secret is theirs alone.
+        let saved = downloaded(b"a").put_new(&dir, "a.txt", &go()).unwrap();
+        assert_eq!(mode(&saved), usual, "a download");
+        let saved = Content::Bytes(b"b".to_vec())
+            .put_new(&dir, "b.txt", &go())
+            .unwrap();
+        assert_eq!(mode(&saved), usual, "bytes");
+        let saved = Content::Secret(b"c".to_vec())
+            .put_new(&dir, "c.txt", &go())
+            .unwrap();
+        assert_eq!(mode(&saved), 0o600, "a secret");
+        let picked = dir.join("picked.txt");
+        downloaded(b"d").replace_at(&picked, &go()).unwrap();
+        assert_eq!(mode(&picked), usual, "a new picked file");
+        // A replaced file's access is kept, but never for a secret.
+        for (content, expected) in [
+            (downloaded(b"e"), 0o640),
+            (Content::Bytes(b"e".to_vec()), 0o640),
+            (Content::Secret(b"e".to_vec()), 0o600),
+        ] {
+            std::fs::write(&picked, b"old").unwrap();
+            std::fs::set_permissions(&picked, std::fs::Permissions::from_mode(0o640)).unwrap();
+            content.replace_at(&picked, &go()).unwrap();
+            assert_eq!(mode(&picked), expected);
+            assert_eq!(std::fs::read(&picked).unwrap(), b"e");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_files_follow_the_user_s_umask() {
+        let test = std::env::current_exe().unwrap();
+        for umask in ["077", "022", "027"] {
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "umask {umask} && exec \"$0\" --exact --ignored --quiet save::tests::saved_files_under_a_umask"
+                ))
+                .arg(&test)
+                .env("DIRAC_TEST_UMASK", umask)
+                .status()
+                .unwrap();
+            assert!(status.success(), "under umask {umask}");
+        }
     }
 
     #[test]
