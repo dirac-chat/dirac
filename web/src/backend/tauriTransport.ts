@@ -80,6 +80,10 @@ export const stageInParts = async (
   return { id };
 };
 
+/** Hands a file to the backend of the desktop or mobile app, in parts. */
+export const stageNative = (file: Blob): Promise<FileRef> =>
+  stageInParts(invoke, file, partEncoding());
+
 /** Whether the page runs in the desktop or mobile app. */
 export const nativeHostAvailable = (): boolean =>
   typeof window !== 'undefined' &&
@@ -117,7 +121,7 @@ export class TauriTransport implements Transport {
   // One backend serves every account, so the account does not matter here.
   // eslint-disable-next-line class-methods-use-this
   stage(_account: string | undefined, file: Blob): Promise<FileRef> {
-    return stageInParts(invoke, file, partEncoding());
+    return stageNative(file);
   }
 
   /**

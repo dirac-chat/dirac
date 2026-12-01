@@ -1,6 +1,6 @@
 {
     "identifier": "mobile-window",
-    "description": "Capabilities for the Android app. Files are read and written only through content:// addresses the system hands over (shares, the Save dialog), which the fs plugin opens without a scope; no path is in scope, and the app's own directories are denied outright as on desktop.",
+    "description": "Capabilities for the Android app. The page writes no files: the backend saves them itself, where the user picks in the system's Save dialog, which it opens. Files are read only through content:// addresses the system hands over (shares), which the fs plugin opens without a scope; no path is in scope, and the app's own directories are denied outright.",
     "platforms": [
         "android"
     ],
@@ -11,11 +11,9 @@
         "core:default",
         "dirac-host-tauri:default",
         "opener:default",
-        "dialog:allow-save",
         "sharetarget:default",
         "connectivity:default",
         "fs:allow-read-file",
-        "fs:allow-write-file",
         {
             "identifier": "fs:scope",
             "deny": [

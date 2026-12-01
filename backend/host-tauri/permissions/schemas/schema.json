@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the cancel_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-save",
+          "markdownDescription": "Enables the cancel_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-save",
+          "markdownDescription": "Denies the cancel_save command without any pre-configured scope."
+        },
+        {
           "description": "Enables the connect command without any pre-configured scope.",
           "type": "string",
           "const": "allow-connect",
@@ -305,6 +317,30 @@
           "type": "string",
           "const": "deny-connect",
           "markdownDescription": "Denies the connect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the download command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-download",
+          "markdownDescription": "Enables the download command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the download command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-download",
+          "markdownDescription": "Denies the download command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save",
+          "markdownDescription": "Enables the save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save",
+          "markdownDescription": "Denies the save command without any pre-configured scope."
         },
         {
           "description": "Enables the send command without any pre-configured scope.",
@@ -331,10 +367,10 @@
           "markdownDescription": "Denies the stage command without any pre-configured scope."
         },
         {
-          "description": "Lets the window run the backend: talk to it, and hand it files.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`",
+          "description": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the window run the backend: talk to it, and hand it files.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`"
+          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`"
         }
       ]
     }

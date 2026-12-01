@@ -161,3 +161,56 @@ test('the backend media scheme is never retried outside the webview', () => {
   assert.equal(mayRetryOutsideWebview('blob:http://tauri.localhost/1234'), false);
   assert.equal(mayRetryOutsideWebview('data:text/plain,hi'), false);
 });
+
+test('a file too large to be answered whole is asked for in ranges', async () => {
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  const file = new Uint8Array(10_000).map((_, i) => i % 251);
+  const realFetch = globalThis.fetch;
+  const ranges: Array<string | null> = [];
+  const answer = (part: number) =>
+    (async (_input: string, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get('Range');
+      ranges.push(range);
+      if (!range) return new Response('too large', { status: 413 });
+      const start = Number(range.match(/^bytes=(\d+)-$/)?.[1]);
+      const end = Math.min(start + part, file.length) - 1;
+      return new Response(file.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${file.length}`,
+          'Content-Type': 'video/mp4',
+        },
+      });
+    }) as typeof fetch;
+  try {
+    const src = nativeMediaSrc(mx, 'mxc://example.org/huge') as string;
+    globalThis.fetch = answer(3000);
+    const whole = await fetchNative(src);
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get('Content-Type'), 'video/mp4');
+    assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), file);
+    assert.deepEqual(ranges, [null, 'bytes=0-', 'bytes=3000-', 'bytes=6000-', 'bytes=9000-']);
+
+    // A range asked for by the caller is answered as it is.
+    ranges.length = 0;
+    const part = await fetchNative(src, { headers: { Range: 'bytes=0-0' } });
+    assert.equal(part.status, 206);
+    assert.equal(ranges.length, 1);
+
+    // A refusal along the way is the answer.
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(null, { status: calls === 1 ? 413 : 404 });
+    }) as typeof fetch;
+    assert.equal((await fetchNative(src)).status, 404);
+  } finally {
+    globalThis.fetch = realFetch;
+    globals.window = before;
+  }
+});

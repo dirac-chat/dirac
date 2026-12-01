@@ -19,6 +19,8 @@ serde_json.workspace = true
 tracing.workspace = true
 tauri = { version = "~2.12", default-features = false }
 tauri-plugin-opener = "2.7"
+# The Save dialog, opened natively when a file is saved (`save.rs`).
+tauri-plugin-dialog = "2.8.4"
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
 percent-encoding = "2"
 base64 = "0.23"
@@ -29,6 +31,8 @@ infer = { version = "0.22", default-features = false }
 # is right on Android only since wry 0.57.1 keeps the webview's own skip to
 # the range off a 206 body. This holds the lock files to that version.
 wry = { version = "0.57.1", default-features = false }
+# Opens the `content://` address the Save dialog returns.
+tauri-plugin-fs = "2.7.1"
 
 [build-dependencies]
 tauri-plugin = { version = "~2.7", features = ["build"] }

@@ -105,10 +105,64 @@ export const isNativeMediaSrc = (src: string): boolean => {
 const NATIVE_PATIENCE_MS = 10 * 60_000;
 
 /**
+ * The status with which the apps' backend refuses to answer a large file
+ * whole, where the webview copies every answer into one array of the Java
+ * heap (Android): the page asks for it in ranges instead.
+ */
+const WHOLE_REFUSED = 413;
+
+const hasRange = (init: RequestInit): boolean => new Headers(init.headers).has('Range');
+
+/** The start and size a `Content-Range` answer states. */
+const contentRange = (header: string | null): { start: number; total: number } | undefined => {
+  const match = header?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+  if (!match) return undefined;
+  return { start: Number(match[1]), total: Number(match[3]) };
+};
+
+/**
+ * A file of the apps' backend, asked for a range at a time (each answer is
+ * at most a few MiB) and put together in the page. Answers as a whole
+ * download would; a refusal along the way is answered as it came.
+ */
+const fetchInRanges = async (
+  src: string,
+  init: RequestInit,
+  fetchPart: (init: RequestInit) => Promise<Response>
+): Promise<Response> => {
+  const parts: Blob[] = [];
+  let offset = 0;
+  let total = 0;
+  let type = '';
+  do {
+    const headers = new Headers(init.headers);
+    headers.set('Range', `bytes=${offset}-`);
+    // eslint-disable-next-line no-await-in-loop
+    const response = await fetchPart({ ...init, headers });
+    if (response.status !== 206) return response;
+    const range = contentRange(response.headers.get('Content-Range'));
+    if (!range || range.start !== offset) {
+      return new Response(null, { status: 502, statusText: 'unexpected range' });
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const part = await response.blob();
+    if (part.size === 0) return new Response(null, { status: 502, statusText: 'empty range' });
+    parts.push(part);
+    offset += part.size;
+    total = range.total;
+    type = type || (response.headers.get('Content-Type') ?? '');
+  } while (offset < total);
+  const headers: Record<string, string> = { 'Content-Length': String(total) };
+  if (type) headers['Content-Type'] = type;
+  return new Response(new Blob(parts, type ? { type } : undefined), { status: 200, headers });
+};
+
+/**
  * `fetch` for the apps' backend. On Android the backend answers within a few
  * seconds (the webview gives up on a slow answer and the request fails), so a
  * file it is still fetching gets a 503 that says when to ask again; this asks
- * again until the file is there. Anything else is answered as it is.
+ * again until the file is there. A file too large to be answered at once
+ * there is asked for in ranges. Anything else is answered as it is.
  */
 export const fetchNative = async (
   src: string,
@@ -116,6 +170,14 @@ export const fetchNative = async (
   until = Date.now() + NATIVE_PATIENCE_MS
 ): Promise<Response> => {
   const response = await fetch(src, init);
+  if (
+    response.status === WHOLE_REFUSED &&
+    isNativeMediaSrc(src) &&
+    !hasRange(init) &&
+    (init.method ?? 'GET').toUpperCase() === 'GET'
+  ) {
+    return fetchInRanges(src, init, (part) => fetchNative(src, part, until));
+  }
   const retryAfter = Number(response.headers.get('Retry-After'));
   if (
     response.status !== 503 ||

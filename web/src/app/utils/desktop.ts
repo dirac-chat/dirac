@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { isAndroid, isMacOS, mobileOrTablet } from './user-agent';
+import { mobileOrTablet } from './user-agent';
+import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
 
 export type DesktopSettings = {
@@ -56,61 +57,35 @@ const loadOpener = () => {
   return openerModulePromise;
 };
 
-let dialogModulePromise: Promise<typeof import('@tauri-apps/plugin-dialog')> | undefined;
-let fsModulePromise: Promise<typeof import('@tauri-apps/plugin-fs')> | undefined;
+const toBlob = async (data: Blob | string): Promise<Blob> =>
+  typeof data === 'string' ? (await fetch(data)).blob() : data;
 
-const loadDialog = () => {
-  if (!dialogModulePromise) {
-    dialogModulePromise = import('@tauri-apps/plugin-dialog');
-  }
-
-  return dialogModulePromise;
-};
-
-const loadFs = () => {
-  if (!fsModulePromise) {
-    fsModulePromise = import('@tauri-apps/plugin-fs');
-  }
-
-  return fsModulePromise;
-};
-
-// When to route through the native Save As dialog + fs plugin instead of the
-// browser FileSaver path. Android always does: its WebView never hands blob:
-// downloads to the OS, so the SAF picker is the only way to save at all. macOS
-// always does too: FileSaver detects WKWebView (no "Safari" in the UA) and tries
-// a popup + data: URL navigation, which the shell never turns into a download,
-// so the file silently goes nowhere. Other desktops do only in 'ask' mode — in
-// 'default' mode they keep the silent FileSaver path (saves to the default
-// download folder with no prompt). Plain browser builds always use FileSaver.
-// Both shells register the dialog and fs plugins (see src-tauri/src/main.rs and
-// lib.rs).
-const shouldNativeSave = (mode: DownloadSaveMode): boolean => {
-  if (!isTauriApp()) return false;
-  if (isAndroid() || isMacOS()) return true;
-  return mode === 'ask';
-};
-
-const toBytes = async (data: Blob | string): Promise<Uint8Array> => {
-  const blob = typeof data === 'string' ? await (await fetch(data)).blob() : data;
-  return new Uint8Array(await blob.arrayBuffer());
-};
+/**
+ * Where the apps save a file in `mode`: the Save dialog in 'ask' mode, the
+ * download folder in 'default' mode. The backend opens the dialog either
+ * way on Android, whose WebView never hands blob: downloads to the OS (the
+ * system picker is the only way to save at all), and on macOS, where
+ * FileSaver's popup and data: URL navigation in WKWebView never turn into a
+ * download.
+ */
+export const nativeDestinationFor = (mode: DownloadSaveMode): NativeDestination =>
+  mode === 'ask' ? 'ask' : 'downloads';
 
 /**
  * Save a file to disk as a real OS download.
  *
- * The Android WebView never hands blob:/`download`-attribute links to the OS,
- * so the usual FileSaver path silently does nothing there. In the Android shell
- * we instead ask the OS for a destination through the Storage Access Framework
- * (dialog.save) and write the bytes via the fs plugin. Everywhere else (the
- * desktop shell and the browser) we fall back to FileSaver, which already works.
+ * In the desktop and mobile apps the bytes go to the backend, which writes
+ * them where the user picks in the system's Save dialog, or into the download
+ * folder (see `nativeSave.ts`); the page never writes files itself. In a
+ * browser FileSaver hands them to the browser's own download.
  *
  * `data` may be a Blob or an object/blob: URL. Resolves once written, or when
- * the user cancels the OS picker. Never rejects — a native-path failure falls
- * back to FileSaver so the user still gets a download attempt.
+ * the user cancels the OS picker. Never rejects: a failure in the apps is
+ * logged and reported as not saved.
  *
  * Returns whether the file was actually written. `false` means the user
- * dismissed the native Save As picker (so callers can treat it as a cancel).
+ * dismissed the Save dialog (so callers can treat it as a cancel), or saving
+ * failed.
  */
 export type SaveFileOptions = {
   mode?: DownloadSaveMode;
@@ -123,19 +98,16 @@ export const saveFile = async (
 ): Promise<boolean> => {
   // Default silent so non-download callers (recovery key, key backup, PDF export)
   // keep their existing behavior; the media-download hook passes the user's
-  // chosen mode explicitly. Android always uses the SAF picker regardless.
+  // chosen mode explicitly.
   const { mode = 'default' } = options;
-  if (shouldNativeSave(mode)) {
+  if (isTauriApp()) {
     try {
-      const { save } = await loadDialog();
-      const destination = await save({ defaultPath: filename });
-      if (!destination) return false; // user dismissed the picker
-      const bytes = await toBytes(data);
-      const { writeFile } = await loadFs();
-      await writeFile(destination, bytes);
-      return true;
-    } catch {
-      // Fall through to the browser saver if the native path is unavailable.
+      const saved = await nativeSaveBytes(await toBlob(data), filename, nativeDestinationFor(mode));
+      return saved === 'saved';
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('saving a file failed:', error);
+      return false;
     }
   }
 

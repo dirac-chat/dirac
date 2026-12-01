@@ -1,12 +1,15 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, and hand it files.
+Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.
 
 #### This default permission set includes the following:
 
 - `allow-connect`
 - `allow-send`
 - `allow-stage`
+- `allow-download`
+- `allow-save`
+- `allow-cancel-save`
 
 ## Permission Table
 
@@ -16,6 +19,32 @@ Lets the window run the backend: talk to it, and hand it files.
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-cancel-save`
+
+</td>
+<td>
+
+Enables the cancel_save command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-cancel-save`
+
+</td>
+<td>
+
+Denies the cancel_save command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -39,6 +68,58 @@ Enables the connect command without any pre-configured scope.
 <td>
 
 Denies the connect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-download`
+
+</td>
+<td>
+
+Enables the download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-download`
+
+</td>
+<td>
+
+Denies the download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-save`
+
+</td>
+<td>
+
+Enables the save command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-save`
+
+</td>
+<td>
+
+Denies the save command without any pre-configured scope.
 
 </td>
 </tr>

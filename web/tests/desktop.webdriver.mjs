@@ -16,12 +16,13 @@ import {
   closeSync,
   existsSync,
   ftruncateSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -55,6 +56,17 @@ const vault = await me.createRoom({
     { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
   ],
 });
+
+// Where the app's download folder is: a folder of this run's own, named in
+// the XDG user directories of the app's (throwaway) configuration.
+const downloads = mkdtempSync(join(tmpdir(), 'dirac-downloads-'));
+if (process.env.XDG_CONFIG_HOME) {
+  writeFileSync(
+    join(process.env.XDG_CONFIG_HOME, 'user-dirs.dirs'),
+    `XDG_DOWNLOAD_DIR="${downloads}"\n`
+  );
+}
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 const session = await wd.session({
   browserName: 'wry',
@@ -196,6 +208,91 @@ const attached = async (name, started = Date.now()) => {
   return Date.now() - started;
 };
 
+/** Clicks the Download button of the latest message that shows `name`. */
+const clickDownload = async (name) => {
+  const button = await eventually(
+    () =>
+      js(
+        `const row = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'))
+           .filter((item) => item.innerText.includes(arguments[0])).pop();
+         return row
+           ? Array.from(row.querySelectorAll('button'))
+               .find((b) => b.innerText.trim().startsWith('Download (')) ?? null
+           : null`,
+        name
+      ),
+    { ...PATIENCE, what: `the Download button of ${name}` }
+  );
+  await session.click(elementId(button));
+};
+
+/** Waits for the download bar to say `text`. */
+const downloadSays = (text) =>
+  eventually(() => js('return document.body.innerText.includes(arguments[0])', text), {
+    ...PATIENCE,
+    what: `"${text}"`,
+  });
+
+/**
+ * Answers the Save dialog the backend opened: with a path typed into it, or
+ * with Escape. XDOTOOL names an xdotool that drives the native dialog on the
+ * virtual display.
+ */
+const xdotool = process.env.XDOTOOL ?? 'xdotool';
+const answerSaveDialog = async (path) => {
+  await eventually(
+    () => {
+      try {
+        // `type` takes every word after it as text: the keys after it go
+        // in calls of their own, to the window focused by the first.
+        execFileSync(
+          xdotool,
+          [
+            'search',
+            '--onlyvisible',
+            '--name',
+            '^Save File$',
+            'windowfocus',
+            '--sync',
+            '%1',
+            'key',
+            path ? 'ctrl+a' : 'Escape',
+          ],
+          { stdio: 'ignore' }
+        );
+        if (path) {
+          execFileSync(xdotool, ['type', '--delay', '2', path], { stdio: 'ignore' });
+          execFileSync(xdotool, ['key', 'Return'], { stdio: 'ignore' });
+        }
+        return true;
+      } catch (e) {
+        // Without xdotool nothing can answer the dialog: say so instead of
+        // waiting. Any other failure means the dialog is not up yet.
+        if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
+        return undefined;
+      }
+    },
+    { ...PATIENCE, what: 'the Save dialog' }
+  );
+};
+
+/** The files in the download folder. */
+const downloaded = () => readdirSync(downloads).filter((name) => !name.startsWith('.'));
+
+/**
+ * Sets how downloads are saved ('ask' or 'default') and reloads the page,
+ * which reads the setting when it starts.
+ */
+const setSaveMode = async (mode) => {
+  await js(
+    `const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+     settings.downloadSaveMode = arguments[0];
+     localStorage.setItem('settings', JSON.stringify(settings));
+     location.reload();`,
+    mode
+  );
+};
+
 /**
  * What the app logged, when the runner gives its log (`DIRAC_APP_LOG`, with
  * `RUST_LOG=dirac_host_tauri=debug` for the app).
@@ -252,10 +349,10 @@ const run = async () => {
 
   // The page cannot read or write the app's own directories through the fs
   // plugin: the backend keeps account data and keys there. Reading and
-  // asking about files is refused by the command ACL, as is every dialog
-  // but Save; a write is refused by the scope.
+  // asking about files is refused by the command ACL, as is every dialog.
+  // Writing is refused by the ACL too, anywhere: the backend saves files.
   const probed = await session.executeAsync(
-    `const done = arguments[0];
+    `const [elsewhere, done] = arguments;
      const { invoke } = window.__TAURI_INTERNALS__;
      const outcome = (p) => p.then(() => 'allowed', (e) => 'refused: ' + String(e));
      (async () => {
@@ -276,8 +373,11 @@ const run = async () => {
          openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
          writeData: await outcome(write(dirs.data + '/backend/values/probe')),
          writeConfig: await outcome(write(dirs.config + '/probe')),
+         writeElsewhere: await outcome(write(elsewhere + '/probe')),
+         saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
        };
-     })().then(done, (e) => done({ error: String(e) }));`
+     })().then(done, (e) => done({ error: String(e) }));`,
+    downloads
   );
   const { data: appData, config: appConfig, ...probes } = probed;
   console.log(`fs probes: ${JSON.stringify(probes)}`);
@@ -285,97 +385,12 @@ const run = async () => {
   for (const what of ['readKeys', 'exists', 'openDialog']) {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   }
-  // A debug build names a path that no allow covers "forbidden path: <path>,
-  // maybe it is not allowed..."; a deny pattern refuses with the bare form.
-  assert.equal(probes.writeData, `refused: forbidden path: ${appData}/backend/values/probe`);
-  assert.equal(probes.writeConfig, `refused: forbidden path: ${appConfig}/probe`);
+  ['writeData', 'writeConfig', 'writeElsewhere', 'saveDialog'].forEach((what) => {
+    assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
+  });
   assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');
-
-  // The Save dialog allows the path it returns. XDOTOOL names an xdotool that
-  // confirms the native dialog on the virtual display.
-  const xdotool = process.env.XDOTOOL ?? 'xdotool';
-  const saveThroughDialog = async (path) => {
-    await js(
-      `window.__saveProbeResult = null;
-       window.__TAURI_INTERNALS__
-         .invoke('plugin:dialog|save', { options: { title: 'Dirac save probe', defaultPath: arguments[0] } })
-         .then((path) => ({ path }), (e) => ({ error: String(e) }))
-         .then((r) => { window.__saveProbeResult = r; });`,
-      path
-    );
-    const chosen = await eventually(
-      async () => {
-        const result = await js('return window.__saveProbeResult ?? null');
-        if (result) return result;
-        try {
-          execFileSync(
-            xdotool,
-            [
-              'search',
-              '--onlyvisible',
-              '--name',
-              'Dirac save probe',
-              'windowfocus',
-              '--sync',
-              '%1',
-              'key',
-              'Return',
-            ],
-            { stdio: 'ignore' }
-          );
-        } catch (e) {
-          // Without xdotool nothing can confirm the dialog: say so instead of
-          // waiting. Any other failure means the dialog is not up yet.
-          if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
-        }
-        return null;
-      },
-      { what: 'the Save dialog to return a path' }
-    );
-    assert.equal(chosen.path, path, JSON.stringify(chosen));
-  };
-  const writeFromPage = (path, bytes) =>
-    session.executeAsync(
-      `const [path, bytes, done] = arguments;
-       window.__TAURI_INTERNALS__
-         .invoke('plugin:fs|write_file', new Uint8Array(bytes), {
-           headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
-         })
-         .then(() => 'allowed', (e) => 'refused: ' + String(e))
-         .then(done);`,
-      path,
-      bytes
-    );
-
-  // What the Save dialog returns can be written, and only that.
-  const saveDir = mkdtempSync(join(tmpdir(), 'dirac-save-'));
-  const picked = join(saveDir, 'saved.bin');
-  await saveThroughDialog(picked);
-  assert.equal(await writeFromPage(picked, [100, 105, 114, 97, 99]), 'allowed');
-  const sibling = join(saveDir, 'not-picked.bin');
-  assert.match(
-    await writeFromPage(sibling, [1]),
-    /^refused: forbidden path: .*maybe it is not allowed/
-  );
-  assert.equal(readFileSync(picked, 'utf8'), 'dirac');
-  assert.ok(!existsSync(sibling));
-
-  // Even a path the user picked is refused inside the app's own directories,
-  // hidden ones included: the deny wins over what the dialog allowed.
-  mkdirSync(join(appData, '.dirac-probe-dir'), { recursive: true });
-  for (const inside of [
-    join(appData, 'dirac-probe'),
-    join(appData, 'backend', '.dirac-probe'),
-    join(appData, '.dirac-probe-dir', 'inner'),
-  ]) {
-    // eslint-disable-next-line no-await-in-loop
-    await saveThroughDialog(inside);
-    // eslint-disable-next-line no-await-in-loop
-    const result = await writeFromPage(inside, [1]);
-    console.log(`picked inside the app's data: ${result}`);
-    assert.equal(result, `refused: forbidden path: ${inside}`);
-    assert.ok(!existsSync(inside), `${inside} was written`);
-  }
+  assert.ok(!existsSync(join(downloads, 'probe')), 'a probe file was written');
+  assert.ok(!existsSync(join(appConfig, 'probe')), 'a probe file was written');
 
   // Opening a room shows its history.
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
@@ -527,6 +542,72 @@ const run = async () => {
   }
   await shot('4-file-sent');
 
+  // Saving, in the default "ask" mode: the backend downloads the file to
+  // disk itself and writes it where the user picks in the Save dialog it
+  // opens; the bytes never pass through the page.
+  const saveDir = mkdtempSync(join(tmpdir(), 'dirac-save-'));
+  const pickedNotes = join(saveDir, 'picked-notes.txt');
+  await clickDownload('field-notes.txt');
+  await answerSaveDialog(pickedNotes);
+  await downloadSays('Downloaded field-notes.txt');
+  assert.equal(sha256(readFileSync(pickedNotes)), sha256(content), 'the saved file');
+  // Closing the dialog saves nothing, and leaves nothing in the cache.
+  await clickDownload('field-notes.txt');
+  await answerSaveDialog(undefined);
+  await downloadSays('Cancelled field-notes.txt');
+  assert.deepEqual(readdirSync(saveDir), ['picked-notes.txt']);
+  const cacheDir = join(process.env.XDG_CACHE_HOME ?? '', 'chat.dirac.dev', 'downloads');
+  if (process.env.XDG_CACHE_HOME && existsSync(cacheDir)) {
+    assert.deepEqual(readdirSync(cacheDir), [], 'a download was left in the cache');
+  }
+
+  // The backend saves only what the page names, never where it says: a
+  // name is one file name in the download folder, the download command
+  // takes only the app's media addresses, and only a finished download is
+  // saved.
+  const commands = await session.executeAsync(
+    `const done = arguments[0];
+     const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+     const outcome = (p) => p.then((v) => 'allowed: ' + JSON.stringify(v), (e) => 'refused: ' + String(e));
+     (async () => {
+       const staged = await invoke('plugin:dirac-host-tauri|stage', new TextEncoder().encode('a recovery key'), { headers: {} });
+       return {
+         saved: await outcome(invoke('plugin:dirac-host-tauri|save', {
+           staged: staged.id, name: '../../../escaped/recovery-key.txt', destination: 'downloads',
+         })),
+         download: await outcome(invoke('plugin:dirac-host-tauri|download', {
+           id: 'probe-1', src: 'file:///etc/hostname',
+           progress: '__CHANNEL__:' + transformCallback(() => {}),
+         })),
+         unknown: await outcome(invoke('plugin:dirac-host-tauri|save', {
+           id: 'probe-2', name: 'x.txt', destination: 'downloads',
+         })),
+       };
+     })().then(done, (e) => done({ error: String(e) }));`
+  );
+  console.log(`save commands: ${JSON.stringify(commands)}`);
+  assert.equal(commands.saved, 'allowed: "saved"');
+  assert.deepEqual(downloaded(), ['recovery-key.txt']);
+  assert.equal(readFileSync(join(downloads, 'recovery-key.txt'), 'utf8'), 'a recovery key');
+  assert.match(commands.download, /^refused: only the app's own media addresses/);
+  assert.match(commands.unknown, /^refused: no download probe-2/);
+
+  // In the "default" mode the file goes into the download folder without a
+  // dialog, under a name no other file there has.
+  await setSaveMode('default');
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  await eventually(() => timelineHas('field-notes.txt'), { what: 'the sent file' });
+  await clickDownload('field-notes.txt');
+  await downloadSays('Downloaded field-notes.txt');
+  await clickDownload('field-notes.txt');
+  await eventually(() => downloaded().includes('field-notes (2).txt') || undefined, {
+    what: 'the second copy',
+  });
+  ['field-notes.txt', 'field-notes (2).txt'].forEach((name) => {
+    assert.equal(sha256(readFileSync(join(downloads, name))), sha256(content), name);
+  });
+
   // An empty file is sent too; Synapse refuses an upload without a length.
   const blank = join(files, 'empty-note.txt');
   writeFileSync(blank, '');
@@ -570,6 +651,25 @@ const run = async () => {
       { what: 'the backend to decrypt the picture' }
     );
   }
+
+  // An encrypted file is saved decrypted by the backend.
+  const sealed = join(files, 'sealed-notes.txt');
+  const sealedContent = `sealed ${new Date().toISOString()}\n`.repeat(200_000);
+  writeFileSync(sealed, sealedContent);
+  await attach(sealed);
+  await attached('sealed-notes.txt');
+  await click('[data-editable-name="RoomInput"]');
+  await typeInto('[data-editable-name="RoomInput"]', ENTER);
+  await clickDownload('sealed-notes.txt');
+  await eventually(() => downloaded().includes('sealed-notes.txt') || undefined, {
+    what: 'the encrypted file saved',
+  });
+  await downloadSays('Downloaded sealed-notes.txt');
+  assert.equal(
+    sha256(readFileSync(join(downloads, 'sealed-notes.txt'))),
+    sha256(sealedContent),
+    'the encrypted file, decrypted'
+  );
 
   // An encrypted video plays from what the backend decrypted.
   if (clip) {

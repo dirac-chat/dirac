@@ -70,6 +70,20 @@ const RETRY_AFTER_SECONDS: u64 = 1;
 /// of the last bytes is cut only on Android (see [`byte_range`]).
 const MAX_RANGE: usize = 4 * 1024 * 1024;
 
+/// The largest body answered whole, where the webview copies every answer
+/// into one array on the Java heap (Android: wry's `Rust.handleRequest`).
+/// A request without `Range` for a larger body is refused with
+/// [`WHOLE_REFUSED`], and the page asks for it in ranges, of [`MAX_RANGE`]
+/// each (`fetchNative` in `mediaClient.ts`). A 500 MB file asked for whole
+/// ended the app with an `OutOfMemoryError`.
+const WHOLE_LIMIT: Option<usize> = if cfg!(target_os = "android") {
+    Some(32 * 1024 * 1024)
+} else {
+    None
+};
+/// The status of that refusal.
+const WHOLE_REFUSED: u16 = 413;
+
 type Body = Arc<Vec<u8>>;
 
 /// A body, or the status and message to fail with.
@@ -90,7 +104,7 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    fn get(&self, key: &str) -> Option<Body> {
+    pub(crate) fn get(&self, key: &str) -> Option<Body> {
         if let Some((k, body)) = &*self.large.lock().unwrap()
             && k == key
         {
@@ -249,17 +263,20 @@ pub(crate) fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String>
 /// The media type to answer with. Only pictures, sound and video say what
 /// they are: anything else is plain bytes, never a page or a script.
 fn content_type(body: &[u8]) -> &'static str {
-    match infer::get(body) {
-        Some(kind)
-            if matches!(
+    playable_type(body).unwrap_or("application/octet-stream")
+}
+
+/// The media type of a picture, a sound or a video, read from its first
+/// bytes; `None` for anything else.
+pub(crate) fn playable_type(body: &[u8]) -> Option<&'static str> {
+    infer::get(body)
+        .filter(|kind| {
+            matches!(
                 kind.matcher_type(),
                 infer::MatcherType::Image | infer::MatcherType::Video | infer::MatcherType::Audio
-            ) =>
-        {
-            kind.mime_type()
-        }
-        _ => "application/octet-stream",
-    }
+            )
+        })
+        .map(|kind| kind.mime_type())
 }
 
 /// The first byte range of a `Range` header, clamped to the body. A range
@@ -511,11 +528,16 @@ pub(crate) async fn respond(
         Ok(body) => body,
         Err((status, message)) => return failure(status, &message),
     };
-    let response = head_or_get(
-        method == tauri::http::Method::HEAD,
-        body_response(&body, range, decrypted),
-        WEBVIEW_SKIPS_TO_RANGE,
-    );
+    let head = method == tauri::http::Method::HEAD;
+    let response = if refuses_whole(head, range, body.len(), WHOLE_LIMIT) {
+        failure(WHOLE_REFUSED, "too large to answer at once; ask for ranges")
+    } else {
+        head_or_get(
+            head,
+            body_response(&body, range, decrypted),
+            WEBVIEW_SKIPS_TO_RANGE,
+        )
+    };
     tracing::debug!(
         %method,
         path = uri.path(),
@@ -528,9 +550,27 @@ pub(crate) async fn respond(
     response
 }
 
+/// Whether a request for a body of `len` bytes is refused for asking for it
+/// whole where answers must stay below `limit` ([`WHOLE_LIMIT`]).
+fn refuses_whole(head: bool, range: Option<&str>, len: usize, limit: Option<usize>) -> bool {
+    !head && range.is_none() && limit.is_some_and(|limit| len > limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_body_is_never_answered_whole_where_the_heap_is_small() {
+        let limit = Some(1000);
+        assert!(refuses_whole(false, None, 1001, limit));
+        assert!(!refuses_whole(false, None, 1000, limit));
+        // Ranges and HEAD are answered, and nothing is refused elsewhere.
+        assert!(!refuses_whole(false, Some("bytes=0-"), 1001, limit));
+        assert!(!refuses_whole(true, None, 1001, limit));
+        assert!(!refuses_whole(false, None, usize::MAX, None));
+        assert_eq!(WHOLE_LIMIT.is_some(), cfg!(target_os = "android"));
+    }
 
     #[test]
     fn reads_downloads_and_thumbnails() {

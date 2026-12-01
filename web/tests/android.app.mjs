@@ -12,6 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,7 +98,7 @@ const page = await webview.page();
 // would: the system pickers are outside the webview. A slow emulator may
 // cover the picker with a "System UI isn't responding" dialog; that one is
 // answered with "Wait" and the search goes on.
-const pressSystemButton = async (label, { timeout }) => {
+const pressSystemButton = async (label, { timeout, press = true }) => {
   const deadline = Date.now() + timeout;
   const tapNode = async (node) => {
     const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
@@ -117,6 +118,7 @@ const pressSystemButton = async (label, { timeout }) => {
     );
     // eslint-disable-next-line no-await-in-loop
     if (wait) await tapNode(wait);
+    else if (node && !press) return;
     // eslint-disable-next-line no-await-in-loop
     else if (node && (await tapNode(node))) return;
     if (Date.now() > deadline) throw new Error(`no ${label} button on screen`);
@@ -128,6 +130,51 @@ const pressSystemButton = async (label, { timeout }) => {
 };
 const shot = async (name) => {
   if (shots) writeFileSync(join(shots, `${name}.png`), await page.screenshot());
+};
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+/** Clicks the Download button of the latest message that shows `name`. */
+const clickDownload = async (name) => {
+  const item = page.locator('[data-testid="timeline"] [data-item-id]', { hasText: name }).last();
+  await item.locator('button', { hasText: /^Download \(/ }).click(PATIENCE);
+};
+/** Waits for the download bar to say `text`. */
+const downloadSays = (text, options = PATIENCE) => page.getByText(text).first().waitFor(options);
+
+/** The files in shared storage whose names start with `prefix`. */
+const onDevice = async (prefix) =>
+  (await phone.shell(`find /sdcard/ -name '${prefix}*' -type f 2>/dev/null`))
+    .toString()
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+
+/**
+ * The file saved in shared storage since `before` (what `onDevice` listed),
+ * by the start of its name (Android's suffix mode gives every download a
+ * short suffix): its path and SHA-256, once it has `size` bytes.
+ */
+const savedOnDevice = async (prefix, size, before, { timeout }) => {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const found = (await onDevice(prefix)).filter((path) => !before.includes(path));
+    if (found.length === 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const [length] = (await phone.shell(`stat -c %s '${found[0]}'`)).toString().split(/\s/);
+      if (Number(length) === size) {
+        // eslint-disable-next-line no-await-in-loop
+        const [hash] = (await phone.shell(`sha256sum '${found[0]}'`)).toString().split(/\s/);
+        return { path: found[0], hash };
+      }
+    }
+    if (found.length > 1) throw new Error(`more than one ${prefix}: ${found.join(', ')}`);
+    if (Date.now() > deadline) throw new Error(`${prefix} was not saved: ${found.join(', ')}`);
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+  }
 };
 
 const run = async () => {
@@ -182,6 +229,13 @@ const run = async () => {
       readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
       writeData: await outcome(write(`${data}/backend/values/probe`)),
       writeConfig: await outcome(write(`${config}/probe`)),
+      // The plugin hands a URL to Android's ContentResolver without its
+      // scope: a file:// URL reached the app's private files that way.
+      writeFileUrl: await outcome(write(`file://${data}/backend/values/probe`)),
+      writeContent: await outcome(
+        write('content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe')
+      ),
+      saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
       openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
     };
@@ -194,6 +248,10 @@ const run = async () => {
   }
   assert.match(probes.exists, /not allowed by ACL/);
   assert.match(probes.openDialog, /not allowed by ACL/);
+  // The page writes nothing anywhere: the backend saves files.
+  ['writeData', 'writeConfig', 'writeFileUrl', 'writeContent', 'saveDialog'].forEach((what) => {
+    assert.match(probes[what], /not allowed by ACL/, `${what}: ${probes[what]}`);
+  });
 
   // Plain http goes only to the hosts the app's network security config
   // names (scripts/prepare-android.mjs). If wry ever gives up on a media
@@ -220,33 +278,6 @@ const run = async () => {
   page.off('requestfailed', onFailed);
   assert.deepEqual(blocked, ['net::ERR_CLEARTEXT_NOT_PERMITTED']);
 
-  // What the system's Save picker hands over (a content:// address) can be
-  // written and read back, as saving a download and reading a share do.
-  await page.evaluate(() => {
-    window.saveProbe = window.__TAURI_INTERNALS__
-      .invoke('plugin:dialog|save', { options: { defaultPath: 'dirac-save-probe.txt' } })
-      .then(
-        (path) => ({ path }),
-        (e) => ({ error: String(e) })
-      );
-  });
-  await pressSystemButton(/^save$/i, PATIENCE);
-  const saved = await page.evaluate(async () => {
-    const { invoke } = window.__TAURI_INTERNALS__;
-    const { path, error } = await window.saveProbe;
-    if (!path) return { error };
-    try {
-      await invoke('plugin:fs|write_file', new TextEncoder().encode('dirac'), {
-        headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
-      });
-      const back = await invoke('plugin:fs|read_file', { path });
-      return { path, text: new TextDecoder().decode(new Uint8Array(back)) };
-    } catch (e) {
-      return { path, error: String(e) };
-    }
-  });
-  assert.match(saved.path ?? '', /^content:\/\//, JSON.stringify(saved));
-  assert.equal(saved.text, 'dirac', JSON.stringify(saved));
   await row.click();
   const timeline = page.getByTestId('timeline');
   await timeline.getByText('morning from the other side').waitFor(PATIENCE);
@@ -606,15 +637,123 @@ const run = async () => {
     assert.equal(stored.length, buffer.length, `${name} arrived at another size`);
     assert.ok(stored === buffer.toString(), `${name} arrived changed`);
   };
-  await sendFile(
-    'phone-notes.txt',
-    Buffer.from(
-      'notes taken on the phone, line after line\n'.repeat(Math.ceil((9 * 1024 * 1024 + 123) / 42))
-    )
+  const notes = Buffer.from(
+    'notes taken on the phone, line after line\n'.repeat(Math.ceil((9 * 1024 * 1024 + 123) / 42))
   );
+  await sendFile('phone-notes.txt', notes);
   // An empty file goes too; Synapse refuses an upload without a length.
   await sendFile('empty-note.txt', Buffer.alloc(0));
   await shot('3-file-sent');
+
+  // Saving: the backend downloads the file and writes it to the place the
+  // system's Save picker, which it opens, returns. The bytes never pass
+  // through the page or the Java heap.
+  const notesBefore = await onDevice('phone-notes');
+  await clickDownload('phone-notes.txt');
+  await pressSystemButton(/^save$/i, PATIENCE);
+  await downloadSays(/^Downloaded phone-notes/);
+  const notesSaved = await savedOnDevice('phone-notes', notes.length, notesBefore, PATIENCE);
+  assert.equal(notesSaved.hash, sha256(notes), notesSaved.path);
+  // Backing out of the picker saves nothing.
+  await clickDownload('phone-notes.txt');
+  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+  await phone.shell('input keyevent 4');
+  await downloadSays(/^Cancelled phone-notes/);
+  await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
+
+  // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
+  // <size>", a WebM video put on the homeserver beforehand: the test
+  // servers refuse uploads that large). It plays and seeks as a video, and
+  // saves whole. Asked for at once, it once ended the app with an
+  // OutOfMemoryError.
+  if (process.env.ANDROID_TEST_LARGE) {
+    const [mxc, hash, size] = process.env.ANDROID_TEST_LARGE.split(' ');
+    const length = Number(size);
+    await friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.video',
+      body: 'large-pattern.webm',
+      url: mxc,
+      info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
+    });
+    const watched = await page.waitForFunction(
+      () => {
+        const rows = Array.from(
+          document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+        );
+        const item = rows.filter((r) => r.innerText.includes('large-pattern.webm')).pop();
+        const player = item?.querySelector('video');
+        if (item && !player) {
+          Array.from(item.querySelectorAll('button'))
+            .find((button) => button.innerText.trim() === 'Watch')
+            ?.click();
+        }
+        return player && player.readyState >= 1 ? player.currentSrc || player.src : null;
+      },
+      null,
+      { timeout: 300_000 }
+    );
+    const media = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media')
+    );
+    assert.ok((await watched.jsonValue()).startsWith(media));
+    const seeks = await page.evaluate(async () => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'));
+      const player = rows
+        .filter((r) => r.innerText.includes('large-pattern.webm'))
+        .pop()
+        .querySelector('video');
+      player.muted = true;
+      const seekTo = (time) =>
+        new Promise((resolve) => {
+          const listening = new AbortController();
+          const done = (value) => {
+            listening.abort();
+            resolve(value);
+          };
+          const { signal } = listening;
+          player.addEventListener('seeked', () => done(Math.round(player.currentTime)), { signal });
+          player.addEventListener('error', () => done(`error ${player.error?.code}`), { signal });
+          setTimeout(() => done(`stuck at ${player.currentTime}`), 120_000);
+          player.currentTime = time;
+        });
+      return { end: await seekTo(290), middle: await seekTo(150), duration: player.duration };
+    });
+    console.log(`large video seeks: ${JSON.stringify(seeks)}`);
+    assert.equal(seeks.end, 290);
+    assert.equal(seeks.middle, 150);
+    // A whole-file request for it is refused by the backend and asked for
+    // in ranges by the page, so that no answer fills the Java heap.
+    const whole = await page.evaluate(
+      async ([scheme, account, address]) => {
+        const [, server, id] = address.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+        const response = await fetch(
+          `${scheme}${encodeURIComponent(account)}/download/${server}/${id}`
+        );
+        return { status: response.status };
+      },
+      [media, me.userId, mxc]
+    );
+    assert.equal(whole.status, 413);
+
+    await friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.file',
+      body: 'large-copy.webm',
+      url: mxc,
+      info: { mimetype: 'video/webm', size: length },
+    });
+    const largeBefore = await onDevice('large-copy');
+    await clickDownload('large-copy.webm');
+    await pressSystemButton(/^save$/i, { timeout: 600_000 });
+    await downloadSays(/^Downloaded large-copy/, { timeout: 600_000 });
+    const largeSaved = await savedOnDevice('large-copy', length, largeBefore, {
+      timeout: 120_000,
+    });
+    assert.equal(largeSaved.hash, hash, largeSaved.path);
+    const pid = (await phone.shell(`pidof ${pkg}`)).toString().trim();
+    assert.ok(pid, 'the app is still running');
+  } else {
+    console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
+  }
 };
 
 try {

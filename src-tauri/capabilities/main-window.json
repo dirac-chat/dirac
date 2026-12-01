@@ -1,7 +1,7 @@
 {
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "main-window",
-    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, open safe external links in the system browser, and write a file where the user chose to save it. No file system scope is granted: the Save dialog (the only dialog the page may open) allows the one path the user picked, and the app's own directories (where the backend keeps account data and keys) are denied outright, hidden entries included (see plugins.fs in tauri.conf.json).",
+    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
     "platforms": [
         "linux",
         "macOS",
@@ -14,24 +14,6 @@
         "core:default",
         "dirac-host-tauri:default",
         "opener:default",
-        "dialog:allow-save",
-        "fs:allow-write-file",
-        "fs:deny-default",
-        {
-            "identifier": "fs:scope",
-            "deny": [
-                "$APPCONFIG",
-                "$APPCONFIG/**",
-                "$APPDATA",
-                "$APPDATA/**",
-                "$APPLOCALDATA",
-                "$APPLOCALDATA/**",
-                "$APPCACHE",
-                "$APPCACHE/**",
-                "$APPLOG",
-                "$APPLOG/**"
-            ]
-        },
         {
             "identifier": "http:default",
             "allow": [

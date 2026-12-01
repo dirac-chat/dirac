@@ -1296,6 +1296,8 @@ dependencies = [
 name = "dirac-core"
 version = "0.0.0"
 dependencies = [
+ "aes",
+ "ctr",
  "dirac-protocol",
  "eyeball",
  "eyeball-im",
@@ -1306,6 +1308,7 @@ dependencies = [
  "mime",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
  "unicode-normalization",
@@ -1326,6 +1329,8 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
  "tauri-plugin-opener",
  "tokio",
  "tracing",

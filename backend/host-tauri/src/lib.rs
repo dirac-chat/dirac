@@ -16,8 +16,12 @@
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
+//!
+//! Files are saved to disk by `download`, `save` and `cancel_save`
+//! ([`save`]): the page names what to save, never where.
 
 mod media;
+mod save;
 
 use std::{
     collections::HashMap,
@@ -86,6 +90,7 @@ struct HostState {
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
     media: media::Cache,
+    saves: save::Saves,
 }
 
 impl HostState {
@@ -120,6 +125,7 @@ impl HostState {
             .unwrap()
             .insert(label.to_owned(), Attached { number, connection });
         self.drop_partial(label);
+        self.saves.drop_window(label);
         // The window reloaded: what the old page had open goes.
         if let Some(old) = old {
             old.connection.close();
@@ -130,6 +136,7 @@ impl HostState {
     fn disconnect(&self, label: &str) {
         let old = self.connections.lock().unwrap().remove(label);
         self.drop_partial(label);
+        self.saves.drop_window(label);
         if let Some(old) = old {
             old.connection.close();
         }
@@ -183,7 +190,7 @@ impl HostState {
         Ok(FileRef { id })
     }
 
-    fn new(host: DirHost) -> Self {
+    fn new(host: DirHost, downloads: PathBuf) -> Self {
         Self {
             host: Arc::new(host),
             backend: OnceCell::new(),
@@ -192,6 +199,7 @@ impl HostState {
             next_file: AtomicU64::new(1),
             partial: Mutex::new(HashMap::new()),
             media: media::Cache::default(),
+            saves: save::Saves::new(downloads),
         }
     }
 
@@ -291,6 +299,59 @@ async fn stage<R: Runtime>(
     )
 }
 
+/// Downloads the attachment at `src`, a `dirac-media` address, for `save`,
+/// under the ID `id` the page chose. Progress arrives on `progress`. Answers
+/// when the file is complete, with its size and, for pictures, sound and
+/// video, its media type.
+#[tauri::command]
+async fn download<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    id: String,
+    src: String,
+    progress: Channel<save::Progress>,
+) -> Result<save::Downloaded, String> {
+    let backend = state.backend().await?;
+    state
+        .saves
+        .download(&backend, &state.media, webview.label(), &id, &src, |p| {
+            let _ = progress.send(p);
+        })
+        .await
+}
+
+/// Saves the download `id`, or, when `staged` is given, the file the page
+/// staged under that ID, as `name`: where the user picks in the Save dialog,
+/// or with `destination: "downloads"` in the download folder where the
+/// platform allows. Answers `"saved"`, or `"dismissed"` when the user closed
+/// the dialog.
+#[tauri::command]
+async fn save<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    id: Option<String>,
+    staged: Option<String>,
+    name: String,
+    destination: save::Destination,
+) -> Result<save::Saved, String> {
+    let content = match (id, staged) {
+        (Some(id), None) => state.saves.take_download(webview.label(), &id)?,
+        (None, Some(staged)) => save::Content::Bytes(
+            dirac_core::host::Host::take_file(state.host.as_ref(), &staged)
+                .await
+                .ok_or_else(|| format!("no file {staged} was staged"))?,
+        ),
+        _ => return Err("name either a download or a staged file".to_owned()),
+    };
+    save::save(&webview, content, &name, destination).await
+}
+
+/// Stops the download `id`, or drops it if it waits to be saved.
+#[tauri::command]
+fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostState>, id: String) {
+    state.saves.cancel(webview.label(), &id);
+}
+
 fn default_device_name() -> String {
     let os = match std::env::consts::OS {
         "windows" => "Windows",
@@ -306,7 +367,14 @@ fn default_device_name() -> String {
 /// The plugin. The backend starts with the app and runs until it exits.
 pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
     Builder::new(NAME)
-        .invoke_handler(tauri::generate_handler![connect, send, stage])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            send,
+            stage,
+            download,
+            save,
+            cancel_save
+        ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let work = async move {
@@ -343,7 +411,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                         .open_url(url, None::<&str>)
                         .map_err(|error| error.to_string())
                 }));
-            app.manage(HostState::new(host));
+            // Downloads wait in the cache until they are saved.
+            let downloads = app.path().app_cache_dir()?.join("downloads");
+            let state = HostState::new(host, downloads);
+            state.saves.clean();
+            app.manage(state);
             // Accounts start syncing with the app, before any window asks.
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -392,7 +464,10 @@ mod tests {
             dirac_core::util::random_id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        (HostState::new(DirHost::new(&dir, "Dirac test")), dir)
+        (
+            HostState::new(DirHost::new(&dir, "Dirac test"), dir.join("downloads")),
+            dir,
+        )
     }
 
     #[tokio::test]

@@ -18,8 +18,18 @@ import {
   downloadMediaWithProgress,
   tokenForSameOrigin,
 } from '../utils/matrix';
-import { getTauriFetch, isTauriApp, saveFile } from '../utils/desktop';
-import { mayRetryOutsideWebview, nativeDecryptingSrc } from '../utils/media/mediaClient';
+import { getTauriFetch, isTauriApp, nativeDestinationFor, saveFile } from '../utils/desktop';
+import {
+  isNativeMediaSrc,
+  mayRetryOutsideWebview,
+  nativeDecryptingSrc,
+} from '../utils/media/mediaClient';
+import {
+  nativeCancelSave,
+  nativeDownload,
+  nativeSaveBytes,
+  nativeSaveDownload,
+} from '../utils/nativeSave';
 import { resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
@@ -72,6 +82,17 @@ export type StartDownloadParams = {
   // Original media URL for name/extension derivation (defaults to `src`).
   nameUrl?: string;
   kind?: 'image' | 'file';
+};
+
+/**
+ * The address the apps' backend downloads an attachment from, decrypting it
+ * when `encInfo` is given; undefined when the page must fetch it itself (a
+ * picture it already holds, a link preview's image from another site).
+ */
+const nativeDownloadSrc = (params: StartDownloadParams): string | undefined => {
+  if (!isNativeMediaSrc(params.src)) return undefined;
+  if (!params.encInfo) return params.src;
+  return nativeDecryptingSrc(params.src, params.encInfo);
 };
 
 export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
@@ -147,43 +168,63 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
         ...tasks,
       ]);
 
-      const run = async () => {
-        try {
-          // The backend decrypts an encrypted file itself when it serves it.
-          const decrypting = params.encInfo
-            ? nativeDecryptingSrc(params.src, params.encInfo)
-            : undefined;
-          const src = decrypting ?? params.src;
-          const downloaded = await fetchNativeMedia(
-            src,
-            tokenForSameOrigin(src, mx.getHomeserverUrl(), mx.getAccessToken()),
-            controller.signal,
-            ({ received, total }) => updateTask(id, { received, total })
-          );
+      const nameFor = (mimeType: string | undefined) =>
+        resolveDownloadName({
+          filename: params.filename,
+          body: params.body,
+          mimeType,
+          url: params.nameUrl ?? params.src,
+          stableId: params.stableId,
+          kind: params.kind ?? 'image',
+          suffixMode,
+        });
 
-          let blob = downloaded;
-          if (decrypting) {
-            blob = downloaded.slice(0, downloaded.size, params.mimeType ?? FALLBACK_MIMETYPE);
-          } else if (params.encInfo) {
-            blob = await decryptFile(
+      // The backend downloads the attachment to disk and saves it where the
+      // user picks: the file never passes through the page.
+      const runNative = async (src: string): Promise<boolean> => {
+        const cancel = () => {
+          nativeCancelSave(id).catch(() => undefined);
+        };
+        controller.signal.addEventListener('abort', cancel);
+        try {
+          const downloaded = await nativeDownload(id, src, ({ received, total }) =>
+            updateTask(id, { received, total: total ?? undefined })
+          );
+          const name = nameFor(downloaded.contentType ?? params.mimeType);
+          updateTask(id, { filename: name, received: downloaded.size, total: downloaded.size });
+          if (controller.signal.aborted) throw new Error('cancelled');
+          return (await nativeSaveDownload(id, name, nativeDestinationFor(saveMode))) === 'saved';
+        } finally {
+          controller.signal.removeEventListener('abort', cancel);
+        }
+      };
+
+      // Media the page fetches itself, then hands to the backend to save.
+      const runInPage = async (): Promise<boolean> => {
+        const downloaded = await fetchNativeMedia(
+          params.src,
+          tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken()),
+          controller.signal,
+          ({ received, total }) => updateTask(id, { received, total })
+        );
+
+        const blob = params.encInfo
+          ? await decryptFile(
               await downloaded.arrayBuffer(),
               params.mimeType ?? FALLBACK_MIMETYPE,
               params.encInfo
-            );
-          }
+            )
+          : downloaded;
 
-          const name = resolveDownloadName({
-            filename: params.filename,
-            body: params.body,
-            mimeType: blob.type || params.mimeType,
-            url: params.nameUrl ?? params.src,
-            stableId: params.stableId,
-            kind: params.kind ?? 'image',
-            suffixMode,
-          });
-          updateTask(id, { filename: name });
+        const name = nameFor(blob.type || params.mimeType);
+        updateTask(id, { filename: name });
+        return (await nativeSaveBytes(blob, name, nativeDestinationFor(saveMode))) === 'saved';
+      };
 
-          const saved = await saveFile(blob, name, { mode: saveMode });
+      const run = async () => {
+        try {
+          const nativeSrc = nativeDownloadSrc(params);
+          const saved = nativeSrc ? await runNative(nativeSrc) : await runInPage();
           if (!saved) {
             // User dismissed the native Save As picker — treat as a cancel.
             updateTask(id, { status: 'cancelled' });
@@ -198,7 +239,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
           } else {
             updateTask(id, {
               status: 'error',
-              error: err instanceof Error ? err.message : 'Download failed',
+              error: err instanceof Error ? err.message : String(err ?? 'Download failed'),
             });
           }
         } finally {
