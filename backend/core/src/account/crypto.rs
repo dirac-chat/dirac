@@ -68,10 +68,16 @@ impl Active {
             .map_err(recovery_error)
     }
 
+    /// Sets recovery up, with a key backup unless the user turned the
+    /// backup off, here or in another client. The SDK would otherwise make
+    /// one and record the backup as turned on.
     pub(super) async fn enable_recovery(
         &self,
         params: EnableRecoveryParams,
     ) -> Result<RecoveryKey> {
+        if self.backup_turned_off().await? {
+            return self.recovery_without_backup(params.passphrase).await;
+        }
         let recovery = self.client.encryption().recovery();
         let enable = recovery.enable();
         let recovery_key = match params.passphrase.as_deref() {
@@ -276,9 +282,9 @@ impl Active {
         self.recovery_with_new_backup(passphrase).await
     }
 
-    /// Recovery that holds the identity's keys only. The SDK goes by the
-    /// unstable event alone: it would otherwise make a backup of its own,
-    /// and count recovery as incomplete without one.
+    /// Recovery that holds the identity's keys only. The SDK counts it as
+    /// complete only while it reads the backup as turned off; the setting
+    /// is written in its unstable form too, for clients that read only that.
     async fn recovery_without_backup(&self, passphrase: Option<String>) -> Result<RecoveryKey> {
         let content = Raw::new(&json!({ "disabled": true }))
             .context("writing the key backup setting")?

@@ -5529,8 +5529,8 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
             with_password
         ),
     );
-    let refused = match (one, two) {
-        (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
+    let (recovery_key, refused) = match (one, two) {
+        (Ok(key), Err(refused)) | (Err(refused), Ok(key)) => (key.recovery_key, refused),
         other => panic!("one reset and one refusal: {other:?}"),
     };
     assert_eq!(refused.code, ErrorCode::Cancelled, "{refused:?}");
@@ -5550,6 +5550,78 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     assert_eq!(disabled, json!({ "disabled": true }));
     ui.wait(session, "recovery without a key backup", settled)
         .await;
+
+    // A fourth device opens recovery; it has no key backup to connect to.
+    let fourth_dir = data_dir("export-fourth");
+    let fourth_backend = start(&fourth_dir).await;
+    let mut fourth = Ui::connect(&fourth_backend);
+    assert_eq!(login(&mut fourth, homeserver, account).await, heidi);
+    let fourth_session = fourth
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device's recovery", |r| {
+            (r.value["recovery"] == "incomplete").then_some(())
+        })
+        .await;
+    fourth
+        .request::<p::CryptoRecover>(Some(&heidi), RecoverParams { key: recovery_key })
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device to be verified", settled)
+        .await;
+
+    // Another client turns recovery off as well, which the fourth device
+    // finds when it next starts. Setting recovery up there again keeps the
+    // key backup off, as the user left it.
+    fourth
+        .request::<p::RawRequest>(
+            Some(&heidi),
+            raw(
+                "PUT",
+                format!(
+                    "/_matrix/client/v3/user/{heidi}/account_data/m.secret_storage.default_key"
+                ),
+                Some(json!({})),
+            ),
+        )
+        .await;
+    drop(fourth);
+    fourth_backend.shutdown().await;
+    drop(fourth_backend);
+    let fourth_backend = start(&fourth_dir).await;
+    let mut fourth = Ui::connect(&fourth_backend);
+    let fourth_session = fourth
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    fourth
+        .wait(fourth_session, "recovery to be off", |r| {
+            (r.value["recovery"] == "disabled" && r.value["verified"] == true).then_some(())
+        })
+        .await;
+    fourth
+        .request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
+        .await;
+    fourth
+        .wait(
+            fourth_session,
+            "recovery again, without a key backup",
+            settled,
+        )
+        .await;
+    let (backup, default_key) = backup_and_recovery(&mut fourth, &heidi).await;
+    assert!(backup.is_null(), "no key backup: {backup}");
+    assert!(default_key["key"].is_string(), "recovery: {default_key}");
+    let setting = raw_get(
+        &mut fourth,
+        &heidi,
+        format!("/_matrix/client/v3/user/{heidi}/account_data/m.key_backup"),
+    )
+    .await;
+    assert_eq!(setting, json!({ "enabled": false }));
+    drop(fourth);
+    fourth_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&fourth_dir);
 
     drop(ui);
     drop(other_window);
