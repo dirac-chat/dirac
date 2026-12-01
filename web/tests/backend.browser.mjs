@@ -38,6 +38,12 @@ const PATIENCE = 60_000;
 const uploads = { held: undefined, seen: 0 };
 const proxy = http.createServer((incoming, outgoing) => {
   const target = new URL(incoming.url, upstream);
+  // Without a well-known file, the accounts stay on the proxy's address.
+  if (target.pathname.startsWith('/.well-known/')) {
+    outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
+    outgoing.end();
+    return;
+  }
   const forward = () => {
     const request = http.request(
       target,
@@ -240,6 +246,17 @@ try {
   );
   const local = echo.items.find((i) => i.body?.content?.body === 'held.png');
   assert.equal(local.sendState.t, 'pending');
+  // The file went to the proxy, which holds it: the item says so.
+  const progressed = await until(first, aliceTimeline, 'the upload progress', (s) =>
+    s.items.some(
+      (i) =>
+        i.body?.content?.body === 'held.png' &&
+        i.sendState?.progress?.total > 0 &&
+        i.sendState.progress.current === i.sendState.progress.total
+    )
+  );
+  assert.equal(uploads.seen, 1);
+  const { progress } = progressed.items.find((i) => i.body?.content?.body === 'held.png').sendState;
   assert.equal(local.body.content.info.w, 50);
   const slot = (
     await until(first, accountsSub, 'the slots', (s) => s.items.length === 2)
@@ -677,6 +694,7 @@ try {
       twoRemovalsAtOnce: true,
       unfinishedLoginKeptWhileRun: true,
       localMedia: true,
+      uploadProgress: progress,
     })
   );
   await context.close();

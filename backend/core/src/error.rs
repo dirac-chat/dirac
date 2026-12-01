@@ -66,7 +66,9 @@ fn from_http(error: &HttpError) -> BackendError {
         };
     }
     match error {
-        HttpError::Reqwest(_) => BackendError::new(ErrorCode::Network, message),
+        HttpError::Reqwest(_) | HttpError::Transport(_) => {
+            BackendError::new(ErrorCode::Network, message)
+        }
         _ => BackendError::internal(message),
     }
 }
