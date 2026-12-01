@@ -784,33 +784,32 @@ struct Sent {
     /// the counts include what comes after this event, not only what came
     /// before it.
     at: Option<OwnedEventId>,
+    /// The read receipt the room had when they came. Counts from before the
+    /// receipt moved are not about it.
+    receipt: Option<OwnedEventId>,
     /// The sync they came with.
     sync: u64,
 }
 
 impl Sent {
-    /// Takes in what a sync said about a room: the counts it gave and the
-    /// newest event it delivered, if any. Counts that came again with no new
-    /// event are the same counts, as old as the first time.
+    /// Takes in what a sync said about a room: the counts it gave, the newest
+    /// event it delivered, if any, and the room's receipt after it. Counts
+    /// that came again with no new event are the same counts, as old as the
+    /// first time and about the same receipt.
     fn update(
         sent: Option<&Sent>,
         counts: Counts,
         newest: Option<OwnedEventId>,
+        receipt: Option<OwnedEventId>,
         sync: u64,
     ) -> Sent {
+        let at = newest.or_else(|| sent.and_then(|sent| sent.at.clone()));
         match sent {
-            Some(sent) if newest.is_none() || newest == sent.at => Sent {
-                counts,
-                at: sent.at.clone(),
-                sync: if counts == sent.counts {
-                    sent.sync
-                } else {
-                    sync
-                },
-            },
+            Some(sent) if sent.at == at && sent.counts == counts => sent.clone(),
             _ => Sent {
                 counts,
-                at: newest,
+                at,
+                receipt,
                 sync,
             },
         }
@@ -827,12 +826,14 @@ impl Sent {
 /// come only with the next sync, and the room's own count catches up when
 /// those arrive. They are no floor once later events are held, nor in an
 /// encrypted room, where the homeserver counts events the rules leave out
-/// and cannot see mentions. Counts still above the room's after
+/// and cannot see mentions, nor once the receipt has moved since they came
+/// (a room marked as read). Counts still above the room's after
 /// `SENT_FOR_SYNCS` more syncs are not about events to come: what they count
 /// beyond the room becomes the excess, taken off later counts until the
 /// receipt moves.
 fn held_counts(
     own: Counts,
+    receipt: &EventId,
     sent: Option<&Sent>,
     excess: Counts,
     newest: Option<&EventId>,
@@ -842,7 +843,8 @@ fn held_counts(
     let Some(sent) = sent.filter(|_| !encrypted) else {
         return (own, None);
     };
-    if sent.at.is_none() || sent.at.as_deref() != newest {
+    if sent.at.is_none() || sent.at.as_deref() != newest || sent.receipt.as_deref() != Some(receipt)
+    {
         return (own, None);
     }
     let floor = sent.counts.minus(excess);
@@ -917,10 +919,15 @@ impl Default for Chases {
 }
 
 impl Chases {
-    /// Takes in a sync's counts: for each room, the homeserver's counts and
-    /// the newest event the sync delivered. Rooms whose counts from an
-    /// earlier sync stop being a floor now are counted again too.
-    fn take_in(&self, updates: &RoomUpdates) -> Vec<OwnedRoomId> {
+    /// Takes in a sync's counts: for each room, the homeserver's counts, the
+    /// newest event the sync delivered and the room's receipt after it
+    /// (`receipt_of`). Rooms whose counts from an earlier sync stop being a
+    /// floor now are counted again too.
+    fn take_in(
+        &self,
+        updates: &RoomUpdates,
+        receipt_of: impl Fn(&RoomId) -> Option<OwnedEventId>,
+    ) -> Vec<OwnedRoomId> {
         let sync = self.syncs.fetch_add(1, Ordering::Relaxed) + 1;
         let mut sent = self.sent.lock().unwrap();
         for (room_id, update) in &updates.joined {
@@ -937,7 +944,8 @@ impl Chases {
                 .iter()
                 .rev()
                 .find_map(|event| event.event_id().map(ToOwned::to_owned));
-            let updated = Sent::update(sent.get(room_id), counts, newest, sync);
+            let receipt = receipt_of(room_id);
+            let updated = Sent::update(sent.get(room_id), counts, newest, receipt, sync);
             sent.insert(room_id.clone(), updated);
         }
         for room_id in updates.left.keys() {
@@ -989,7 +997,8 @@ impl Chases {
         let sent = self.sent.lock().unwrap().get(room_id).cloned();
         let excess = self.excess(room_id, Some(receipt));
         let sync = self.syncs.load(Ordering::Relaxed);
-        let (shown, found) = held_counts(own, sent.as_ref(), excess, newest, sync, encrypted);
+        let (shown, found) =
+            held_counts(own, receipt, sent.as_ref(), excess, newest, sync, encrypted);
         if let Some(found) = found {
             self.excess
                 .lock()
@@ -1133,7 +1142,10 @@ pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Recei
         let touched = match updates.recv().await {
             // Syncs of the encryption, which carry no rooms, do not count.
             Ok(updates) if updates.iter_all_room_ids().next().is_none() => continue,
-            Ok(updates) => Some(chases.take_in(&updates)),
+            Ok(updates) => Some(chases.take_in(&updates, |room_id| {
+                let room = active.client.get_room(room_id)?;
+                room.read_receipts().latest_active.map(|r| r.event_id)
+            })),
             Err(RecvError::Lagged(missed)) => {
                 // Counts that came with the missed syncs are not known: what
                 // was taken in before is older than it looks, and goes.
@@ -1655,15 +1667,17 @@ mod tests {
     fn the_homeservers_count_holds_until_later_events_arrive() {
         let at = matrix_sdk::ruma::event_id!("$at:example.org");
         let later = matrix_sdk::ruma::event_id!("$later:example.org");
+        let read = matrix_sdk::ruma::event_id!("$read:example.org");
         // The sync delivered up to `$at` and counted one message more.
         let sent = Sent {
             counts: counts(122, 0),
             at: Some(at.to_owned()),
+            receipt: Some(read.to_owned()),
             sync: 7,
         };
         let none = Counts::default();
         let held = |own, newest, sync, encrypted| {
-            held_counts(own, Some(&sent), none, Some(newest), sync, encrypted)
+            held_counts(own, read, Some(&sent), none, Some(newest), sync, encrypted)
         };
         assert_eq!(held(counts(121, 0), at, 7, false), (counts(122, 0), None));
         assert_eq!(held(counts(121, 0), at, 8, false), (counts(122, 0), None));
@@ -1685,6 +1699,7 @@ mod tests {
         assert_eq!(
             held_counts(
                 counts(121, 0),
+                read,
                 Some(&sent),
                 counts(1, 0),
                 Some(at),
@@ -1699,8 +1714,21 @@ mod tests {
             ..sent.clone()
         };
         assert_eq!(
-            held_counts(counts(121, 0), Some(&unplaced), none, Some(at), 7, false),
+            held_counts(
+                counts(121, 0),
+                read,
+                Some(&unplaced),
+                none,
+                Some(at),
+                7,
+                false
+            ),
             (counts(121, 0), None)
+        );
+        // Nor are counts from before the room was marked as read.
+        assert_eq!(
+            held_counts(counts(0, 0), at, Some(&sent), none, Some(at), 7, false),
+            (counts(0, 0), None)
         );
     }
 
@@ -1708,16 +1736,27 @@ mod tests {
     fn counts_sent_again_without_new_events_keep_their_age() {
         let at = matrix_sdk::ruma::event_id!("$at:example.org");
         let later = matrix_sdk::ruma::event_id!("$later:example.org");
-        let first = Sent::update(None, counts(3, 0), Some(at.to_owned()), 1);
+        let read = || Some(matrix_sdk::ruma::event_id!("$read:example.org").to_owned());
+        let moved_on = || Some(at.to_owned());
+        let first = Sent::update(None, counts(3, 0), Some(at.to_owned()), read(), 1);
         assert_eq!(first.at.as_deref(), Some(at));
-        // The same counts again with a receipt or a typing notice.
-        let again = Sent::update(Some(&first), counts(3, 0), None, 2);
+        // The same counts again with a typing notice, or with the receipt
+        // moved: they were counted before it moved.
+        let again = Sent::update(Some(&first), counts(3, 0), None, read(), 2);
+        assert_eq!(again, first);
+        let again = Sent::update(Some(&first), counts(3, 0), None, moved_on(), 2);
         assert_eq!(again, first);
         // New counts without new events are new.
-        let raised = Sent::update(Some(&first), counts(4, 0), None, 3);
+        let raised = Sent::update(Some(&first), counts(4, 0), None, read(), 3);
         assert_eq!((raised.at.as_deref(), raised.sync), (Some(at), 3));
         // New events move the place, whatever the counts.
-        let moved = Sent::update(Some(&raised), counts(4, 0), Some(later.to_owned()), 4);
+        let moved = Sent::update(
+            Some(&raised),
+            counts(4, 0),
+            Some(later.to_owned()),
+            read(),
+            4,
+        );
         assert_eq!((moved.at.as_deref(), moved.sync), (Some(later), 4));
     }
 
