@@ -220,7 +220,9 @@ pub(crate) fn retained(mut traits: Traits, current: &Value, me: &Me<'_>, rules: 
 /// The traits less a mention of the whole room, for a sender who may not
 /// notify the room: the `notifications.room` power level, as the push rule
 /// `.m.rule.roomnotif` of the specification asks of `@room`, and as the
-/// homeserver's push rules ask of it too.
+/// homeserver's push rules ask of it too. `power` is `None` while the room's
+/// state has not arrived: nobody is known to be allowed then, and the room
+/// is counted again once it arrives.
 pub(crate) fn from_sender(
     mut traits: Traits,
     sender: &str,
@@ -228,8 +230,7 @@ pub(crate) fn from_sender(
 ) -> Traits {
     let may = match (power, UserId::parse(sender)) {
         (Some(power), Ok(sender)) => power.user_can_trigger_room_notification(&sender),
-        // Nothing known that says otherwise.
-        _ => true,
+        _ => false,
     };
     if !may {
         traits
@@ -738,12 +739,21 @@ impl Matcher {
         self.renamed.send_modify(|n| *n += 1);
     }
 
-    /// The room's power levels, looked up when not known.
+    /// The room's power levels, looked up when not known; `None` while its
+    /// state has not arrived. A room without a power levels event has the
+    /// defaults of the specification (`notifications.room` at 50, its
+    /// creators above everyone in room version 12): its state has arrived
+    /// once its creation is known.
     pub async fn power(&self, room: &matrix_sdk::Room) -> Option<Arc<RoomPowerLevels>> {
         if let Some(power) = self.powers.lock().unwrap().get(room.room_id()) {
             return power.clone();
         }
-        let power = room.power_levels().await.ok().map(Arc::new);
+        let power = match room.power_levels().await {
+            Ok(power) => Some(power),
+            Err(_) if room.creators().is_some() => Some(room.power_levels_or_default().await),
+            Err(_) => None,
+        };
+        let power = power.map(Arc::new);
         self.powers
             .lock()
             .unwrap()
@@ -1214,8 +1224,30 @@ mod tests {
         assert_eq!(anyone.keywords, vec!["tea".to_owned()]);
         let moderator = from_sender(traits(), "@mod:example.org", Some(&power));
         assert_eq!(moderator.kinds, traits().kinds);
-        // Without power levels to go by, nothing is taken away.
+        // Before the room's state arrives, nobody is known to be allowed.
         let unknown = from_sender(traits(), "@guest:example.org", None);
-        assert_eq!(unknown.kinds, traits().kinds);
+        assert_eq!(unknown.kinds, vec![MatchKind::UserMention]);
+        // Without a power levels event, the defaults apply: only the
+        // creators may in room version 12, at 100 or above everyone.
+        let creator = matrix_sdk::ruma::owned_user_id!("@creator:example.org");
+        let absent = RoomPowerLevels::new(
+            matrix_sdk::ruma::events::room::power_levels::RoomPowerLevelsSource::None,
+            &AuthorizationRules::V12,
+            [creator.clone()],
+        );
+        let guest = from_sender(traits(), "@guest:example.org", Some(&absent));
+        assert_eq!(guest.kinds, vec![MatchKind::UserMention]);
+        let creates = from_sender(traits(), creator.as_str(), Some(&absent));
+        assert_eq!(creates.kinds, traits().kinds);
+        let older = RoomPowerLevels::new(
+            matrix_sdk::ruma::events::room::power_levels::RoomPowerLevelsSource::None,
+            &AuthorizationRules::V1,
+            [creator.clone()],
+        );
+        assert_eq!(i64::from(older.notifications.room), 50);
+        let first = from_sender(traits(), creator.as_str(), Some(&older));
+        assert_eq!(first.kinds, traits().kinds);
+        let guest = from_sender(traits(), "@guest:example.org", Some(&older));
+        assert_eq!(guest.kinds, vec![MatchKind::UserMention]);
     }
 }
