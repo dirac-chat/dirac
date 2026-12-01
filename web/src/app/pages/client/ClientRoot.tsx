@@ -117,6 +117,52 @@ function ClientRootOptions() {
   );
 }
 
+/** Shown when signing out or removing an account stopped part way. */
+function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
+  const backend = useAppBackend();
+  const [state, remove] = useAsyncCallback<void, Error, []>(
+    useCallback(() => removeAccount(backend, summary.account), [backend, summary.account])
+  );
+
+  return (
+    <SplashScreen>
+      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
+        <Dialog>
+          <Box
+            direction="Column"
+            gap="400"
+            style={{ padding: config.space.S400 }}
+            data-testid="teardown-unfinished"
+          >
+            <Text>
+              {`${
+                summary.userId ?? 'This account'
+              } is signed out, but Dirac could not delete everything it stored for it on this device. Try again to finish removing it.`}
+            </Text>
+            {state.status === AsyncStatus.Error && (
+              <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
+            )}
+            <Button
+              variant="Primary"
+              onClick={remove}
+              disabled={state.status === AsyncStatus.Loading}
+              before={
+                state.status === AsyncStatus.Loading && (
+                  <Spinner variant="Primary" fill="Solid" size="200" />
+                )
+              }
+            >
+              <Text as="span" size="B400">
+                Try Again
+              </Text>
+            </Button>
+          </Box>
+        </Dialog>
+      </Box>
+    </SplashScreen>
+  );
+}
+
 /** Shown when a stored session cannot be used any more. */
 function SessionEnded({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
@@ -200,6 +246,9 @@ export function ClientRoot({ children }: ClientRootProps) {
   const active = pickActiveAccount(accounts, backend.lastActive);
 
   if (!active) return <Navigate to={getLoginPath()} replace />;
+  if (active.attention === 'teardownUnfinished') {
+    return <TeardownUnfinished summary={active} />;
+  }
   if (active.phase === 'failed' || active.attention === 'loggedOut') {
     return <SessionEnded summary={active} />;
   }

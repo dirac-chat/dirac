@@ -67,17 +67,47 @@ use crate::{
     host::Host,
 };
 
+pub use auth::{end_unended, has_unended, stranded_key, wipe_stored};
+
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
 #[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 'static {
-    /// Records that `slot` is signed in as `user_id`. Fails `conflict` when
-    /// another account on this device is that user.
-    async fn claim(&self, slot: &str, user_id: &str) -> Result<()>;
+    /// Records that `slot` is signed in as `user_id`, for the login
+    /// `attempt`. Fails `conflict` when another account on this device is
+    /// that user.
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()>;
 
-    /// Gives the slot's user up: the slot is a blank login again.
-    async fn release(&self, slot: &str) -> Result<()>;
+    /// Gives the slot's user up: the slot is a blank login again. With an
+    /// `attempt`, only if the claim is still that login's.
+    async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()>;
+}
+
+/// Whether an account may still start, and if not, why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    Open,
+    /// The process is exiting: what is stored stays for the next run.
+    ShutDown,
+    /// The account is being removed: nothing of it is to stay.
+    Removed,
+}
+
+impl Closing {
+    fn error(self) -> Option<BackendError> {
+        match self {
+            Closing::Open => None,
+            Closing::ShutDown => Some(BackendError::new(
+                ErrorCode::Cancelled,
+                "the account was shut down",
+            )),
+            Closing::Removed => Some(BackendError::new(
+                ErrorCode::Cancelled,
+                "the account is being removed",
+            )),
+        }
+    }
 }
 
 /// What an account is doing, as the rest of the backend waits on it.
@@ -195,9 +225,15 @@ pub(crate) struct Inner {
     pub slot: String,
     claims: Arc<dyn Claims>,
     phase: watch::Sender<Phase>,
-    /// Set once the account is shut down: an activation still under way, a
-    /// restore of the stored session above all, does not start it again.
-    closing: Mutex<bool>,
+    /// Held by whichever of the restore, a login, a registration, a logout,
+    /// the removal or the shutdown is under way: one at a time per slot, so
+    /// that none of them starts on what another is half way through, and
+    /// the slot's claim on its user is only ever the running one's.
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
+    /// Set once the account is shut down or removed: an activation still
+    /// under way, a restore of the stored session above all, does not start
+    /// it again, and a login waiting on the homeserver or the user gives up.
+    closing: watch::Sender<Closing>,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
     /// finish in any order, so a login names the server it is for.
@@ -231,18 +267,29 @@ impl AccountBackend {
             unread: UnreadTotals::default(),
             attention: None,
         };
+        let lifecycle = Arc::new(tokio::sync::Mutex::new(()));
+        // Taken before anything can ask for it: whatever is sent to the
+        // account waits for the restore.
+        let restoring = lifecycle
+            .clone()
+            .try_lock_owned()
+            .expect("nobody else has the lock yet");
         let inner = Arc::new(Inner {
             host,
             slot: slot.to_owned(),
             claims,
             phase: watch::channel(Phase::Starting).0,
-            closing: Mutex::new(false),
+            lifecycle,
+            closing: watch::channel(Closing::Open).0,
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
         });
         let starting = inner.clone();
-        spawn(async move { starting.restore().await });
+        spawn(async move {
+            starting.restore().await;
+            drop(restoring);
+        });
         Self { inner }
     }
 
@@ -339,11 +386,16 @@ impl AccountBackend {
         )
     }
 
-    /// Stops syncing. The stores stay. A restore of the stored session that
-    /// is still under way ends first, without starting the account.
+    /// Stops syncing. The stores stay. A restore or a login under way ends
+    /// first, without starting the account.
     pub async fn shutdown(&self) {
-        *self.inner.closing.lock().unwrap() = true;
-        self.inner.until_restored().await;
+        self.inner.close(Closing::ShutDown);
+        // A logout or a removal can take a while on a slow homeserver. The
+        // process is exiting: past the patience, the sync is stopped
+        // whatever else is under way.
+        let _turn = matrix_sdk::timeout::timeout(self.inner.lifecycle.lock(), STOP_PATIENCE)
+            .await
+            .ok();
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
             stop_sync(&active.sync).await;
@@ -353,8 +405,10 @@ impl AccountBackend {
     }
 
     /// Ends the session on the homeserver if it can, then deletes everything
-    /// this device stored for the account.
-    pub async fn wipe(&self) -> Result<()> {
+    /// this device stored for the account. Says whether the homeserver took
+    /// the end of the session. One that fails part way can be called again
+    /// to finish; the account does not start again either way.
+    pub async fn wipe(&self) -> Result<bool> {
         self.inner.wipe().await
     }
 }
@@ -384,16 +438,43 @@ impl Inner {
         }
     }
 
-    /// Waits for the restore of the stored session to end, however it ends.
-    async fn until_restored(&self) {
-        let mut phase = self.phase.subscribe();
-        let _ = phase
-            .wait_for(|phase| !matches!(phase, Phase::Starting))
-            .await;
+    fn closing(&self) -> bool {
+        *self.closing.borrow() != Closing::Open
     }
 
-    fn closing(&self) -> bool {
-        *self.closing.lock().unwrap()
+    /// Marks the account as going: nothing starts it from now on.
+    fn close(&self, how: Closing) {
+        self.closing.send_if_modified(|closing| {
+            // A removal is not undone by the shutdown that may follow.
+            if *closing == Closing::Removed || *closing == how {
+                return false;
+            }
+            *closing = how;
+            true
+        });
+    }
+
+    /// Runs `work` unless the account is shut down or removed first, in
+    /// which case it is dropped where it stands.
+    async fn unless_closing<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let mut closing = self.closing.subscribe();
+        let closed = async move {
+            match closing.wait_for(|c| *c != Closing::Open).await {
+                Ok(how) => *how,
+                // The account itself is gone.
+                Err(_) => Closing::ShutDown,
+            }
+        };
+        pin_mut!(work, closed);
+        match select(work, closed).await {
+            Either::Left((result, _)) => result,
+            Either::Right((how, _)) => Err(how.error().unwrap_or_else(|| {
+                BackendError::new(ErrorCode::Cancelled, "the account was shut down")
+            })),
+        }
     }
 
     pub(crate) fn update_summary(&self, f: impl FnOnce(&mut AccountSummary)) {

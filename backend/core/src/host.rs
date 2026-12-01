@@ -284,3 +284,93 @@ pub mod native {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod flaky {
+    //! A host for unit tests whose writes and deletions fail on demand.
+
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use dirac_protocol::{Capability, HostKind};
+    use matrix_sdk::async_trait;
+
+    use super::{Host, MediaSession, native::DirHost};
+
+    pub(crate) struct FlakyHost {
+        pub inner: DirHost,
+        /// Saving the value of a key that starts with this fails.
+        pub fail_save: std::sync::Mutex<Option<String>>,
+        pub fail_delete: AtomicBool,
+    }
+
+    impl FlakyHost {
+        pub fn new(dir: &std::path::Path) -> Arc<Self> {
+            Arc::new(Self {
+                inner: DirHost::new(dir, "Dirac test"),
+                fail_save: Default::default(),
+                fail_delete: AtomicBool::new(false),
+            })
+        }
+
+        pub fn fail_saving(&self, prefix: Option<&str>) {
+            *self.fail_save.lock().unwrap() = prefix.map(str::to_owned);
+        }
+
+        pub fn fail_deleting(&self, fail: bool) {
+            self.fail_delete.store(fail, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl Host for FlakyHost {
+        fn kind(&self) -> HostKind {
+            self.inner.kind()
+        }
+
+        fn capabilities(&self) -> Vec<Capability> {
+            self.inner.capabilities()
+        }
+
+        fn device_name(&self) -> String {
+            self.inner.device_name()
+        }
+
+        fn store_location(&self, slot: &str) -> String {
+            self.inner.store_location(slot)
+        }
+
+        async fn delete_stores(&self, slot: &str) -> Result<(), String> {
+            if self.fail_delete.load(Ordering::SeqCst) {
+                return Err("the stores are still open".to_owned());
+            }
+            self.inner.delete_stores(slot).await
+        }
+
+        async fn load(&self, key: &str) -> Result<Option<String>, String> {
+            self.inner.load(key).await
+        }
+
+        async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+            let failing = self.fail_save.lock().unwrap().clone();
+            if failing.is_some_and(|prefix| key.starts_with(&prefix)) {
+                return Err("the disk is full".to_owned());
+            }
+            self.inner.save(key, value).await
+        }
+
+        async fn remove(&self, key: &str) -> Result<(), String> {
+            self.inner.remove(key).await
+        }
+
+        async fn set_media_session(
+            &self,
+            slot: &str,
+            session: Option<MediaSession>,
+        ) -> Result<(), String> {
+            self.inner.set_media_session(slot, session).await
+        }
+    }
+}

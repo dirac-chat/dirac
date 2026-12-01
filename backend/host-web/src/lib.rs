@@ -17,14 +17,15 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use dirac_core::{
-    AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession, account::Claims,
+    AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
+    account::{Claims, wipe_stored},
     app::pending_key,
 };
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppGetState, AppHello, BackendError, Capability, Command, Down, HostKind, Request, Scope,
     Subscribe, Up,
-    accounts::{AccountSummary, BeginLogin},
+    accounts::{AccountSummary, BeginLogin, Removed},
 };
 use futures_util::{
     future::{Either, select},
@@ -65,9 +66,13 @@ const BUS: &str = "dirac-backend";
 /// and their slot.
 const HUB: &str = "dirac-hub";
 const ACCOUNT_PREFIX: &str = "dirac-account-";
-/// How long the hub waits for an account's worker to wipe itself before it
-/// deletes the account's data directly.
+/// How long the hub waits for an account's worker to say it is wiping
+/// itself, before it takes it that no worker runs the account and deletes
+/// the account's data directly.
 const WIPE_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a worker that is wiping its account may take: ending the
+/// session on a slow homeserver, and deleting the stores.
+const WIPING_PATIENCE: Duration = Duration::from_secs(180);
 
 fn js_error(error: JsValue) -> String {
     error
@@ -166,26 +171,34 @@ enum Bus {
     /// The hub started: accounts announce themselves again.
     Hello,
     /// An account's current summary.
-    Summary {
-        summary: AccountSummary,
-    },
-    /// The hub removed an account; its worker wipes itself.
-    Wipe {
-        slot: String,
-    },
+    Summary { summary: AccountSummary },
+    /// The hub removes an account; its worker wipes itself.
+    Wipe { slot: String },
+    /// The account's worker took the `Wipe` up.
+    Wiping { slot: String },
+    /// How the wipe went: the account is kept if it failed.
     Wiped {
         slot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<BackendError>,
+        #[serde(default)]
+        session_ended: bool,
     },
-    /// An account asks the hub to record which user it is signed in as.
+    /// An account asks the hub to record which user it is signed in as,
+    /// for one login.
     Claim {
         slot: String,
         nonce: u32,
         user_id: String,
+        attempt: String,
     },
-    /// An account gives its user up.
+    /// An account gives its user up: that login's claim only, with an
+    /// attempt.
     Release {
         slot: String,
         nonce: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<String>,
     },
     /// The hub's answer to `Claim` or `Release`.
     Claimed {
@@ -239,19 +252,23 @@ impl BusClaims {
 
 #[async_trait(?Send)]
 impl Claims for BusClaims {
-    async fn claim(&self, slot: &str, user_id: &str) -> Result<(), BackendError> {
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<(), BackendError> {
+        // A claim the hub records after this stopped waiting is given up by
+        // the account, by its attempt (see `Inner::start_session`).
         self.ask(|nonce| Bus::Claim {
             slot: slot.to_owned(),
             nonce,
             user_id: user_id.to_owned(),
+            attempt: attempt.to_owned(),
         })
         .await
     }
 
-    async fn release(&self, slot: &str) -> Result<(), BackendError> {
+    async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<(), BackendError> {
         self.ask(|nonce| Bus::Release {
             slot: slot.to_owned(),
             nonce,
+            attempt: attempt.map(str::to_owned),
         })
         .await
     }
@@ -286,8 +303,14 @@ struct Hub {
     host: Arc<dyn Host>,
     app: Arc<AppBackend>,
     channel: RefCell<Option<Channel>>,
-    /// Accounts being removed, waiting for their worker to confirm.
-    wiping: RefCell<HashMap<String, oneshot::Sender<()>>>,
+    /// Accounts being removed, waiting for their worker to take the wipe up
+    /// and then to say how it went.
+    wiping: RefCell<HashMap<String, Wiping>>,
+}
+
+struct Wiping {
+    taken: Option<oneshot::Sender<()>>,
+    done: Option<oneshot::Sender<Result<bool, BackendError>>>,
 }
 
 enum Role {
@@ -443,13 +466,24 @@ fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
                 }
             }
             Bus::Wipe { slot } if slot == account.slot() => {
+                if let Some(channel) = channel.upgrade() {
+                    channel.post(&Bus::Wiping { slot: slot.clone() });
+                }
                 let (channel, account) = (channel.clone(), account.clone());
                 spawn(async move {
-                    if let Err(error) = account.wipe().await {
-                        tracing::error!(%error, "could not wipe the account");
-                    }
+                    let (error, session_ended) = match account.wipe().await {
+                        Ok(ended) => (None, ended),
+                        Err(error) => {
+                            tracing::error!(%error, "could not wipe the account");
+                            (Some(error), false)
+                        }
+                    };
                     if let Some(channel) = channel.upgrade() {
-                        channel.post(&Bus::Wiped { slot });
+                        channel.post(&Bus::Wiped {
+                            slot,
+                            error,
+                            session_ended,
+                        });
                     }
                 });
             }
@@ -481,6 +515,7 @@ fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
 impl Hub {
     async fn start(host: Arc<dyn Host>) -> Result<Rc<Self>, BackendError> {
         let (app, _slots, abandoned) = AppBackend::load(host.clone()).await?;
+        app.end_unended_later();
         for slot in abandoned {
             // A login that was never finished left at most empty stores.
             let _ = host.remove(&format!("session/{slot}")).await;
@@ -506,24 +541,47 @@ impl Hub {
                         }
                     });
                 }
-                Bus::Wiped { slot } => {
-                    if let Some(done) = hub.wiping.borrow_mut().remove(&slot) {
-                        let _ = done.send(());
+                Bus::Wiping { slot } => {
+                    if let Some(wiping) = hub.wiping.borrow_mut().get_mut(&slot)
+                        && let Some(taken) = wiping.taken.take()
+                    {
+                        let _ = taken.send(());
                     }
                 }
+                Bus::Wiped {
+                    slot,
+                    error,
+                    session_ended,
+                } => {
+                    if let Some(wiping) = hub.wiping.borrow_mut().get_mut(&slot)
+                        && let Some(done) = wiping.done.take()
+                    {
+                        let _ = done.send(match error {
+                            Some(error) => Err(error),
+                            None => Ok(session_ended),
+                        });
+                    }
+                }
+                // Recorded in the order they arrive: a claim a worker gave
+                // up after waiting too long is released right after it.
                 Bus::Claim {
                     slot,
                     nonce,
                     user_id,
+                    attempt,
                 } => {
                     spawn(async move {
-                        let error = hub.app.claim(&slot, &user_id).await.err();
+                        let error = hub.app.claim(&slot, &user_id, &attempt).await.err();
                         hub.post(&Bus::Claimed { slot, nonce, error });
                     });
                 }
-                Bus::Release { slot, nonce } => {
+                Bus::Release {
+                    slot,
+                    nonce,
+                    attempt,
+                } => {
                     spawn(async move {
-                        let error = hub.app.release(&slot).await.err();
+                        let error = hub.app.release(&slot, attempt.as_deref()).await.err();
                         hub.post(&Bus::Claimed { slot, nonce, error });
                     });
                 }
@@ -541,23 +599,44 @@ impl Hub {
         }
     }
 
-    async fn remove(&self, slot: &str) -> Result<(), BackendError> {
-        let (done, wiped) = oneshot::channel();
-        self.wiping.borrow_mut().insert(slot.to_owned(), done);
+    /// Removes an account: its worker wipes it, or the hub does when no
+    /// worker runs it. The account stays listed until its data is gone, so
+    /// a removal that fails can be tried again.
+    async fn remove(&self, slot: &str) -> Result<bool, BackendError> {
+        let (taken, was_taken) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        self.wiping.borrow_mut().insert(
+            slot.to_owned(),
+            Wiping {
+                taken: Some(taken),
+                done: Some(done),
+            },
+        );
         self.post(&Bus::Wipe {
             slot: slot.to_owned(),
         });
-
-        let timeout = sleep(WIPE_PATIENCE);
-        pin_mut!(wiped, timeout);
-        if let Either::Right(_) = select(wiped, timeout).await {
-            // No worker runs this account, so nothing holds its data open.
-            self.wiping.borrow_mut().remove(slot);
-            let _ = self.host.remove(&format!("session/{slot}")).await;
-            let _ = self.host.set_media_session(slot, None).await;
-            let _ = self.host.delete_stores(slot).await;
+        let wiped = async {
+            let timeout = sleep(WIPE_PATIENCE);
+            pin_mut!(was_taken, timeout);
+            if let Either::Right(_) = select(was_taken, timeout).await {
+                // No worker runs this account. Should one still have its
+                // stores open, their deletion fails rather than waits.
+                return wipe_stored(self.host.as_ref(), slot).await;
+            }
+            let timeout = sleep(WIPING_PATIENCE);
+            pin_mut!(finished, timeout);
+            match select(finished, timeout).await {
+                Either::Left((Ok(result), _)) => result,
+                Either::Left((Err(_), _)) | Either::Right(_) => Err(BackendError::internal(
+                    "the account's worker did not finish removing it",
+                )),
+            }
         }
-        self.app.remove(slot).await
+        .await;
+        self.wiping.borrow_mut().remove(slot);
+        let session_ended = wiped?;
+        self.app.remove(slot).await?;
+        Ok(session_ended)
     }
 
     async fn request(&self, request: Request) -> Result<Value, BackendError> {
@@ -576,7 +655,9 @@ impl Hub {
                     .app
                     .slot_of(&p.account)
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
-                reply::<AccountsRemove>(self.remove(&slot).await?)
+                reply::<AccountsRemove>(Removed {
+                    session_ended: self.remove(&slot).await?,
+                })
             }
             Request::AccountsReorder(p) => {
                 reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)

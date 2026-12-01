@@ -44,6 +44,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Leaving a step of registration or password reset, such as the registration token or the email link, keeps what you typed in the form instead of reloading the page.
 - When your homeserver limits registration attempts, the registration page tells you when to try again.
 - Registering with single sign-on tells your homeserver that you came to create an account, so it can show its sign-up page instead of its login page.
+- Logging out or removing an account that could not delete everything it stored on this device says so and offers to try again, instead of reporting success. Until then the account cannot be signed in to again on that slot.
+- When your homeserver cannot be told that a removed account's session ended, Dirac says the session may still be listed among your devices and tries again each time it starts.
 
 ## [v1.9.3] - 2026-10-02
 

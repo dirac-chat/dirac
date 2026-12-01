@@ -41,8 +41,15 @@ export async function kvRemove(key) {
   await withStore('readwrite', (store) => store.delete(key));
 }
 
-// Deletes every database whose name starts with the prefix. A database that
-// is still open is deleted by the browser once its last connection closes.
+// How long a deletion may wait for other connections to a database to
+// close. The SDK's stores close theirs as soon as a deletion asks; one that
+// stays open belongs to something else that still runs the account.
+const DELETE_PATIENCE_MS = 10_000;
+
+// Deletes every database whose name starts with the prefix, and resolves
+// once they are all gone. Fails if one cannot be deleted, or is still held
+// open elsewhere after the patience; the browser then deletes it once the
+// last connection closes, and calling this again waits for that.
 export async function deleteDatabases(prefix) {
   const databases = await indexedDB.databases();
   await Promise.all(
@@ -50,11 +57,24 @@ export async function deleteDatabases(prefix) {
       .filter((database) => database.name && database.name.startsWith(prefix))
       .map(
         (database) =>
-          new Promise((resolve) => {
+          new Promise((resolve, reject) => {
+            let timer;
             const request = indexedDB.deleteDatabase(database.name);
-            request.onsuccess = () => resolve();
-            request.onerror = () => resolve();
-            request.onblocked = () => resolve();
+            request.onsuccess = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            request.onerror = () => {
+              clearTimeout(timer);
+              reject(request.error ?? new Error(`could not delete ${database.name}`));
+            };
+            request.onblocked = () => {
+              if (timer !== undefined) return;
+              timer = setTimeout(
+                () => reject(new Error(`${database.name} is still open elsewhere`)),
+                DELETE_PATIENCE_MS
+              );
+            };
           })
       )
   );

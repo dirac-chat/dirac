@@ -4,13 +4,31 @@ import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
 
+/** A removed account whose session the homeserver did not take the end of. */
+export type SessionLeft = { account: string; userId?: string };
+
+const sessionLeftListeners = new Set<(left: SessionLeft) => void>();
+
+/** Hears of each removal whose session may remain on the homeserver. */
+export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => void) => {
+  sessionLeftListeners.add(listener);
+  return () => {
+    sessionLeftListeners.delete(listener);
+  };
+};
+
 /**
  * Logs an account out and deletes what this device stored for it. The
  * backend ends the session and deletes its own stores; what the UI keeps
- * outside the backend is cleared once no account is left.
+ * outside the backend is cleared once no account is left. A removal that
+ * fails leaves the account listed, to try again.
  */
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
-  await backend.client.request('accounts.remove', { account });
+  const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
+  const removed = await backend.client.request('accounts.remove', { account });
+  if (!removed.sessionEnded) {
+    sessionLeftListeners.forEach((listener) => listener({ account, userId }));
+  }
 
   const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.account !== account);
   if (others.length > 0) return;

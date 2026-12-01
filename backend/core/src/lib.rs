@@ -34,7 +34,7 @@ pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppGetState, AppHello, BackendError, Command, Request, Scope, Subscribe, Up,
-    accounts::BeginLogin,
+    accounts::{BeginLogin, Removed},
 };
 pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
@@ -78,6 +78,7 @@ impl Backend {
         for slot in slots {
             backend.inner.start_account(&slot);
         }
+        backend.inner.app.end_unended_later();
         Ok(backend)
     }
 
@@ -279,11 +280,16 @@ impl Inner {
                     .app
                     .slot_of(&p.account)
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
-                let account = self.accounts.lock().unwrap().remove(&slot);
-                if let Some(account) = account {
-                    account.wipe().await?;
-                }
-                reply::<AccountsRemove>(self.app.remove(&slot).await?)
+                // The account stays until it is wiped: a removal that stops
+                // part way is finished by the next.
+                let account = self.accounts.lock().unwrap().get(&slot).cloned();
+                let session_ended = match account {
+                    Some(account) => account.wipe().await?,
+                    None => true,
+                };
+                self.app.remove(&slot).await?;
+                self.accounts.lock().unwrap().remove(&slot);
+                reply::<AccountsRemove>(Removed { session_ended })
             }
             Request::AccountsReorder(p) => {
                 reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)

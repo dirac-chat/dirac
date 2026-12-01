@@ -74,6 +74,20 @@ pub enum Attention {
     Recover,
     SoftLogout,
     LoggedOut,
+    /// Signing out or removing the account stopped part way: the account is
+    /// signed out, but some of what this device stored for it is still
+    /// there. Removing the account again finishes it.
+    TeardownUnfinished,
+}
+
+/// How a logout or a removal went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Removed {
+    /// False when the homeserver could not be told that this device's
+    /// session ended: it may still be listed among the account's devices.
+    /// The backend tries again each time it starts.
+    pub session_ended: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

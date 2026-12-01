@@ -212,8 +212,10 @@ commands! {
 
     /// Creates a pending account for the `auth.*` commands to log in.
     "accounts.beginLogin" => AccountsBeginLogin(Empty) -> BeginLogin, App;
-    /// Logs the account out if it can, and deletes its stores.
-    "accounts.remove" => AccountsRemove(AccountParams) -> (), App;
+    /// Logs the account out if it can, and deletes its stores. Fails, with
+    /// the account kept and marked `teardownUnfinished`, when something
+    /// stored could not be deleted; removing it again finishes the job.
+    "accounts.remove" => AccountsRemove(AccountParams) -> Removed, App;
     "accounts.reorder" => AccountsReorder(ReorderParams) -> (), App;
     "accounts.setLabel" => AccountsSetLabel(SetLabelParams) -> (), App;
     /// Records the account that is open, so the app reopens to it.
@@ -244,9 +246,10 @@ commands! {
     /// the password (the password stage names the address) if the
     /// homeserver wants it. Other devices stay signed in.
     "auth.resetPassword" => AuthResetPassword(ResetPasswordParams) -> (), Account;
-    /// Ends the session on the homeserver. `accounts.remove` then deletes
-    /// what is stored on this device.
-    "auth.logout" => AuthLogout(Empty) -> (), Account;
+    /// Ends the session on the homeserver and deletes what this device
+    /// stored for it: the slot is a blank login again. One that stopped part
+    /// way (`teardownUnfinished`) is finished by the next logout.
+    "auth.logout" => AuthLogout(Empty) -> Removed, Account;
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;

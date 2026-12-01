@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { BackendProvider } from '../../backend/hooks';
 import { AppBackend, BackendStartError, startBackend } from '../state/backend';
+import { SessionLeftNotice } from './SessionLeftNotice';
 
 const AppBackendContext = createContext<AppBackend | null>(null);
 
@@ -47,7 +48,10 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
   if (state.status === 'error') return error(state.error, load);
   return (
     <AppBackendContext.Provider value={state.backend}>
-      <BackendProvider replica={state.backend.replica}>{children(state.backend)}</BackendProvider>
+      <BackendProvider replica={state.backend.replica}>
+        {children(state.backend)}
+        <SessionLeftNotice />
+      </BackendProvider>
     </AppBackendContext.Provider>
   );
 }

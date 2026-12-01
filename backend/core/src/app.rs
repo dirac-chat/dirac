@@ -13,7 +13,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
-    accounts::{AccountPhase, AccountSummary, AppState, UnreadTotals},
+    accounts::{AccountPhase, AccountSummary, AppState, Attention, UnreadTotals},
     session::SyncState,
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,10 @@ struct Registry {
     /// In switcher order.
     accounts: Vec<Entry>,
     last_active: Option<String>,
+    /// Removed accounts whose session the homeserver could not be told had
+    /// ended, by slot (see `account::end_unended`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unended: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,6 +45,27 @@ struct Entry {
     /// Absent until the account has logged in.
     user_id: Option<String>,
     label: Option<String>,
+    /// The login that claimed `user_id`: only it can give the claim up
+    /// again while it is under way (see `release`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt: Option<String>,
+    /// A second account of the same user, from a registry written before
+    /// an MXID could name one account only. It keeps its stores and is shown
+    /// signed out until the user removes it; it does not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stranded: Option<String>,
+}
+
+impl Entry {
+    fn new(slot: String) -> Self {
+        Self {
+            slot,
+            user_id: None,
+            label: None,
+            attempt: None,
+            stranded: None,
+        }
+    }
 }
 
 struct State {
@@ -76,13 +101,34 @@ impl AppBackend {
             Some(json) => serde_json::from_str(&json).context("reading the account registry")?,
             None => Registry::default(),
         };
+        let mut changed = false;
+        // An MXID names one account. A registry from before that was the
+        // rule may have the same user twice: the first in the switcher
+        // keeps the MXID, the others are stranded, stores and all, for the
+        // user to remove.
+        let mut seen = std::collections::HashSet::new();
+        for entry in &mut registry.accounts {
+            let Some(user_id) = entry.user_id.clone() else {
+                continue;
+            };
+            if !seen.insert(user_id.clone()) {
+                host.save(&crate::account::stranded_key(&entry.slot), &user_id)
+                    .await
+                    .context("setting a second copy of an account aside")?;
+                entry.user_id = None;
+                entry.attempt = None;
+                entry.stranded = Some(user_id);
+                changed = true;
+            }
+        }
         let (kept, abandoned): (Vec<_>, Vec<_>) = registry
             .accounts
             .drain(..)
-            .partition(|entry| entry.user_id.is_some());
+            .partition(|entry| entry.user_id.is_some() || entry.stranded.is_some());
         registry.accounts = kept;
         let slots = registry.accounts.iter().map(|e| e.slot.clone()).collect();
         let abandoned: Vec<String> = abandoned.into_iter().map(|e| e.slot).collect();
+        changed |= !abandoned.is_empty();
 
         let app = Arc::new(Self {
             host,
@@ -93,20 +139,45 @@ impl AppBackend {
             changed: watch::channel(0).0,
             saving: tokio::sync::Mutex::new(()),
         });
-        if !abandoned.is_empty() {
-            app.save().await?;
+        if changed {
+            app.commit(|_| Ok(())).await?;
         }
         Ok((app, slots, abandoned))
     }
 
-    async fn save(&self) -> Result<()> {
+    /// Makes a change to the registry and stores it. A change that cannot
+    /// be stored is undone, so that what this backend goes by is what the
+    /// next run will read. Changes are made and stored one at a time.
+    async fn commit<T>(&self, change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
         let _order = self.saving.lock().await;
-        let json = serde_json::to_string(&self.state.lock().unwrap().registry)
-            .context("storing the account registry")?;
-        self.host
-            .save(REGISTRY_KEY, &json)
-            .await
-            .context("storing the account registry")
+        let (before, value, json) = {
+            let mut state = self.state.lock().unwrap();
+            let before = state.registry.clone();
+            let value = match change(&mut state.registry) {
+                Ok(value) => value,
+                Err(error) => {
+                    state.registry = before;
+                    return Err(error);
+                }
+            };
+            let json = serde_json::to_string(&state.registry);
+            (before, value, json)
+        };
+        let saved = match json {
+            Ok(json) => self
+                .host
+                .save(REGISTRY_KEY, &json)
+                .await
+                .context("storing the account registry"),
+            Err(error) => Err(BackendError::internal(format!(
+                "storing the account registry: {error}"
+            ))),
+        };
+        if let Err(error) = saved {
+            self.state.lock().unwrap().registry = before;
+            return Err(error);
+        }
+        Ok(value)
     }
 
     fn notify(&self) {
@@ -147,14 +218,13 @@ impl AppBackend {
         .map(|e| e.slot.clone())
     }
 
-    /// Records that a slot is signed in as `user_id`, before it starts on
-    /// the new session. Refused while another account on this device is that
-    /// user, whether its session is live or has ended: an MXID is the key
-    /// of one account only.
-    pub async fn claim(&self, slot: &str, user_id: &str) -> Result<()> {
-        {
-            let mut state = self.state.lock().unwrap();
-            let entries = &mut state.registry.accounts;
+    /// Records that a slot is signed in as `user_id`, for the login
+    /// `attempt`, before it starts on the new session. Refused while another
+    /// account on this device is that user, whether its session is live or
+    /// has ended: an MXID is the key of one account only.
+    pub async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()> {
+        self.commit(|registry| {
+            let entries = &mut registry.accounts;
             if entries
                 .iter()
                 .any(|e| e.slot != slot && e.user_id.as_deref() == Some(user_id))
@@ -168,72 +238,121 @@ impl AppBackend {
                 return Err(BackendError::not_found("no such account"));
             };
             entry.user_id = Some(user_id.to_owned());
-        }
-        self.save().await?;
+            entry.attempt = Some(attempt.to_owned());
+            Ok(())
+        })
+        .await?;
         self.notify();
         Ok(())
     }
 
     /// Gives a slot's user up: its login did not go through after all, or
-    /// it logged out. The slot is a blank login again.
-    pub async fn release(&self, slot: &str) -> Result<()> {
-        {
-            let mut state = self.state.lock().unwrap();
-            let registry = &mut state.registry;
-            let Some(user_id) = registry
-                .accounts
-                .iter_mut()
-                .find(|e| e.slot == slot)
-                .and_then(|e| e.user_id.take())
-            else {
-                return Ok(());
-            };
-            if registry.last_active.as_deref() == Some(&user_id) {
-                registry.last_active = None;
-            }
+    /// it logged out. The slot is a blank login again. With an `attempt`,
+    /// only that login's claim is given up: a claim that has been replaced
+    /// since, or was never recorded, stays as it is. Without one, whatever
+    /// the slot holds goes, which only the slot's own account does, between
+    /// logins.
+    pub async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()> {
+        let released = self
+            .commit(|registry| {
+                let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
+                    return Ok(false);
+                };
+                if attempt.is_some() && entry.attempt.as_deref() != attempt {
+                    return Ok(false);
+                }
+                entry.attempt = None;
+                let Some(user_id) = entry.user_id.take() else {
+                    return Ok(false);
+                };
+                if registry.last_active.as_deref() == Some(&user_id) {
+                    registry.last_active = None;
+                }
+                Ok(true)
+            })
+            .await?;
+        if released {
+            self.notify();
         }
-        self.save().await?;
-        self.notify();
         Ok(())
     }
 
     /// Registers a new, empty account and returns its slot.
     pub async fn begin_login(&self) -> Result<String> {
         let slot = random_id();
-        self.state.lock().unwrap().registry.accounts.push(Entry {
-            slot: slot.clone(),
-            user_id: None,
-            label: None,
-        });
-        self.save().await?;
+        self.commit(|registry| {
+            registry.accounts.push(Entry::new(slot.clone()));
+            Ok(())
+        })
+        .await?;
         self.notify();
         Ok(slot)
     }
 
-    /// Forgets an account. The caller wipes the account itself first.
+    /// Forgets an account. The caller wipes the account itself first. A
+    /// session of it the homeserver was not told had ended is kept on the
+    /// list of those to end later.
     pub async fn remove(&self, slot: &str) -> Result<()> {
-        {
-            let mut state = self.state.lock().unwrap();
-            let removed = state
-                .registry
-                .accounts
-                .iter()
-                .find(|e| e.slot == slot)
-                .and_then(|e| e.user_id.clone());
-            state.registry.accounts.retain(|e| e.slot != slot);
-            state.summaries.remove(slot);
-            if removed.is_some() && state.registry.last_active == removed {
-                state.registry.last_active = None;
-            }
+        let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
+        let removed = self
+            .commit(|registry| {
+                let removed = registry
+                    .accounts
+                    .iter()
+                    .find(|e| e.slot == slot)
+                    .map(|e| e.user_id.clone());
+                registry.accounts.retain(|e| e.slot != slot);
+                if let Some(Some(user_id)) = &removed
+                    && registry.last_active.as_deref() == Some(user_id)
+                {
+                    registry.last_active = None;
+                }
+                if unended && !registry.unended.iter().any(|s| s == slot) {
+                    registry.unended.push(slot.to_owned());
+                }
+                Ok(removed.is_some())
+            })
+            .await?;
+        self.state.lock().unwrap().summaries.remove(slot);
+        if removed {
+            self.notify();
         }
-        self.save().await?;
-        self.notify();
         Ok(())
     }
 
+    /// The removed accounts whose session is still to be ended.
+    pub fn unended(&self) -> Vec<String> {
+        self.state.lock().unwrap().registry.unended.clone()
+    }
+
+    /// Tries again, in the background, to end the sessions of removed
+    /// accounts that the homeserver was not told had ended.
+    pub fn end_unended_later(self: &Arc<Self>) {
+        let unended = self.unended();
+        if unended.is_empty() {
+            return;
+        }
+        let app = self.clone();
+        matrix_sdk::executor::spawn(async move {
+            for slot in unended {
+                if !crate::account::end_unended(app.host.as_ref(), &slot).await {
+                    continue;
+                }
+                let ended = app
+                    .commit(|registry| {
+                        registry.unended.retain(|s| *s != slot);
+                        Ok(())
+                    })
+                    .await;
+                if let Err(error) = ended {
+                    tracing::warn!(%error, "could not record that a session ended");
+                }
+            }
+        });
+    }
+
     pub async fn reorder(&self, accounts: &[String]) -> Result<()> {
-        {
-            let mut state = self.state.lock().unwrap();
+        self.commit(|registry| {
             let position = |entry: &Entry| {
                 let key = entry
                     .user_id
@@ -246,9 +365,10 @@ impl AppBackend {
             };
             // Stable, so accounts the UI did not name keep their order at
             // the end.
-            state.registry.accounts.sort_by_key(position);
-        }
-        self.save().await?;
+            registry.accounts.sort_by_key(position);
+            Ok(())
+        })
+        .await?;
         self.notify();
         Ok(())
     }
@@ -257,13 +377,13 @@ impl AppBackend {
         let slot = self
             .slot_of(account)
             .ok_or_else(|| BackendError::not_found("no such account"))?;
-        {
-            let mut state = self.state.lock().unwrap();
-            if let Some(entry) = state.registry.accounts.iter_mut().find(|e| e.slot == slot) {
+        self.commit(|registry| {
+            if let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) {
                 entry.label = label.filter(|l| !l.trim().is_empty());
             }
-        }
-        self.save().await?;
+            Ok(())
+        })
+        .await?;
         self.notify();
         Ok(())
     }
@@ -272,8 +392,11 @@ impl AppBackend {
         if self.slot_of(account).is_none() {
             return Err(BackendError::not_found("no such account"));
         }
-        self.state.lock().unwrap().registry.last_active = Some(account.to_owned());
-        self.save().await
+        self.commit(|registry| {
+            registry.last_active = Some(account.to_owned());
+            Ok(())
+        })
+        .await
     }
 
     /// Takes in what an account reports about itself. Returns false when
@@ -312,12 +435,14 @@ impl AppBackend {
                     .unwrap_or_else(|| AccountSummary {
                         account: String::new(),
                         slot: entry.slot.clone(),
-                        phase: if entry.user_id.is_some() {
+                        phase: if entry.stranded.is_some() {
+                            AccountPhase::Failed
+                        } else if entry.user_id.is_some() {
                             AccountPhase::Restoring
                         } else {
                             AccountPhase::Pending
                         },
-                        user_id: entry.user_id.clone(),
+                        user_id: entry.user_id.clone().or_else(|| entry.stranded.clone()),
                         device_id: None,
                         homeserver: None,
                         display_name: None,
@@ -326,7 +451,7 @@ impl AppBackend {
                         order: 0,
                         sync: SyncState::Idle,
                         unread: UnreadTotals::default(),
-                        attention: None,
+                        attention: entry.stranded.as_ref().map(|_| Attention::LoggedOut),
                     });
                 // The registry decides the key, the label and the position.
                 summary.account = entry
@@ -362,11 +487,117 @@ impl AppBackend {
 #[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 impl crate::account::Claims for AppBackend {
-    async fn claim(&self, slot: &str, user_id: &str) -> Result<()> {
-        AppBackend::claim(self, slot, user_id).await
+    async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<()> {
+        AppBackend::claim(self, slot, user_id, attempt).await
     }
 
-    async fn release(&self, slot: &str) -> Result<()> {
-        AppBackend::release(self, slot).await
+    async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()> {
+        AppBackend::release(self, slot, attempt).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dirac_protocol::accounts::AccountPhase;
+
+    use super::*;
+    use crate::host::flaky::FlakyHost;
+
+    fn temp_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("dirac-registry-{}", random_id()))
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_cannot_be_stored_is_undone() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let first = app.begin_login().await.unwrap();
+        let second = app.begin_login().await.unwrap();
+
+        host.fail_saving(Some(REGISTRY_KEY));
+        let error = app
+            .claim(&first, "@me:example.org", "a")
+            .await
+            .expect_err("the registry cannot be stored");
+        assert_eq!(error.code, ErrorCode::Internal);
+        // The user is free: the claim that failed holds nothing.
+        assert_eq!(app.slot_of("@me:example.org"), None);
+        host.fail_saving(None);
+        app.claim(&second, "@me:example.org", "b").await.unwrap();
+        assert_eq!(app.slot_of("@me:example.org"), Some(second.clone()));
+
+        // A release that cannot be stored keeps the claim, as the next run
+        // would read it.
+        host.fail_saving(Some(REGISTRY_KEY));
+        app.release(&second, None).await.expect_err("not stored");
+        assert_eq!(app.slot_of("@me:example.org"), Some(second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_the_login_that_claimed_a_user_gives_it_up() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let slot = app.begin_login().await.unwrap();
+        app.claim(&slot, "@me:example.org", "first").await.unwrap();
+        // A second login on the slot replaced the claim; the first gives
+        // up what it no longer has.
+        app.claim(&slot, "@other:example.org", "second")
+            .await
+            .unwrap();
+        app.release(&slot, Some("first")).await.unwrap();
+        assert_eq!(app.slot_of("@other:example.org"), Some(slot.clone()));
+        app.release(&slot, Some("second")).await.unwrap();
+        assert_eq!(app.slot_of("@other:example.org"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_user_listed_twice_keeps_both_stores() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let entry = |slot: &str, user_id: Option<&str>| Entry {
+            user_id: user_id.map(str::to_owned),
+            ..Entry::new(slot.to_owned())
+        };
+        let registry = Registry {
+            accounts: vec![
+                entry("one", Some("@me:example.org")),
+                entry("two", Some("@me:example.org")),
+                entry("three", None),
+            ],
+            last_active: None,
+            unended: Vec::new(),
+        };
+        host.save(REGISTRY_KEY, &serde_json::to_string(&registry).unwrap())
+            .await
+            .unwrap();
+
+        let (app, slots, abandoned) = AppBackend::load(host.clone()).await.unwrap();
+        // Neither copy is thrown away: the second is set aside, to start
+        // signed out until the user removes it.
+        assert_eq!(slots, vec!["one".to_owned(), "two".to_owned()]);
+        assert_eq!(abandoned, vec!["three".to_owned()]);
+        assert_eq!(app.slot_of("@me:example.org"), Some("one".to_owned()));
+        assert_eq!(
+            host.load(&crate::account::stranded_key("two"))
+                .await
+                .unwrap(),
+            Some("@me:example.org".to_owned())
+        );
+        let accounts = app.accounts();
+        assert_eq!(accounts[1].account, pending_key("two"));
+        assert_eq!(accounts[1].user_id.as_deref(), Some("@me:example.org"));
+        assert_eq!(accounts[1].phase, AccountPhase::Failed);
+        assert_eq!(app.slot_of(&pending_key("two")), Some("two".to_owned()));
+
+        // As read again on the next run.
+        drop(app);
+        let (app, slots, _) = AppBackend::load(host.clone()).await.unwrap();
+        assert_eq!(slots, vec!["one".to_owned(), "two".to_owned()]);
+        assert_eq!(app.slot_of("@me:example.org"), Some("one".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

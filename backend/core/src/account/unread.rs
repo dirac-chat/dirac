@@ -2266,7 +2266,7 @@ pub(super) enum Touch {
     All,
 }
 
-fn rules_key(slot: &str) -> String {
+pub(super) fn rules_key(slot: &str) -> String {
     format!("unread-rules/{slot}")
 }
 

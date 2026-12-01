@@ -2691,7 +2691,7 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
         tokio::time::sleep(hold).await;
         host.release();
     };
-    let ((), ()) = tokio::join!(
+    let (removed, ()) = tokio::join!(
         ui.request::<p::AccountsRemove>(
             None,
             AccountParams {
@@ -2700,6 +2700,7 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
         ),
         release,
     );
+    assert!(removed.session_ended);
     assert_eq!(
         logouts(),
         logged_out + 1,

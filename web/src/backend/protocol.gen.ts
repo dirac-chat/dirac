@@ -90,7 +90,7 @@ export type Approved = Record<symbol, never>;
 /**
  * Why an account wants the user's attention.
  */
-export type Attention = "verify" | "recover" | "softLogout" | "loggedOut";
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished";
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
@@ -721,6 +721,17 @@ signedIn: boolean, deviceId?: string, };
 
 export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
 
+/**
+ * How a logout or a removal went.
+ */
+export type Removed = { 
+/**
+ * False when the homeserver could not be told that this device's
+ * session ended: it may still be listed among the account's devices.
+ * The backend tries again each time it starts.
+ */
+sessionEnded: boolean, };
+
 export type RenameDeviceParams = { deviceId: string, displayName: string, };
 
 export type ReorderParams = { 
@@ -1245,7 +1256,7 @@ export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
   'accounts.beginLogin': { params: Empty; result: BeginLogin };
-  'accounts.remove': { params: AccountParams; result: null };
+  'accounts.remove': { params: AccountParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };
   'accounts.setLabel': { params: SetLabelParams; result: null };
   'accounts.setActive': { params: AccountParams; result: null };
@@ -1257,7 +1268,7 @@ export interface Commands {
   'auth.registerFlows': { params: RegisterFlowsParams; result: RegisterFlows };
   'auth.register': { params: RegisterParams; result: Registered };
   'auth.resetPassword': { params: ResetPasswordParams; result: null };
-  'auth.logout': { params: Empty; result: null };
+  'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
   'timeline.edit': { params: EditParams; result: null };
