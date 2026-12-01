@@ -12,6 +12,7 @@
     "outDir": "dist",
     "skipLibCheck": true,
     "lib": ["ES2016", "DOM"],
+    "types": ["node"],
     "paths": {
       "dirac-host-web": ["./backend-pkg/dirac_host_web", "./src/backend/hostWebStub"]
     }
