@@ -107,7 +107,7 @@ export const loadPackMediaDisplay = async (
       }
       return [{ ...source, url, key: buildMediaCacheKey({ url, scope: packClientScope(mx) }) }];
     });
-    type Source = typeof sources[number];
+    type Source = (typeof sources)[number];
     const failureKey = (source: Source) => `${source.key}:${manual ? 'manual' : 'automatic'}`;
     const rememberPersisted = (blob: Blob, source: Source) => {
       const keys = persisted.get(blob) ?? new Set<string>();
