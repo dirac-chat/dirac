@@ -13,6 +13,9 @@
 //!   meanwhile the count never goes below the last one counted with the
 //!   history in, nor below the homeserver's counts where it gives them
 //!   (Synapse's sliding sync does not), and it only climbs;
+//! - takes the homeserver's count as a floor tied to where the room was when
+//!   it came (Tuwunel and Continuwuity can count messages they deliver only
+//!   with the next sync), until events after that point arrive;
 //! - applies the rules the UI hands it (`notifications.setRules`): muted
 //!   rooms show nothing, a room's level decides whether its messages are
 //!   counted, in a direct chat every message that notifies is a ping, and a
@@ -24,7 +27,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -44,6 +50,7 @@ use matrix_sdk::{
         events::receipt::{ReceiptThread, ReceiptType},
     },
     sleep::sleep,
+    sync::RoomUpdates,
 };
 use serde::Deserialize;
 use tokio::sync::{
@@ -108,6 +115,19 @@ impl Counts {
             notifications: self.notifications.max(other.notifications),
             mentions: self.mentions.max(other.mentions),
         }
+    }
+
+    fn minus(self, other: Counts) -> Counts {
+        Counts {
+            messages: self.messages.saturating_sub(other.messages),
+            notifications: self.notifications.saturating_sub(other.notifications),
+            mentions: self.mentions.saturating_sub(other.mentions),
+        }
+    }
+
+    /// Whether these counts are no lower than the others in any part.
+    fn covers(self, other: Counts) -> bool {
+        self.at_least(other) == self
     }
 }
 
@@ -569,13 +589,8 @@ async fn main_counts_after(room: &Room, cache: &RoomEventCache, read: u64) -> Co
 /// the read receipt when the room is behind (not for a muted room, whose
 /// count nobody sees).
 pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts {
-    let sdk = || Counts {
-        messages: clamp_u32(room.num_unread_messages()),
-        notifications: clamp_u32(room.num_unread_notifications()),
-        mentions: clamp_u32(room.num_unread_mentions()),
-    };
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-        return sdk();
+        return sdk_counts(room);
     };
     // Most rooms hold no thread reply, and then no receipt can name one.
     let threads = thread_counts(room, &cache).await;
@@ -593,44 +608,96 @@ pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts 
     // them, and from the next event on it counts only what came since the
     // gap: too few. The history back to the receipt is fetched; until it is
     // there, the room is behind.
-    let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
-    // The SDK counts again whenever its cache changes: a page brings the
-    // receipt in, or a gap in the sync unloads it and what is left is
-    // counted. The check and the counts cannot be read in one go, so the
-    // counts are read on both sides of the check; only counts that did not
-    // change across it are the ones the check saw.
-    let before = sdk();
-    let held = match &receipt {
-        Some(receipt) => holds(&cache, receipt).await,
-        None => false,
-    };
-    let after = sdk();
-    let held = settled(held, before, after);
-    let counts = after.plus(threads.unwrap_or_default());
-    let Some(receipt) = receipt else {
+    let snapshot = snapshot(room, &cache).await;
+    let counts = snapshot.sdk.plus(threads.unwrap_or_default());
+    let room_id = room.room_id();
+    let Some(receipt) = snapshot.receipt else {
         // No receipt at all: everything held counts, and more may come.
-        return counts.at_least(server_counts(room));
+        return counts.at_least(chases.server_floor(room, None));
     };
-    if held {
-        return chases.floor(room.room_id(), &receipt, counts, true);
+    if snapshot.held {
+        let encrypted = room.encryption_state().is_encrypted();
+        let shown = chases.held(
+            room_id,
+            &receipt,
+            counts,
+            snapshot.newest.as_deref(),
+            encrypted,
+        );
+        return chases.floor(room_id, &receipt, shown, true);
     }
     if chase {
-        chases.start(room.room_id(), &receipt, cache.clone());
+        chases.start(room_id, &receipt, cache.clone());
     }
-    let counts = counts.at_least(server_counts(room));
-    chases.floor(room.room_id(), &receipt, counts, false)
+    let counts = counts.at_least(chases.server_floor(room, Some(&receipt)));
+    chases.floor(room_id, &receipt, counts, false)
 }
 
-/// Whether counts read on both sides of finding the receipt held are
-/// complete: the receipt was held, and the SDK did not count again meanwhile.
-/// Otherwise the room is taken as behind, and its counts never go down
-/// before it is counted again.
-fn settled(held: bool, before: Counts, after: Counts) -> bool {
-    held && before == after
+/// The SDK's counts of the room's own timeline.
+fn sdk_counts(room: &Room) -> Counts {
+    Counts {
+        messages: clamp_u32(room.num_unread_messages()),
+        notifications: clamp_u32(room.num_unread_notifications()),
+        mentions: clamp_u32(room.num_unread_mentions()),
+    }
 }
 
-/// The homeserver's counts, where it gives them. Synapse's sliding sync does
-/// not: they are always zero there.
+/// A room's counts and events as the event cache held them at one moment.
+struct Snapshot {
+    /// The SDK's counts of the room's own timeline.
+    sdk: Counts,
+    /// The read receipt the SDK counts from.
+    receipt: Option<OwnedEventId>,
+    /// The newest event held.
+    newest: Option<OwnedEventId>,
+    /// The receipt's event is held in memory, and with it the history from
+    /// there to the newest event: when a sync skips events, the SDK puts a
+    /// gap after what it held and unloads everything before the gap, and
+    /// paging back fills the gap before it loads older events again.
+    held: bool,
+}
+
+/// Takes the SDK's counts, its receipt and whether the receipt's event is
+/// held all at once. The SDK works its counts out while it changes the
+/// events it holds, under the lock that a look at those events takes too;
+/// read under that lock, the counts belong to the events looked at. Read
+/// apart, a gap that unloads the history, or a page that brings the receipt
+/// in, could fall between them.
+async fn snapshot(room: &Room, cache: &RoomEventCache) -> Snapshot {
+    let take = || {
+        let receipts = room.read_receipts();
+        Snapshot {
+            sdk: Counts {
+                messages: clamp_u32(receipts.num_unread),
+                notifications: clamp_u32(receipts.num_notifications),
+                mentions: clamp_u32(receipts.num_mentions),
+            },
+            receipt: receipts.latest_active.map(|r| r.event_id),
+            newest: None,
+            held: false,
+        }
+    };
+    let mut taken: Option<Snapshot> = None;
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let snapshot = taken.get_or_insert_with(|| Snapshot {
+                newest: event.event_id().map(ToOwned::to_owned),
+                ..take()
+            });
+            let receipt = snapshot.receipt.as_deref()?;
+            if event.event_id() == Some(receipt) {
+                snapshot.held = true;
+                return Some(());
+            }
+            None
+        })
+        .await;
+    // Nothing held at all.
+    taken.unwrap_or_else(take)
+}
+
+/// The homeserver's counts. Synapse's sliding sync does not give any: they
+/// are always zero there.
 fn server_counts(room: &Room) -> Counts {
     let server = room.unread_notification_counts();
     let notifications = clamp_u32(server.notification_count);
@@ -699,6 +766,94 @@ const CHASES_AT_ONCE: usize = 4;
 /// How long a room waits after paging back failed before it is tried
 /// again.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
+/// After how many more syncs with rooms in them the homeserver's count stops
+/// being a floor in a room it said nothing more about. A homeserver that
+/// counted messages it had not delivered yet delivers them with the next
+/// sync; a count still higher than the room's after that is not about
+/// messages to come (a message the homeserver counted was redacted, or its
+/// rules differ from the SDK's).
+const SENT_FOR_SYNCS: u64 = 2;
+
+/// The homeserver's counts of a room as a sync brought them, with where the
+/// room was then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sent {
+    counts: Counts,
+    /// The newest event the syncs had delivered when the counts came.
+    /// Homeservers can count events they deliver only with a later sync:
+    /// the counts include what comes after this event, not only what came
+    /// before it.
+    at: Option<OwnedEventId>,
+    /// The sync they came with.
+    sync: u64,
+}
+
+impl Sent {
+    /// Takes in what a sync said about a room: the counts it gave and the
+    /// newest event it delivered, if any. Counts that came again with no new
+    /// event are the same counts, as old as the first time.
+    fn update(
+        sent: Option<&Sent>,
+        counts: Counts,
+        newest: Option<OwnedEventId>,
+        sync: u64,
+    ) -> Sent {
+        match sent {
+            Some(sent) if newest.is_none() || newest == sent.at => Sent {
+                counts,
+                at: sent.at.clone(),
+                sync: if counts == sent.counts {
+                    sent.sync
+                } else {
+                    sync
+                },
+            },
+            _ => Sent {
+                counts,
+                at: newest,
+                sync,
+            },
+        }
+    }
+}
+
+/// The counts to show for a room whose history is held back to the receipt
+/// (`own`), given what the homeserver last sent and what it was found to
+/// count beyond the room before (`excess`); and the excess, if it is found
+/// now.
+///
+/// The homeserver's counts stay a floor for as long as the newest event held
+/// is the one that was newest when they came: they may include events that
+/// come only with the next sync, and the room's own count catches up when
+/// those arrive. They are no floor once later events are held, nor in an
+/// encrypted room, where the homeserver counts events the rules leave out
+/// and cannot see mentions. Counts still above the room's after
+/// `SENT_FOR_SYNCS` more syncs are not about events to come: what they count
+/// beyond the room becomes the excess, taken off later counts until the
+/// receipt moves.
+fn held_counts(
+    own: Counts,
+    sent: Option<&Sent>,
+    excess: Counts,
+    newest: Option<&EventId>,
+    sync: u64,
+    encrypted: bool,
+) -> (Counts, Option<Counts>) {
+    let Some(sent) = sent.filter(|_| !encrypted) else {
+        return (own, None);
+    };
+    if sent.at.is_none() || sent.at.as_deref() != newest {
+        return (own, None);
+    }
+    let floor = sent.counts.minus(excess);
+    if own.covers(floor) {
+        return (own, None);
+    }
+    if sync >= sent.sync + SENT_FOR_SYNCS {
+        return (own, Some(excess.plus(floor.minus(own))));
+    }
+    (own.at_least(floor), None)
+}
 
 /// How paging a room back to a receipt went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -728,6 +883,17 @@ pub(crate) struct Chases {
     /// Per room: its read receipt, and the counts last shown for it while
     /// the receipt was held, or the highest shown since.
     floors: Mutex<HashMap<OwnedRoomId, (OwnedEventId, Counts)>>,
+    /// Per room: the homeserver's counts as the syncs of this run brought
+    /// them.
+    sent: Mutex<HashMap<OwnedRoomId, Sent>>,
+    /// Per room: what the homeserver was found to count beyond the room, for
+    /// the read receipt it was found with.
+    excess: Mutex<HashMap<OwnedRoomId, (OwnedEventId, Counts)>>,
+    /// How many syncs with rooms in them have been taken in.
+    syncs: AtomicU64,
+    /// Rooms a sync brought, once their counts from it are taken in; `None`
+    /// when syncs were missed.
+    synced: broadcast::Sender<Option<Vec<OwnedRoomId>>>,
     /// At most this many rooms are paged back at once: at the start of a
     /// large account, many rooms can be behind.
     running: Arc<Semaphore>,
@@ -740,6 +906,10 @@ impl Default for Chases {
         Self {
             chased: Arc::default(),
             floors: Mutex::default(),
+            sent: Mutex::default(),
+            excess: Mutex::default(),
+            syncs: AtomicU64::default(),
+            synced: broadcast::channel(64).0,
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
             ended: broadcast::channel(64).0,
         }
@@ -747,6 +917,88 @@ impl Default for Chases {
 }
 
 impl Chases {
+    /// Takes in a sync's counts: for each room, the homeserver's counts and
+    /// the newest event the sync delivered. Rooms whose counts from an
+    /// earlier sync stop being a floor now are counted again too.
+    fn take_in(&self, updates: &RoomUpdates) -> Vec<OwnedRoomId> {
+        let sync = self.syncs.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut sent = self.sent.lock().unwrap();
+        for (room_id, update) in &updates.joined {
+            let counts = update.unread_notifications;
+            let notifications = clamp_u32(counts.notification_count);
+            let counts = Counts {
+                messages: notifications,
+                notifications,
+                mentions: clamp_u32(counts.highlight_count),
+            };
+            let newest = update
+                .timeline
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| event.event_id().map(ToOwned::to_owned));
+            let updated = Sent::update(sent.get(room_id), counts, newest, sync);
+            sent.insert(room_id.clone(), updated);
+        }
+        for room_id in updates.left.keys() {
+            sent.remove(room_id);
+        }
+        let mut touched: Vec<OwnedRoomId> = updates.joined.keys().cloned().collect();
+        touched.extend(
+            sent.iter()
+                .filter(|(room_id, s)| {
+                    s.sync + SENT_FOR_SYNCS == sync
+                        && s.counts != Counts::default()
+                        && !updates.joined.contains_key(*room_id)
+                })
+                .map(|(room_id, _)| room_id.clone()),
+        );
+        touched
+    }
+
+    /// The homeserver's counts as a floor for a room that is behind: what
+    /// the syncs of this run brought, less what it was found to count beyond
+    /// the room; the stored counts before the first sync.
+    fn server_floor(&self, room: &Room, receipt: Option<&EventId>) -> Counts {
+        let sent = self.sent.lock().unwrap().get(room.room_id()).cloned();
+        let Some(sent) = sent else {
+            return server_counts(room);
+        };
+        sent.counts.minus(self.excess(room.room_id(), receipt))
+    }
+
+    /// What the homeserver was found to count beyond the room, for this
+    /// receipt.
+    fn excess(&self, room_id: &RoomId, receipt: Option<&EventId>) -> Counts {
+        match (self.excess.lock().unwrap().get(room_id), receipt) {
+            (Some((at, excess)), Some(receipt)) if at == receipt => *excess,
+            _ => Counts::default(),
+        }
+    }
+
+    /// The counts to show for a room whose history is held back to the
+    /// receipt; see `held_counts`.
+    fn held(
+        &self,
+        room_id: &RoomId,
+        receipt: &EventId,
+        own: Counts,
+        newest: Option<&EventId>,
+        encrypted: bool,
+    ) -> Counts {
+        let sent = self.sent.lock().unwrap().get(room_id).cloned();
+        let excess = self.excess(room_id, Some(receipt));
+        let sync = self.syncs.load(Ordering::Relaxed);
+        let (shown, found) = held_counts(own, sent.as_ref(), excess, newest, sync, encrypted);
+        if let Some(found) = found {
+            self.excess
+                .lock()
+                .unwrap()
+                .insert(room_id.to_owned(), (receipt.to_owned(), found));
+        }
+        shown
+    }
+
     /// Whether the room may be paged back to the receipt now: it is not
     /// already, and the last time did not give up. Marks it as running.
     fn begin(&self, room_id: &RoomId, receipt: &EventId) -> bool {
@@ -872,6 +1124,29 @@ impl Chases {
     }
 }
 
+/// Takes in the homeserver's counts that each sync brings, for as long as
+/// the account runs. `updates` is subscribed to before the sync starts, so
+/// that no sync is missed.
+pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
+    let chases = &active.chases;
+    loop {
+        let touched = match updates.recv().await {
+            // Syncs of the encryption, which carry no rooms, do not count.
+            Ok(updates) if updates.iter_all_room_ids().next().is_none() => continue,
+            Ok(updates) => Some(chases.take_in(&updates)),
+            Err(RecvError::Lagged(missed)) => {
+                // Counts that came with the missed syncs are not known: what
+                // was taken in before is older than it looks, and goes.
+                chases.syncs.fetch_add(missed, Ordering::Relaxed);
+                chases.sent.lock().unwrap().clear();
+                None
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let _ = chases.synced.send(touched);
+    }
+}
+
 /// Something that may have changed rooms or their counts.
 pub(super) enum Touch {
     Room(OwnedRoomId),
@@ -946,21 +1221,16 @@ impl Active {
             },
         );
         // Receipts, threaded ones included, arrive with the sync and change
-        // nothing else the SDK reports.
-        let synced = stream::unfold(
-            self.client.subscribe_to_all_room_updates(),
-            |mut rx| async move {
-                match rx.recv().await {
-                    Ok(update) => {
-                        let rooms: Vec<Touch> =
-                            update.joined.into_keys().map(Touch::Room).collect();
-                        Some((stream::iter(rooms), rx))
-                    }
-                    Err(RecvError::Lagged(_)) => Some((stream::iter(vec![Touch::All]), rx)),
-                    Err(RecvError::Closed) => None,
-                }
-            },
-        )
+        // nothing else the SDK reports. The rooms come once the homeserver's
+        // counts in the sync are taken in.
+        let synced = stream::unfold(self.chases.synced.subscribe(), |mut rx| async move {
+            let touches = match rx.recv().await {
+                Ok(Some(rooms)) => rooms.into_iter().map(Touch::Room).collect(),
+                Ok(None) | Err(RecvError::Lagged(_)) => vec![Touch::All],
+                Err(RecvError::Closed) => return None,
+            };
+            Some((stream::iter(touches), rx))
+        })
         .flatten();
         // A room that has been paged back to its receipt.
         let caught_up = stream::unfold(self.chases.ended.subscribe(), |mut rx| async move {
@@ -1053,18 +1323,6 @@ mod tests {
             "origin_server_ts": 1,
             "content": content,
         }))
-    }
-
-    #[test]
-    fn counts_that_changed_across_the_check_are_not_complete() {
-        let full = counts(122, 0);
-        // A gap unloaded the history after the receipt was found held, and
-        // the SDK counted only what is left.
-        assert!(!settled(true, full, counts(1, 0)));
-        // A page brought the receipt in after the counts were read.
-        assert!(!settled(true, counts(1, 0), full));
-        assert!(settled(true, full, full));
-        assert!(!settled(false, full, full));
     }
 
     fn marks(receipt: Option<&str>, fully_read: Option<&str>) -> ReadMarks {
@@ -1391,6 +1649,76 @@ mod tests {
             chases.floor(room_id, other, counts(1, 0), false),
             counts(1, 0)
         );
+    }
+
+    #[test]
+    fn the_homeservers_count_holds_until_later_events_arrive() {
+        let at = matrix_sdk::ruma::event_id!("$at:example.org");
+        let later = matrix_sdk::ruma::event_id!("$later:example.org");
+        // The sync delivered up to `$at` and counted one message more.
+        let sent = Sent {
+            counts: counts(122, 0),
+            at: Some(at.to_owned()),
+            sync: 7,
+        };
+        let none = Counts::default();
+        let held = |own, newest, sync, encrypted| {
+            held_counts(own, Some(&sent), none, Some(newest), sync, encrypted)
+        };
+        assert_eq!(held(counts(121, 0), at, 7, false), (counts(122, 0), None));
+        assert_eq!(held(counts(121, 0), at, 8, false), (counts(122, 0), None));
+        // The message arrives with the next sync.
+        assert_eq!(
+            held(counts(122, 0), later, 8, false),
+            (counts(122, 0), None)
+        );
+        // A count of the room's own above the homeserver's stands.
+        assert_eq!(held(counts(125, 1), at, 7, false), (counts(125, 1), None));
+        // In an encrypted room the homeserver's count is no floor.
+        assert_eq!(held(counts(121, 0), at, 7, true), (counts(121, 0), None));
+        // Nothing came after two more syncs: the homeserver counts one beyond
+        // the room (a redacted message, say), and that is taken off.
+        assert_eq!(
+            held(counts(121, 0), at, 9, false),
+            (counts(121, 0), Some(counts(1, 0)))
+        );
+        assert_eq!(
+            held_counts(
+                counts(121, 0),
+                Some(&sent),
+                counts(1, 0),
+                Some(at),
+                9,
+                false
+            ),
+            (counts(121, 0), None)
+        );
+        // A count without a place in the room is no floor once it is held.
+        let unplaced = Sent {
+            at: None,
+            ..sent.clone()
+        };
+        assert_eq!(
+            held_counts(counts(121, 0), Some(&unplaced), none, Some(at), 7, false),
+            (counts(121, 0), None)
+        );
+    }
+
+    #[test]
+    fn counts_sent_again_without_new_events_keep_their_age() {
+        let at = matrix_sdk::ruma::event_id!("$at:example.org");
+        let later = matrix_sdk::ruma::event_id!("$later:example.org");
+        let first = Sent::update(None, counts(3, 0), Some(at.to_owned()), 1);
+        assert_eq!(first.at.as_deref(), Some(at));
+        // The same counts again with a receipt or a typing notice.
+        let again = Sent::update(Some(&first), counts(3, 0), None, 2);
+        assert_eq!(again, first);
+        // New counts without new events are new.
+        let raised = Sent::update(Some(&first), counts(4, 0), None, 3);
+        assert_eq!((raised.at.as_deref(), raised.sync), (Some(at), 3));
+        // New events move the place, whatever the counts.
+        let moved = Sent::update(Some(&raised), counts(4, 0), Some(later.to_owned()), 4);
+        assert_eq!((moved.at.as_deref(), moved.sync), (Some(later), 4));
     }
 
     #[test]

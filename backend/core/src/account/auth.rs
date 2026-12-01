@@ -536,6 +536,11 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
+        // The homeserver's counts are taken in from the first sync on.
+        active.keep(spawn(super::unread::sync_task(
+            active.clone(),
+            client.subscribe_to_all_room_updates(),
+        )));
         active.sync.start().await;
 
         // Refreshed tokens must outlive this run; a token the server no
