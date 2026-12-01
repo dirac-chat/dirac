@@ -24,7 +24,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Mark as Read in a room's menu also marks the replies in its threads as read, and the room stays read on your other devices and after signing in again.
 - Mark as Read for a space, Home or Direct Messages keeps its menu open until every room is marked, and a menu closed and opened again meanwhile shows it still marking. If some rooms could not be marked, the menu says how many, and you can try again.
 - In the message composer, Ctrl+Backspace deletes Chinese, Japanese and Thai text one word at a time, instead of the whole run of text since the last space.
-- In the desktop and Android apps, a download is written to disk by the app as it arrives, instead of being held in memory first. When downloads go to your download folder, a file already there is never replaced: the new one gets a number, such as "report (2).pdf".
+- In the desktop and Android apps, a download is written to disk by the app as it arrives, instead of being held in memory first, and a slow download is no longer cut off after 30 seconds. A file you choose to replace stays as it was if the save fails. When downloads go to your download folder, a file already there is never replaced: the new one gets a number, such as "report (2).pdf".
 
 ### Fixed
 
@@ -32,7 +32,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.
 - A download with a very long name keeps its file extension when the name is shortened.
-- On Android, downloading a large attachment, such as a long video, no longer closes the app, and neither does opening a large file in the app.
+- On Android, saving a large attachment, such as a long video, no longer closes the app. A picture, PDF or text file too large to preview in the app (over 64 MB) says so, and can still be downloaded.
 - Resetting device verification changes nothing until your homeserver has accepted your password: if you stop at the password step, or type a wrong one, your account and this device stay as they were.
 - If you close the dialog while device verification is being reset, the reset goes on and the dialog comes back to show your new Recovery Key. A reset started in two windows at once happens only once, and the other window says so.
 - On a newly signed-in device, encrypted search indexes the messages sent before you signed in only for the rooms you pick in the search settings, as it says. Before, verifying the device within a few seconds also indexed the latest messages of every encrypted room, so what search found depended on how fast you were.
