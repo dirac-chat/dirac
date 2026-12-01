@@ -4,7 +4,11 @@ use dirac_protocol::{
     BackendError,
     media::{UploadParams, Uploaded},
 };
-use matrix_sdk::{media::MediaRequestParameters, reqwest::Method};
+use matrix_sdk::{
+    media::{MediaFormat, MediaRequestParameters},
+    reqwest::Method,
+    ruma::{OwnedMxcUri, events::room::MediaSource},
+};
 
 use super::Active;
 use crate::error::{Context, Result};
@@ -56,10 +60,70 @@ impl Active {
     /// the homeserver, decrypted when its source is encrypted. Hosts that
     /// serve media by URL (the desktop and mobile apps) answer with this.
     pub(super) async fn media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+        if let MediaSource::Plain(uri) = &request.source
+            && let Some(media_id) = local_media_id(uri.as_str())
+        {
+            return Ok(self.local_media(media_id).await?.0);
+        }
         self.client
             .media()
             .get_media_content(request, true)
             .await
             .context("fetching media")
+    }
+
+    /// A file the send queue holds for a local echo, by the media ID of its
+    /// local address, with its media type when the echo says it. Never asks
+    /// the homeserver, which has no such file; a thumbnail of it is the file
+    /// itself.
+    pub(super) async fn local_media(&self, media_id: &str) -> Result<(Vec<u8>, Option<String>)> {
+        let uri = format!("mxc://{LOCAL_SERVER}/{media_id}");
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from(uri.clone())),
+            format: MediaFormat::File,
+        };
+        let data = self
+            .client
+            .media_store()
+            .lock()
+            .await
+            .map_err(|e| BackendError::internal(format!("opening the media store: {e}")))?
+            .get_media_content(&request)
+            .await
+            .map_err(|e| BackendError::internal(format!("reading a queued file: {e}")))?
+            .ok_or_else(|| BackendError::not_found("no such queued file"))?;
+        Ok((data, self.timelines.local_media_type(&uri)))
+    }
+}
+
+/// The server name of the addresses the send queue gives files that are not
+/// uploaded yet.
+const LOCAL_SERVER: &str = "send-queue.localhost";
+
+/// The media ID of an address the send queue gave a file it holds.
+pub(crate) fn local_media_id(uri: &str) -> Option<&str> {
+    uri.strip_prefix("mxc://")?
+        .strip_prefix(LOCAL_SERVER)?
+        .strip_prefix('/')
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_send_queue_s_addresses_are_local() {
+        assert_eq!(
+            local_media_id("mxc://send-queue.localhost/abc123"),
+            Some("abc123")
+        );
+        assert_eq!(local_media_id("mxc://example.org/abc123"), None);
+        assert_eq!(
+            local_media_id("mxc://send-queue.localhost.example.org/a"),
+            None
+        );
+        assert_eq!(local_media_id("mxc://send-queue.localhost/"), None);
+        assert_eq!(local_media_id("mxc://send-queue.localhost/a/b"), None);
     }
 }

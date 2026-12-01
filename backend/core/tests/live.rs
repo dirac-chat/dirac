@@ -6148,15 +6148,40 @@ async fn attachments_go_through_the_send_queue() {
             },
         )
         .await;
-    ui.wait(thread_timeline, "the local echo of the file", |r| {
-        let echo = *attachments(&r.list, "first.png").first()?;
-        let url = echo["body"]["content"]["url"].as_str()?;
-        (url.starts_with("mxc://send-queue.localhost/")
-            && echo["body"]["content"]["page.dirac.test"] == "kept"
-            && echo["sendState"]["t"] == "pending")
-            .then_some(())
-    })
-    .await;
+    let local = ui
+        .wait(thread_timeline, "the local echo of the file", |r| {
+            let echo = *attachments(&r.list, "first.png").first()?;
+            let url = echo["body"]["content"]["url"].as_str()?;
+            (url.starts_with("mxc://send-queue.localhost/")
+                && echo["body"]["content"]["page.dirac.test"] == "kept"
+                && echo["sendState"]["t"] == "pending")
+                .then(|| url.to_owned())
+        })
+        .await;
+    // Its file comes from the device, also when a thumbnail is asked for.
+    let local = matrix_sdk::ruma::OwnedMxcUri::from(local);
+    for format in [
+        MediaFormat::File,
+        MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+            800u32.into(),
+            600u32.into(),
+        )),
+    ] {
+        let served = backend
+            .media_content(
+                &bob,
+                &MediaRequestParameters {
+                    source: MediaSource::Plain(local.clone()),
+                    format,
+                },
+            )
+            .await
+            .expect("the queued file is served");
+        assert!(
+            served == some_bytes(4 * 1024 * 1024, 1),
+            "the file as queued"
+        );
+    }
     drop(ui);
     backend.shutdown().await;
     drop(backend);

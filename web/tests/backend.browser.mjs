@@ -3,6 +3,7 @@
 // needs a homeserver and accounts; see the README.
 
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';
 
@@ -15,9 +16,9 @@ const PROTOCOL_VERSION = Number(
 );
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
-const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const upstream = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 3) {
+if (!upstream || accounts.length < 3) {
   console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
@@ -30,6 +31,39 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 
 const PATIENCE = 60_000;
+
+// The accounts reach the homeserver through this proxy, which can hold file
+// uploads. Playwright's routing does not see what shared workers fetch. It
+// listens on the port after the web server's.
+const uploads = { held: undefined, seen: 0 };
+const proxy = http.createServer((incoming, outgoing) => {
+  const target = new URL(incoming.url, upstream);
+  const forward = () => {
+    const request = http.request(
+      target,
+      { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+      (response) => {
+        outgoing.writeHead(response.statusCode, response.headers);
+        response.pipe(outgoing);
+      }
+    );
+    request.on('error', () => outgoing.destroy());
+    incoming.pipe(request);
+  };
+  if (incoming.method === 'POST' && /\/media\/.*\/upload/.test(target.pathname)) {
+    uploads.seen += 1;
+    if (uploads.held) {
+      uploads.held.then(forward);
+      return;
+    }
+  }
+  forward();
+});
+const proxyPort = Number(process.env.PORT ?? 8096) + 1;
+await new Promise((resolve) => {
+  proxy.listen(proxyPort, '127.0.0.1', resolve);
+});
+const homeserver = `http://127.0.0.1:${proxyPort}`;
 
 /** Opens a tab on the harness page. */
 const openTab = async (context, errors) => {
@@ -172,6 +206,61 @@ try {
     )
   );
 
+  // An attachment is in the timeline at once, its file served from the
+  // account's worker while the upload is under way (held here).
+  let releaseUploads;
+  uploads.held = new Promise((resolve) => {
+    releaseUploads = resolve;
+  });
+  const picture = Array.from({ length: 5000 }, (_, i) => (i * 7) % 256);
+  const file = await first.evaluate(
+    ([bytes, a]) => window.backendHarness.stage(bytes, 'image/png', a),
+    [picture, alice]
+  );
+  await request(
+    first,
+    'timeline.sendAttachment',
+    {
+      roomId,
+      focus: { t: 'live' },
+      file,
+      filename: 'held.png',
+      mimeType: 'image/png',
+      content: { info: { w: 50, h: 100 }, 'm.mentions': {} },
+    },
+    alice
+  );
+  const echo = await until(first, aliceTimeline, "the attachment's local echo", (s) =>
+    s.items.some(
+      (i) =>
+        i.kind === 'event' &&
+        i.body.content?.body === 'held.png' &&
+        i.body.content?.url?.startsWith('mxc://send-queue.localhost/')
+    )
+  );
+  const local = echo.items.find((i) => i.body?.content?.body === 'held.png');
+  assert.equal(local.sendState.t, 'pending');
+  assert.equal(local.body.content.info.w, 50);
+  const slot = (
+    await until(first, accountsSub, 'the slots', (s) => s.items.length === 2)
+  ).items.find((a) => a.account === alice).slot;
+  const served = await first.evaluate(
+    ([s, id]) => window.backendHarness.localMedia(s, id),
+    [slot, local.body.content.url.split('/').pop()]
+  );
+  assert.equal(
+    served?.error,
+    undefined,
+    `the local file: ${served?.error}, uploads: ${uploads.seen}`
+  );
+  assert.deepEqual(served.bytes, picture);
+  assert.equal(served.mimeType, 'image/png');
+  uploads.held = undefined;
+  releaseUploads();
+  await until(first, aliceTimeline, 'the attachment to be sent', (s) =>
+    s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
+  );
+
   // Second tab: no login, the same workers. It shows the other account.
   const second = await openTab(context, errors);
   const secondAccounts = await open(second, 'accounts', {});
@@ -221,6 +310,7 @@ try {
   );
   assert.deepEqual(messages(history), [
     'from the first tab',
+    'held.png',
     'from the second tab',
     'after the first tab closed',
   ]);
@@ -586,9 +676,12 @@ try {
       removalRecordedFirst: true,
       twoRemovalsAtOnce: true,
       unfinishedLoginKeptWhileRun: true,
+      localMedia: true,
     })
   );
   await context.close();
 } finally {
   await browser.close();
+  proxy.closeAllConnections();
+  proxy.close();
 }

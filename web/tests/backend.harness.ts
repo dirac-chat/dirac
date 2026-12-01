@@ -68,6 +68,29 @@ const api = {
     const store = open.get(handle);
     return store ? read(store) : undefined;
   },
+  /** Hands the account's worker a file made of these bytes. */
+  stage: (bytes: number[], type: string, account: string) =>
+    harness().client.stage(new Blob([new Uint8Array(bytes)], { type }), account),
+  /**
+   * Asks an account's worker for a file its send queue holds, the way the
+   * service worker does. Resolves to the bytes and type, or why there are none.
+   */
+  localMedia: (slot: string, mediaId: string) =>
+    new Promise<{ bytes?: number[]; mimeType?: string; error?: string }>((resolve) => {
+      const channel = new BroadcastChannel(`dirac-media-${slot}`);
+      const id = `harness-${Math.random()}`;
+      channel.onmessage = (event) => {
+        const answer = event.data;
+        if (answer?.t !== 'got' || answer.id !== id) return;
+        channel.close();
+        resolve(
+          answer.ok
+            ? { bytes: Array.from(answer.data as Uint8Array), mimeType: answer.mimeType }
+            : { error: answer.error }
+        );
+      };
+      channel.postMessage({ t: 'get', id, mediaId });
+    }),
   close: (handle: number) => {
     const store = open.get(handle);
     if (store) harness().replica.release(store);

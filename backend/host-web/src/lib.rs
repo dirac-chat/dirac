@@ -478,7 +478,75 @@ enum Role {
         account: AccountBackend,
         /// None once the worker has stopped.
         channel: RefCell<Option<Rc<Channel>>>,
+        /// None once the worker has stopped: a newer worker answers then.
+        media: RefCell<Option<MediaChannel>>,
     },
+}
+
+/// What the service worker asks an account's worker on the account's media
+/// channel (`dirac-media-<slot>`; see `web/src/sw.ts`): the bytes of a file
+/// the send queue holds, which only the account's stores have.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+enum MediaAsk {
+    #[serde(rename_all = "camelCase")]
+    Get { id: String, media_id: String },
+}
+
+struct MediaChannel {
+    channel: Rc<JsValue>,
+    _on_message: Closure<dyn FnMut(JsValue)>,
+}
+
+impl MediaChannel {
+    fn open(account: AccountBackend) -> Self {
+        let name = format!("dirac-media-{}", account.slot());
+        let channel: Rc<RefCell<Option<Rc<JsValue>>>> = Rc::new(RefCell::new(None));
+        let answer_on = channel.clone();
+        let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
+            let Ok(MediaAsk::Get { id, media_id }) = serde_wasm_bindgen::from_value(data) else {
+                return;
+            };
+            let Some(channel) = answer_on.borrow().clone() else {
+                return;
+            };
+            let account = account.clone();
+            spawn(async move {
+                let answer = js_sys::Object::new();
+                let set = |key: &str, value: &JsValue| {
+                    let _ = js_sys::Reflect::set(&answer, &key.into(), value);
+                };
+                set("t", &"got".into());
+                set("id", &id.into());
+                match account.local_media(&media_id).await {
+                    Ok((data, mime_type)) => {
+                        set("ok", &true.into());
+                        set("data", &js_sys::Uint8Array::from(&data[..]).into());
+                        if let Some(mime_type) = mime_type {
+                            set("mimeType", &mime_type.into());
+                        }
+                    }
+                    Err(error) => {
+                        set("ok", &false.into());
+                        set("error", &error.message.into());
+                    }
+                }
+                post_bus(&channel, answer.into());
+            });
+        });
+        let opened = Rc::new(open_bus(&name, callback.as_ref().unchecked_ref()));
+        *channel.borrow_mut() = Some(opened.clone());
+        Self {
+            channel: opened,
+            _on_message: callback,
+        }
+    }
+}
+
+impl Drop for MediaChannel {
+    fn drop(&mut self) {
+        close_bus(&self.channel);
+    }
 }
 
 /// One worker's backend. The worker script creates it with the worker's
@@ -537,8 +605,13 @@ impl Worker {
             Role::Hub(hub) => {
                 hub.channel.borrow_mut().take();
             }
-            Role::Account { account, channel } => {
+            Role::Account {
+                account,
+                channel,
+                media,
+            } => {
                 channel.borrow_mut().take();
+                media.borrow_mut().take();
                 account.shutdown().await;
             }
         }
@@ -715,6 +788,7 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
     });
 
     Role::Account {
+        media: RefCell::new(Some(MediaChannel::open(account.clone()))),
         account,
         channel: RefCell::new(Some(channel)),
     }

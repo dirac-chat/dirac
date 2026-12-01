@@ -398,6 +398,13 @@ impl AccountBackend {
         )
     }
 
+    /// A file the send queue holds for a local echo, by the media ID of its
+    /// `mxc://send-queue.localhost/...` address, with its media type when
+    /// known. For a host whose media route cannot reach the stores itself.
+    pub async fn local_media(&self, media_id: &str) -> Result<(Vec<u8>, Option<String>)> {
+        self.inner.active().await?.local_media(media_id).await
+    }
+
     /// Stops syncing. The stores stay. A restore or a login under way ends
     /// first, without starting the account.
     pub async fn shutdown(&self) {

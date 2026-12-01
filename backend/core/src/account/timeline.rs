@@ -109,6 +109,29 @@ impl Timelines {
         sent.push_back((txn_id.to_owned(), content));
     }
 
+    /// The media type a local echo gives a file or thumbnail at this
+    /// address.
+    pub(super) fn local_media_type(&self, uri: &str) -> Option<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, content)| {
+                let info = content.get("info");
+                if content.get("url").and_then(Value::as_str) == Some(uri) {
+                    info?.get("mimetype")?.as_str().map(str::to_owned)
+                } else if info?.get("thumbnail_url").and_then(Value::as_str) == Some(uri) {
+                    info?
+                        .pointer("/thumbnail_info/mimetype")?
+                        .as_str()
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+    }
+
     fn sent_content(&self, txn_id: &str) -> Option<Value> {
         self.sent
             .lock()
