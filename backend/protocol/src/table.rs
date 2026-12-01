@@ -253,6 +253,11 @@ commands! {
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
+    /// Queues an attachment. Its local echo shows the upload's progress;
+    /// `timeline.cancel` stops the upload, `timeline.retry` tries a failed
+    /// one again. What is still queued when the app closes goes out at the
+    /// next start, unless it is more than seven days old.
+    "timeline.sendAttachment" => TimelineSendAttachment(SendAttachmentParams) -> Sent, Account;
     "timeline.edit" => TimelineEdit(EditParams) -> (), Account;
     "timeline.redact" => TimelineRedact(RedactParams) -> (), Account;
     /// Adds the reaction, or removes it if the account already sent it.

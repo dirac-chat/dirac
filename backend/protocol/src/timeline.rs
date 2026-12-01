@@ -106,9 +106,33 @@ pub struct EventItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum SendState {
-    Pending,
-    Failed { recoverable: bool, error: String },
+    /// Waiting to be sent, or being sent. An attachment that is uploading
+    /// says how far it got.
+    Pending {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        progress: Option<Progress>,
+    },
+    /// A `recoverable` failure (no connection, a homeserver that is down) is
+    /// tried again by itself; any other waits for `timeline.retry` or
+    /// `timeline.cancel`, and holds back what was queued after it in the
+    /// room.
+    Failed {
+        recoverable: bool,
+        error: String,
+    },
     Sent,
+}
+
+/// How far an upload got, in units of the backend's choosing: an encrypted
+/// file is larger than the file itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    #[ts(type = "number")]
+    pub current: u64,
+    #[ts(type = "number")]
+    pub total: u64,
 }
 
 /// What an event shows. Message-like events carry the raw JSON `content` of
@@ -359,6 +383,46 @@ pub struct SendParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_to: Option<String>,
+}
+
+/// An attachment, queued like a message: it is in the timeline at once, and
+/// uploads and sends in the background, also after a restart.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAttachmentParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// The file, as the host took it in. It is sent as it is; in an
+    /// encrypted room the backend encrypts it.
+    pub file: crate::media::FileRef,
+    /// The file's name, and the event's `filename`.
+    pub filename: String,
+    /// The file's media type, which also decides the kind of message
+    /// (`m.image`, `m.video`, `m.audio` or `m.file`).
+    pub mime_type: String,
+    /// What else the event says: `info` (sizes, blurhash, duration...), a
+    /// caption as `body` (with `format` and `formatted_body`), `m.mentions`,
+    /// a relation, custom fields. The backend adds the file's address, its
+    /// media type and the thumbnail's address and size; it never overwrites
+    /// what it adds.
+    pub content: Json,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thumbnail: Option<AttachmentThumbnail>,
+    /// The event this one replies to. The backend adds the relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_to: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentThumbnail {
+    pub file: crate::media::FileRef,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

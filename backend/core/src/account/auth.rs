@@ -1146,6 +1146,9 @@ impl Inner {
         // Before anything here sends a request: the homeserver can end the
         // session in answer to the very first.
         let mut changes = client.subscribe_to_session_changes();
+        // Before anything opens a room's queue, which would start sending
+        // what is stale.
+        let queued = super::send_queue::prepare(&client).await;
         let user_id = client
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
@@ -1195,6 +1198,10 @@ impl Inner {
         // has run yet, and the client goes with `active`.
         if self.closing() {
             return Err(shut_down());
+        }
+
+        for (txn_id, content) in queued {
+            active.timelines.remember(&txn_id, content);
         }
 
         self.update_summary(|s| {
@@ -1250,6 +1257,9 @@ impl Inner {
                             // back, and a sync left running asks again and
                             // again.
                             super::stop_sync(&sync).await;
+                            // What was queued must not go out when the
+                            // account signs in again on these stores.
+                            super::send_queue::purge(&session_client).await;
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
                             ended.set(true);
@@ -1271,6 +1281,8 @@ impl Inner {
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
+        active.keep(spawn(super::send_queue::keep_going(active.clone())));
+        super::send_queue::release(&client).await;
 
         // Published under the lock shutdown takes to say it is closing, so
         // that either it sees this account active and stops it, or this
@@ -1379,6 +1391,8 @@ impl Inner {
                 .await
                 .context("starting to sign out")?;
             super::stop_sync(&active.sync).await;
+            // Before the stores go: nothing queued goes out after this.
+            super::send_queue::purge(&active.client).await;
             let ended = match active.client.logout().await.context("logging out") {
                 Ok(()) => true,
                 // Signed out elsewhere, or by the homeserver.

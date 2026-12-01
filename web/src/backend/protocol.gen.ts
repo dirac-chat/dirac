@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -86,6 +86,8 @@ lastActive?: string, };
 export type ApproveAsk = { url: string, };
 
 export type Approved = Record<symbol, never>;
+
+export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: number, height: number, };
 
 /**
  * Why an account wants the user's attention.
@@ -633,6 +635,12 @@ votes: Array<PollVotes>, endTs?: number, hasBeenEdited: boolean, };
 export type PollVotes = { answerId: string, voters: Array<string>, };
 
 /**
+ * How far an upload got, in units of the backend's choosing: an encrypted
+ * file is larger than the file itself.
+ */
+export type Progress = { current: number, total: number, };
+
+/**
  * `raw.request`: any client-server API request, for the rare features that
  * do not deserve a command of their own.
  */
@@ -902,6 +910,38 @@ suppressAtRoom: boolean,
  */
 muted: boolean, };
 
+/**
+ * An attachment, queued like a message: it is in the timeline at once, and
+ * uploads and sends in the background, also after a restart.
+ */
+export type SendAttachmentParams = { roomId: string, focus: Focus, 
+/**
+ * The file, as the host took it in. It is sent as it is; in an
+ * encrypted room the backend encrypts it.
+ */
+file: FileRef, 
+/**
+ * The file's name, and the event's `filename`.
+ */
+filename: string, 
+/**
+ * The file's media type, which also decides the kind of message
+ * (`m.image`, `m.video`, `m.audio` or `m.file`).
+ */
+mimeType: string, 
+/**
+ * What else the event says: `info` (sizes, blurhash, duration...), a
+ * caption as `body` (with `format` and `formatted_body`), `m.mentions`,
+ * a relation, custom fields. The backend adds the file's address, its
+ * media type and the thumbnail's address and size; it never overwrites
+ * what it adds.
+ */
+content: JsonValue, thumbnail?: AttachmentThumbnail, 
+/**
+ * The event this one replies to. The backend adds the relation.
+ */
+replyTo?: string, };
+
 export type SendParams = { roomId: string, focus: Focus, 
 /**
  * The event content, sent as it is.
@@ -916,7 +956,7 @@ eventType?: string,
  */
 replyTo?: string, };
 
-export type SendState = { "t": "pending" } | { "t": "failed", recoverable: boolean, error: string, } | { "t": "sent" };
+export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string, } | { "t": "sent" };
 
 export type Sent = { 
 /**
@@ -1294,6 +1334,7 @@ export interface Commands {
   'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
+  'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
   'timeline.edit': { params: EditParams; result: null };
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
@@ -1386,6 +1427,7 @@ export const COMMANDS = {
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.send': { scope: 'account' },
+  'timeline.sendAttachment': { scope: 'account' },
   'timeline.edit': { scope: 'account' },
   'timeline.redact': { scope: 'account' },
   'timeline.react': { scope: 'account' },

@@ -31,6 +31,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the message composer, Ctrl+Backspace deletes Chinese, Japanese and Thai text one word at a time, instead of the whole run of text since the last space.
 - In the desktop and Android apps, a download is written to disk by the app as it arrives, instead of being held in memory first, and a slow download is no longer cut off after 30 seconds. A file you choose to replace stays as it was if the save fails. When downloads go to your download folder, a file already there is never replaced: the new one gets a number, such as "report (2).pdf".
 - In the desktop app on Linux and macOS, a saved Recovery Key or exported encryption keys file can be read only by you, not by other users of the computer.
+- Messages waiting to be sent are kept when Dirac closes and go out at the next start, in every room, unless they are more than seven days old. A message held up by a lost connection or a homeserver that is down goes out by itself once it can; signing out deletes what is still waiting.
 
 ### Fixed
 

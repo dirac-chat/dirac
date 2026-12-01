@@ -33,8 +33,8 @@ use dirac_core::protocol::{
         WarmParams,
     },
     timeline::{
-        Direction, EditParams, Focus, MarkReadParams, PaginateParams, ReactParams, RedactParams,
-        SendParams, TimelineParams,
+        Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
+        RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{CancelVerificationParams, VerificationParams},
 };
@@ -5860,4 +5860,501 @@ impl SyncProxy {
         tokio::io::copy_bidirectional(&mut client, &mut server).await?;
         Ok(())
     }
+}
+
+/// What the upload gate does with the uploads that reach it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Uploads {
+    /// To the homeserver.
+    Pass,
+    /// Taken in and never answered, until the gate is told to cut them.
+    Hold,
+    /// Answered with this status, as the homeserver might.
+    Answer(u16),
+}
+
+/// A reverse proxy in front of the homeserver that passes everything but
+/// uploads, which it holds, answers or passes as it is told. Like
+/// `KeyQueryHold`, it has the homeserver close each connection after one
+/// request, and no well-known file.
+#[derive(Clone)]
+struct UploadGate {
+    url: String,
+    mode: Arc<std::sync::Mutex<Uploads>>,
+    /// Uploads held so far.
+    held: tokio::sync::watch::Sender<u32>,
+    /// Bumped to cut every held upload.
+    cut: tokio::sync::watch::Sender<u32>,
+    /// Uploads passed to the homeserver.
+    passed: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl UploadGate {
+    async fn start(homeserver: &str) -> Self {
+        let upstream = url::Url::parse(homeserver).expect("the homeserver's URL");
+        let upstream = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port for the gate");
+        let gate = Self {
+            url: format!("http://{}", listener.local_addr().expect("the gate's port")),
+            mode: Arc::new(std::sync::Mutex::new(Uploads::Pass)),
+            held: tokio::sync::watch::channel(0).0,
+            cut: tokio::sync::watch::channel(0).0,
+            passed: Default::default(),
+        };
+        let relay = gate.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let relay = relay.clone();
+                let upstream = upstream.clone();
+                tokio::spawn(async move { relay.relay(client, &upstream).await });
+            }
+        });
+        gate
+    }
+
+    fn set(&self, mode: Uploads) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    /// Waits until `count` uploads have been held in all.
+    async fn wait_held(&self, count: u32) {
+        let mut held = self.held.subscribe();
+        tokio::time::timeout(support::PATIENCE, held.wait_for(|held| *held >= count))
+            .await
+            .expect("timed out waiting for an upload to be held")
+            .expect("the gate is there");
+    }
+
+    /// Ends the connections of the uploads held so far.
+    fn cut_held(&self) {
+        self.cut.send_modify(|cut| *cut += 1);
+    }
+
+    fn passed(&self) -> u32 {
+        self.passed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn relay(self, mut client: tokio::net::TcpStream, upstream: &str) -> std::io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut head = Vec::new();
+        let mut buffer = [0; 8192];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = client.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            head.extend_from_slice(&buffer[..read]);
+        }
+        let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+        let answer = async |client: &mut tokio::net::TcpStream, status: &str, body: &str| {
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(response.as_bytes()).await
+        };
+        if line.starts_with(b"GET /.well-known/") {
+            return answer(&mut client, "404 Not Found", r#"{"errcode":"M_NOT_FOUND"}"#).await;
+        }
+        let has = |part: &[u8]| line.windows(part.len()).any(|w| w == part);
+        let upload = line.starts_with(b"POST ") && has(b"/media/") && has(b"/upload");
+        if upload {
+            let mode = *self.mode.lock().unwrap();
+            match mode {
+                Uploads::Pass => {
+                    self.passed
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Uploads::Hold => {
+                    let mut cut = self.cut.subscribe();
+                    cut.mark_unchanged();
+                    self.held.send_modify(|held| *held += 1);
+                    // Takes the file in and never answers.
+                    let drain = async {
+                        while client.read(&mut buffer).await.unwrap_or(0) > 0 {}
+                        std::future::pending::<()>().await;
+                    };
+                    tokio::select! {
+                        _ = drain => {}
+                        _ = cut.changed() => {}
+                    }
+                    return Ok(());
+                }
+                Uploads::Answer(status) => {
+                    let (status, body) = match status {
+                        413 => (
+                            "413 Payload Too Large",
+                            r#"{"errcode":"M_TOO_LARGE","error":"refused by the test gate"}"#,
+                        ),
+                        _ => (
+                            "503 Service Unavailable",
+                            r#"{"errcode":"M_UNKNOWN","error":"down for the test"}"#,
+                        ),
+                    };
+                    return answer(&mut client, status, body).await;
+                }
+            }
+        }
+        let mut server = tokio::net::TcpStream::connect(upstream).await?;
+        let end = head
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .expect("the request line");
+        let mut close = head[..end].to_vec();
+        close.extend_from_slice(b"\r\nConnection: close");
+        close.extend_from_slice(&head[end..]);
+        server.write_all(&close).await?;
+        tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+        Ok(())
+    }
+}
+
+/// The attachment items of a timeline replica with this file name.
+fn attachments<'a>(list: &'a [Value], filename: &str) -> Vec<&'a Value> {
+    list.iter()
+        .filter(|item| {
+            item["kind"] == "event"
+                && item["body"]["t"] == "message"
+                && (item["body"]["content"]["filename"] == filename
+                    || item["body"]["content"]["body"] == filename)
+        })
+        .collect()
+}
+
+fn attachment(
+    room_id: &str,
+    focus: Focus,
+    file: &str,
+    filename: &str,
+    content: Value,
+) -> SendAttachmentParams {
+    SendAttachmentParams {
+        room_id: room_id.to_owned(),
+        focus,
+        file: FileRef {
+            id: file.to_owned(),
+        },
+        filename: filename.to_owned(),
+        mime_type: "image/png".to_owned(),
+        content,
+        thumbnail: None,
+        reply_to: None,
+    }
+}
+
+/// A file large enough that its upload takes a moment.
+fn some_bytes(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31) ^ seed)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachments_go_through_the_send_queue() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Bob of `two_accounts_talk_and_survive_a_restart`, who only ever looks
+    // at the rooms of that test by their IDs.
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let gate = UploadGate::start(&homeserver).await;
+    let dir = data_dir("uploads");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let bob = login(&mut ui, &gate.url, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&bob),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Darkroom",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    let text = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&bob), text("the negatives"))
+        .await;
+    let root_id = ui
+        .wait(timeline, "the thread's first message", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "the negatives")
+                .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        })
+        .await;
+    let thread = Focus::Thread {
+        root_id: root_id.clone(),
+    };
+    let extra = json!({
+        "info": { "w": 3, "h": 2, "xyz.amorgan.blurhash": "LEHV6nWB2yk8" },
+        "page.dirac.test": "kept",
+        "m.mentions": {},
+    });
+
+    // An upload the homeserver never answers is cut off by the app closing.
+    // The local echo shows the file from the device, and how far it got.
+    gate.set(Uploads::Hold);
+    host.put_file("first", some_bytes(4 * 1024 * 1024, 1));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(
+            &room_id,
+            thread.clone(),
+            "first",
+            "first.png",
+            extra.clone(),
+        ),
+    )
+    .await;
+    gate.wait_held(1).await;
+    let thread_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&bob),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(thread_timeline, "the local echo of the file", |r| {
+        let echo = *attachments(&r.list, "first.png").first()?;
+        let url = echo["body"]["content"]["url"].as_str()?;
+        (url.starts_with("mxc://send-queue.localhost/")
+            && echo["body"]["content"]["page.dirac.test"] == "kept"
+            && echo["sendState"]["t"] == "pending")
+            .then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    // The held upload is left hanging, as the closed app would leave it: in
+    // this process the old client lives on and would try again otherwise.
+    gate.set(Uploads::Pass);
+
+    // The next start sends it, once, into the thread, with its fields.
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let thread_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&bob),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    let sent = ui
+        .wait(
+            thread_timeline,
+            "the file to be sent after the restart",
+            |r| {
+                let sent = *attachments(&r.list, "first.png").first()?;
+                sent["eventId"].is_string().then(|| sent.clone())
+            },
+        )
+        .await;
+    let content = &sent["body"]["content"];
+    let url = content["file"]["url"].as_str().expect("an encrypted file");
+    assert!(!url.starts_with("mxc://send-queue.localhost/"), "{content}");
+    assert_eq!(content["info"]["w"], 3, "{content}");
+    assert_eq!(content["info"]["xyz.amorgan.blurhash"], "LEHV6nWB2yk8");
+    assert_eq!(content["info"]["mimetype"], "image/png");
+    assert_eq!(content["page.dirac.test"], "kept");
+    assert_eq!(content["m.relates_to"]["rel_type"], "m.thread");
+    assert_eq!(content["m.relates_to"]["event_id"], root_id.as_str());
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    ui.wait(thread_timeline, "the file to be there once", |r| {
+        (attachments(&r.list, "first.png").len() == 1).then_some(())
+    })
+    .await;
+    assert_eq!(gate.passed(), 1, "the file went up once after the restart");
+
+    // A homeserver that is down stops the room's queue, and it starts again
+    // by itself once the homeserver is back.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    gate.set(Uploads::Answer(503));
+    host.put_file("second", some_bytes(1024, 2));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(&room_id, Focus::Live, "second", "second.png", extra.clone()),
+    )
+    .await;
+    ui.wait(timeline, "the upload to fail for now", |r| {
+        let echo = *attachments(&r.list, "second.png").first()?;
+        (echo["sendState"]["t"] == "failed" && echo["sendState"]["recoverable"] == true)
+            .then_some(())
+    })
+    .await;
+    gate.set(Uploads::Pass);
+    ui.wait(
+        timeline,
+        "the file to go out once the homeserver is back",
+        |r| {
+            let sent = *attachments(&r.list, "second.png").first()?;
+            sent["eventId"].is_string().then_some(())
+        },
+    )
+    .await;
+
+    // Cancelling an upload under way stops it; nothing reaches the room.
+    gate.set(Uploads::Hold);
+    host.put_file("third", some_bytes(1024 * 1024, 3));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(&room_id, Focus::Live, "third", "third.png", extra.clone()),
+    )
+    .await;
+    gate.wait_held(2).await;
+    let item_id = ui
+        .wait(timeline, "the third file's local echo", |r| {
+            attachments(&r.list, "third.png")
+                .first()
+                .and_then(|echo| echo["id"].as_str().map(str::to_owned))
+        })
+        .await;
+    ui.request::<p::TimelineCancel>(
+        Some(&bob),
+        ItemParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the cancelled file to be gone", |r| {
+        attachments(&r.list, "third.png").is_empty().then_some(())
+    })
+    .await;
+    gate.cut_held();
+    gate.set(Uploads::Pass);
+
+    // A file the homeserver refuses holds back what comes after it in the
+    // room, until it is removed.
+    gate.set(Uploads::Answer(413));
+    host.put_file("fourth", some_bytes(1024, 4));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(&room_id, Focus::Live, "fourth", "fourth.png", extra.clone()),
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&bob), text("after the refused file"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the refused file", |r| {
+            let echo = *attachments(&r.list, "fourth.png").first()?;
+            (echo["sendState"]["t"] == "failed" && echo["sendState"]["recoverable"] == false)
+                .then(|| echo["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    gate.set(Uploads::Pass);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    ui.wait(timeline, "the text to wait behind the refused file", |r| {
+        let (text, _) = *messages(&r.list)
+            .iter()
+            .find(|(_, body)| *body == "after the refused file")?;
+        text["eventId"].is_null().then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineCancel>(
+        Some(&bob),
+        ItemParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the text to go out", |r| {
+        let (text, _) = *messages(&r.list)
+            .iter()
+            .find(|(_, body)| *body == "after the refused file")?;
+        text["eventId"].is_string().then_some(())
+    })
+    .await;
+
+    // Nothing of the cancelled or refused files reached the room.
+    let history = ui
+        .request::<p::RoomHistory>(
+            Some(&bob),
+            HistoryParams {
+                room_id: room_id.clone(),
+                from: None,
+                limit: 50,
+            },
+        )
+        .await;
+    let history = serde_json::to_string(&history).unwrap();
+    for gone in ["third.png", "fourth.png"] {
+        assert!(!history.contains(gone), "{gone} is not in the room");
+    }
+
+    // A session that ends while the account stays takes what it queued
+    // with it: signing in again on the same stores sends none of it.
+    gate.set(Uploads::Hold);
+    host.put_file("fifth", some_bytes(1024 * 1024, 5));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(&room_id, Focus::Live, "fifth", "fifth.png", extra.clone()),
+    )
+    .await;
+    gate.wait_held(3).await;
+    let accounts_stream = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    let slot = ui.replica(accounts_stream).keyed[&bob]["slot"]
+        .as_str()
+        .expect("the account's slot")
+        .to_owned();
+    ui.request::<p::AuthLogout>(Some(&bob), Empty {}).await;
+    let stores = matrix_sdk::Client::builder()
+        .homeserver_url(&homeserver)
+        .sqlite_store(dir.join("stores").join(&slot), None)
+        .build()
+        .await
+        .expect("the account's stores open");
+    let unsent = stores
+        .state_store()
+        .load_rooms_with_unsent_requests()
+        .await
+        .expect("the send queue is readable");
+    assert!(unsent.is_empty(), "nothing is left queued: {unsent:?}");
+    drop(stores);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

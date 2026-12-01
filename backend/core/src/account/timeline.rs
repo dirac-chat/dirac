@@ -16,9 +16,9 @@ use dirac_protocol::{
     timeline::{
         Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams, EventSummary,
         Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer,
-        PollState, PollVotes, ReactParams, ReactionGroup, ReactionSender, Receipt, RedactParams,
-        SendParams, SendState, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams,
-        VirtualItem,
+        PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender, Receipt,
+        RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield, ThreadSummary,
+        TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball_im::VectorDiff;
@@ -98,8 +98,11 @@ impl Timelines {
         rooms
     }
 
-    fn remember(&self, txn_id: &str, content: Value) {
+    /// Keeps what a local echo shows; a later call for the same echo
+    /// replaces it (an edit, an upload that finished).
+    pub(super) fn remember(&self, txn_id: &str, content: Value) {
         let mut sent = self.sent.lock().unwrap();
+        sent.retain(|(id, _)| id != txn_id);
         if sent.len() >= REMEMBERED {
             sent.pop_front();
         }
@@ -370,7 +373,12 @@ impl Active {
         let msg_like = content.as_msglike();
 
         let send_state = item.send_state().map(|state| match state {
-            EventSendState::NotSentYet { .. } => SendState::Pending,
+            EventSendState::NotSentYet { progress } => SendState::Pending {
+                progress: progress.as_ref().map(|p| Progress {
+                    current: p.progress.current as u64,
+                    total: p.progress.total as u64,
+                }),
+            },
             EventSendState::SendingFailed {
                 error,
                 is_recoverable,
@@ -697,16 +705,16 @@ impl Active {
         Ok(Paginated { reached_end })
     }
 
-    pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
-        let mut content = params.content;
-        let object = content
-            .as_object_mut()
-            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
-
+    /// Adds the relation a message sent to this timeline needs (a thread, a
+    /// reply), unless the content has one.
+    async fn relate(
+        timeline: &SdkTimeline,
+        focus: &Focus,
+        reply_to: Option<&str>,
+        object: &mut serde_json::Map<String, Value>,
+    ) {
         if !object.contains_key("m.relates_to") {
-            let reply_to = params.reply_to.as_deref();
-            let relation = match &params.focus {
+            let relation = match focus {
                 Focus::Thread { root_id } => {
                     // Clients without thread support show a thread reply as
                     // a reply to the event before it.
@@ -731,6 +739,15 @@ impl Active {
                 object.insert("m.relates_to".to_owned(), relation);
             }
         }
+    }
+
+    pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let mut content = params.content;
+        let object = content
+            .as_object_mut()
+            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+        Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
 
         let event_type = params
             .event_type
@@ -744,6 +761,47 @@ impl Active {
             .map_err(|e| BackendError::internal(format!("queueing the event: {e}")))?;
         let txn_id = handle.transaction_id().to_string();
         self.timelines.remember(&txn_id, content);
+        Ok(Sent { txn_id })
+    }
+
+    pub(super) async fn send_attachment(
+        &self,
+        params: SendAttachmentParams,
+        data: Vec<u8>,
+        thumbnail: Option<Vec<u8>>,
+    ) -> Result<Sent> {
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let mime_type: mime::Mime = params
+            .mime_type
+            .parse()
+            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let mut content = params.content;
+        let object = content
+            .as_object_mut()
+            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+        Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
+        let config = attachment_config(object, &params.filename, thumbnail.zip(params.thumbnail))?;
+
+        // The local echo's content, as the queue announces it, is kept before
+        // the stream can show the echo.
+        let queue = timeline.room().send_queue();
+        let (_, mut updates) = queue
+            .subscribe()
+            .await
+            .map_err(|e| BackendError::internal(format!("opening the send queue: {e}")))?;
+        let handle = queue
+            .send_attachment(params.filename, mime_type, data, config)
+            .await
+            .map_err(|e| BackendError::internal(format!("queueing the attachment: {e}")))?;
+        let txn_id = handle.transaction_id().to_string();
+        while let Ok(update) = updates.try_recv() {
+            if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
+                && echo.transaction_id == handle.transaction_id()
+                && let Some(content) = super::send_queue::echo_content(&echo)
+            {
+                self.timelines.remember(&txn_id, content);
+            }
+        }
         Ok(Sent { txn_id })
     }
 
@@ -837,6 +895,9 @@ impl Active {
             .retry_send(&item.identifier(), SendTarget::Event)
             .await
             .context("retrying")?;
+        // A recoverable failure stopped the room's queue rather than the
+        // request; retrying starts the queue at once.
+        super::send_queue::resume(timeline.room());
         Ok(())
     }
 
@@ -898,5 +959,108 @@ impl Active {
             .await
             .context("loading the event")?;
         raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+    }
+}
+
+/// The SDK's attachment configuration for content the UI built. A caption
+/// (a `body` other than the file's name) is handed over as one; everything
+/// else rides along as extra content, which the SDK merges into the event
+/// without overwriting what it sets itself.
+fn attachment_config(
+    object: &mut serde_json::Map<String, Value>,
+    filename: &str,
+    thumbnail: Option<(Vec<u8>, dirac_protocol::timeline::AttachmentThumbnail)>,
+) -> Result<matrix_sdk::attachment::AttachmentConfig> {
+    use matrix_sdk::{
+        attachment::{AttachmentConfig, Thumbnail},
+        ruma::{
+            UInt,
+            events::room::message::{FormattedBody, TextMessageEventContent},
+        },
+    };
+
+    // What the SDK writes itself; an address from the UI would be wrong.
+    for key in ["url", "file"] {
+        object.remove(key);
+    }
+    if let Some(Value::Object(info)) = object.get_mut("info") {
+        for key in ["thumbnail_url", "thumbnail_file"] {
+            info.remove(key);
+        }
+    }
+
+    let caption = match object.get("body").and_then(Value::as_str) {
+        Some(body) if body != filename => {
+            let formatted = match (
+                object.get("format").and_then(Value::as_str),
+                object.get("formatted_body").and_then(Value::as_str),
+            ) {
+                (Some("org.matrix.custom.html"), Some(html)) => Some(FormattedBody::html(html)),
+                _ => None,
+            };
+            Some(match formatted {
+                Some(formatted) => TextMessageEventContent::html(body, formatted.body),
+                None => TextMessageEventContent::plain(body),
+            })
+        }
+        _ => None,
+    };
+
+    let thumbnail = match thumbnail {
+        Some((data, thumbnail)) => {
+            let size = UInt::new(data.len() as u64)
+                .ok_or_else(|| BackendError::bad_request("the thumbnail is too large"))?;
+            Some(Thumbnail {
+                content_type: thumbnail
+                    .mime_type
+                    .parse()
+                    .map_err(|_| BackendError::bad_request("the thumbnail's media type"))?,
+                width: thumbnail.width.into(),
+                height: thumbnail.height.into(),
+                size,
+                data,
+            })
+        }
+        None => None,
+    };
+
+    Ok(AttachmentConfig {
+        thumbnail,
+        caption,
+        extra_content: Some(std::mem::take(object)),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caption_is_a_body_other_than_the_file_name() {
+        let mut content = json!({
+            "msgtype": "m.image",
+            "body": "look",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<b>look</b>",
+            "filename": "cat.png",
+            "url": "mxc://example.org/stale",
+            "info": { "w": 3, "h": 2, "thumbnail_url": "mxc://example.org/old" },
+            "page.spoiler": true,
+        });
+        let config = attachment_config(content.as_object_mut().unwrap(), "cat.png", None).unwrap();
+        let caption = config.caption.unwrap();
+        assert_eq!(caption.body, "look");
+        assert_eq!(caption.formatted.unwrap().body, "<b>look</b>");
+        let extra = Value::Object(config.extra_content.unwrap());
+        // Addresses are the SDK's to write; the rest goes along.
+        assert!(extra.get("url").is_none());
+        assert!(extra["info"].get("thumbnail_url").is_none());
+        assert_eq!(extra["info"]["w"], 3);
+        assert_eq!(extra["page.spoiler"], true);
+
+        let mut plain = json!({ "msgtype": "m.file", "body": "notes.txt" });
+        let config = attachment_config(plain.as_object_mut().unwrap(), "notes.txt", None).unwrap();
+        assert!(config.caption.is_none());
     }
 }

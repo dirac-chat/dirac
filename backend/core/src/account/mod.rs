@@ -22,6 +22,7 @@ mod raw;
 mod reconcile;
 mod room;
 mod rooms;
+mod send_queue;
 mod session;
 mod spaces;
 mod timeline;
@@ -42,8 +43,8 @@ use dirac_protocol::{
     RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
     RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
     TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest,
+    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -518,6 +519,28 @@ impl Inner {
                 reply::<TimelinePaginate>(self.active().await?.paginate(p).await?)
             }
             Request::TimelineSend(p) => reply::<TimelineSend>(self.active().await?.send(p).await?),
+            Request::TimelineSendAttachment(p) => {
+                let take = |id: &str| {
+                    let host = self.host.clone();
+                    let id = id.to_owned();
+                    async move {
+                        host.take_file(&id).await.ok_or_else(|| {
+                            BackendError::not_found("the host does not have this file")
+                        })
+                    }
+                };
+                let data = take(&p.file.id).await?;
+                let thumbnail = match &p.thumbnail {
+                    Some(thumbnail) => Some(take(&thumbnail.file.id).await?),
+                    None => None,
+                };
+                reply::<TimelineSendAttachment>(
+                    self.active()
+                        .await?
+                        .send_attachment(p, data, thumbnail)
+                        .await?,
+                )
+            }
             Request::TimelineEdit(p) => reply::<TimelineEdit>(self.active().await?.edit(p).await?),
             Request::TimelineRedact(p) => {
                 reply::<TimelineRedact>(self.active().await?.redact(p).await?)
