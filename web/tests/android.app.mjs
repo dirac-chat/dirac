@@ -308,29 +308,6 @@ const run = async () => {
   page.off('requestfailed', onFailed);
   assert.deepEqual(blocked, ['net::ERR_CLEARTEXT_NOT_PERMITTED']);
 
-  await row.click();
-  const timeline = page.getByTestId('timeline');
-  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
-  await friend.send(talk, 'still there?');
-  await timeline.getByText('still there?').waitFor(PATIENCE);
-
-  await page.locator('[data-editable-name="RoomInput"]').click();
-  await page.keyboard.type('sent from the phone');
-  await page.keyboard.press('Enter');
-  const deadline = Date.now() + PATIENCE.timeout;
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const latest = await friend.latest(talk);
-    if (latest.some((e) => e.content?.body === 'sent from the phone' && e.sender === me.userId)) {
-      break;
-    }
-    if (Date.now() > deadline) throw new Error('the message never reached the homeserver');
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 500);
-    });
-  }
-
   // A picture shared from another app goes to a room: the share target
   // copies it into the app's cache, and the backend takes it from there by
   // its ID, deletes the copy, and sends it.
@@ -419,6 +396,32 @@ const run = async () => {
   );
   assert.match(copyLeft, /gone/);
   await phone.shell(`rm ${sharedPath}`);
+  // Back to the room list.
+  await page.getByRole('button', { name: 'Back' }).first().click();
+  await row.waitFor(PATIENCE);
+
+  await row.click();
+  const timeline = page.getByTestId('timeline');
+  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+  await friend.send(talk, 'still there?');
+  await timeline.getByText('still there?').waitFor(PATIENCE);
+
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.type('sent from the phone');
+  await page.keyboard.press('Enter');
+  const deadline = Date.now() + PATIENCE.timeout;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const latest = await friend.latest(talk);
+    if (latest.some((e) => e.content?.body === 'sent from the phone' && e.sender === me.userId)) {
+      break;
+    }
+    if (Date.now() > deadline) throw new Error('the message never reached the homeserver');
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
+  }
 
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);
