@@ -22,7 +22,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dirac_core::{
-    Backend,
+    Backend, Within,
     protocol::{BackendError, ErrorCode},
 };
 use matrix_sdk::{
@@ -147,6 +147,24 @@ impl Cache {
             }
         }
         fetched
+    }
+
+    /// Forgets the bodies of an account (named as in a media address).
+    fn forget_account(&self, account: &str) {
+        let of = |key: &str| {
+            let path = key.split('?').next().unwrap_or_default();
+            parse(path, None).is_ok_and(|media| media.account == account)
+                || path
+                    .trim_start_matches('/')
+                    .split('/')
+                    .next()
+                    .is_some_and(|first| percent_decode_str(first).decode_utf8_lossy() == account)
+        };
+        self.entries.lock().unwrap().retain(|(k, _)| !of(k));
+        let mut large = self.large.lock().unwrap();
+        if large.as_ref().is_some_and(|(k, _)| of(k)) {
+            *large = None;
+        }
     }
 
     fn put(&self, key: String, body: Body) {
@@ -353,7 +371,7 @@ fn base(status: u16) -> tauri::http::response::Builder {
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            "Content-Length, Content-Range, Retry-After",
+            "Content-Length, Content-Range, Retry-After, Dirac-Size",
         )
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(
@@ -514,7 +532,30 @@ pub(crate) async fn respond(
         Ok(media) => media,
         Err(error) => return failure(400, &error),
     };
+    // What is kept here for an account that logged out is not given out.
+    if !backend.may_be_logged_in(&media.account) {
+        cache.forget_account(&media.account);
+        return failure(403, "not logged in");
+    }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
+    let head = method == tauri::http::Method::HEAD;
+    // Where a whole answer must stay small, a whole file is fetched only if
+    // it is small enough to be answered, and not read past that otherwise.
+    if let Some(limit) = WHOLE_LIMIT
+        && !head
+        && range.is_none()
+        && matches!(media.request.format, MediaFormat::File)
+        && cache.get(key).is_none()
+    {
+        match backend
+            .media_content_within(&media.account, &media.request, limit as u64)
+            .await
+        {
+            Ok(Within::Body(body)) => cache.put(key.to_owned(), Arc::new(body)),
+            Ok(Within::TooLarge(size)) => return too_large(size),
+            Err(error) => return failure(failure_status(&error), &error.message),
+        }
+    }
     let fetched = cache
         .get_or_fetch(key, || async {
             backend
@@ -528,9 +569,8 @@ pub(crate) async fn respond(
         Ok(body) => body,
         Err((status, message)) => return failure(status, &message),
     };
-    let head = method == tauri::http::Method::HEAD;
     let response = if refuses_whole(head, range, body.len(), WHOLE_LIMIT) {
-        failure(WHOLE_REFUSED, "too large to answer at once; ask for ranges")
+        too_large(Some(body.len() as u64))
     } else {
         head_or_get(
             head,
@@ -547,6 +587,20 @@ pub(crate) async fn respond(
         content_type = ?response.headers().get(header::CONTENT_TYPE),
         "served media"
     );
+    response
+}
+
+/// The refusal of a whole file too large to answer at once, with its size
+/// when known (`Dirac-Size`), so the page can tell whether to ask for it in
+/// ranges at all.
+fn too_large(size: Option<u64>) -> Response<Vec<u8>> {
+    let mut response = failure(WHOLE_REFUSED, "too large to answer at once; ask for ranges");
+    if let Some(size) = size {
+        response.headers_mut().insert(
+            header::HeaderName::from_static("dirac-size"),
+            header::HeaderValue::from(size),
+        );
+    }
     response
 }
 

@@ -17,8 +17,8 @@
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
 //!
-//! Files are saved to disk by `download`, `save` and `cancel_save`
-//! ([`save`]): the page names what to save, never where.
+//! Files are saved to disk by `begin_download`, `download`, `save` and
+//! `cancel_save` ([`save`]): the page names what to save, never where.
 
 mod media;
 mod save;
@@ -86,11 +86,13 @@ struct HostState {
     /// The connection of each window, by the label of its webview.
     connections: Mutex<HashMap<String, Attached>>,
     next_connection: AtomicU64,
-    next_file: AtomicU64,
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
+    /// The window connection that staged each file the host holds, which
+    /// alone may save it.
+    staged: Mutex<HashMap<String, save::Owner>>,
     media: media::Cache,
-    saves: save::Saves,
+    saves: Arc<save::Saves>,
 }
 
 impl HostState {
@@ -125,6 +127,7 @@ impl HostState {
             .unwrap()
             .insert(label.to_owned(), Attached { number, connection });
         self.drop_partial(label);
+        self.drop_staged(label);
         self.saves.drop_window(label);
         // The window reloaded: what the old page had open goes.
         if let Some(old) = old {
@@ -136,10 +139,60 @@ impl HostState {
     fn disconnect(&self, label: &str) {
         let old = self.connections.lock().unwrap().remove(label);
         self.drop_partial(label);
+        self.drop_staged(label);
         self.saves.drop_window(label);
         if let Some(old) = old {
             old.connection.close();
         }
+    }
+
+    /// The window's connection, as the owner of what it starts.
+    fn owner(&self, label: &str) -> Result<save::Owner, String> {
+        match self.connections.lock().unwrap().get(label) {
+            Some(attached) => Ok(save::Owner {
+                label: label.to_owned(),
+                connection: attached.number,
+            }),
+            None => Err("this window has not connected".to_owned()),
+        }
+    }
+
+    /// Forgets the files a window staged and no command took.
+    fn drop_staged(&self, label: &str) {
+        let ids: Vec<String> = {
+            let mut staged = self.staged.lock().unwrap();
+            let ids = staged
+                .iter()
+                .filter(|(_, owner)| owner.label == label)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            ids.iter().for_each(|id| {
+                staged.remove(id);
+            });
+            ids
+        };
+        let host = self.host.clone();
+        if !ids.is_empty() {
+            tauri::async_runtime::spawn(async move {
+                for id in ids {
+                    let _ = dirac_core::host::Host::take_file(host.as_ref(), &id).await;
+                }
+            });
+        }
+    }
+
+    /// Takes the file `id` that the window connection `owner` staged.
+    async fn take_staged(&self, owner: &save::Owner, id: &str) -> Result<Vec<u8>, String> {
+        {
+            let mut staged = self.staged.lock().unwrap();
+            match staged.get(id) {
+                Some(by) if by == owner => staged.remove(id),
+                _ => return Err(format!("no file {id} was staged")),
+            };
+        }
+        dirac_core::host::Host::take_file(self.host.as_ref(), id)
+            .await
+            .ok_or_else(|| format!("no file {id} was staged"))
     }
 
     /// Forgets the files a window had not finished sending.
@@ -185,6 +238,9 @@ impl HostState {
             );
         } else {
             tracing::debug!(%id, size = data.len(), "staged a file");
+            if let Ok(owner) = self.owner(label) {
+                self.staged.lock().unwrap().insert(id.clone(), owner);
+            }
             self.host.put_file(id.clone(), data);
         }
         Ok(FileRef { id })
@@ -196,15 +252,20 @@ impl HostState {
             backend: OnceCell::new(),
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
-            next_file: AtomicU64::new(1),
             partial: Mutex::new(HashMap::new()),
+            staged: Mutex::new(HashMap::new()),
             media: media::Cache::default(),
             saves: save::Saves::new(downloads),
         }
     }
 
+    /// An ID for a staged file that no other page can guess.
     fn file_id(&self) -> String {
-        format!("native-{}", self.next_file.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "native-{}{}",
+            dirac_core::util::random_id(),
+            dirac_core::util::random_id()
+        )
     }
 }
 
@@ -299,32 +360,47 @@ async fn stage<R: Runtime>(
     )
 }
 
-/// Downloads the attachment at `src`, a `dirac-media` address, for `save`,
-/// under the ID `id` the page chose. Progress arrives on `progress`. Answers
-/// when the file is complete, with its size and, for pictures, sound and
-/// video, its media type.
+/// Makes a handle to download the attachment at `src`, a `dirac-media`
+/// address, with: good for this page and the account's current session
+/// only, and for one download and save. `size` is the size the event gives,
+/// which the file must have.
+#[tauri::command]
+async fn begin_download<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    src: String,
+    size: Option<u64>,
+) -> Result<String, String> {
+    let backend = state.backend().await?;
+    let owner = state.owner(webview.label())?;
+    state.saves.begin(&backend, owner, &src, size)
+}
+
+/// Downloads the attachment of the handle `id` into the app's cache.
+/// Progress arrives on `progress`. Answers when the file is complete, with
+/// its size and, for pictures, sound and video, its media type.
 #[tauri::command]
 async fn download<R: Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, HostState>,
     id: String,
-    src: String,
     progress: Channel<save::Progress>,
 ) -> Result<save::Downloaded, String> {
     let backend = state.backend().await?;
+    let owner = state.owner(webview.label())?;
     state
         .saves
-        .download(&backend, &state.media, webview.label(), &id, &src, |p| {
+        .download(&backend, &owner, &id, |p| {
             let _ = progress.send(p);
         })
         .await
 }
 
-/// Saves the download `id`, or, when `staged` is given, the file the page
-/// staged under that ID, as `name`: where the user picks in the Save dialog,
-/// or with `destination: "downloads"` in the download folder where the
-/// platform allows. Answers `"saved"`, or `"dismissed"` when the user closed
-/// the dialog.
+/// Saves the download of the handle `id`, or, when `staged` is given, the
+/// file this page staged under that ID, as `name`: where the user picks in
+/// the Save dialog, or with `destination: "downloads"` in the download
+/// folder where the platform allows. Answers `"saved"`, or `"dismissed"`
+/// when the user closed the dialog.
 #[tauri::command]
 async fn save<R: Runtime>(
     webview: tauri::Webview<R>,
@@ -334,22 +410,37 @@ async fn save<R: Runtime>(
     name: String,
     destination: save::Destination,
 ) -> Result<save::Saved, String> {
-    let content = match (id, staged) {
-        (Some(id), None) => state.saves.take_download(webview.label(), &id)?,
-        (None, Some(staged)) => save::Content::Bytes(
-            dirac_core::host::Host::take_file(state.host.as_ref(), &staged)
+    let owner = state.owner(webview.label())?;
+    match (id, staged) {
+        (Some(id), None) => {
+            state
+                .saves
+                .save_download(&webview, &owner, &id, &name, destination)
                 .await
-                .ok_or_else(|| format!("no file {staged} was staged"))?,
-        ),
-        _ => return Err("name either a download or a staged file".to_owned()),
-    };
-    save::save(&webview, content, &name, destination).await
+        }
+        (None, Some(staged)) => {
+            let bytes = state.take_staged(&owner, &staged).await?;
+            let (_stop, stopped) = tokio::sync::watch::channel(false);
+            save::save(
+                &webview,
+                save::Content::Bytes(bytes),
+                &name,
+                destination,
+                stopped,
+            )
+            .await
+        }
+        _ => Err("name either a download or a staged file".to_owned()),
+    }
 }
 
-/// Stops the download `id`, or drops it if it waits to be saved.
+/// Stops what the handle `id` is doing (downloading, waiting or saving) and
+/// removes what it downloaded.
 #[tauri::command]
 fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostState>, id: String) {
-    state.saves.cancel(webview.label(), &id);
+    if let Ok(owner) = state.owner(webview.label()) {
+        state.saves.cancel(&owner, &id);
+    }
 }
 
 fn default_device_name() -> String {
@@ -371,6 +462,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             connect,
             send,
             stage,
+            begin_download,
             download,
             save,
             cancel_save

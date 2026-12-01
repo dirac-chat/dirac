@@ -31,30 +31,40 @@ export type NativeDownloaded = {
 };
 
 /**
- * Downloads the attachment at `src`, an address of the apps' media scheme
- * (decrypting when it is an encrypted one), into the app's cache, to be
- * saved with {@link nativeSaveDownload} under the same `id`.
+ * Makes a handle to download the attachment at `src` with, an address of the
+ * apps' media scheme (decrypted when it is an encrypted one). `size` is the
+ * size the event gives, which the file must have. The handle serves one
+ * download and save, from this page only.
+ */
+export const nativeBeginDownload = (src: string, size?: number): Promise<string> =>
+  invoke<string>(`${PLUGIN}|begin_download`, { src, size: size ?? null });
+
+/**
+ * Downloads the attachment of `handle` into the app's cache, to be saved with
+ * {@link nativeSaveDownload}.
  */
 export const nativeDownload = (
-  id: string,
-  src: string,
+  handle: string,
   onProgress: (progress: NativeProgress) => void
 ): Promise<NativeDownloaded> => {
   const progress = new Channel<NativeProgress>();
   progress.onmessage = onProgress;
-  return invoke<NativeDownloaded>(`${PLUGIN}|download`, { id, src, progress });
+  return invoke<NativeDownloaded>(`${PLUGIN}|download`, { id: handle, progress });
 };
 
-/** Saves the finished download `id` as `name`. */
+/** Saves the finished download of `handle` as `name`. */
 export const nativeSaveDownload = (
-  id: string,
+  handle: string,
   name: string,
   destination: NativeDestination
-): Promise<NativeSaved> => invoke<NativeSaved>(`${PLUGIN}|save`, { id, name, destination });
+): Promise<NativeSaved> => invoke<NativeSaved>(`${PLUGIN}|save`, { id: handle, name, destination });
 
-/** Stops the download `id`, or drops it when it waits to be saved. */
-export const nativeCancelSave = (id: string): Promise<void> =>
-  invoke<void>(`${PLUGIN}|cancel_save`, { id });
+/**
+ * Stops what `handle` is doing (downloading, waiting or saving) and drops what
+ * it downloaded.
+ */
+export const nativeCancelSave = (handle: string): Promise<void> =>
+  invoke<void>(`${PLUGIN}|cancel_save`, { id: handle });
 
 /** Saves bytes the page holds (a key export, a picture it shows) as `name`. */
 export const nativeSaveBytes = async (

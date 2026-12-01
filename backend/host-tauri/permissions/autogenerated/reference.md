@@ -7,6 +7,7 @@ Lets the window run the backend: talk to it, hand it files, and save files where
 - `allow-connect`
 - `allow-send`
 - `allow-stage`
+- `allow-begin-download`
 - `allow-download`
 - `allow-save`
 - `allow-cancel-save`
@@ -19,6 +20,32 @@ Lets the window run the backend: talk to it, hand it files, and save files where
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-begin-download`
+
+</td>
+<td>
+
+Enables the begin_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-begin-download`
+
+</td>
+<td>
+
+Denies the begin_download command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

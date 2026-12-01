@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the begin_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-begin-download",
+          "markdownDescription": "Enables the begin_download command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the begin_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-begin-download",
+          "markdownDescription": "Denies the begin_download command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_save command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-save",
@@ -367,10 +379,10 @@
           "markdownDescription": "Denies the stage command without any pre-configured scope."
         },
         {
-          "description": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`",
+          "description": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`"
+          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`"
         }
       ]
     }

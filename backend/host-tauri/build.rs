@@ -2,6 +2,7 @@ const COMMANDS: &[&str] = &[
     "connect",
     "send",
     "stage",
+    "begin_download",
     "download",
     "save",
     "cancel_save",

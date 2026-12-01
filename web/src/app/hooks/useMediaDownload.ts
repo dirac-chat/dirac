@@ -25,6 +25,7 @@ import {
   nativeDecryptingSrc,
 } from '../utils/media/mediaClient';
 import {
+  nativeBeginDownload,
   nativeCancelSave,
   nativeDownload,
   nativeSaveBytes,
@@ -82,6 +83,24 @@ export type StartDownloadParams = {
   // Original media URL for name/extension derivation (defaults to `src`).
   nameUrl?: string;
   kind?: 'image' | 'file';
+  // The size the event gives, which a native download checks the file against.
+  size?: number;
+};
+
+/**
+ * The address of the whole file a native media address shows: a thumbnail's
+ * address names the file it was made from, which is what the user saves.
+ */
+const wholeFileSrc = (src: string): string => {
+  const url = new URL(src);
+  const segments = url.pathname.split('/');
+  // ['', account, kind, server, media ID]
+  if (segments.length === 5 && segments[2] === 'thumbnail') {
+    segments[2] = 'download';
+    url.pathname = segments.join('/');
+    url.search = '';
+  }
+  return url.toString();
 };
 
 /**
@@ -91,7 +110,7 @@ export type StartDownloadParams = {
  */
 const nativeDownloadSrc = (params: StartDownloadParams): string | undefined => {
   if (!isNativeMediaSrc(params.src)) return undefined;
-  if (!params.encInfo) return params.src;
+  if (!params.encInfo) return wholeFileSrc(params.src);
   return nativeDecryptingSrc(params.src, params.encInfo);
 };
 
@@ -182,18 +201,21 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       // The backend downloads the attachment to disk and saves it where the
       // user picks: the file never passes through the page.
       const runNative = async (src: string): Promise<boolean> => {
+        const handle = await nativeBeginDownload(src, params.size);
         const cancel = () => {
-          nativeCancelSave(id).catch(() => undefined);
+          nativeCancelSave(handle).catch(() => undefined);
         };
+        if (controller.signal.aborted) cancel();
         controller.signal.addEventListener('abort', cancel);
         try {
-          const downloaded = await nativeDownload(id, src, ({ received, total }) =>
+          const downloaded = await nativeDownload(handle, ({ received, total }) =>
             updateTask(id, { received, total: total ?? undefined })
           );
           const name = nameFor(downloaded.contentType ?? params.mimeType);
           updateTask(id, { filename: name, received: downloaded.size, total: downloaded.size });
-          if (controller.signal.aborted) throw new Error('cancelled');
-          return (await nativeSaveDownload(id, name, nativeDestinationFor(saveMode))) === 'saved';
+          return (
+            (await nativeSaveDownload(handle, name, nativeDestinationFor(saveMode))) === 'saved'
+          );
         } finally {
           controller.signal.removeEventListener('abort', cancel);
         }
