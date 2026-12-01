@@ -4,7 +4,7 @@
 
 ## Builder
 # Keep the Node.js version in step with .nvmrc.
-FROM node:24.14.0-bookworm AS builder
+FROM node:26.13.1-bookworm AS builder
 
 WORKDIR /src
 

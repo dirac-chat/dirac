@@ -115,7 +115,7 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 
 Prerequisites:
 
-- Node.js 24.14.0 (see `.nvmrc`)
+- Node.js 26.13.1 (see `.nvmrc`)
 - Rust 1.92.0 (see `rust-toolchain.toml`; rustup installs it on first use)
 - The system packages that Tauri 2 needs on your platform: see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 

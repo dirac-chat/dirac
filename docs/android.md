@@ -67,7 +67,7 @@ Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and conso
 | Android NDK | 27.2.12479018 |
 | JDK | 17 (the setup script installs 17.0.20.1+1) |
 | Rust | 1.92.0, default target `aarch64-linux-android` |
-| Node.js | 24.14.0 |
+| Node.js | 26.13.1 |
 | Tauri CLI | 2.10.1 |
 
 Change a version in `scripts/prepare-android-toolchain.mjs`, `scripts/setup-android.ps1` or `scripts/build-android.ps1`, never in the generated project.
