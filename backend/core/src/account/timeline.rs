@@ -155,11 +155,9 @@ impl PartialEq for Marks {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rules, &other.rules)
             && self.name == other.name
-            && match (&self.power, &other.power) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+            // By what they say about notifying the room: power levels looked
+            // up again after a sync that carried them are mostly the same.
+            && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
     }
 }
 

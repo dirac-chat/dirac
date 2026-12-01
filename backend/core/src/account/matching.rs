@@ -239,6 +239,24 @@ pub(crate) fn from_sender(
     traits
 }
 
+/// Whether two sets of power levels let the same senders notify the whole
+/// room.
+pub(crate) fn same_room_notifiers(
+    a: Option<&RoomPowerLevels>,
+    b: Option<&RoomPowerLevels>,
+) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.users == b.users
+                && a.users_default == b.users_default
+                && a.notifications.room == b.notifications.room
+                && a.rules.privileged_creators == b.rules.privileged_creators
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// What an event does in a room, by the rules.
 pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &Traits) -> Effect {
     let rule = rules.room(room_id.as_str());
@@ -645,7 +663,8 @@ pub(crate) struct Matcher {
     /// Changes whenever a name the rules read in every room may have
     /// changed.
     renamed: tokio::sync::watch::Sender<u64>,
-    /// Changes whenever the name in a single room may have changed. That room's own sync update has it counted again; an
+    /// Changes whenever the name or the power levels of a single room may
+    /// have changed. That room's own sync update has it counted again; an
     /// open timeline looks whether its marks changed.
     refreshed: tokio::sync::watch::Sender<u64>,
     /// By event: what the traits depend on besides the event, and the
@@ -734,7 +753,7 @@ impl Matcher {
 
     pub fn forget_power(&self, room_id: &RoomId) {
         self.powers.lock().unwrap().remove(room_id);
-        self.renamed.send_modify(|n| *n += 1);
+        self.refreshed.send_modify(|n| *n += 1);
     }
 
     /// Takes in the account's own display name.
@@ -754,7 +773,8 @@ impl Matcher {
         self.renamed.subscribe()
     }
 
-    /// Changes whenever the name in one room may have changed.
+    /// Changes whenever the name or the power levels of one room may have
+    /// changed.
     pub fn refreshed(&self) -> tokio::sync::watch::Receiver<u64> {
         self.refreshed.subscribe()
     }
