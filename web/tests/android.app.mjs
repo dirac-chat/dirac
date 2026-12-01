@@ -122,6 +122,12 @@ const run = async () => {
   const row = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
   await row.waitFor(PATIENCE);
   await shot('1-room-list');
+  // A fresh install on Android asks once whether media loads on mobile data,
+  // whatever the network. "Always" keeps what media did before the question.
+  const prompt = page.getByText('Load media automatically on mobile data?');
+  await prompt.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Always', exact: true }).click();
+  await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
   await row.click();
   const timeline = page.getByTestId('timeline');
   await timeline.getByText('morning from the other side').waitFor(PATIENCE);
