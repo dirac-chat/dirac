@@ -651,7 +651,10 @@ impl Worker {
         };
         match up {
             Up::Req {
-                id, method, params, ..
+                id,
+                account: key,
+                method,
+                params,
             } => {
                 let request = match Request::parse(&method, params) {
                     Ok(request) => request,
@@ -665,8 +668,10 @@ impl Worker {
                             conn.respond(id, result);
                         });
                     }
+                    // Progress the command reports goes out under the key
+                    // the page named the account by.
                     (Role::Account { account, .. }, Scope::Account) => {
-                        account.request(&conn, id, request)
+                        account.request(&conn, id, request, key)
                     }
                     _ => conn.respond::<()>(
                         id,
