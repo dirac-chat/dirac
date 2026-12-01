@@ -31,6 +31,14 @@ export function prepareAndroidToolchain(genDir) {
       return text;
     });
   }
+  // Replaces the one active `key = <number>` line, never a mention in a
+  // comment, and fails unless there is exactly one.
+  function replaceDeclaration(text, key, value) {
+    const pattern = new RegExp(`^([ \\t]*)${key}[ \\t]*=[ \\t]*\\d+[ \\t]*(\\r?)$`, 'gm');
+    const count = text.match(pattern)?.length ?? 0;
+    if (count !== 1) throw new Error(`Cannot update Android tooling: expected one ${key} declaration, found ${count}`);
+    return text.replace(pattern, (_, indent, cr) => `${indent}${key} = ${value}${cr}`);
+  }
   function property(text, key, value) {
     const pattern = new RegExp(`^${key.replaceAll('.', '\\.')}=[^\\r\\n]*`, 'm');
     return pattern.test(text) ? text.replace(pattern, () => `${key}=${value}`) : `${text.trimEnd()}\n${key}=${value}\n`;
@@ -53,8 +61,8 @@ export function prepareAndroidToolchain(genDir) {
     if (!text.includes('apply(from = "tauri-dependencies.gradle")')) {
       throw new Error('Cannot update Android tooling: app Tauri dependency script missing');
     }
-    text = replaceRequired(text, /\bcompileSdk = \d+/, `compileSdk = ${versions.sdk}`, 'app compile SDK');
-    text = replaceRequired(text, /\btargetSdk = \d+/, `targetSdk = ${versions.sdk}`, 'app target SDK');
+    text = replaceDeclaration(text, 'compileSdk', versions.sdk);
+    text = replaceDeclaration(text, 'targetSdk', versions.sdk);
     if (!text.includes('compileOptions {')) {
       text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
     }

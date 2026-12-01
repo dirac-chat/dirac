@@ -134,6 +134,35 @@ test('takes the Tauri 2.12 template, which applies its dependency script through
   assert.equal(readFileSync(app, 'utf8'), updated);
 });
 
+test('the SDK levels change only in their declarations, never in a comment', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('targetSdk = 36', 'targetSdk = 37').replace(
+    'android {\n',
+    'android {\n    // Tauri asks for compileSdk = 37 and targetSdk = 37 here.\n    /* compileSdk = 37 */\n',
+  ));
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes('// Tauri asks for compileSdk = 37 and targetSdk = 37 here.'));
+  assert.ok(updated.includes('/* compileSdk = 37 */'));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+});
+
+for (const [label, change] of [
+  ['a second', (text) => text.replace('    targetSdk = 36', '    targetSdk = 36\n    targetSdk = 37')],
+  ['no', (text) => text.replace('    targetSdk = 36', '    // targetSdk = 36')],
+]) {
+  test(`${label} targetSdk declaration fails before changing any tooling files`, (t) => {
+    const f = fixture(t);
+    const app = join(f.root, 'app/build.gradle.kts');
+    writeFileSync(app, change(readFileSync(app, 'utf8')));
+    const before = readFileSync(join(f.root, 'build.gradle.kts'), 'utf8');
+    assert.throws(() => prepareAndroidToolchain(f.root), /expected one targetSdk declaration/);
+    assert.equal(readFileSync(join(f.root, 'build.gradle.kts'), 'utf8'), before);
+  });
+}
+
 test('a template without the dependency script fails before changing any tooling files', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
