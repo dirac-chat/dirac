@@ -323,8 +323,10 @@ const run = async () => {
             ],
             { stdio: 'ignore' }
           );
-        } catch {
-          // The dialog is not up yet.
+        } catch (e) {
+          // Without xdotool nothing can confirm the dialog: say so instead of
+          // waiting. Any other failure means the dialog is not up yet.
+          if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
         }
         return null;
       },
