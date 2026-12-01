@@ -34,14 +34,17 @@ if (/Android/i.test(window.navigator.userAgent)) {
 // Register Service Worker. The desktop and mobile apps have none: their
 // backend serves media through a protocol of its own.
 if ('serviceWorker' in navigator && !nativeHostAvailable()) {
-  const swUrl =
-    import.meta.env.MODE === 'production'
-      ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`
-      : `/dev-sw.js?dev-sw`;
+  const production = import.meta.env.MODE === 'production';
+  const swUrl = production
+    ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`
+    : `/dev-sw.js?dev-sw`;
 
   // The worker adds the access token to media requests. It gets the token
-  // from the backend, not from this page.
-  navigator.serviceWorker.register(swUrl).catch(() => undefined);
+  // from the backend, not from this page. The build bundles it into a
+  // classic script; the dev server serves it as a module.
+  navigator.serviceWorker
+    .register(swUrl, production ? undefined : { type: 'module' })
+    .catch(() => undefined);
   // After a hard reload the page starts without the worker in control. The
   // worker takes it over when asked, so media keeps loading.
   navigator.serviceWorker.ready

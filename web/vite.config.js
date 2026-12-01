@@ -3,32 +3,34 @@ import react from '@vitejs/plugin-react';
 import { wasm } from '@rollup/plugin-wasm';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
-import { NodeGlobalsPolyfillPlugin } from '@esbuild-plugins/node-globals-polyfill';
-import inject from '@rollup/plugin-inject';
-import topLevelAwait from 'vite-plugin-top-level-await';
 import { VitePWA } from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
-import buildConfig from './build.config';
+import buildConfig from './build.config.ts';
 
+// Each target keeps its path below the matched base: `stripBase` drops the
+// leading directories so the files land where the app asks for them.
 const copyFiles = {
   targets: [
     {
-      src: 'node_modules/@element-hq/element-call-embedded/dist/*',
+      src: 'node_modules/@element-hq/element-call-embedded/dist/**/*',
       dest: 'public/element-call',
+      rename: { stripBase: 4 },
     },
     {
       src: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
       dest: '',
-      rename: 'pdf.worker.min.js',
+      rename: { stripBase: true, name: 'pdf.worker.min.js' },
     },
     {
       src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
       dest: '',
+      rename: { stripBase: true },
     },
     {
       src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js',
       dest: '',
+      rename: { stripBase: true },
     },
     {
       src: 'config.json',
@@ -37,14 +39,17 @@ const copyFiles = {
     {
       src: 'public/manifest.json',
       dest: '',
+      rename: { stripBase: true },
     },
     {
-      src: 'public/res/android',
-      dest: 'public/',
+      src: 'public/res/android/*',
+      dest: 'public/android',
+      rename: { stripBase: true },
     },
     {
-      src: 'public/locales',
-      dest: 'public/',
+      src: 'public/locales/*',
+      dest: 'public/locales',
+      rename: { stripBase: true },
     },
   ],
 };
@@ -164,6 +169,9 @@ export default defineConfig(({ mode }) => ({
   // `vite build --mode profiling`: production build with the React profiling
   // bundle, so the perf probe's Profiler commits work at production speed.
   resolve: {
+    // folds is linked from ./folds and has React of its own among its dev
+    // dependencies; the app must use one React.
+    dedupe: ['react', 'react-dom'],
     alias: [
       // The backend's web host, built from backend/host-web into backend-pkg.
       { find: /^dirac-host-web$/, replacement: path.resolve('backend-pkg/dirac_host_web.js') },
@@ -202,12 +210,6 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
     perfDumpEndpoint(),
-    topLevelAwait({
-      // The export name of top-level await promise for each chunk module
-      promiseExportName: '__tla',
-      // The function to generate import names of top-level await promise in each chunk module
-      promiseImportName: (i) => `__tla_${i}`,
-    }),
     viteStaticCopy(copyFiles),
     vanillaExtractPlugin(),
     wasm(),
@@ -237,17 +239,16 @@ export default defineConfig(({ mode }) => ({
       'wasm-webp/dist/esm/webp-wasm.js',
       '@vanilla-extract/recipes/createRuntimeFn',
     ],
-    esbuildOptions: {
-      define: {
-        global: 'globalThis',
+    // Some dependencies expect Node's `global` and `Buffer`.
+    rolldownOptions: {
+      transform: {
+        define: {
+          global: 'globalThis',
+        },
+        inject: {
+          Buffer: ['buffer', 'Buffer'],
+        },
       },
-      plugins: [
-        // Enable esbuild polyfill plugins
-        NodeGlobalsPolyfillPlugin({
-          process: false,
-          buffer: true,
-        }),
-      ],
     },
   },
   build: {
@@ -256,8 +257,12 @@ export default defineConfig(({ mode }) => ({
     // Keep function names readable in profiler attribution for profiling builds.
     minify: mode === 'profiling' ? false : 'esbuild',
     copyPublicDir: false,
-    rollupOptions: {
-      plugins: [inject({ Buffer: ['buffer', 'Buffer'] })],
+    rolldownOptions: {
+      transform: {
+        inject: {
+          Buffer: ['buffer', 'Buffer'],
+        },
+      },
     },
   },
   worker: {

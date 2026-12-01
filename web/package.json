@@ -120,8 +120,6 @@
   },
   "devDependencies": {
     "@element-hq/element-call-embedded": "0.26.0",
-    "@esbuild-plugins/node-globals-polyfill": "0.2.3",
-    "@rollup/plugin-inject": "5.0.5",
     "@rollup/plugin-wasm": "6.2.2",
     "@types/chroma-js": "3.1.3",
     "@types/file-saver": "2.0.7",
@@ -135,8 +133,8 @@
     "@types/ua-parser-js": "0.7.39",
     "@typescript-eslint/eslint-plugin": "5.46.1",
     "@typescript-eslint/parser": "5.46.1",
-    "@vanilla-extract/vite-plugin": "3.7.1",
-    "@vitejs/plugin-react": "4.2.0",
+    "@vanilla-extract/vite-plugin": "5.2.6",
+    "@vitejs/plugin-react": "6.3.0",
     "buffer": "6.0.3",
     "eslint": "8.29.0",
     "eslint-config-airbnb": "19.0.4",
@@ -151,10 +149,9 @@
     "prettier": "2.8.1",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
-    "vite": "5.4.21",
-    "vite-plugin-pwa": "0.20.5",
-    "vite-plugin-static-copy": "1.0.4",
-    "vite-plugin-top-level-await": "1.4.4"
+    "vite": "8.3.8",
+    "vite-plugin-pwa": "2.0.0",
+    "vite-plugin-static-copy": "4.1.1"
   },
   "overrides": {
     "@types/react": "18.3.32",
