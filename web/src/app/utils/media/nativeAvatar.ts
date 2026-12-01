@@ -4,7 +4,7 @@
 export const withNativeAvatar = async <T>(
   blob: Blob,
   maxPixels: number,
-  use: (image: HTMLImageElement) => Promise<T>
+  withImage: (image: HTMLImageElement) => Promise<T>
 ): Promise<T> => {
   const image = new Image();
   image.decoding = 'async';
@@ -21,7 +21,7 @@ export const withNativeAvatar = async <T>(
         const pixels = image.naturalWidth * image.naturalHeight;
         if (!pixels || pixels > maxPixels) throw new Error('Avatar exceeds safe decoding limits');
         await image.decode();
-        return use(image);
+        return withImage(image);
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Avatar decode timed out')), 10_000);

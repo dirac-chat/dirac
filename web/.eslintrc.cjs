@@ -6,7 +6,6 @@ module.exports = {
   extends: [
     "eslint:recommended",
     "plugin:react/recommended",
-    "plugin:react-hooks/recommended",
     "plugin:@typescript-eslint/eslint-recommended",
     "plugin:@typescript-eslint/recommended",
     'airbnb',
@@ -26,6 +25,9 @@ module.exports = {
   },
   plugins: [
     'react',
+    // Only the two rules set below: the plugin's recommended set also turns on the
+    // React Compiler rules.
+    'react-hooks',
     '@typescript-eslint'
   ],
   rules: {
@@ -59,7 +61,10 @@ module.exports = {
     "react-hooks/rules-of-hooks": "error",
     "react-hooks/exhaustive-deps": "error",
 
-    "@typescript-eslint/no-unused-vars": "error",
+    // typescript-eslint 8 changed these defaults; keep the levels the project has used.
+    "@typescript-eslint/no-unused-vars": ["error", { caughtErrors: "none" }],
+    "@typescript-eslint/no-explicit-any": "warn",
+    "@typescript-eslint/no-non-null-assertion": "warn",
     "@typescript-eslint/no-shadow": "error"
   },
   overrides: [
