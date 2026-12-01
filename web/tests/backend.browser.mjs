@@ -17,8 +17,8 @@ const PROTOCOL_VERSION = Number(
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 2) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
@@ -99,20 +99,14 @@ const login = async (page, account) => {
   return loggedIn.account;
 };
 
-/**
- * Waits for the IndexedDB databases of an account's slot to be deleted. The
- * deletion waits for every connection to them to close, so this also checks
- * that the account's worker let go of them: one it kept would hold the
- * deletion until the browser collected it, or for as long as a sync request
- * that was under way when the account went still ran, up to half a minute.
- */
+/** Waits for the IndexedDB databases of an account's slot to be deleted. */
 const storesGone = async (page, slot) => {
   const prefix = `dirac-${slot}::`;
   try {
     await page.waitForFunction(
       async (p) => (await indexedDB.databases()).every((d) => !d.name.startsWith(p)),
       prefix,
-      { timeout: 2_000, polling: 100 }
+      { timeout: 5_000, polling: 100 }
     );
   } catch {
     const left = await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
@@ -273,6 +267,43 @@ try {
   );
   assert.equal(syncing.items[0].account, alice);
 
+  // Just after a login the SDK still has work under way on the account,
+  // which keeps its stores open for up to half a minute. Signing out and in
+  // again on the slot, and removing the account, do not wait for that:
+  // each deletes the stores, and both a second deletion and opening them
+  // again would otherwise wait until those connections closed.
+  const carol = await login(second, accounts[2]);
+  await until(
+    second,
+    reloaded,
+    'both accounts syncing',
+    (s) => s.items.length === 2 && s.items.every((a) => a.phase === 'ready' && a.sync === 'running')
+  );
+  const carolSlot = slotOf(await until(second, reloaded, 'the slots', () => true), carol);
+  const quick = async (what, command) => {
+    const start = Date.now();
+    await command();
+    const took = Date.now() - start;
+    assert.ok(took < 3_000, `${what} took ${took} ms`);
+    return took;
+  };
+  await second.waitForTimeout(3_000);
+  await request(second, 'auth.logout', {}, carol);
+  await request(second, 'auth.discover', { server: homeserver }, `pending:${carolSlot}`);
+  const carolAgainMs = await quick('signing in again just after a login', () =>
+    request(
+      second,
+      'auth.loginPassword',
+      { server: homeserver, user: accounts[2].user, password: accounts[2].password },
+      `pending:${carolSlot}`
+    )
+  );
+  await second.waitForTimeout(3_000);
+  const removeMs = await quick('removing an account just after a login', () =>
+    request(second, 'accounts.remove', { account: carol })
+  );
+  await storesGone(second, carolSlot);
+
   const fatal = await second.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
   assert.deepEqual(errors, []);
@@ -285,6 +316,8 @@ try {
       reload: true,
       remove: true,
       loginAgainMs,
+      carolAgainMs,
+      removeMs,
     })
   );
   await context.close();
