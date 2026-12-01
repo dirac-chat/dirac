@@ -2717,6 +2717,99 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A login on a slot that is still starting waits for the start to end. The
+/// start, held here where it reads the slot's stored session, finds none and
+/// marks the slot logged out; that once came after a login that had gone
+/// ahead, and left its account shown as logged out with its user given up,
+/// free to sign in a second time on this device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_waits_for_its_slot_to_start() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Long enough for a login that does not wait to have finished.
+    let hold = std::time::Duration::from_secs(3);
+    let dir = data_dir("login-while-starting");
+    let host = HeldHost::new(&dir, "session/");
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    tokio::time::timeout(PATIENCE, host.reached())
+        .await
+        .expect("the start reaches the hold");
+    ui.request::<p::AuthDiscover>(
+        Some(&pending),
+        DiscoverParams {
+            server: homeserver.clone(),
+        },
+    )
+    .await;
+    let release = async {
+        tokio::time::sleep(hold).await;
+        host.release();
+    };
+    let (logged_in, ()) = tokio::join!(
+        ui.request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: homeserver.clone(),
+                user: accounts[0].user.clone(),
+                password: accounts[0].password.clone(),
+                device_name: None,
+            },
+        ),
+        release,
+    );
+    let mxid = logged_in.account;
+    ui.wait(accounts_sub, "the account syncing", |r| {
+        r.keyed
+            .get(&mxid)
+            .is_some_and(|s| s["phase"] == "ready" && s["sync"] == "running")
+            .then_some(())
+    })
+    .await;
+
+    // A while later it is still signed in, and still holds its user.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    ui.request::<p::AppGetState>(None, Empty {}).await;
+    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    assert_eq!(
+        summary["phase"], "ready",
+        "the account was marked logged out"
+    );
+    let again = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.request::<p::AuthDiscover>(
+        Some(&again),
+        DiscoverParams {
+            server: homeserver.clone(),
+        },
+    )
+    .await;
+    let twice = ui
+        .try_request::<p::AuthLoginPassword>(
+            Some(&again),
+            LoginPasswordParams {
+                server: homeserver.clone(),
+                user: accounts[0].user.clone(),
+                password: accounts[0].password.clone(),
+                device_name: None,
+            },
+        )
+        .await;
+    assert!(twice.is_err(), "the account signed in a second time");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A homeserver that asks for single sign-on before it signs a device out
 /// gets it through its own page: the question names the page, with the
 /// homeserver's session, and the request goes again with the session once

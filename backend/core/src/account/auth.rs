@@ -404,6 +404,7 @@ impl Inner {
         params: RegisterParams,
         asker: &Asker,
     ) -> Result<LoggedIn> {
+        self.until_restored().await;
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(BackendError::bad_request("already logged in"));
         }
@@ -611,6 +612,11 @@ impl Inner {
         info: LoginInfo,
         device_name: Option<String>,
     ) -> Result<LoggedIn> {
+        // The slot's start ends first. One that restores a stored session
+        // leaves the account logged in, which this then refuses; one that
+        // finds none would otherwise mark the account logged out after this
+        // had started it.
+        self.until_restored().await;
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(BackendError::bad_request("already logged in"));
         }
