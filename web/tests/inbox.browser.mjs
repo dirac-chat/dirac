@@ -1,6 +1,7 @@
 // Drives the inbox's list of notifications in the real app against a real
-// homeserver: the unread messages the homeserver notified about, all of them
-// or the highlighted ones, and opening one in its room. It needs what the
+// homeserver: the unread messages the homeserver notified about, as this
+// device's rules list them, all of them or the highlighted ones, and opening
+// one in its room. It needs what the
 // `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
@@ -34,8 +35,12 @@ const run = async () => {
   const friend = await device(homeserver, accounts[1]);
   const localpart = me.userId.slice(1).split(':')[0];
 
-  // Someone writes in a room the account is in, once naming it.
-  await me.setAccountData('m.direct', {});
+  // Someone writes in a room the account is in, once naming it, and once
+  // in a direct chat.
+  const direct = await friend.createRoom({ is_direct: true, invite: [me.userId] });
+  await me.join(direct);
+  await me.setAccountData('m.direct', { [friend.userId]: [direct] });
+  await friend.send(direct, 'Are you on the ferry?');
   const harbor = await friend.createRoom({
     name: 'Harbor',
     preset: 'public_chat',
@@ -78,6 +83,7 @@ const run = async () => {
   await list.waitFor(PATIENCE);
   const unsupported = list.getByText('does not keep a list of notifications');
   const group = list.locator(`[data-testid="search-result-group"][data-room-id="${harbor}"]`);
+  const directGroup = list.locator(`[data-testid="search-result-group"][data-room-id="${direct}"]`);
   await Promise.race([group.waitFor(PATIENCE), unsupported.waitFor(PATIENCE)]);
   if ((await unsupported.count()) > 0) {
     // Some homeservers keep no such list; the page says so and that is all.
@@ -86,18 +92,26 @@ const run = async () => {
     return;
   }
 
-  // Both messages are there, newest first, with who wrote them.
+  // By the default rules, a message in a direct chat notifies, and in a
+  // group only the one that names the account does: the other only marks
+  // the room unread. Each is listed with who wrote it.
   const results = group.getByTestId('search-result');
+  const directResults = directGroup.getByTestId('search-result');
   await eventually(async () => {
     await page.getByRole('button', { name: 'Refresh' }).click();
-    return (await results.count()) === 2;
+    return (await results.count()) === 1 && (await directResults.count()) === 1;
   }, PATIENCE);
   await results.first().getByText('can you take the next one?', { exact: false }).waitFor();
-  await results.nth(1).getByText('The ferry is late again').waitFor();
+  await directResults.first().getByText('Are you on the ferry?').waitFor();
+  assert.equal(await group.getByText('The ferry is late again').count(), 0);
 
-  // The highlighted ones are only the one that names the account.
+  // Both ping by the default rules (every message in a direct chat is a
+  // mention), so "Highlighted" keeps both.
   await list.getByText('Highlighted', { exact: true }).click();
-  await eventually(async () => (await results.count()) === 1, PATIENCE);
+  await eventually(
+    async () => (await results.count()) === 1 && (await directResults.count()) === 1,
+    PATIENCE
+  );
   await results.first().getByText('can you take the next one?', { exact: false }).waitFor();
 
   // A notification opens its room at the message.
