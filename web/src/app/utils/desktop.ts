@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { isAndroid, mobileOrTablet } from './user-agent';
+import { isAndroid, isMacOS, mobileOrTablet } from './user-agent';
 import type { DownloadSaveMode } from '../state/downloads';
 
 export type DesktopSettings = {
@@ -77,14 +77,17 @@ const loadFs = () => {
 
 // When to route through the native Save As dialog + fs plugin instead of the
 // browser FileSaver path. Android always does: its WebView never hands blob:
-// downloads to the OS, so the SAF picker is the only way to save at all. Desktop
-// does only in 'ask' mode — in 'default' mode it keeps the silent FileSaver path
-// (saves to the default download folder with no prompt). Plain browser builds
-// always use FileSaver. Both shells register the dialog and fs plugins (see
-// src-tauri/src/main.rs and lib.rs).
+// downloads to the OS, so the SAF picker is the only way to save at all. macOS
+// always does too: FileSaver detects WKWebView (no "Safari" in the UA) and tries
+// a popup + data: URL navigation, which the shell never turns into a download,
+// so the file silently goes nowhere. Other desktops do only in 'ask' mode — in
+// 'default' mode they keep the silent FileSaver path (saves to the default
+// download folder with no prompt). Plain browser builds always use FileSaver.
+// Both shells register the dialog and fs plugins (see src-tauri/src/main.rs and
+// lib.rs).
 const shouldNativeSave = (mode: DownloadSaveMode): boolean => {
   if (!isTauriApp()) return false;
-  if (isAndroid()) return true;
+  if (isAndroid() || isMacOS()) return true;
   return mode === 'ask';
 };
 

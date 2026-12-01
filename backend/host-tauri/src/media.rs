@@ -47,24 +47,27 @@ const CACHED_BYTES: usize = 256 * 1024 * 1024;
 /// homeserver again, and a video that plays asks for it over and over.
 const LARGE_BODY: usize = 20 * 1024 * 1024;
 /// How long an answer may take where the webview gives up on it. Android's
-/// webview waits for a custom scheme's answer on a thread of its own, and
-/// wry aborts the whole app when none has come after 10 s.
+/// webview waits for a custom scheme's answer on a thread of its own; when
+/// none has come after 30 s, wry hands it no answer at all and the webview
+/// asks the network for the address instead, which fails with no retry.
+/// Answering well before that keeps the webview's thread free and lets the
+/// page ask again for a file that is still being fetched.
 pub(crate) const ANSWER_WITHIN: Option<Duration> = if cfg!(target_os = "android") {
     Some(Duration::from_secs(8))
 } else {
     None
 };
 /// Whether the webview cuts the asked-for range out of the answer itself.
-/// Android's does (it skips to the range's first byte in the body it is
-/// given), so there the body of a range answer starts at the file's first
-/// byte and ends at the range's last.
+/// Android's does: it skips to the first byte of the range it reads from the
+/// request, in whatever body it is given (see [`body_response`]).
 const WEBVIEW_SKIPS_TO_RANGE: bool = cfg!(target_os = "android");
 /// What a request that came too early is told to wait before asking again.
 const RETRY_AFTER_SECONDS: u64 = 1;
 /// The most one answer to a range request carries. Players ask for the
 /// rest of the file (`bytes=N-`) and take less, asking again for what they
 /// still need; every answer is copied whole into the webview (on Android
-/// into the Java heap), so it stays small whatever the file's size.
+/// into the Java heap), so it stays small whatever the file's size. A range
+/// of the last bytes is cut only on Android (see [`byte_range`]).
 const MAX_RANGE: usize = 4 * 1024 * 1024;
 
 type Body = Arc<Vec<u8>>;
@@ -259,45 +262,71 @@ fn content_type(body: &[u8]) -> &'static str {
     }
 }
 
-/// The first byte range of a `Range` header, clamped to the body and, when
-/// it names its first byte, to [`MAX_RANGE`]. A range of the last `n` bytes
-/// is answered whole: Android's webview reads it against the body it gets.
-fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
+/// The first byte range of a `Range` header, clamped to the body. A range
+/// that starts at a byte is cut to [`MAX_RANGE`]; a range of the last `n`
+/// bytes starts where they start, and is cut the same way only when
+/// `cap_suffix` (see [`answer_body`]). Numbers are read as 64-bit, like the
+/// webview reads them, whatever the width of `usize`.
+fn byte_range(header: &str, len: usize, cap_suffix: bool) -> Option<Result<(usize, usize), ()>> {
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
     let (start, end) = first.split_once('-')?;
     if len == 0 {
         return Some(Err(()));
     }
-    let (range, capped) = match (start.trim(), end.trim()) {
+    let total = len as u64;
+    let last = total - 1;
+    let max = MAX_RANGE as u64;
+    let (start, end) = match (start.trim(), end.trim()) {
         ("", "") => return Some(Err(())),
         // The last `n` bytes.
         ("", suffix) => {
-            let n: usize = suffix.parse().ok()?;
+            let n: u64 = suffix.parse().ok()?;
             if n == 0 {
                 return Some(Err(()));
             }
-            ((len.saturating_sub(n), len - 1), false)
+            let start = total.saturating_sub(n);
+            (
+                start,
+                if cap_suffix {
+                    last.min(start + max - 1)
+                } else {
+                    last
+                },
+            )
         }
         (start, end) => {
-            let start: usize = start.parse().ok()?;
-            let end: usize = if end.is_empty() {
-                len - 1
+            let start: u64 = start.parse().ok()?;
+            let end: u64 = if end.is_empty() {
+                last
             } else {
-                end.parse::<usize>().ok()?.min(len - 1)
+                end.parse::<u64>().ok()?.min(last)
             };
-            if start > end || start >= len {
+            if start > end || start >= total {
                 return Some(Err(()));
             }
-            ((start, end), true)
+            (start, end.min(start + max - 1))
         }
     };
-    let (start, end) = range;
-    if capped {
-        Some(Ok((start, end.min(start + MAX_RANGE - 1))))
-    } else {
-        Some(Ok((start, end)))
-    }
+    // Both are below `len` now, so they fit.
+    Some(Ok((start as usize, end as usize)))
+}
+
+/// Whether a `Range` value is one of the forms whose answer reaches the page
+/// as it is on Android: `bytes=N-` and `bytes=N-M`, which wry recognizes
+/// (its pattern `bytes=\d+-\d*`, on the trimmed value) and keeps the
+/// webview's skip off the body of, and `bytes=-N`, for which the webview
+/// counts back from the end of the body it is given.
+fn exact_range_form(header: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((start, end)) = header
+        .trim()
+        .strip_prefix("bytes=")
+        .and_then(|spec| spec.split_once('-'))
+    else {
+        return false;
+    };
+    (digits(start) && (end.is_empty() || digits(end))) || (start.is_empty() && digits(end))
 }
 
 fn base(status: u16) -> tauri::http::response::Builder {
@@ -340,6 +369,16 @@ fn failure_status(error: &BackendError) -> u16 {
 /// The answer to a body that was found, honoring `Range`. A decrypted body
 /// is never stored by the webview's cache, where it would sit on disk in
 /// the clear.
+///
+/// The body of a range answer is the range alone, on every platform.
+/// Android's webview reads the request's `Range` itself (more leniently than
+/// anyone else: any case, spaces anywhere) and skips to that range's first
+/// byte in the body it is given. wry (0.57.1 and later) puts that many bytes
+/// in front of a `206` body, without ever reading them out, only for the
+/// forms of [`exact_range_form`]. On Android any other `Range` is therefore
+/// refused with an empty 416: whatever the webview makes of the value, an
+/// empty body either fails the request or reaches the page as the refusal,
+/// never as other bytes than the ones asked for.
 pub(crate) fn body_response(
     body: &[u8],
     range: Option<&str>,
@@ -349,7 +388,7 @@ pub(crate) fn body_response(
 }
 
 /// [`body_response`], for a webview that does or does not skip to the
-/// range's first byte itself.
+/// range itself.
 fn answer_body(
     body: &[u8],
     range: Option<&str>,
@@ -371,15 +410,18 @@ fn answer_body(
                 },
             )
     };
-    match range.and_then(|r| byte_range(r, len)) {
+    let range = match range {
+        None => None,
+        Some(r) if webview_skips && !exact_range_form(r) => Some(Err(())),
+        // An exact form that does not parse (a number too large).
+        Some(r) if webview_skips => Some(byte_range(r, len, true).unwrap_or(Err(()))),
+        Some(r) => byte_range(r, len, false),
+    };
+    match range {
         None => ok(200).body(body.to_vec()).unwrap(),
         Some(Ok((start, end))) => ok(206)
             .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
-            .body(if webview_skips {
-                body[..=end].to_vec()
-            } else {
-                body[start..=end].to_vec()
-            })
+            .body(body[start..=end].to_vec())
             .unwrap(),
         Some(Err(())) => base(416)
             .header(header::CONTENT_RANGE, format!("bytes */{len}"))
@@ -413,6 +455,20 @@ where
     }
 }
 
+/// The answer to a `HEAD` carries no body, except a range answer where the
+/// webview skips to the range: the webview checks the range against the body
+/// before it reads anything, and an empty one fails the request.
+fn head_or_get(
+    head: bool,
+    mut response: Response<Vec<u8>>,
+    webview_skips: bool,
+) -> Response<Vec<u8>> {
+    if head && !(webview_skips && response.status() == 206) {
+        response.body_mut().clear();
+    }
+    response
+}
+
 pub(crate) async fn respond(
     backend: &Backend,
     cache: &Cache,
@@ -434,7 +490,8 @@ pub(crate) async fn respond(
     let range = request
         .headers()
         .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
+        // A value that is not text is still a `Range` the webview may act on.
+        .map(|v| v.to_str().unwrap_or(""));
 
     let media = match parse(uri.path(), uri.query()) {
         Ok(media) => media,
@@ -454,10 +511,11 @@ pub(crate) async fn respond(
         Ok(body) => body,
         Err((status, message)) => return failure(status, &message),
     };
-    let mut response = body_response(&body, range, decrypted);
-    if method == tauri::http::Method::HEAD {
-        response.body_mut().clear();
-    }
+    let response = head_or_get(
+        method == tauri::http::Method::HEAD,
+        body_response(&body, range, decrypted),
+        WEBVIEW_SKIPS_TO_RANGE,
+    );
     tracing::debug!(
         %method,
         path = uri.path(),
@@ -580,47 +638,138 @@ mod tests {
             got.extend_from_slice(part.body());
         }
         assert_eq!(got, body);
-        // The last bytes come whole, however many.
-        let suffix = body_response(&body, Some(&format!("bytes=-{}", MAX_RANGE + 5)), false);
-        assert_eq!(suffix.body(), &body[len - MAX_RANGE - 5..]);
+        // The last bytes come whole, as they always have, except where the
+        // webview skips (Android): there they too come a part at a time,
+        // from where they start, and the caller asks on with `bytes=N-`.
+        let suffix = format!("bytes=-{}", MAX_RANGE + 5);
+        let from = len - MAX_RANGE - 5;
+        let whole = answer_body(&body, Some(&suffix), false, false);
+        assert_eq!(whole.body(), &body[from..]);
+        assert_eq!(
+            whole.headers()[header::CONTENT_RANGE],
+            format!("bytes {from}-{}/{len}", len - 1)
+        );
+        let capped = answer_body(&body, Some(&suffix), false, true);
+        assert_eq!(capped.body(), &body[from..from + MAX_RANGE]);
+        assert_eq!(
+            capped.headers()[header::CONTENT_RANGE],
+            format!("bytes {from}-{}/{len}", from + MAX_RANGE - 1)
+        );
         let bounded = body_response(&body, Some("bytes=5-14"), false);
         assert_eq!(bounded.body(), &body[5..15]);
     }
 
+    /// Our side of the contract with Android's webview. That the webview
+    /// and wry then hand the page exactly these bytes is checked only by the
+    /// emulator suite (`web/tests/android.app.mjs`), which sees the real
+    /// webview: its middle range fails if wry no longer keeps the webview's
+    /// skip off the body.
     #[test]
-    fn where_the_webview_skips_to_the_range_the_body_starts_at_the_file_start() {
+    fn on_android_only_exact_range_forms_are_answered() {
         let len = MAX_RANGE * 2 + 10;
         let body: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        // What Android's webview does with the answer: skip to the first
-        // byte the request named.
-        let delivered = |range: &str| {
-            let answer = answer_body(&body, Some(range), false, true);
-            let first: usize = range[6..].split('-').next().unwrap().parse().unwrap();
+        for (range, from, to) in [
+            ("bytes=100-199", 100, 199),
+            ("  bytes=100-199 ", 100, 199),
+            ("bytes=0-", 0, MAX_RANGE - 1),
             (
-                answer.status(),
-                answer.headers()[header::CONTENT_RANGE].clone(),
-                answer.body()[first..].to_vec(),
+                "bytes=5000000-",
+                5_000_000,
+                (5_000_000 + MAX_RANGE - 1).min(len - 1),
+            ),
+            ("bytes=-20", len - 20, len - 1),
+            ("bytes=-0000020", len - 20, len - 1),
+        ] {
+            for webview_skips in [true, false] {
+                let answer = answer_body(&body, Some(range), false, webview_skips);
+                assert_eq!(answer.status(), 206, "{range}");
+                assert_eq!(
+                    answer.headers()[header::CONTENT_RANGE],
+                    format!("bytes {from}-{to}/{len}").as_str(),
+                    "{range}"
+                );
+                // The body starts at the range's first byte.
+                assert_eq!(answer.body(), &body[from..=to], "{range}");
+            }
+        }
+        // What the webview reads as a range, but wry does not recognize:
+        // refused with nothing, so no skip lands in a body that has no
+        // prefix. Elsewhere they are read as before, or ignored.
+        for range in [
+            "bytes= 100-199",
+            "bytes=100 - 199",
+            "Bytes=100-199",
+            "BYTES=100-199",
+            "bytes =100-199",
+            "bytes=100-199,300-399",
+            "bytes=+100-199",
+            "bytes=99999999999999999999999-",
+            "bytes=abc",
+            "",
+        ] {
+            let answer = answer_body(&body, Some(range), false, true);
+            assert_eq!(answer.status(), 416, "{range:?}");
+            assert!(answer.body().is_empty(), "{range:?}");
+            assert_eq!(
+                answer.headers()[header::CONTENT_RANGE],
+                format!("bytes */{len}").as_str()
+            );
+        }
+        let elsewhere = answer_body(&body, Some("bytes= 100-199"), false, false);
+        assert_eq!(elsewhere.body(), &body[100..200]);
+        let elsewhere = answer_body(&body, Some("Bytes=100-199"), false, false);
+        assert_eq!(elsewhere.status(), 200);
+        // Out of bounds is refused with nothing everywhere.
+        for webview_skips in [true, false] {
+            let past = answer_body(&body, Some(&format!("bytes={len}-")), false, webview_skips);
+            assert_eq!(past.status(), 416);
+            assert!(past.body().is_empty());
+        }
+    }
+
+    /// Numbers past 32 bits are clamped to the body, not refused, on every
+    /// width of `usize` (Android armv7 is 32-bit; the webview reads 64-bit).
+    #[test]
+    fn range_numbers_past_32_bits_are_clamped() {
+        let body: Vec<u8> = (0..100).collect();
+        let past = u64::from(u32::MAX) + 1;
+        for webview_skips in [true, false] {
+            let end = answer_body(
+                &body,
+                Some(&format!("bytes=0-{past}")),
+                false,
+                webview_skips,
+            );
+            assert_eq!(end.status(), 206);
+            assert_eq!(end.headers()[header::CONTENT_RANGE], "bytes 0-99/100");
+            assert_eq!(end.body(), &body);
+            let suffix = answer_body(&body, Some(&format!("bytes=-{past}")), false, webview_skips);
+            assert_eq!(suffix.status(), 206);
+            assert_eq!(suffix.body(), &body);
+            let start = answer_body(&body, Some(&format!("bytes={past}-")), false, webview_skips);
+            assert_eq!(start.status(), 416);
+            assert!(start.body().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_head_keeps_a_range_body_where_the_webview_skips() {
+        let body: Vec<u8> = (0..100).collect();
+        let ranged = |skips| {
+            head_or_get(
+                true,
+                answer_body(&body, Some("bytes=10-19"), false, skips),
+                skips,
             )
         };
-        let (status, content_range, bytes) = delivered("bytes=100-199");
-        assert_eq!(status, 206);
-        assert_eq!(content_range, format!("bytes 100-199/{len}").as_str());
-        assert_eq!(bytes, &body[100..200]);
-        let start = MAX_RANGE + 7;
-        let (_, content_range, bytes) = delivered(&format!("bytes={start}-"));
-        let end = start + MAX_RANGE - 1;
-        assert_eq!(content_range, format!("bytes {start}-{end}/{len}").as_str());
-        assert_eq!(bytes, &body[start..=end]);
-        let (_, content_range, bytes) = delivered("bytes=0-");
-        assert_eq!(
-            content_range,
-            format!("bytes 0-{}/{len}", MAX_RANGE - 1).as_str()
-        );
-        assert_eq!(bytes, &body[..MAX_RANGE]);
-        // Where the webview passes the answer on as it is, it carries the
-        // range only.
-        let plain = answer_body(&body, Some("bytes=100-199"), false, false);
-        assert_eq!(plain.body(), &body[100..200]);
+        assert_eq!(ranged(true).status(), 206);
+        assert_eq!(ranged(true).body(), &body[10..20]);
+        assert!(ranged(false).body().is_empty());
+        let whole = head_or_get(true, answer_body(&body, None, false, true), true);
+        assert_eq!(whole.status(), 200);
+        assert!(whole.body().is_empty());
+        let get = head_or_get(false, answer_body(&body, None, false, true), true);
+        assert_eq!(get.body().len(), 100);
     }
 
     #[test]

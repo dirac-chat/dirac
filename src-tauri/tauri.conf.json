@@ -73,6 +73,9 @@
     }
   },
   "plugins": {
+    "fs": {
+      "requireLiteralLeadingDot": false
+    },
     "updater": {
       "endpoints": [
         "https://github.com/dirac-chat/dirac/releases/latest/download/latest.json"

@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchNative, nativeDecryptingSrc, nativeMediaSrc } from './mediaClient';
+import {
+  fetchNative,
+  isNativeMediaAddress,
+  mayRetryOutsideWebview,
+  nativeDecryptingSrc,
+  nativeMediaSrc,
+} from './mediaClient';
 
 type Internals = { convertFileSrc: (path: string, protocol: string) => string };
 const globals = globalThis as unknown as { window?: { __TAURI_INTERNALS__?: Internals } };
@@ -132,4 +138,26 @@ test('a file the backend is still fetching is asked for again', async () => {
     assert.equal(response.status, 503);
   });
   assert.equal(homeserver.length, 1);
+});
+
+test('the backend media scheme is never retried outside the webview', () => {
+  const sealed = 'file=eyJrZXkiOiJpbnZlbnRlZCJ9';
+  [
+    `dirac-media://localhost/%40ann%3Aexample.org/encrypted/example.org/sealed?${sealed}`,
+    `http://dirac-media.localhost/%40ann%3Aexample.org/encrypted/example.org/sealed?${sealed}`,
+    `https://dirac-media.localhost/%40ann%3Aexample.org/download/example.org/plain`,
+    'HTTP://DIRAC-MEDIA.LOCALHOST/x',
+    'http://dirac-media.localhost./x',
+    'http://dirac-media.localhost:8080/x',
+    'http://someone@dirac-media.localhost/x',
+    '  http://dirac-media.localhost/x',
+  ].forEach((src) => {
+    assert.ok(isNativeMediaAddress(src), src);
+    assert.equal(mayRetryOutsideWebview(src), false, src);
+  });
+  // Ordinary addresses may still be retried; other schemes never.
+  assert.ok(mayRetryOutsideWebview('https://matrix.example.org/_matrix/media/v3/download/a/b'));
+  assert.ok(mayRetryOutsideWebview('http://dirac-media.localhost.example.org/x'));
+  assert.equal(mayRetryOutsideWebview('blob:http://tauri.localhost/1234'), false);
+  assert.equal(mayRetryOutsideWebview('data:text/plain,hi'), false);
 });

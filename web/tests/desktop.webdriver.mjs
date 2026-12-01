@@ -14,7 +14,9 @@
 import assert from 'node:assert/strict';
 import {
   closeSync,
+  existsSync,
   ftruncateSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -247,6 +249,133 @@ const run = async () => {
   await waitFor(`[data-room-id="${talk}"]`);
   await waitFor(`[data-room-id="${vault}"]`);
   await shot('2-room-list');
+
+  // The page cannot read or write the app's own directories through the fs
+  // plugin: the backend keeps account data and keys there. Reading and
+  // asking about files is refused by the command ACL, as is every dialog
+  // but Save; a write is refused by the scope.
+  const probed = await session.executeAsync(
+    `const done = arguments[0];
+     const { invoke } = window.__TAURI_INTERNALS__;
+     const outcome = (p) => p.then(() => 'allowed', (e) => 'refused: ' + String(e));
+     (async () => {
+       const dirs = {};
+       for (const [name, directory] of [['data', 14], ['config', 13]]) {
+         dirs[name] = await invoke('plugin:path|resolve_directory', { directory });
+       }
+       const registry = dirs.data + '/backend/values/registry.json';
+       const write = (path) =>
+         invoke('plugin:fs|write_file', new Uint8Array([1, 2, 3]), {
+           headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+         });
+       return {
+         data: dirs.data,
+         config: dirs.config,
+         readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
+         exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
+         openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+         writeData: await outcome(write(dirs.data + '/backend/values/probe')),
+         writeConfig: await outcome(write(dirs.config + '/probe')),
+       };
+     })().then(done, (e) => done({ error: String(e) }));`
+  );
+  const { data: appData, config: appConfig, ...probes } = probed;
+  console.log(`fs probes: ${JSON.stringify(probes)}`);
+  assert.ok(appData, `the probe failed: ${JSON.stringify(probed)}`);
+  for (const what of ['readKeys', 'exists', 'openDialog']) {
+    assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
+  }
+  // A debug build names a path that no allow covers "forbidden path: <path>,
+  // maybe it is not allowed..."; a deny pattern refuses with the bare form.
+  assert.equal(probes.writeData, `refused: forbidden path: ${appData}/backend/values/probe`);
+  assert.equal(probes.writeConfig, `refused: forbidden path: ${appConfig}/probe`);
+  assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');
+
+  // The Save dialog allows the path it returns. XDOTOOL names an xdotool that
+  // confirms the native dialog on the virtual display.
+  const xdotool = process.env.XDOTOOL ?? 'xdotool';
+  const saveThroughDialog = async (path) => {
+    await js(
+      `window.__saveProbeResult = null;
+       window.__TAURI_INTERNALS__
+         .invoke('plugin:dialog|save', { options: { title: 'Dirac save probe', defaultPath: arguments[0] } })
+         .then((path) => ({ path }), (e) => ({ error: String(e) }))
+         .then((r) => { window.__saveProbeResult = r; });`,
+      path
+    );
+    const chosen = await eventually(
+      async () => {
+        const result = await js('return window.__saveProbeResult ?? null');
+        if (result) return result;
+        try {
+          execFileSync(
+            xdotool,
+            [
+              'search',
+              '--onlyvisible',
+              '--name',
+              'Dirac save probe',
+              'windowfocus',
+              '--sync',
+              '%1',
+              'key',
+              'Return',
+            ],
+            { stdio: 'ignore' }
+          );
+        } catch (e) {
+          // Without xdotool nothing can confirm the dialog: say so instead of
+          // waiting. Any other failure means the dialog is not up yet.
+          if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
+        }
+        return null;
+      },
+      { what: 'the Save dialog to return a path' }
+    );
+    assert.equal(chosen.path, path, JSON.stringify(chosen));
+  };
+  const writeFromPage = (path, bytes) =>
+    session.executeAsync(
+      `const [path, bytes, done] = arguments;
+       window.__TAURI_INTERNALS__
+         .invoke('plugin:fs|write_file', new Uint8Array(bytes), {
+           headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+         })
+         .then(() => 'allowed', (e) => 'refused: ' + String(e))
+         .then(done);`,
+      path,
+      bytes
+    );
+
+  // What the Save dialog returns can be written, and only that.
+  const saveDir = mkdtempSync(join(tmpdir(), 'dirac-save-'));
+  const picked = join(saveDir, 'saved.bin');
+  await saveThroughDialog(picked);
+  assert.equal(await writeFromPage(picked, [100, 105, 114, 97, 99]), 'allowed');
+  const sibling = join(saveDir, 'not-picked.bin');
+  assert.match(
+    await writeFromPage(sibling, [1]),
+    /^refused: forbidden path: .*maybe it is not allowed/
+  );
+  assert.equal(readFileSync(picked, 'utf8'), 'dirac');
+  assert.ok(!existsSync(sibling));
+
+  // Even a path the user picked is refused inside the app's own directories,
+  // hidden ones included: the deny wins over what the dialog allowed.
+  mkdirSync(join(appData, '.dirac-probe-dir'), { recursive: true });
+  for (const inside of [
+    join(appData, 'dirac-probe'),
+    join(appData, 'backend', '.dirac-probe'),
+    join(appData, '.dirac-probe-dir', 'inner'),
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await saveThroughDialog(inside);
+    // eslint-disable-next-line no-await-in-loop
+    const result = await writeFromPage(inside, [1]);
+    console.log(`picked inside the app's data: ${result}`);
+    assert.equal(result, `refused: forbidden path: ${inside}`);
+    assert.ok(!existsSync(inside), `${inside} was written`);
+  }
 
   // Opening a room shows its history.
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');

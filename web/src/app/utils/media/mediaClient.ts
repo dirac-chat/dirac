@@ -66,6 +66,35 @@ export const nativeMediaBase = (): string | undefined => {
   return base.endsWith('/') ? base : `${base}/`;
 };
 
+/**
+ * Whether `src` names the backend's media scheme, in either form a webview
+ * gives it (`dirac-media://localhost/...` or `http://dirac-media.localhost/...`),
+ * whether or not this page runs in the app. Such an address can carry an
+ * attachment's key, and only the webview may ask for it.
+ */
+export const isNativeMediaAddress = (src: string): boolean => {
+  let url: URL;
+  try {
+    url = new URL(src.trim());
+  } catch {
+    return src.trim().toLowerCase().startsWith(`${NATIVE_MEDIA_SCHEME}:`);
+  }
+  if (url.protocol === `${NATIVE_MEDIA_SCHEME}:`) return true;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    host === `${NATIVE_MEDIA_SCHEME}.localhost` ||
+    host.endsWith(`.${NATIVE_MEDIA_SCHEME}.localhost`)
+  );
+};
+
+/**
+ * Whether a download that failed in the webview may be asked for again
+ * through the native HTTP client, outside the webview's policies: only a
+ * plain http(s) address, never the backend's media scheme.
+ */
+export const mayRetryOutsideWebview = (src: string): boolean =>
+  /^https?:/i.test(src.trim()) && !isNativeMediaAddress(src);
+
 /** Whether `src` is an address the apps' backend serves. */
 export const isNativeMediaSrc = (src: string): boolean => {
   const base = nativeMediaBase();
@@ -76,10 +105,10 @@ export const isNativeMediaSrc = (src: string): boolean => {
 const NATIVE_PATIENCE_MS = 10 * 60_000;
 
 /**
- * `fetch` for the apps' backend. On Android the backend has to answer within
- * a few seconds (the webview aborts the app otherwise), so a file it is still
- * fetching gets a 503 that says when to ask again; this asks again until the
- * file is there. Anything else is answered as it is.
+ * `fetch` for the apps' backend. On Android the backend answers within a few
+ * seconds (the webview gives up on a slow answer and the request fails), so a
+ * file it is still fetching gets a 503 that says when to ask again; this asks
+ * again until the file is there. Anything else is answered as it is.
  */
 export const fetchNative = async (
   src: string,

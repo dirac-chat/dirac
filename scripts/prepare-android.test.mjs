@@ -24,7 +24,7 @@ function fixture(t, identity = 'chat.dirac.dev') {
     'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n',
     'gradle.properties': 'kotlin.incremental=false\norg.gradle.jvmargs=-Xmx2048m\n',
     'settings.gradle': "include ':app'\napply from: 'tauri.settings.gradle'\n",
-    'app/build.gradle.kts': `plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\nandroid {\n    namespace = "${identity}"\n    kotlinOptions {\n        jvmTarget = "1.8"\n    }\n}\n// custom signing configuration\n`,
+    'app/build.gradle.kts': `plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\nandroid {\n    compileSdk = 36\n    namespace = "${identity}"\n    defaultConfig {\n        targetSdk = 36\n    }\n    kotlinOptions {\n        jvmTarget = "1.8"\n    }\n}\n// custom signing configuration\n`,
     'buildSrc/src/main/java/BuildTask.kt': 'open class BuildTask : DefaultTask() {\n fun run() { project.exec { executable("npm") } }\n}\n',
   };
   for (const [relative, text] of Object.entries(tooling)) {
@@ -112,6 +112,77 @@ test('upgrades both AGP dependencies and the Rust task, retaining local configur
   assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
   prepareAndroidToolchain(f.root);
   for (const [path, content] of Object.entries(updated)) assert.equal(readFileSync(join(f.root, path), 'utf8'), content);
+});
+
+test('takes the Tauri 2.12 template, which applies its dependency script through file()', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, `plugins {\n    id("com.android.application")\n}\nandroid {\n    compileSdk = 37\n    namespace = "chat.dirac.dev"\n    defaultConfig {\n        minSdk = 29\n        targetSdk = 37\n    }\n}\nkotlin {\n    compilerOptions {\n        jvmTarget = JvmTarget.JVM_1_8\n    }\n}\napply(from = file("tauri.build.gradle.kts"))\n`);
+  const task = join(f.root, 'buildSrc/src/main/java/BuildTask.kt');
+  const abstractTask = 'abstract class BuildTask : DefaultTask() {\n    @get:Inject\n    abstract val execOperations: ExecOperations\n fun run() { execOperations.exec { executable("npm") } }\n}\n';
+  writeFileSync(task, abstractTask);
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes('apply(from = "tauri-dependencies.gradle")'));
+  assert.ok(!updated.includes('tauri.build.gradle.kts'));
+  assert.ok(updated.includes('jvmTarget = JvmTarget.JVM_1_8'));
+  assert.ok(updated.includes(`compileSdk = ${versions.sdk}`) && updated.includes(`targetSdk = ${versions.sdk}`));
+  assert.ok(updated.includes('minSdk = 29'));
+  assert.ok(!updated.includes('= 37'));
+  assert.equal(readFileSync(task, 'utf8'), abstractTask);
+  prepareAndroidToolchain(f.root);
+  assert.equal(readFileSync(app, 'utf8'), updated);
+});
+
+test('the SDK levels change only in their declarations, never in a comment', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('targetSdk = 36', 'targetSdk = 37').replace(
+    'android {\n',
+    'android {\n    // Tauri asks for compileSdk = 37 and targetSdk = 37 here.\n    /* compileSdk = 37 */\n',
+  ));
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes('// Tauri asks for compileSdk = 37 and targetSdk = 37 here.'));
+  assert.ok(updated.includes('/* compileSdk = 37 */'));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+});
+
+test('a declaration inside a block comment is neither counted nor changed', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  const comment = '    /*\n    targetSdk = 37\n    compileSdk = 37\n    */\n';
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('android {\n', `android {\n${comment}`));
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes(comment), updated);
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+});
+
+for (const [label, change] of [
+  ['a second', (text) => text.replace('    targetSdk = 36', '    targetSdk = 36\n    targetSdk = 37')],
+  ['no', (text) => text.replace('    targetSdk = 36', '    // targetSdk = 36')],
+  ['only a block-commented', (text) => text.replace('    targetSdk = 36', '    /*\n    targetSdk = 36\n    */')],
+]) {
+  test(`${label} targetSdk declaration fails before changing any tooling files`, (t) => {
+    const f = fixture(t);
+    const app = join(f.root, 'app/build.gradle.kts');
+    writeFileSync(app, change(readFileSync(app, 'utf8')));
+    const before = readFileSync(join(f.root, 'build.gradle.kts'), 'utf8');
+    assert.throws(() => prepareAndroidToolchain(f.root), /expected one targetSdk declaration/);
+    assert.equal(readFileSync(join(f.root, 'build.gradle.kts'), 'utf8'), before);
+  });
+}
+
+test('a template without the dependency script fails before changing any tooling files', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  writeFileSync(app, readFileSync(app, 'utf8').replace('apply(from = "tauri.build.gradle.kts")', 'apply(from = deps("tauri.build.gradle.kts"))'));
+  const before = readFileSync(join(f.root, 'build.gradle.kts'), 'utf8');
+  assert.throws(() => prepareAndroidToolchain(f.root), /app Tauri dependency script missing/);
+  assert.equal(readFileSync(join(f.root, 'build.gradle.kts'), 'utf8'), before);
 });
 
 test('unrecognized Rust task fails before changing any tooling files', (t) => {

@@ -3,9 +3,13 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // AGP 9.2 is the first stable line whose SDK reader supports repository XML v4.
+// Never older than the Tauri template asks for (9.3.1 with Tauri 2.12): AGP 9.2
+// refuses the template's release `optimization` block.
 // Kotlin is built into AGP, including the Android library plugins.
-export const versions = { agp: '9.2.1', gradle: '9.4.1', kotlin: '2.2.10 (AGP built-in)' };
-const gradleSha256 = '2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb';
+// The app compiles against and targets Android SDK 36. Tauri 2.12's template
+// asks for 37; targeting it opts the app into that release's behavior changes.
+export const versions = { agp: '9.5.3', gradle: '9.9.3', kotlin: '2.2.10 (AGP built-in)', sdk: 36 };
+const gradleSha256 = '4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b';
 
 export function prepareAndroidToolchain(genDir) {
   const edits = new Map();
@@ -27,6 +31,40 @@ export function prepareAndroidToolchain(genDir) {
       return text;
     });
   }
+  // Replaces the one active `key = <number>` line, never a mention in a
+  // comment, and fails unless there is exactly one.
+  // Where the comments are (line and block), skipping over string literals
+  // so that a `//` inside a URL starts none.
+  function commentRanges(text) {
+    const ranges = [];
+    let i = 0;
+    while (i < text.length) {
+      const pair = text.slice(i, i + 2);
+      if (text[i] === '"' || text[i] === "'") {
+        const quote = text[i];
+        i += 1;
+        while (i < text.length && text[i] !== quote && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1;
+        i += 1;
+      } else if (pair === '//' || pair === '/*') {
+        const close = pair === '//' ? text.indexOf('\n', i) : text.indexOf('*/', i + 2);
+        const end = close < 0 ? text.length : close + (pair === '//' ? 0 : 2);
+        ranges.push([i, end]);
+        i = end;
+      } else {
+        i += 1;
+      }
+    }
+    return ranges;
+  }
+  function replaceDeclaration(text, key, value) {
+    const pattern = new RegExp(`^([ \\t]*)${key}[ \\t]*=[ \\t]*\\d+[ \\t]*(\\r?)$`, 'gm');
+    const comments = commentRanges(text);
+    const found = [...text.matchAll(pattern)].filter(({ index }) => !comments.some(([from, to]) => index >= from && index < to));
+    if (found.length !== 1) throw new Error(`Cannot update Android tooling: expected one ${key} declaration, found ${found.length}`);
+    const [match] = found;
+    const [, indent, cr] = match;
+    return `${text.slice(0, match.index)}${indent}${key} = ${value}${cr}${text.slice(match.index + match[0].length)}`;
+  }
   function property(text, key, value) {
     const pattern = new RegExp(`^${key.replaceAll('.', '\\.')}=[^\\r\\n]*`, 'm');
     return pattern.test(text) ? text.replace(pattern, () => `${key}=${value}`) : `${text.trimEnd()}\n${key}=${value}\n`;
@@ -44,7 +82,13 @@ export function prepareAndroidToolchain(genDir) {
     if (text.includes('kotlinOptions')) throw new Error('Unrecognized app Kotlin configuration');
     // AGP's lint Kotlin analyzer crashes on applied .gradle.kts scripts
     // (Android issue 430991549). Keep lint enabled and use equivalent Groovy.
-    text = text.replace('apply(from = "tauri.build.gradle.kts")', 'apply(from = "tauri-dependencies.gradle")');
+    // Tauri 2.12 writes the path as file("..."), earlier versions as a string.
+    text = text.replace(/apply\(from = (?:file\()?"tauri\.build\.gradle\.kts"\)?\)/, 'apply(from = "tauri-dependencies.gradle")');
+    if (!text.includes('apply(from = "tauri-dependencies.gradle")')) {
+      throw new Error('Cannot update Android tooling: app Tauri dependency script missing');
+    }
+    text = replaceDeclaration(text, 'compileSdk', versions.sdk);
+    text = replaceDeclaration(text, 'targetSdk', versions.sdk);
     if (!text.includes('compileOptions {')) {
       text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
     }

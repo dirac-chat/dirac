@@ -17,15 +17,21 @@ matrix-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tauri = { version = "2", default-features = false }
-tauri-plugin-opener = "2"
+tauri = { version = "~2.12", default-features = false }
+tauri-plugin-opener = "2.7"
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
 percent-encoding = "2"
 base64 = "0.22"
 infer = { version = "0.19", default-features = false }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Not called directly: media.rs answers a range with the range alone, which
+# is right on Android only since wry 0.57.1 keeps the webview's own skip to
+# the range off a 206 body. This holds the lock files to that version.
+wry = { version = "0.57.1", default-features = false }
+
 [build-dependencies]
-tauri-plugin = { version = "2", features = ["build"] }
+tauri-plugin = { version = "~2.7", features = ["build"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

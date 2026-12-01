@@ -73,8 +73,20 @@ export const baseNameFromUrl = (url?: string): string => {
   }
 };
 
-const sanitizeFileName = (name: string): string =>
-  name.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
+const MAX_FILENAME_LENGTH = 120;
+
+// Long names are shortened in the stem so the final extension always survives
+// ("<very long title>.json" -> "<shorter title>.json", never "<title>.js" or an
+// extensionless name that then picks up a fallback extension). Trailing dots
+// and spaces are dropped from the cut stem; Windows strips them anyway.
+const sanitizeFileName = (name: string): string => {
+  const clean = name.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim();
+  if (clean.length <= MAX_FILENAME_LENGTH) return clean;
+  const ext = clean.match(/\.[a-z0-9]+$/i)?.[0] ?? '';
+  if (ext.length >= MAX_FILENAME_LENGTH / 2) return clean.slice(0, MAX_FILENAME_LENGTH);
+  const stem = clean.slice(0, MAX_FILENAME_LENGTH - ext.length).replace(/[. ]+$/, '');
+  return `${stem}${ext}`;
+};
 
 const extensionFromName = (name: string): string | undefined =>
   name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();

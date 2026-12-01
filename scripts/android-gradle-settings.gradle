@@ -3,12 +3,15 @@
 // source changes/deletions are reflected during Rust live reload as well.
 def tauriDependencies = new File(settingsDir, 'app/tauri.build.gradle.kts').getText('UTF-8')
 // Tauri regenerates this dependency list before each Gradle invocation. Its
-// dependency calls are valid Groovy too; only this Kotlin delegate is removed.
-tauriDependencies = tauriDependencies.replaceAll(/(?m)^val implementation by configurations\s*\r?\n/, '')
+// dependency calls are valid Groovy too; only the Kotlin line that names the
+// configuration is removed (`by configurations` before Tauri 2.12,
+// `= configurations.getByName("implementation")` since).
+tauriDependencies = tauriDependencies.replaceAll(/(?m)^val implementation (?:by configurations|= configurations\.getByName\("implementation"\))\s*\r?\n/, '')
 if (tauriDependencies.readLines().any { line ->
     def value = line.trim()
     value && !value.startsWith('//') && value != 'dependencies {' && value != '}' &&
-        !(value ==~ /implementation\(project\("[^"]+"\)\)/)
+        !(value ==~ /implementation\(project\("[^"]+"\)\)/) &&
+        !(value ==~ /implementation\("[\w.-]+:[\w.-]+:[\w.-]+"\)/)
 }) {
     throw new GradleException('Unrecognized generated Tauri dependency script')
 }

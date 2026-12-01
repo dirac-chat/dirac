@@ -16,20 +16,22 @@ name = "dirac_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.5.6", features = [] }
+# The minor versions of tauri, tauri-build and @tauri-apps/api move in
+# lockstep: `tauri build` refuses to run when tauri and the api package differ.
+tauri-build = { version = "~2.7.6", features = [] }
 
 [dependencies]
 serde_json = "1.0.109"
 serde = { version = "1.0.193", features = ["derive"] }
-tauri = { version = "2.10.3", features = ["devtools"] }
-tauri-plugin-dialog = "2.6.0"
-tauri-plugin-fs = "2"
+tauri = { version = "~2.12.7", features = ["devtools"] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-fs = "2.7.1"
 # Native HTTP client. Downloads of cross-origin media (link-preview / linked
 # gallery images) go through this instead of the webview fetch, which the CORS
 # policy blocks. Used on both desktop and Android. The socks feature lets these
 # requests ride a socks5:// proxy, matching the webview-level proxy setting.
-tauri-plugin-http = { version = "2", features = ["socks"] }
-tauri-plugin-opener = "2.5.3"
+tauri-plugin-http = { version = "2.9.0", features = ["socks"] }
+tauri-plugin-opener = "2.7.3"
 # The backend, run in this process: the Matrix side of the app.
 dirac-host-tauri = { path = "../backend/host-tauri" }
 # What the backend and the Matrix SDK log goes to stderr, filtered by
@@ -38,13 +40,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 notify-rust = "4.6.0"
-tauri = { version = "2.10.3", features = ["tray-icon"] }
-tauri-plugin-single-instance = "2.3.4"
-tauri-plugin-updater = "2.10.0"
-tauri-plugin-window-state = "2.4.1"
+tauri = { version = "~2.12.7", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-window-state = "2.5.0"
 # Resolves the desktop-settings path before the Tauri app exists (the webview
 # proxy must be in the window config prior to build). Same version tauri uses.
-dirs = "6"
+dirs = "7"
 
 # This section must stay macOS-only additions to `tauri` features; any plugin
 # placed here silently drops out of the Windows/Linux dependency graph.
@@ -55,7 +57,7 @@ dirs = "6"
 # still launches and the symbols are never invoked there (proxy_url is None
 # below 14). Re-verify if minimumSystemVersion is ever raised to 11.0+,
 # which switches the binary to eagerly-bound chained fixups.
-tauri = { version = "2.10.3", features = ["macos-proxy"] }
+tauri = { version = "~2.12.7", features = ["macos-proxy"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and
