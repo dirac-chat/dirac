@@ -295,6 +295,64 @@ impl Active {
         Ok(())
     }
 
+    /// The messages this device's rules count as unread notifications,
+    /// among the events held here (`notifications.local`).
+    pub(super) async fn local_notifications(&self) -> Vec<ListedNotification> {
+        let rules = self.rules();
+        let mut listed = Vec::new();
+        for room in self.client.joined_rooms() {
+            let room_id = room.room_id();
+            if room.is_space() || rules.room(room_id.as_str()).is_some_and(|rule| rule.muted) {
+                continue;
+            }
+            let kind = RoomKind {
+                direct: room.is_direct().await.unwrap_or(false),
+                encrypted: room.encryption_state().is_encrypted(),
+            };
+            let mut counted = Vec::new();
+            super::unread::counts_into(&room, &self.chases, &rules, kind, false, &mut counted)
+                .await;
+            counted.retain(|c| c.counts.notifications > 0);
+            if counted.is_empty() {
+                continue;
+            }
+            let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
+                continue;
+            };
+            // Where every message that counts pings: a direct chat, or a room
+            // that notifies with a sound.
+            let ordinary = matching::Traits {
+                message: true,
+                ..matching::Traits::default()
+            };
+            let every_one_pings = matching::effect(&rules, room_id, kind, &ordinary).ping;
+            for counted in counted {
+                let Some((sender, event)) = super::unread::as_it_reads(&cache, &counted).await
+                else {
+                    continue;
+                };
+                let member = match OwnedUserId::try_from(sender) {
+                    Ok(sender) => room.get_member_no_sync(&sender).await.ok().flatten(),
+                    Err(_) => None,
+                };
+                listed.push(ListedNotification {
+                    room_id: room_id.to_string(),
+                    read: false,
+                    ts: counted.ts,
+                    highlight: counted.counts.mentions > 0 || every_one_pings,
+                    event,
+                    sender_name: member
+                        .as_ref()
+                        .and_then(|member| member.display_name().map(str::to_owned)),
+                    sender_avatar_url: member
+                        .as_ref()
+                        .and_then(|member| member.avatar_url().map(|url| url.to_string())),
+                });
+            }
+        }
+        listed
+    }
+
     /// A page of the homeserver's record of notifications.
     pub(super) async fn list_notifications(
         &self,

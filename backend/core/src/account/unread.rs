@@ -439,15 +439,16 @@ impl<'a> Tally<'a> {
     /// What edits add to the counts: an edit counts by what it adds that
     /// names the user, against the revision before it, for as long as the
     /// latest revision still shows it. Edits of a message that is unread
-    /// itself (`unread`) add nothing: the message counts as its latest
+    /// itself (in `counted`) add nothing: the message counts as its latest
     /// revision reads. The edits of one message count once between them,
-    /// as the message they change.
+    /// as the message they change, which goes into `counted`.
     async fn edits(
         &self,
         cache: &RoomEventCache,
         edits: Vec<Edit>,
-        unread: &HashSet<OwnedEventId>,
+        counted: &mut Vec<Counted>,
     ) -> Counts {
+        let unread: HashSet<OwnedEventId> = counted.iter().map(|c| c.id.clone()).collect();
         let mut by_target: BTreeMap<OwnedEventId, Vec<Edit>> = BTreeMap::new();
         for edit in edits {
             if !unread.contains(&edit.target) {
@@ -474,11 +475,20 @@ impl<'a> Tally<'a> {
                     latest = Some((edit.ts, effect.special));
                 }
             }
-            counts = counts.plus(Counts {
+            let these = Counts {
                 messages: u32::from(unread),
                 notifications: u32::from(latest.is_some()),
                 mentions: u32::from(latest.is_some_and(|(_, special)| special)),
-            });
+            };
+            counts = counts.plus(these);
+            if let Some(edit) = edits.iter().max_by_key(|edit| edit.ts) {
+                counted.push(Counted {
+                    id: target,
+                    ts: edit.ts,
+                    counts: these,
+                    edit: Some((edit.sender.clone(), edit.content.clone())),
+                });
+            }
         }
         counts
     }
@@ -877,7 +887,7 @@ async fn thread_counts(
     room: &Room,
     cache: &RoomEventCache,
     threads: BTreeMap<OwnedEventId, Vec<Reply>>,
-    unread: &mut HashSet<OwnedEventId>,
+    counted: &mut Vec<Counted>,
 ) -> Counts {
     let mut counts = Counts::default();
     if threads.is_empty() {
@@ -893,7 +903,14 @@ async fn thread_counts(
         for reply in &replies {
             if !reply.own && read.is_none_or(|read| reply.ts > read) {
                 counts = counts.plus(reply.counts);
-                unread.extend(reply.id.clone());
+                if let Some(id) = reply.id.clone() {
+                    counted.push(Counted {
+                        id,
+                        ts: reply.ts,
+                        counts: reply.counts,
+                        edit: None,
+                    });
+                }
             }
         }
     }
@@ -981,12 +998,8 @@ impl Snapshot {
     }
 
     /// The room's own timeline: all of what was looked at, or only what came
-    /// after the given time. The messages counted go into `unread`.
-    fn main(
-        &mut self,
-        after: Option<u64>,
-        unread: &mut HashSet<OwnedEventId>,
-    ) -> (Counts, Vec<Edit>) {
+    /// after the given time. The messages counted go into `counted`.
+    fn main(&mut self, after: Option<u64>, counted: &mut Vec<Counted>) -> (Counts, Vec<Edit>) {
         let mut counts = Counts::default();
         let mut edits = Vec::new();
         for (ts, id, tallied) in std::mem::take(&mut self.main) {
@@ -998,7 +1011,14 @@ impl Snapshot {
             match tallied {
                 Tallied::Counts(more) => {
                     counts = counts.plus(more);
-                    unread.extend(id);
+                    if let Some(id) = id {
+                        counted.push(Counted {
+                            id,
+                            ts: ts.unwrap_or_default(),
+                            counts: more,
+                            edit: None,
+                        });
+                    }
                 }
                 Tallied::Edit(edit) => edits.push(edit),
             }
@@ -1132,6 +1152,31 @@ pub(crate) async fn counts(
     kind: RoomKind,
     chase: bool,
 ) -> Counts {
+    counts_into(room, chases, rules, kind, chase, &mut Vec::new()).await
+}
+
+/// A message found unread, with what it adds to the counts.
+pub(crate) struct Counted {
+    /// The message; for edits of a message read before, the message they
+    /// edit.
+    pub id: OwnedEventId,
+    pub ts: u64,
+    pub counts: Counts,
+    /// For edits of a message read before, the sender and the content of
+    /// the latest.
+    pub edit: Option<(String, serde_json::Value)>,
+}
+
+/// `counts`, with the messages found unread among the events held in
+/// `counted`.
+pub(crate) async fn counts_into(
+    room: &Room,
+    chases: &Chases,
+    rules: &Rules,
+    kind: RoomKind,
+    chase: bool,
+    counted: &mut Vec<Counted>,
+) -> Counts {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return sdk_counts(room);
     };
@@ -1145,22 +1190,21 @@ pub(crate) async fn counts(
     let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted);
     let receipts = Receipts::of(room).await;
     let mut snapshot = snapshot(room, &cache, &tally, &receipts).await;
-    let mut unread = HashSet::new();
     let replies = std::mem::take(&mut snapshot.replies);
-    let threads = thread_counts(room, &cache, replies, &mut unread).await;
+    let threads = thread_counts(room, &cache, replies, counted).await;
     let encrypted = room.encryption_state().is_encrypted();
     let newest = snapshot.newest.clone();
     if let Some(read) = snapshot.read_on_thread_reply() {
         // The receipt's event is held, and the history after it with it.
-        let (main, edits) = snapshot.main(Some(read), &mut unread);
-        let edits = tally.edits(&cache, edits, &unread).await;
+        let (main, edits) = snapshot.main(Some(read), counted);
+        let edits = tally.edits(&cache, edits, counted).await;
         let own = main.plus(edits).plus(threads);
         let shown = chases.held(room_id, &receipts, own, newest.as_deref(), encrypted);
         return chases.floor(room_id, &receipts, shown, true);
     }
-    let (main, edits) = snapshot.main(None, &mut unread);
+    let (main, edits) = snapshot.main(None, counted);
     let own = main
-        .plus(tally.edits(&cache, edits, &unread).await)
+        .plus(tally.edits(&cache, edits, counted).await)
         .plus(threads);
     // The SDK counts from the event its read receipt names, among the events
     // it holds in memory. After a gap in the sync (the device was off, asleep
@@ -1182,6 +1226,45 @@ pub(crate) async fn counts(
     }
     let own = own.at_least(chases.server_floor(room, &receipts, encrypted));
     chases.floor(room_id, &receipts, own, false)
+}
+
+/// A message as it reads now, for a list of what is unread: the event with
+/// the content of its latest edit by its sender, if it has one. `None` when
+/// it cannot be read here (it was not decrypted).
+pub(crate) async fn as_it_reads(
+    cache: &RoomEventCache,
+    counted: &Counted,
+) -> Option<(String, serde_json::Value)> {
+    let found = cache
+        .find_event_with_relations(&counted.id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten();
+    let Some((event, related)) = found else {
+        // An edit of a message no longer held: the edit stands for it.
+        let (sender, content) = counted.edit.as_ref()?;
+        let event = serde_json::json!({
+            "type": "m.room.message",
+            "event_id": counted.id,
+            "sender": sender,
+            "origin_server_ts": counted.ts,
+            "content": content.get("m.new_content")?,
+        });
+        return Some((sender.clone(), event));
+    };
+    let original = peek(&event)?;
+    if original.kind == "m.room.encrypted" {
+        return None;
+    }
+    let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
+    let revisions: Vec<Revision> = related
+        .iter()
+        .filter_map(|e| Revision::of(e, &peek(e)?).map(|(_, revision)| revision))
+        .collect();
+    if let Some(revision) = latest_revision(&revisions, &original.sender, &original.kind) {
+        json["content"] = revision.content.clone();
+    }
+    Some((original.sender, json))
 }
 
 /// The SDK's counts of the room's own timeline.

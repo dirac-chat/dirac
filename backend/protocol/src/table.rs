@@ -267,6 +267,11 @@ commands! {
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`
     /// where the homeserver keeps no such record.
     "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
+    /// The messages this device's rules count as unread notifications, in
+    /// rooms the account is in and has not muted, among the events held
+    /// here: what the room list counts, one message at a time, as each
+    /// reads now. Unordered.
+    "notifications.local" => NotificationsLocal(Empty) -> Vec<ListedNotification>, Account;
     /// Hands the backend this device's rules for unread counts. The `rooms`
     /// and `accounts` streams follow them from then on, and the backend keeps
     /// them for its next start.

@@ -14,7 +14,7 @@ import {
 } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -31,6 +31,7 @@ import { SearchEvent } from '../../../features/message-index/storedEventMapper';
 import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';
+import { mergeNotifications } from './mergeNotifications';
 
 const PAGE_SIZE = 30;
 
@@ -76,9 +77,11 @@ const groupByRoom = (notifications: ListedNotification[]): NotificationGroup[] =
 
 /**
  * The messages the homeserver notified about and that are still unread,
- * newest first, from every room the account is in and has not muted. The
- * homeserver keeps this list by its push rules; the backend decrypts what it
- * can.
+ * newest first, from every room the account is in and has not muted, with
+ * the unread messages this device's own rules count that the homeserver's
+ * list leaves out. The homeserver keeps its list by its push rules; the
+ * backend decrypts what it can, and finds its own matches among the events
+ * it holds.
  */
 export function Notifications() {
   const account = useAccount();
@@ -117,8 +120,23 @@ export function Notifications() {
       getNextPageParam: (lastPage) => lastPage.nextToken,
     });
 
+  // Counted again whenever a room's counts change.
+  const counts = useMemo(
+    () =>
+      rooms
+        .all()
+        .map((room) => `${room.roomId}:${room.unread.notifications}:${room.unread.mentions}`)
+        .join(' '),
+    [rooms]
+  );
+  const local = useQuery({
+    queryKey: ['inbox-local-notifications', account, counts],
+    queryFn: () => command('notifications.local', {}),
+    placeholderData: (previous) => previous,
+  });
+
   const groups = useMemo(() => {
-    const unread = (data?.pages ?? [])
+    const server = (data?.pages ?? [])
       .flatMap((page) => page.notifications)
       .filter(
         (notification) =>
@@ -130,8 +148,13 @@ export function Notifications() {
           // The backend applies this device's mutes.
           rooms.get(notification.roomId)?.unread.muted !== true
       );
-    return groupByRoom(unread);
-  }, [data, rooms]);
+    const own = (local.data ?? []).filter(
+      (notification) =>
+        rooms.get(notification.roomId) !== undefined &&
+        rooms.get(notification.roomId)?.unread.muted !== true
+    );
+    return groupByRoom(mergeNotifications(server, own, onlyHighlights));
+  }, [data, local.data, rooms, onlyHighlights]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 
@@ -153,7 +176,13 @@ export function Notifications() {
             </Text>
           </Box>
           <Box grow="Yes" basis="No" justifyContent="End">
-            <IconButton onClick={() => refetch()} aria-label="Refresh">
+            <IconButton
+              onClick={() => {
+                refetch();
+                local.refetch();
+              }}
+              aria-label="Refresh"
+            >
               <Icon src={Icons.Reload} />
             </IconButton>
           </Box>
@@ -215,7 +244,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status === 'success' && groups.length === 0 && (
+                {status !== 'pending' && groups.length === 0 && status !== 'error' && (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}

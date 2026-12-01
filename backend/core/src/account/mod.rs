@@ -29,13 +29,13 @@ use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
     CryptoRecover, CryptoResetIdentity, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaUpload, NotificationsList, NotificationsMuteRoom,
-    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
-    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf, UserUnignore,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    HomeserverFeaturesOf, MediaUpload, NotificationsList, NotificationsLocal,
+    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
+    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
+    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
+    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -368,6 +368,9 @@ impl Inner {
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
             Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
+            Request::NotificationsLocal(_) => {
+                reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
+            }
             Request::NotificationsList(p) => {
                 reply::<NotificationsList>(self.active().await?.list_notifications(p).await?)
             }

@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ListedNotification } from '../../../../backend/protocol.gen';
+import { mergeNotifications } from './mergeNotifications';
+
+const row = (
+  eventId: string,
+  ts: number,
+  highlight = false,
+  content: Record<string, unknown> = { body: 'hi' }
+): ListedNotification => ({
+  roomId: '!room:example.org',
+  read: false,
+  ts,
+  highlight,
+  event: { event_id: eventId, type: 'm.room.message', sender: '@a:example.org', content },
+});
+
+test('local matches join the homeserver rows, each message once, newest first', () => {
+  const server = [row('$b', 20), row('$a', 10)];
+  const local = [row('$a', 10), row('$c', 30), row('$d', 5)];
+  const merged = mergeNotifications(server, local, false);
+  assert.deepEqual(
+    merged.map((n) => (n.event as { event_id: string }).event_id),
+    ['$c', '$b', '$a', '$d']
+  );
+});
+
+test('an edit the homeserver listed stands for the message it edits', () => {
+  const edit = row('$edit', 40, false, {
+    body: '* hi',
+    'm.relates_to': { rel_type: 'm.replace', event_id: '$a' },
+  });
+  const merged = mergeNotifications([edit], [row('$a', 10)], false);
+  assert.equal(merged.length, 1);
+});
+
+test('only the local matches that ping are highlights', () => {
+  const merged = mergeNotifications([], [row('$a', 10), row('$b', 20, true)], true);
+  assert.deepEqual(
+    merged.map((n) => (n.event as { event_id: string }).event_id),
+    ['$b']
+  );
+});

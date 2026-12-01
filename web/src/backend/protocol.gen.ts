@@ -1140,6 +1140,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
+  'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
   'room.history': { params: HistoryParams; result: History };
@@ -1222,6 +1223,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
+  'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
   'room.history': { scope: 'account' },
