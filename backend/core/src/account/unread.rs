@@ -964,6 +964,14 @@ impl Chases {
         touched
     }
 
+    /// Forgets the homeserver's counts for a room this device has just marked
+    /// as read: they were counted for the receipt before, and are no floor
+    /// any more. The receipt the SDK goes by can stay where it was, as on a
+    /// reply in a thread, which its receipts leave out.
+    pub(crate) fn marked_read(&self, room_id: &RoomId) {
+        self.sent.lock().unwrap().remove(room_id);
+    }
+
     /// The homeserver's counts as a floor for a room that is behind: what
     /// the syncs of this run brought, less what it was found to count beyond
     /// the room; the stored counts before the first sync.

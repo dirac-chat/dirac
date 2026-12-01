@@ -761,6 +761,7 @@ impl Active {
             }
         }
         let room = timeline.room();
+        self.chases.marked_read(room.room_id());
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await

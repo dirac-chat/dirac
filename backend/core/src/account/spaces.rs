@@ -195,6 +195,7 @@ impl Active {
                 room.send_multiple_receipts(receipts)
                     .await
                     .context("marking the room as read")?;
+                self.chases.marked_read(room.room_id());
             }
             // Never reported as done while the room still counts as unread.
             unread::MarkRead::NoTarget => {
