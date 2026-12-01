@@ -101,7 +101,7 @@
     "prismjs": "1.30.0",
     "react": "19.3.1",
     "react-aria": "3.53.1",
-    "react-blurhash": "0.2.0",
+    "react-blurhash": "0.3.0",
     "react-colorful": "5.8.2",
     "react-dom": "19.3.1",
     "react-error-boundary": "6.1.6",
