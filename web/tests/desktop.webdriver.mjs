@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict';
 import {
   closeSync,
+  existsSync,
   ftruncateSync,
   mkdtempSync,
   openSync,
@@ -247,6 +248,99 @@ const run = async () => {
   await waitFor(`[data-room-id="${talk}"]`);
   await waitFor(`[data-room-id="${vault}"]`);
   await shot('2-room-list');
+
+  // The page cannot read or write the app's own directories through the fs
+  // plugin: the backend keeps account data and keys there. Only a path the
+  // user picked in the Save dialog may be written.
+  const probed = await session.executeAsync(
+    `const done = arguments[0];
+     const { invoke } = window.__TAURI_INTERNALS__;
+     const outcome = (p) => p.then(() => 'allowed', (e) => 'refused: ' + String(e));
+     (async () => {
+       const dirs = {};
+       for (const [name, directory] of [['data', 14], ['config', 13]]) {
+         dirs[name] = await invoke('plugin:path|resolve_directory', { directory });
+       }
+       const registry = dirs.data + '/backend/values/registry.json';
+       const write = (path) =>
+         invoke('plugin:fs|write_file', new Uint8Array([1, 2, 3]), {
+           headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+         });
+       return {
+         data: dirs.data,
+         readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
+         writeData: await outcome(write(dirs.data + '/backend/values/probe')),
+         writeConfig: await outcome(write(dirs.config + '/probe')),
+         exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
+       };
+     })().then(done, (e) => done({ error: String(e) }));`
+  );
+  const { data: appData, ...probes } = probed;
+  console.log(`fs probes: ${JSON.stringify(probes)}`);
+  assert.ok(appData, `the probe failed: ${JSON.stringify(probed)}`);
+  for (const [what, result] of Object.entries(probes)) {
+    assert.match(String(result), /^refused: .*(forbidden|not allowed)/i, `${what}: ${result}`);
+  }
+  assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');
+
+  // What the Save dialog returns can be written, and only that. XDOTOOL names
+  // an xdotool that confirms the native dialog on the virtual display.
+  const saveDir = mkdtempSync(join(tmpdir(), 'dirac-save-'));
+  const picked = join(saveDir, 'saved.bin');
+  await js(
+    `window.__saveProbe = window.__TAURI_INTERNALS__
+       .invoke('plugin:dialog|save', { options: { title: 'Dirac save probe', defaultPath: arguments[0] } })
+       .then((path) => ({ path }), (e) => ({ error: String(e) }));
+     window.__saveProbe.then((r) => { window.__saveProbeResult = r; });`,
+    picked
+  );
+  const xdotool = process.env.XDOTOOL ?? 'xdotool';
+  const chosen = await eventually(
+    async () => {
+      const result = await js('return window.__saveProbeResult ?? null');
+      if (result) return result;
+      try {
+        execFileSync(
+          xdotool,
+          [
+            'search',
+            '--onlyvisible',
+            '--name',
+            'Dirac save probe',
+            'windowfocus',
+            '--sync',
+            '%1',
+            'key',
+            'Return',
+          ],
+          { stdio: 'ignore' }
+        );
+      } catch {
+        // The dialog is not up yet.
+      }
+      return null;
+    },
+    { what: 'the Save dialog to return a path' }
+  );
+  assert.equal(chosen.path, picked, JSON.stringify(chosen));
+  const saved = await session.executeAsync(
+    `const [path, sibling, done] = arguments;
+     const { invoke } = window.__TAURI_INTERNALS__;
+     const write = (p, bytes) =>
+       invoke('plugin:fs|write_file', new Uint8Array(bytes), {
+         headers: { path: encodeURIComponent(p), options: JSON.stringify({}) },
+       }).then(() => 'allowed', (e) => 'refused: ' + String(e));
+     (async () => ({
+       picked: await write(path, [100, 105, 114, 97, 99]),
+       sibling: await write(sibling, [1]),
+     }))().then(done, (e) => done({ error: String(e) }));`,
+    picked,
+    join(saveDir, 'not-picked.bin')
+  );
+  assert.equal(saved.picked, 'allowed', JSON.stringify(saved));
+  assert.match(saved.sibling, /^refused: .*(forbidden|not allowed)/i, JSON.stringify(saved));
+  assert.equal(readFileSync(picked, 'utf8'), 'dirac');
+  assert.ok(!existsSync(join(saveDir, 'not-picked.bin')));
 
   // Opening a room shows its history.
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');

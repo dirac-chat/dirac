@@ -1,6 +1,6 @@
 {
     "identifier": "mobile-window",
-    "description": "Capabilities for the mobile app.",
+    "description": "Capabilities for the mobile app. Files are read and written only through content:// addresses the system hands over (shares, the Save dialog), which the fs plugin opens without a scope.",
     "platforms": [
         "android"
     ],
@@ -14,7 +14,6 @@
         "dialog:default",
         "sharetarget:default",
         "connectivity:default",
-        "fs:default",
         "fs:allow-read-file",
         "fs:allow-write-file",
         {
