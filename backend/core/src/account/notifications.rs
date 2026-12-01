@@ -4,7 +4,10 @@
 
 use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
-    notifications::{ListNotificationsParams, ListedNotification, Notification, NotificationsPage},
+    notifications::{
+        ListNotificationsParams, ListedNotification, MuteRoomParams, Notification,
+        NotificationsPage,
+    },
 };
 use std::{sync::Arc, time::Duration};
 
@@ -12,7 +15,15 @@ use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
     executor::spawn,
-    ruma::{OwnedUserId, RoomId, events::AnySyncTimelineEvent, serde::Raw},
+    ruma::{
+        OwnedUserId, RoomId,
+        api::client::push::{delete_pushrule, set_pushrule},
+        events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
+        push::{
+            EventMatchConditionData, NewConditionalPushRule, NewPushRule, PushCondition, RuleKind,
+        },
+        serde::Raw,
+    },
     sleep::sleep,
     sync::RoomUpdates,
 };
@@ -24,7 +35,10 @@ use super::{
     matching::{self, Me},
     unread::RoomKind,
 };
-use crate::{conn::Emitter, error::Result};
+use crate::{
+    conn::Emitter,
+    error::{Context, Result},
+};
 
 /// The events found worth a notification, on their way to the UIs that
 /// listen.
@@ -172,7 +186,62 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
     })
 }
 
+/// Whether a push rule (as `m.push_rules` carries it) is the standard mute
+/// of a room: an `override` rule named after the room, matching on the room
+/// and doing nothing. `dont_notify` is how the spec once said "nothing".
+fn is_mute(rule: &serde_json::Value, room_id: &str) -> bool {
+    let silent = match rule["actions"].as_array() {
+        Some(actions) => actions.is_empty() || actions[0] == "dont_notify",
+        None => false,
+    };
+    let condition = &rule["conditions"][0];
+    rule["rule_id"] == room_id
+        && silent
+        && condition["kind"] == "event_match"
+        && condition["key"] == "room_id"
+        && condition["pattern"] == room_id
+}
+
 impl Active {
+    /// Mutes a room with the standard push rule, or deletes it. A rule of the
+    /// room's name that is not a mute is someone's own and is left alone.
+    pub(super) async fn mute_room(&self, params: MuteRoomParams) -> Result<()> {
+        let room_id = Self::room_id(&params.room_id)?;
+        if params.muted {
+            let condition = PushCondition::EventMatch(EventMatchConditionData::new(
+                "room_id".to_owned(),
+                room_id.to_string(),
+            ));
+            let rule = NewConditionalPushRule::new(room_id.to_string(), vec![condition], vec![]);
+            self.client
+                .send(set_pushrule::v3::Request::new(NewPushRule::Override(rule)))
+                .await
+                .context("muting the room")?;
+            return Ok(());
+        }
+        let rules = self
+            .client
+            .account()
+            .account_data_raw(GlobalAccountDataEventType::PushRules)
+            .await
+            .context("reading the push rules")?
+            .and_then(|raw| raw.deserialize_as::<serde_json::Value>().ok());
+        let muted = rules
+            .as_ref()
+            .and_then(|rules| rules["global"]["override"].as_array())
+            .is_some_and(|rules| rules.iter().any(|rule| is_mute(rule, room_id.as_str())));
+        if muted {
+            self.client
+                .send(delete_pushrule::v3::Request::new(
+                    RuleKind::Override,
+                    room_id.to_string(),
+                ))
+                .await
+                .context("unmuting the room")?;
+        }
+        Ok(())
+    }
+
     /// A page of the homeserver's record of notifications.
     pub(super) async fn list_notifications(
         &self,
@@ -283,5 +352,41 @@ impl Active {
                 Err(RecvError::Closed) => return Ok(()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::is_mute;
+
+    #[test]
+    fn only_the_standard_mute_of_the_room_is_a_mute() {
+        let room = "!room:example.org";
+        let rule = |actions: serde_json::Value, key: &str, pattern: &str| {
+            json!({
+                "rule_id": room,
+                "default": false,
+                "enabled": true,
+                "actions": actions,
+                "conditions": [{ "kind": "event_match", "key": key, "pattern": pattern }],
+            })
+        };
+        assert!(is_mute(&rule(json!([]), "room_id", room), room));
+        assert!(is_mute(
+            &rule(json!(["dont_notify"]), "room_id", room),
+            room
+        ));
+        // A rule that notifies, or matches on something else, is not one.
+        assert!(!is_mute(&rule(json!(["notify"]), "room_id", room), room));
+        assert!(!is_mute(
+            &rule(json!([]), "content.msgtype", "m.notice"),
+            room
+        ));
+        assert!(!is_mute(
+            &rule(json!([]), "room_id", room),
+            "!other:example.org"
+        ));
     }
 }

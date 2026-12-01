@@ -252,3 +252,11 @@ pub struct RoomUnreadRule {
     #[serde(default)]
     pub muted: bool,
 }
+
+/// Mutes a room for the account, or unmutes it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MuteRoomParams {
+    pub room_id: String,
+    pub muted: bool,
+}

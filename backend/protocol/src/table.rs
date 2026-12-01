@@ -271,6 +271,11 @@ commands! {
     /// and `accounts` streams follow them from then on, and the backend keeps
     /// them for its next start.
     "notifications.setRules" => NotificationsSetRules(UnreadRules) -> (), Account;
+    /// Mutes a room for the account with the standard push rule, the one
+    /// other clients write and read: an `override` rule named after the room
+    /// that matches it and does nothing. Unmuting deletes that rule, and
+    /// leaves a rule of the same name that is not a mute alone.
+    "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
     /// A page of a room's history, going back from its newest event or from
     /// where the page before ended. It comes straight from the homeserver and
     /// touches no timeline: it is for indexing, not for showing.

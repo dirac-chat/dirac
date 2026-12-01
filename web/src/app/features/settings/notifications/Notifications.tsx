@@ -9,6 +9,11 @@ import { KeywordMessagesNotifications } from './KeywordMessages';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
+import { SyncAcrossDevicesTile } from '../../../components/SyncAcrossDevicesTile';
+import {
+  ROOM_NOTIFICATION_SYNC_COPY,
+  useRoomNotificationSyncController,
+} from '../../../state/hooks/roomNotificationSync';
 import { useRoomNotificationOverrides } from '../../../state/hooks/roomNotificationOverrides';
 
 const overriddenRoomsLine = (count: number): string => {
@@ -19,6 +24,7 @@ const overriddenRoomsLine = (count: number): string => {
 // Split out so the count line's re-render on every override change stays off
 // the whole notifications page.
 function PerRoomOverrides() {
+  const syncController = useRoomNotificationSyncController();
   const roomOverrides = useRoomNotificationOverrides();
 
   return (
@@ -30,16 +36,22 @@ function PerRoomOverrides() {
         direction="Column"
         gap="400"
       >
-        <SettingTile
+        <SyncAcrossDevicesTile
           description={
-            'The notification settings you set on individual rooms are kept on this device. ' +
-            'Your global notification levels below are per device as well.'
+            'Share the notification settings you set on individual rooms between all your ' +
+            'devices through your account. Turn off to keep this device’s room settings ' +
+            'independent — for example, mute a room only on mobile. This choice itself applies ' +
+            'to this device only. Your global notification levels below are always per device.'
           }
-        >
-          <Text size="T200" priority="400">
-            {overriddenRoomsLine(Object.keys(roomOverrides).length)}
-          </Text>
-        </SettingTile>
+          controller={syncController}
+          copy={ROOM_NOTIFICATION_SYNC_COPY}
+          scope="room-notifications"
+          footer={
+            <Text size="T200" priority="400">
+              {overriddenRoomsLine(Object.keys(roomOverrides).length)}
+            </Text>
+          }
+        />
       </SequenceCard>
     </Box>
   );

@@ -29,12 +29,13 @@ use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
     CryptoRecover, CryptoResetIdentity, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    MediaUpload, NotificationsList, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
-    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    MediaUpload, NotificationsList, NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar,
+    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
+    RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
+    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -372,6 +373,9 @@ impl Inner {
             }
             Request::NotificationsSetRules(p) => {
                 reply::<NotificationsSetRules>(self.set_unread_rules(p).await?)
+            }
+            Request::NotificationsMuteRoom(p) => {
+                reply::<NotificationsMuteRoom>(self.active().await?.mute_room(p).await?)
             }
             Request::AccountSetData(p) => {
                 reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)

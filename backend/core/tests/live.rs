@@ -3228,6 +3228,96 @@ async fn messages_that_name_the_user_follow_the_device_settings() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_is_muted_with_the_standard_push_rule() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("mute");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let create = |name: &str| CreateRoomParams {
+        request: json!({ "name": name }),
+    };
+    let quiet = ui
+        .request::<p::RoomCreate>(Some(&me), create("Quiet room"))
+        .await
+        .room_id;
+    let other = ui
+        .request::<p::RoomCreate>(Some(&me), create("Ruled room"))
+        .await
+        .room_id;
+    let rules = ui
+        .subscribe::<p::AccountData>(
+            Some(&me),
+            AccountDataParams {
+                event_type: "m.push_rules".to_owned(),
+                room_id: None,
+                after_sync: Some(true),
+            },
+        )
+        .await;
+    let rule_of = |r: &support::Replica, room_id: &str| -> Option<Value> {
+        r.value["global"]["override"]
+            .as_array()?
+            .iter()
+            .find(|rule| rule["rule_id"] == room_id)
+            .cloned()
+    };
+    let mute = |room_id: &str, muted: bool| p::notifications::MuteRoomParams {
+        room_id: room_id.to_owned(),
+        muted,
+    };
+
+    // The mute is the rule every client reads: named after the room,
+    // matching it, doing nothing.
+    ui.request::<p::NotificationsMuteRoom>(Some(&me), mute(&quiet, true))
+        .await;
+    let rule = ui
+        .wait(rules, "the mute rule", |r| rule_of(r, &quiet))
+        .await;
+    assert_eq!(rule["actions"], json!([]));
+    assert_eq!(
+        rule["conditions"],
+        json!([{ "kind": "event_match", "key": "room_id", "pattern": quiet }])
+    );
+
+    // A rule of a room's name that does something is someone's own: an
+    // unmute leaves it.
+    ui.request::<p::RawRequest>(
+        Some(&me),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/pushrules/global/override/{other}"),
+            query: None,
+            body: Some(json!({
+                "actions": ["notify"],
+                "conditions": [{ "kind": "event_match", "key": "room_id", "pattern": other }],
+            })),
+        },
+    )
+    .await;
+    ui.wait(rules, "the room's own rule", |r| {
+        rule_of(r, &other).map(|_| ())
+    })
+    .await;
+    ui.request::<p::NotificationsMuteRoom>(Some(&me), mute(&other, false))
+        .await;
+    ui.request::<p::NotificationsMuteRoom>(Some(&me), mute(&quiet, false))
+        .await;
+    ui.wait(rules, "the mute to be gone", |r| {
+        rule_of(r, &quiet).is_none().then_some(())
+    })
+    .await;
+    assert_eq!(
+        rule_of(ui.replica(rules), &other).map(|rule| rule["actions"].clone()),
+        Some(json!(["notify"]))
+    );
+}
+
 async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
     ui.try_request::<p::RawRequest>(
         Some(account),

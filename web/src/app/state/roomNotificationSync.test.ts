@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IPushRule, MatrixClient } from 'matrix-js-sdk';
 import type { DiracRoomNotificationsContent } from '../../types/matrix/accountData';
+import type { AccountDataSource } from './accountDataMirror';
+import type { PushRule } from './roomNotificationSync';
 
 // Same stubs as `accountDataMirror.test.ts`: the module tree reaches
 // `state/settings.ts`, which reads `localStorage` and samples the user agent at
@@ -36,31 +37,31 @@ const SYNCING = 'SYNCING';
 
 type Listener = (...args: any[]) => void;
 
-const muteRule = (roomId: string, actions: unknown[] = []): IPushRule =>
+const muteRule = (roomId: string, actions: unknown[] = []): PushRule =>
   ({
     rule_id: roomId,
     default: false,
     enabled: true,
     actions,
     conditions: [{ kind: 'event_match', key: 'room_id', pattern: roomId }],
-  } as unknown as IPushRule);
+  } as unknown as PushRule);
 
 /** Mute-shaped actions, but the condition matches something other than the room. */
-const notARoomMuteRule = (roomId: string): IPushRule =>
+const notARoomMuteRule = (roomId: string): PushRule =>
   ({
     rule_id: roomId,
     default: false,
     enabled: true,
     actions: [],
     conditions: [{ kind: 'event_match', key: 'content.msgtype', pattern: 'm.notice' }],
-  } as unknown as IPushRule);
+  } as unknown as PushRule);
 
 /**
- * The phase 2 fake client plus push rules. The two remote sources behave
- * differently on purpose: `setAccountData` echoes straight back (as the real
- * one does, since it awaits the echo), while `addPushRule` / `deletePushRule`
- * do not — their echo is an `m.push_rules` account data update that arrives
- * later, and `echoPushRules()` is what drives it.
+ * The account as the backend's streams show it, plus the mute command. The
+ * two remote sources behave differently on purpose: `setAccountData` echoes
+ * straight back (as the real one does, since it awaits the echo), while
+ * `setRoomMuted` does not — its echo is an `m.push_rules` account data update
+ * that arrives later, and `echoPushRules()` is what drives it.
  */
 class FakeClient {
   private listeners = new Map<string, Listener[]>();
@@ -68,13 +69,13 @@ class FakeClient {
   accountData = new Map<string, any>();
 
   /** The account's rules as the server holds them, echoed on demand. */
-  overrideRules: IPushRule[] = [];
+  overrideRules: PushRule[] = [];
 
   syncState: string | null = SYNCING;
 
   setAccountDataCalls: Array<{ type: string; content: any }> = [];
 
-  pushRuleCalls: Array<{ op: 'add' | 'delete'; roomId: string; body?: any }> = [];
+  pushRuleCalls: Array<{ op: 'add' | 'delete'; roomId: string }> = [];
 
   failSetAccountData = false;
 
@@ -114,25 +115,17 @@ class FakeClient {
     return Promise.resolve({});
   }
 
-  addPushRule(_scope: string, _kind: string, ruleId: string, body: any) {
-    this.pushRuleCalls.push({ op: 'add', roomId: ruleId, body });
-    if (this.failPushRuleFor.has(ruleId)) return Promise.reject(new Error('offline'));
-    this.overrideRules = [
-      ...this.overrideRules.filter((rule) => rule.rule_id !== ruleId),
-      { rule_id: ruleId, default: false, enabled: true, ...body } as IPushRule,
-    ];
-    return Promise.resolve({});
-  }
-
-  deletePushRule(_scope: string, _kind: string, ruleId: string) {
-    this.pushRuleCalls.push({ op: 'delete', roomId: ruleId });
-    if (this.failPushRuleFor.has(ruleId)) return Promise.reject(new Error('offline'));
-    this.overrideRules = this.overrideRules.filter((rule) => rule.rule_id !== ruleId);
-    return Promise.resolve({});
-  }
+  /** `notifications.muteRoom`: the backend writes or deletes the mute rule. */
+  setRoomMuted = (roomId: string, muted: boolean): Promise<void> => {
+    this.pushRuleCalls.push({ op: muted ? 'add' : 'delete', roomId });
+    if (this.failPushRuleFor.has(roomId)) return Promise.reject(new Error('offline'));
+    this.overrideRules = this.overrideRules.filter((rule) => rule.rule_id !== roomId);
+    if (muted) this.overrideRules.push(muteRule(roomId));
+    return Promise.resolve();
+  };
 
   /** Seed the rules on both sides without emitting anything. */
-  seedRules(rules: IPushRule[]) {
+  seedRules(rules: PushRule[]) {
     this.overrideRules = rules;
     this.accountData.set(PUSH_RULES, { global: { override: rules } });
   }
@@ -149,8 +142,22 @@ class FakeClient {
     );
   }
 
-  asClient(): MatrixClient {
-    return this as unknown as MatrixClient;
+  /** What `backendAccountDataSource` makes of the streams. */
+  asSource(): AccountDataSource {
+    return {
+      get: (type) => this.accountData.get(type),
+      set: async (type, content) => {
+        await this.setAccountData(type, content);
+      },
+      ready: () => this.syncState === SYNCING,
+      subscribe: (listener) => {
+        const onAccountData: Listener = (event) => listener(event.getType());
+        this.on('accountData', onAccountData);
+        return () => {
+          this.removeListener('accountData', onAccountData);
+        };
+      },
+    };
   }
 }
 
@@ -220,7 +227,7 @@ test('readRemote: a mute rule alone is account state, not "never seeded"', async
   const client = new FakeClient();
   client.seedRules([muteRule('!m:test')]);
 
-  assert.deepEqual(readRemoteOverrides(client.asClient()), { '!m:test': { muted: true } });
+  assert.deepEqual(readRemoteOverrides(client.asSource()), { '!m:test': { muted: true } });
 });
 
 test('readRemote: no dirac event and no mute rule means never seeded', async () => {
@@ -228,7 +235,7 @@ test('readRemote: no dirac event and no mute rule means never seeded', async () 
   const client = new FakeClient();
   client.seedRules([]);
 
-  assert.equal(readRemoteOverrides(client.asClient()), undefined);
+  assert.equal(readRemoteOverrides(client.asSource()), undefined);
 });
 
 test('readRemote: once joined, neither source is an empty account, not an absent one', async () => {
@@ -238,7 +245,7 @@ test('readRemote: once joined, neither source is an empty account, not an absent
 
   // What an Element unmute of the account's last (and only) mute leaves behind.
   // Read as "never seeded" the stale mute would stick and be re-pushed.
-  assert.deepEqual(readRemoteOverrides(client.asClient(), true), {});
+  assert.deepEqual(readRemoteOverrides(client.asSource(), true), {});
 });
 
 test('readRemote: a deprecated dont_notify rule still counts as a mute', async () => {
@@ -246,7 +253,7 @@ test('readRemote: a deprecated dont_notify rule still counts as a mute', async (
   const client = new FakeClient();
   client.seedRules([muteRule('!m:test', ['dont_notify'])]);
 
-  assert.deepEqual(readRemoteOverrides(client.asClient()), { '!m:test': { muted: true } });
+  assert.deepEqual(readRemoteOverrides(client.asSource()), { '!m:test': { muted: true } });
 });
 
 test('readRemote: non-mute override rules are ignored, room-keyed or not', async () => {
@@ -263,14 +270,14 @@ test('readRemote: non-mute override rules are ignored, room-keyed or not', async
       enabled: true,
       actions: ['dont_notify'],
       conditions: [{ kind: 'event_match', key: 'content.msgtype', pattern: 'm.notice' }],
-    } as unknown as IPushRule,
+    } as unknown as PushRule,
     // Room-keyed and silent, but it matches on a msgtype rather than on the
     // room: a hand-written rule that happens to be named after a room, not
     // that room's mute. Adopting it would mute a room nobody muted.
     notARoomMuteRule('!notice:test'),
   ]);
 
-  assert.equal(readRemoteOverrides(client.asClient()), undefined);
+  assert.equal(readRemoteOverrides(client.asSource()), undefined);
 });
 
 test('readRemote composes the dirac event with the mute rules', async () => {
@@ -279,7 +286,7 @@ test('readRemote composes the dirac event with the mute rules', async () => {
   client.seedRules([muteRule('!m:test')]);
   client.accountData.set(DIRAC, { rooms: { '!a:test': { regular: 'show_unread' } } });
 
-  assert.deepEqual(readRemoteOverrides(client.asClient()), {
+  assert.deepEqual(readRemoteOverrides(client.asSource()), {
     '!a:test': { regularMessages: 'show_unread' },
     '!m:test': { muted: true },
   });
@@ -292,7 +299,8 @@ test('pushRemote asks only for the rooms whose mute state differs', async () => 
   client.accountData.set(DIRAC, { rooms: {} });
 
   await pushRemoteOverrides(
-    client.asClient(),
+    client.asSource(),
+    client.setRoomMuted,
     { '!a:test': { muted: true }, '!b:test': { regularMessages: 'ignore' } },
     { '!a:test': { muted: true }, '!c:test': { muted: true } }
   );
@@ -310,7 +318,12 @@ test('pushRemote never deletes a rule that is not mute-shaped', async () => {
   // Same ID, but it notifies: someone else's rule, not this room's mute.
   client.seedRules([muteRule('!c:test', ['notify'])]);
 
-  await pushRemoteOverrides(client.asClient(), {}, { '!c:test': { muted: true } });
+  await pushRemoteOverrides(
+    client.asSource(),
+    client.setRoomMuted,
+    {},
+    { '!c:test': { muted: true } }
+  );
 
   assert.deepEqual(client.pushRuleCalls, []);
 });
@@ -320,7 +333,12 @@ test('pushRemote never deletes a silent rule that matches something else', async
   const client = new FakeClient();
   client.seedRules([notARoomMuteRule('!c:test')]);
 
-  await pushRemoteOverrides(client.asClient(), {}, { '!c:test': { muted: true } });
+  await pushRemoteOverrides(
+    client.asSource(),
+    client.setRoomMuted,
+    {},
+    { '!c:test': { muted: true } }
+  );
 
   assert.deepEqual(client.pushRuleCalls, []);
 });
@@ -333,7 +351,8 @@ test('pushRemote attempts the rule diff even when the account data write fails',
 
   await assert.rejects(() =>
     pushRemoteOverrides(
-      client.asClient(),
+      client.asSource(),
+      client.setRoomMuted,
       { '!a:test': { muted: true }, '!b:test': { regularMessages: 'ignore' } },
       {}
     )
@@ -354,7 +373,8 @@ test('pushRemote attempts every rule request and rejects if any failed', async (
 
   await assert.rejects(() =>
     pushRemoteOverrides(
-      client.asClient(),
+      client.asSource(),
+      client.setRoomMuted,
       { '!a:test': { muted: true }, '!b:test': { muted: true } },
       {}
     )
@@ -378,34 +398,25 @@ test('pushRemote skips the account data write when only mute differs', async () 
   client.accountData.set(DIRAC, { rooms: { '!a:test': { regular: 'ignore' } } });
 
   await pushRemoteOverrides(
-    client.asClient(),
+    client.asSource(),
+    client.setRoomMuted,
     { '!a:test': { regularMessages: 'ignore', muted: true } },
     { '!a:test': { regularMessages: 'ignore' } }
   );
 
   assert.deepEqual(client.setAccountDataCalls, []);
-  assert.deepEqual(client.pushRuleCalls, [
-    {
-      op: 'add',
-      roomId: '!a:test',
-      body: {
-        conditions: [{ kind: 'event_match', key: 'room_id', pattern: '!a:test' }],
-        actions: [],
-      },
-    },
-  ]);
+  assert.deepEqual(client.pushRuleCalls, [{ op: 'add', roomId: '!a:test' }]);
 });
 
 const setupMirror = async (options: {
   local?: Record<string, unknown>;
-  rules?: IPushRule[];
+  rules?: PushRule[];
   dirac?: DiracRoomNotificationsContent;
   joined?: boolean;
   syncEnabled?: boolean;
 }) => {
   storage.clear();
   const { AccountDataMirror } = await loadMirror();
-  const { mxAccountDataSource } = await import('./mxAccountDataSource');
   const { makeRoomNotificationOverridesAtom } = await loadOverrides();
   const { makeRoomNotificationMirrorConfig } = await loadSync();
   const { createStore } = await import('jotai');
@@ -422,9 +433,9 @@ const setupMirror = async (options: {
   const switchCalls: boolean[] = [];
 
   const mirror = new AccountDataMirror(
-    mxAccountDataSource(client.asClient()),
+    client.asSource(),
     makeRoomNotificationMirrorConfig({
-      mx: client.asClient(),
+      setRoomMuted: client.setRoomMuted,
       userId: USER_ID,
       store,
       overridesAtom,

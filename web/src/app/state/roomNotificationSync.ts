@@ -1,6 +1,4 @@
 import { createStore } from 'jotai';
-import { ConditionKind, IPushRule, IPushRules, MatrixClient, PushRuleKind } from 'matrix-js-sdk';
-import { getAccountData } from '../utils/room';
 import {
   AccountDataEvent,
   DiracRoomNotificationOverrideContent,
@@ -12,19 +10,34 @@ import {
   sameRoomNotificationOverrides,
   sanitizeRoomNotificationOverrides,
 } from './roomNotificationOverrides';
-import { AccountDataMirrorConfig } from './accountDataMirror';
+import { AccountDataMirrorConfig, AccountDataSource } from './accountDataMirror';
 
 /** Feature key: names the joined marker and the join prompt's entry. */
 export const ROOM_NOTIFICATION_SYNC_FEATURE = 'roomNotifications';
 
 export const EMPTY_ROOM_NOTIFICATION_OVERRIDES: RoomNotificationOverrides = {};
 
-// Moved here from `utils/room.ts`: since the legacy push-rule check in
-// `roomToUnread` was retired, the sync reader below is the only thing in dirac
-// that interprets a push rule at all.
-export const isMutedRule = (rule: IPushRule): boolean => {
+/** A push rule as `m.push_rules` carries it: only what a mute is told by. */
+export type PushRule = {
+  rule_id: string;
+  actions?: unknown[];
+  conditions?: Array<{ kind?: string; key?: string; pattern?: string }>;
+};
+
+type PushRulesContent = { global?: { override?: unknown } };
+
+/**
+ * Mutes or unmutes a room on the account, with the standard `override` rule
+ * (`notifications.muteRoom`); an unmute deletes only a mute-shaped rule.
+ */
+export type SetRoomMuted = (roomId: string, muted: boolean) => Promise<void>;
+
+// The sync reader below is the only thing in dirac that interprets a push
+// rule at all.
+export const isMutedRule = (rule: PushRule): boolean => {
   // Empty actions (current spec) or `dont_notify` (deprecated).
-  if (rule.actions.length !== 0 && rule.actions[0] !== 'dont_notify') return false;
+  const actions = Array.isArray(rule.actions) ? rule.actions : [];
+  if (actions.length !== 0 && actions[0] !== 'dont_notify') return false;
 
   // And the condition has to be the one the mute shape carries: this rule
   // silences THIS room. An `!`-keyed override matching on anything else —
@@ -33,17 +46,25 @@ export const isMutedRule = (rule: IPushRule): boolean => {
   // would throw it away).
   const condition = rule.conditions?.[0];
   return (
-    condition?.kind === ConditionKind.EventMatch &&
+    condition?.kind === 'event_match' &&
     condition.key === 'room_id' &&
     condition.pattern === rule.rule_id
   );
 };
 
-export const findMutedRule = (overrideRules: IPushRule[], roomId: string): IPushRule | undefined =>
+export const findMutedRule = (overrideRules: PushRule[], roomId: string): PushRule | undefined =>
   overrideRules.find((rule) => rule.rule_id === roomId && isMutedRule(rule));
 
-const getOverrideRules = (mx: MatrixClient): IPushRule[] =>
-  getAccountData(mx, AccountDataEvent.PushRules)?.getContent<IPushRules>()?.global?.override ?? [];
+const getOverrideRules = (source: AccountDataSource): PushRule[] => {
+  const content = source.get(AccountDataEvent.PushRules) as PushRulesContent | undefined;
+  const rules = content?.global?.override;
+  return Array.isArray(rules)
+    ? rules.filter(
+        (rule): rule is PushRule =>
+          typeof rule === 'object' && rule !== null && typeof rule.rule_id === 'string'
+      )
+    : [];
+};
 
 /**
  * The account's muted-room set: every `override` rule whose ID is a room ID and
@@ -55,9 +76,9 @@ const getOverrideRules = (mx: MatrixClient): IPushRule[] =>
  * the push rule tree is interpreted — a `room`-kind rule Element wrote for
  * "all messages" or "mentions only" has no counterpart in the four-level model.
  */
-export const readMutedRoomIds = (mx: MatrixClient): Set<string> =>
+export const readMutedRoomIds = (source: AccountDataSource): Set<string> =>
   new Set(
-    getOverrideRules(mx)
+    getOverrideRules(source)
       .filter((rule) => rule.rule_id.startsWith('!') && isMutedRule(rule))
       .map((rule) => rule.rule_id)
   );
@@ -173,14 +194,16 @@ const mutedRoomIdsOf = (overrides: RoomNotificationOverrides): Set<string> =>
  * would close both.
  */
 export const readRemoteOverrides = (
-  mx: MatrixClient,
+  source: AccountDataSource,
   joined = false
 ): RoomNotificationOverrides | undefined => {
-  const event = getAccountData(mx, AccountDataEvent.DiracRoomNotifications);
-  const mutedRoomIds = readMutedRoomIds(mx);
-  if (!event && mutedRoomIds.size === 0 && !joined) return undefined;
+  const content = source.get(AccountDataEvent.DiracRoomNotifications) as
+    | DiracRoomNotificationsContent
+    | undefined;
+  const mutedRoomIds = readMutedRoomIds(source);
+  if (!content && mutedRoomIds.size === 0 && !joined) return undefined;
 
-  return fromContent(event?.getContent<DiracRoomNotificationsContent>(), mutedRoomIds);
+  return fromContent(content, mutedRoomIds);
 };
 
 /**
@@ -218,46 +241,34 @@ const runSequentially = async (tasks: Array<() => Promise<unknown>>): Promise<vo
  * rather than rewritten wholesale.
  */
 export const pushRemoteOverrides = async (
-  mx: MatrixClient,
+  source: AccountDataSource,
+  setRoomMuted: SetRoomMuted,
   local: RoomNotificationOverrides,
   remote: RoomNotificationOverrides | undefined
 ): Promise<void> => {
-  const remoteContent = getAccountData(
-    mx,
-    AccountDataEvent.DiracRoomNotifications
-  )?.getContent<DiracRoomNotificationsContent>();
+  const remoteContent = source.get(AccountDataEvent.DiracRoomNotifications) as
+    | DiracRoomNotificationsContent
+    | undefined;
 
   const localSlice = diracSlice(local);
   const remoteSlice = remote === undefined ? {} : diracSlice(remote);
   const writeContent = sameRoomNotificationOverrides(localSlice, remoteSlice)
     ? []
-    : [
-        () =>
-          mx.setAccountData(
-            AccountDataEvent.DiracRoomNotifications as any,
-            toContent(local, remoteContent) as any
-          ),
-      ];
+    : [() => source.set(AccountDataEvent.DiracRoomNotifications, toContent(local, remoteContent))];
 
   const localMuted = mutedRoomIdsOf(local);
   const remoteMuted = remote === undefined ? new Set<string>() : mutedRoomIdsOf(remote);
-  const overrideRules = getOverrideRules(mx);
+  const overrideRules = getOverrideRules(source);
 
+  // A mute is a PUT, so it also replaces a stray non-mute override rule with
+  // the same ID; acceptable, since that ID is by convention the room's mute.
   const mute = Array.from(localMuted)
     .filter((roomId) => !remoteMuted.has(roomId))
-    .map(
-      (roomId) => () =>
-        // A PUT, so it also replaces a stray non-mute override rule with the
-        // same ID; acceptable, since that ID is by convention the room's mute.
-        mx.addPushRule('global', PushRuleKind.Override, roomId, {
-          conditions: [{ kind: ConditionKind.EventMatch, key: 'room_id', pattern: roomId }],
-          actions: [],
-        })
-    );
+    .map((roomId) => () => setRoomMuted(roomId, true));
 
   const unmute = Array.from(remoteMuted)
     .filter((roomId) => !localMuted.has(roomId) && findMutedRule(overrideRules, roomId))
-    .map((roomId) => () => mx.deletePushRule('global', PushRuleKind.Override, roomId));
+    .map((roomId) => () => setRoomMuted(roomId, false));
 
   // Account data first, then the rules, so the cheap common case (no mute
   // moved) is one request and the ordering a reader sees stays predictable.
@@ -267,7 +278,7 @@ export const pushRemoteOverrides = async (
 type JotaiStore = ReturnType<typeof createStore>;
 
 type RoomNotificationMirrorConfigProps = {
-  mx: MatrixClient;
+  setRoomMuted: SetRoomMuted;
   userId: string;
   store: JotaiStore;
   overridesAtom: RoomNotificationOverridesAtom;
@@ -283,10 +294,10 @@ type RoomNotificationMirrorConfigProps = {
  * an ordinary adoption.
  *
  * React-free so the mirror's decision table can be driven against a fake
- * client in tests; `state/hooks/roomNotificationSync.tsx` wires it up.
+ * source in tests; `state/hooks/roomNotificationSync.tsx` wires it up.
  */
 export const makeRoomNotificationMirrorConfig = ({
-  mx,
+  setRoomMuted,
   userId,
   store,
   overridesAtom,
@@ -301,9 +312,8 @@ export const makeRoomNotificationMirrorConfig = ({
     write: (overrides) => store.set(overridesAtom, { type: 'SET_SYNCED', overrides }),
     subscribe: (listener) => store.sub(overridesAtom, listener),
   },
-  // Still on the js-sdk client: the mute half needs its push rule requests.
-  readRemote: (_source, joined) => readRemoteOverrides(mx, joined),
-  pushRemote: (_source, local, remote) => pushRemoteOverrides(mx, local, remote),
+  readRemote: (source, joined) => readRemoteOverrides(source, joined),
+  pushRemote: (source, local, remote) => pushRemoteOverrides(source, setRoomMuted, local, remote),
   equals: sameRoomNotificationOverrides,
   isEmpty: (overrides) => Object.keys(overrides).length === 0,
   // A mute-only room counts: it is a customization the prompts have to account

@@ -1,6 +1,7 @@
 import React, { ReactNode, createContext, useContext, useMemo } from 'react';
 import { useStore } from 'jotai';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { MirrorCounts, SyncController } from '../accountDataMirror';
 import {
   ROOM_NOTIFICATION_SYNC_FEATURE,
@@ -9,8 +10,7 @@ import {
 import { useRoomNotificationOverridesAtom } from './roomNotificationOverrides';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
-import { useAccountDataMirror } from './accountDataMirror';
-import { mxAccountDataSource } from '../mxAccountDataSource';
+import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 
@@ -71,20 +71,30 @@ type RoomNotificationSyncProps = {
  * elsewhere are ignored — which is the only way "mute this room on the phone
  * only" can work.
  */
+const REMOTE_TYPES = [AccountDataEvent.DiracRoomNotifications, AccountDataEvent.PushRules];
+
 export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
-  const mx = useMatrixClient();
-  // Same assertion as `ClientInitStorageAtom`, which builds the atom this
-  // mirrors: an empty user id here would silently share one marker key (and
-  // one prompt) between accounts.
-  const userId = mx.getUserId()!;
+  // The account `ClientInitStorageAtom` builds the overrides atom for, so the
+  // joined marker and the prompt belong to the same account.
+  const userId = useAccount();
+  const command = useCommand();
   const overridesAtom = useRoomNotificationOverridesAtom();
   const store = useStore();
   const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncRoomNotificationOverrides');
 
-  const source = useMemo(() => mxAccountDataSource(mx), [mx]);
+  const source = useBackendAccountDataSource(REMOTE_TYPES);
   const config = useMemo(
-    () => makeRoomNotificationMirrorConfig({ mx, userId, store, overridesAtom, setSyncEnabled }),
-    [mx, userId, store, overridesAtom, setSyncEnabled]
+    () =>
+      makeRoomNotificationMirrorConfig({
+        setRoomMuted: async (roomId, muted) => {
+          await command('notifications.muteRoom', { roomId, muted });
+        },
+        userId,
+        store,
+        overridesAtom,
+        setSyncEnabled,
+      }),
+    [command, userId, store, overridesAtom, setSyncEnabled]
   );
 
   const controller = useAccountDataMirror(source, config, syncEnabled);

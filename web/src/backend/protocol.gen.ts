@@ -520,6 +520,11 @@ export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
 export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
 
 /**
+ * Mutes a room for the account, or unmutes it.
+ */
+export type MuteRoomParams = { roomId: string, muted: boolean, };
+
+/**
  * One event to notify about. The `notifications` stream carries the latest
  * one: every new value is a new notification, and the value a subscription
  * starts with is `null`, so that nothing is announced twice.
@@ -1116,6 +1121,7 @@ export interface Commands {
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.setRules': { params: UnreadRules; result: null };
+  'notifications.muteRoom': { params: MuteRoomParams; result: null };
   'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
@@ -1196,6 +1202,7 @@ export const COMMANDS = {
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
+  'notifications.muteRoom': { scope: 'account' },
   'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },
