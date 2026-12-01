@@ -22,6 +22,25 @@ const copyFiles = {
       dest: '',
       rename: { stripBase: true, name: 'pdf.worker.min.js' },
     },
+    // Files the pdf.js worker fetches on demand (src/app/plugins/pdfjs-dist.ts):
+    // the JPEG 2000, JBIG2 and color management decoders, the CMYK profile, the
+    // CJK character maps and the 14 standard fonts. The QuickJS files are left
+    // out: they only serve PDF scripting, which the app does not enable.
+    {
+      src: [
+        'node_modules/pdfjs-dist/wasm/{openjpeg,jbig2}.wasm',
+        'node_modules/pdfjs-dist/wasm/{openjpeg,jbig2}_nowasm_fallback.js',
+        'node_modules/pdfjs-dist/wasm/qcms_bg.wasm',
+        'node_modules/pdfjs-dist/wasm/LICENSE_{,PDFJS_}{OPENJPEG,JBIG2,QCMS}',
+      ],
+      dest: 'pdfjs/wasm',
+      rename: { stripBase: true },
+    },
+    {
+      src: 'node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts}/*',
+      dest: 'pdfjs',
+      rename: { stripBase: 2 },
+    },
     {
       src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
       dest: '',

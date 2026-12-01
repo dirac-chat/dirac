@@ -23,7 +23,20 @@ export const usePdfDocumentLoader = (pdfJS: typeof PdfJsDist | undefined, src: s
       if (!pdfJS) {
         throw new Error('PdfJS is not loaded');
       }
-      const doc = await pdfJS.getDocument({ url: src }).promise;
+      // The worker fetches these on demand from the app's own origin. Absolute
+      // URLs, because the worker would resolve relative ones against its own.
+      const assets = new URL(
+        `${trimTrailingSlash(import.meta.env.BASE_URL)}/pdfjs/`,
+        window.location.href
+      ).href;
+      const doc = await pdfJS.getDocument({
+        url: src,
+        wasmUrl: `${assets}wasm/`,
+        iccUrl: `${assets}iccs/`,
+        cMapUrl: `${assets}cmaps/`,
+        cMapPacked: true,
+        standardFontDataUrl: `${assets}standard_fonts/`,
+      }).promise;
       return doc;
     }, [pdfJS, src])
   );
