@@ -6,8 +6,9 @@ use serde_json::Value;
 
 use crate::common::BackendError;
 
-/// UI to backend.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// UI to backend. `Debug` leaves out the parameters of commands and the
+/// answers to questions, which can carry passwords; see `redact`.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Up {
     /// A command. Without an account it is app-level.

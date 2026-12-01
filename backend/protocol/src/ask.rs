@@ -77,8 +77,9 @@ pub struct UiaError {
     pub message: String,
 }
 
-/// One step through the homeserver's questions.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+/// One step through the homeserver's questions. `Debug` leaves the secrets
+/// out; see `redact`.
+#[derive(Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "stage")]
 pub enum UiaAnswer {
     /// The account's password. The backend names the account.

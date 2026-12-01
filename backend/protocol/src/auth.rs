@@ -52,7 +52,8 @@ pub struct SsoProvider {
     pub brand: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// `Debug` leaves the secrets out; see `redact`.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginPasswordParams {
     /// The server to log in to, as it was given to `auth.discover`.
@@ -97,7 +98,8 @@ pub struct SsoUrl {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// `Debug` leaves the secrets out; see `redact`.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginTokenParams {
     /// The server to log in to, as it was given to `auth.discover`.
@@ -172,7 +174,8 @@ pub enum RegistrationStatus {
     Invalid,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// `Debug` leaves the secrets out; see `redact`.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterParams {
     /// The server to register on, as it was given to `auth.discover`.
@@ -186,7 +189,8 @@ pub struct RegisterParams {
     pub device_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// `Debug` leaves the secrets out; see `redact`.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetPasswordParams {
     /// The account's server, as it was given to `auth.discover`.

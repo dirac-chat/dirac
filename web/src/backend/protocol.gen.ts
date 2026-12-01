@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -454,6 +454,9 @@ export type LoggedIn = {
  */
 account: string, deviceId: string, };
 
+/**
+ * `Debug` leaves the secrets out; see `redact`.
+ */
 export type LoginPasswordParams = { 
 /**
  * The server to log in to, as it was given to `auth.discover`.
@@ -474,6 +477,9 @@ export type LoginSsoParams = {
  */
 server: string, idpId?: string, action?: SsoAction, deviceName?: string, };
 
+/**
+ * `Debug` leaves the secrets out; see `redact`.
+ */
 export type LoginTokenParams = { 
 /**
  * The server to log in to, as it was given to `auth.discover`.
@@ -681,6 +687,9 @@ export type RegisterFlowsParams = {
  */
 server: string, };
 
+/**
+ * `Debug` leaves the secrets out; see `redact`.
+ */
 export type RegisterParams = { 
 /**
  * The server to register on, as it was given to `auth.discover`.
@@ -711,6 +720,9 @@ export type ResetIdentityParams = {
  */
 passphrase?: string, };
 
+/**
+ * `Debug` leaves the secrets out; see `redact`.
+ */
 export type ResetPasswordParams = { 
 /**
  * The account's server, as it was given to `auth.discover`.
@@ -1000,7 +1012,8 @@ showHidden: boolean, };
 export type TypingParams = { roomId: string, typing: boolean, };
 
 /**
- * One step through the homeserver's questions.
+ * One step through the homeserver's questions. `Debug` leaves the secrets
+ * out; see `redact`.
  */
 export type UiaAnswer = { "stage": "m.login.password", password: string, } | { "stage": "m.login.registration_token", token: string, } | { "stage": "m.login.recaptcha", response: string, } | { "stage": "m.login.terms" } | { "stage": "m.login.dummy" } | { "stage": "m.login.email.identity", sendTo?: string, } | { "stage": "fallback" };
 
