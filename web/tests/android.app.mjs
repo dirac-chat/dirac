@@ -152,23 +152,28 @@ const onDevice = async (prefix) =>
 /**
  * The file saved in shared storage since `before` (what `onDevice` listed),
  * by the start of its name (Android's suffix mode gives every download a
- * short suffix): its path and SHA-256, once it has `size` bytes.
+ * short suffix): its path and SHA-256, once it has `size` bytes (with `size`
+ * null, once its size stopped changing).
  */
 const savedOnDevice = async (prefix, size, before, { timeout }) => {
   const deadline = Date.now() + timeout;
+  let last;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
     const found = (await onDevice(prefix)).filter((path) => !before.includes(path));
+    if (found.length > 1) throw new Error(`more than one ${prefix}: ${found.join(', ')}`);
     if (found.length === 1) {
       // eslint-disable-next-line no-await-in-loop
-      const [length] = (await phone.shell(`stat -c %s '${found[0]}'`)).toString().split(/\s/);
-      if (Number(length) === size) {
+      const [text] = (await phone.shell(`stat -c %s '${found[0]}'`)).toString().split(/\s/);
+      const length = Number(text);
+      const complete = size === null ? length > 0 && length === last : length === size;
+      last = length;
+      if (complete) {
         // eslint-disable-next-line no-await-in-loop
         const [hash] = (await phone.shell(`sha256sum '${found[0]}'`)).toString().split(/\s/);
         return { path: found[0], hash };
       }
     }
-    if (found.length > 1) throw new Error(`more than one ${prefix}: ${found.join(', ')}`);
     if (Date.now() > deadline) throw new Error(`${prefix} was not saved: ${found.join(', ')}`);
     // eslint-disable-next-line no-await-in-loop
     await new Promise((resolve) => {
@@ -176,6 +181,9 @@ const savedOnDevice = async (prefix, size, before, { timeout }) => {
     });
   }
 };
+
+/** What a file in shared storage holds, as text. */
+const readOnDevice = async (path) => (await phone.shell(`cat '${path}'`)).toString();
 
 const run = async () => {
   // The UI comes from Tauri's own origin, with no service worker.
@@ -302,7 +310,8 @@ const run = async () => {
   }
 
   // A picture, through the backend's media scheme, which answers ranges.
-  const picture = await friend.upload(png(64, [200, 80, 40]));
+  const sunsetPng = png(64, [200, 80, 40]);
+  const picture = await friend.upload(sunsetPng);
   await friend.sendEvent(talk, 'm.room.message', {
     msgtype: 'm.image',
     body: 'sunset.png',
@@ -661,6 +670,66 @@ const run = async () => {
   await downloadSays(/^Cancelled phone-notes/);
   await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
 
+  /**
+   * Loads the room list afresh, which closes whatever is open. A plain
+   * reload would keep the open room, and on a phone the room covers the
+   * list and the sidebar.
+   */
+  const toRoomList = async () => {
+    await page.evaluate(() => {
+      window.location.hash = '#/home/';
+    });
+    await page.reload();
+    await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+  };
+
+  // The picture viewer saves the whole picture it shows, through the
+  // picker.
+  const sunsetBefore = await onDevice('sunset');
+  await page.locator('[data-testid="timeline"] img[alt="sunset.png"]').last().click(PATIENCE);
+  await page
+    .locator('button[aria-label="Download image"]')
+    .or(page.getByRole('button', { name: 'Download', exact: true }))
+    .first()
+    .click(PATIENCE);
+  await pressSystemButton(/^save$/i, PATIENCE);
+  const sunsetSaved = await savedOnDevice('sunset', sunsetPng.length, sunsetBefore, PATIENCE);
+  assert.equal(sunsetSaved.hash, sha256(sunsetPng), sunsetSaved.path);
+  await toRoomList();
+
+  // Recovery is set up, and its key saved with the dialog's Download
+  // button.
+  await page.locator('[data-testid="recovery-tab"][data-need="setup"]').click(PATIENCE);
+  const setup = page.getByTestId('recovery-dialog');
+  await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
+  await setup.getByTestId('recovery-key').waitFor(PATIENCE);
+  await setup.getByText('Show', { exact: true }).click(PATIENCE);
+  const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  const keyBefore = await onDevice('recovery-key');
+  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+  await pressSystemButton(/^save$/i, PATIENCE);
+  const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
+  assert.equal(await readOnDevice(keySaved.path), recoveryKey);
+  await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
+  await setup.waitFor({ state: 'detached', ...PATIENCE });
+
+  // The room keys are exported to a file with a passphrase.
+  await page.getByTestId('account-tab').click(PATIENCE);
+  await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
+  const backup = page.getByTestId('local-backup');
+  await backup.getByRole('button', { name: 'Expand' }).click(PATIENCE);
+  await backup.locator('input[name="passwordInput"]').fill('a passphrase for the file');
+  await backup.locator('input[name="confirmPasswordInput"]').fill('a passphrase for the file');
+  const keysBefore = await onDevice('dirac-keys');
+  await backup.getByRole('button', { name: 'Export', exact: true }).click(PATIENCE);
+  await pressSystemButton(/^save$/i, PATIENCE);
+  const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
+  assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
+  await toRoomList();
+  await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
+  await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
+
   // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
   // <size>", a WebM video put on the homeserver beforehand: the test
   // servers refuse uploads that large). It plays and seeks as a video, and
@@ -669,6 +738,24 @@ const run = async () => {
   if (process.env.ANDROID_TEST_LARGE) {
     const [mxc, hash, size] = process.env.ANDROID_TEST_LARGE.split(' ');
     const length = Number(size);
+    // Saved first, before anything previews it: the save reads the file
+    // from the homeserver, a part at a time.
+    await friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.file',
+      body: 'large-copy.webm',
+      url: mxc,
+      info: { mimetype: 'video/webm', size: length },
+    });
+    const largeBefore = await onDevice('large-copy');
+    await clickDownload('large-copy.webm');
+    await pressSystemButton(/^save$/i, { timeout: 600_000 });
+    await downloadSays(/^Downloaded large-copy/, { timeout: 600_000 });
+    const largeSaved = await savedOnDevice('large-copy', length, largeBefore, {
+      timeout: 120_000,
+    });
+    assert.equal(largeSaved.hash, hash, largeSaved.path);
+    const pid = (await phone.shell(`pidof ${pkg}`)).toString().trim();
+    assert.ok(pid, 'the app is still running');
     await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.video',
       body: 'large-pattern.webm',
@@ -734,24 +821,70 @@ const run = async () => {
       [media, me.userId, mxc]
     );
     assert.equal(whole.status, 413);
-
+  }
+  // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
+  // plaintext> <size> <the event's file, as base64url JSON, without url>"):
+  // saved through the picker, decrypted a part at a time.
+  if (process.env.ANDROID_TEST_LARGE_ENCRYPTED) {
+    const [mxc, hash, size, encoded] = process.env.ANDROID_TEST_LARGE_ENCRYPTED.split(' ');
+    const length = Number(size);
+    const file = { ...JSON.parse(Buffer.from(encoded, 'base64url').toString()), url: mxc };
     await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.file',
-      body: 'large-copy.webm',
-      url: mxc,
+      body: 'sealed-large.webm',
+      file,
       info: { mimetype: 'video/webm', size: length },
     });
-    const largeBefore = await onDevice('large-copy');
-    await clickDownload('large-copy.webm');
+    const sealedBefore = await onDevice('sealed-large');
+    const started = Date.now();
+    await clickDownload('sealed-large.webm');
     await pressSystemButton(/^save$/i, { timeout: 600_000 });
-    await downloadSays(/^Downloaded large-copy/, { timeout: 600_000 });
-    const largeSaved = await savedOnDevice('large-copy', length, largeBefore, {
+    await downloadSays(/^Downloaded sealed-large/, { timeout: 600_000 });
+    const sealedSaved = await savedOnDevice('sealed-large', length, sealedBefore, {
       timeout: 120_000,
     });
-    assert.equal(largeSaved.hash, hash, largeSaved.path);
-    const pid = (await phone.shell(`pidof ${pkg}`)).toString().trim();
-    assert.ok(pid, 'the app is still running');
+    assert.equal(sealedSaved.hash, hash, sealedSaved.path);
+    console.log(
+      `encrypted ${length} bytes saved in ${Math.round((Date.now() - started) / 1000)} s`
+    );
+    assert.ok((await phone.shell(`pidof ${pkg}`)).toString().trim(), 'the app is still running');
+    // Shown inline, the same file is decrypted whole in the backend's
+    // memory (a later item streams it): what happens is reported, not
+    // asserted.
+    await friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.video',
+      body: 'sealed-pattern.webm',
+      file,
+      info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
+    });
+    const inline = await page
+      .waitForFunction(
+        () => {
+          const rows = Array.from(
+            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+          );
+          const item = rows.filter((r) => r.innerText.includes('sealed-pattern.webm')).pop();
+          const player = item?.querySelector('video');
+          if (item && !player) {
+            Array.from(item.querySelectorAll('button'))
+              .find((button) => button.innerText.trim() === 'Watch')
+              ?.click();
+          }
+          return player && player.readyState >= 1 ? player.duration : null;
+        },
+        null,
+        { timeout: 300_000 }
+      )
+      .then(
+        async (h) => `plays (${await h.jsonValue()} s)`,
+        (e) => `does not play: ${e.message.split('\n')[0]}`
+      );
+    const alive = (await phone.shell(`pidof ${pkg}`)).toString().trim();
+    console.log(`encrypted large video inline: ${inline}; app ${alive ? 'running' : 'gone'}`);
   } else {
+    console.log('note: ANDROID_TEST_LARGE_ENCRYPTED is not set');
+  }
+  if (!process.env.ANDROID_TEST_LARGE) {
     console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
   }
 };
