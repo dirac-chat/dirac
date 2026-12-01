@@ -3383,6 +3383,7 @@ dependencies = [
  "imbl",
  "indexmap 2.14.2",
  "itertools",
+ "js-sys",
  "js_int",
  "language-tags",
  "matrix-sdk-base",
@@ -3409,6 +3410,9 @@ dependencies = [
  "tracing",
  "url",
  "vodozemac",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "zeroize",
 ]
 
