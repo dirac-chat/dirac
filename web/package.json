@@ -84,7 +84,7 @@
     "i18next": "23.12.2",
     "i18next-browser-languagedetector": "8.3.1",
     "i18next-http-backend": "2.5.2",
-    "immer": "9.0.16",
+    "immer": "11.2.10",
     "is-hotkey": "0.2.1",
     "jotai": "3.0.2",
     "jotai-family": "1.1.0",

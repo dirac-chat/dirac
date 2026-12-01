@@ -1,4 +1,4 @@
-import produce from 'immer';
+import { produce } from 'immer';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
   ClientEvent,
