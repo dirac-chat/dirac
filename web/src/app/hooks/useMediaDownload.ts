@@ -19,7 +19,7 @@ import {
   tokenForSameOrigin,
 } from '../utils/matrix';
 import { getTauriFetch, isTauriApp, saveFile } from '../utils/desktop';
-import { nativeDecryptingSrc } from '../utils/media/mediaClient';
+import { mayRetryOutsideWebview, nativeDecryptingSrc } from '../utils/media/mediaClient';
 import { resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
@@ -42,8 +42,9 @@ const fetchNativeMedia = async (
   } catch (err) {
     // A fetch-level failure (CORS, mixed-content) surfaces as a TypeError; HTTP
     // status errors throw a plain Error and shouldn't be retried. Only http(s)
-    // URLs can go through the native client (not blob:/data:).
-    if (signal.aborted || !(err instanceof TypeError) || !/^https?:/i.test(src)) {
+    // URLs can go through the native client (not blob:/data:), and never the
+    // backend's media scheme, whose addresses can carry an attachment's key.
+    if (signal.aborted || !(err instanceof TypeError) || !mayRetryOutsideWebview(src)) {
       throw err;
     }
     const tauriFetch = await getTauriFetch();
