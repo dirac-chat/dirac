@@ -1,5 +1,5 @@
 import { Atom, atom, createStore } from 'jotai';
-import { atomFamily } from 'jotai/utils';
+import { atomFamily } from 'jotai-family';
 
 import {
   IReplyDraft,
