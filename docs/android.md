@@ -49,7 +49,7 @@ The toolchain patch sets the Android Gradle Plugin version, the Gradle wrapper U
 
 That settings script runs on every Gradle invocation, after Tauri regenerates its plugin list:
 
-- It converts the generated dependency list to a Groovy script (`app/tauri-dependencies.gradle`). The lint analyzer crashes on applied Kotlin build scripts, and lint stays enabled.
+- It converts the generated dependency list (project and Maven dependencies) to a Groovy script (`app/tauri-dependencies.gradle`). The lint analyzer crashes on applied Kotlin build scripts, and lint stays enabled.
 - It copies each plugin's Android sources into `src-tauri/gen/android/dirac-plugins/` and points Gradle at the copy, so the shared Cargo cache is never modified.
 - In the copies it removes the Kotlin plugin and `kotlinOptions`, raises `compileSdk` to at least 36, and creates the empty `consumer-rules.pro` that three published plugins reference but do not ship.
 
@@ -59,16 +59,16 @@ Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and conso
 
 | Component | Version |
 | --- | --- |
-| Android Gradle Plugin | 9.2.1 |
-| Gradle | 9.4.1, wrapper checksum pinned |
+| Android Gradle Plugin | 9.5.3 |
+| Gradle | 9.9.3, wrapper checksum pinned |
 | Kotlin | 2.2.10, built into the Android Gradle Plugin |
-| Android SDK platform | 36 |
+| Android SDK platform | 36 (compile and target; the Tauri template asks for 37) |
 | Android build-tools | 36.0.0 |
 | Android NDK | 27.2.12479018 |
 | JDK | 17 (the setup script installs 17.0.20.1+1) |
 | Rust | 1.92.0, default target `aarch64-linux-android` |
 | Node.js | 24.14.0 |
-| Tauri CLI | 2.10.1 |
+| Tauri CLI | 2.12.6 |
 
 Change a version in `scripts/prepare-android-toolchain.mjs`, `scripts/setup-android.ps1` or `scripts/build-android.ps1`, never in the generated project.
 

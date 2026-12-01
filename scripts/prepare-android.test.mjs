@@ -24,7 +24,7 @@ function fixture(t, identity = 'chat.dirac.dev') {
     'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n',
     'gradle.properties': 'kotlin.incremental=false\norg.gradle.jvmargs=-Xmx2048m\n',
     'settings.gradle': "include ':app'\napply from: 'tauri.settings.gradle'\n",
-    'app/build.gradle.kts': `plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\nandroid {\n    namespace = "${identity}"\n    kotlinOptions {\n        jvmTarget = "1.8"\n    }\n}\n// custom signing configuration\n`,
+    'app/build.gradle.kts': `plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\nandroid {\n    compileSdk = 36\n    namespace = "${identity}"\n    defaultConfig {\n        targetSdk = 36\n    }\n    kotlinOptions {\n        jvmTarget = "1.8"\n    }\n}\n// custom signing configuration\n`,
     'buildSrc/src/main/java/BuildTask.kt': 'open class BuildTask : DefaultTask() {\n fun run() { project.exec { executable("npm") } }\n}\n',
   };
   for (const [relative, text] of Object.entries(tooling)) {
@@ -117,7 +117,7 @@ test('upgrades both AGP dependencies and the Rust task, retaining local configur
 test('takes the Tauri 2.12 template, which applies its dependency script through file()', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
-  writeFileSync(app, `plugins {\n    id("com.android.application")\n}\nandroid {\n    namespace = "chat.dirac.dev"\n}\nkotlin {\n    compilerOptions {\n        jvmTarget = JvmTarget.JVM_1_8\n    }\n}\napply(from = file("tauri.build.gradle.kts"))\n`);
+  writeFileSync(app, `plugins {\n    id("com.android.application")\n}\nandroid {\n    compileSdk = 37\n    namespace = "chat.dirac.dev"\n    defaultConfig {\n        minSdk = 29\n        targetSdk = 37\n    }\n}\nkotlin {\n    compilerOptions {\n        jvmTarget = JvmTarget.JVM_1_8\n    }\n}\napply(from = file("tauri.build.gradle.kts"))\n`);
   const task = join(f.root, 'buildSrc/src/main/java/BuildTask.kt');
   const abstractTask = 'abstract class BuildTask : DefaultTask() {\n    @get:Inject\n    abstract val execOperations: ExecOperations\n fun run() { execOperations.exec { executable("npm") } }\n}\n';
   writeFileSync(task, abstractTask);
@@ -126,6 +126,9 @@ test('takes the Tauri 2.12 template, which applies its dependency script through
   assert.ok(updated.includes('apply(from = "tauri-dependencies.gradle")'));
   assert.ok(!updated.includes('tauri.build.gradle.kts'));
   assert.ok(updated.includes('jvmTarget = JvmTarget.JVM_1_8'));
+  assert.ok(updated.includes(`compileSdk = ${versions.sdk}`) && updated.includes(`targetSdk = ${versions.sdk}`));
+  assert.ok(updated.includes('minSdk = 29'));
+  assert.ok(!updated.includes('= 37'));
   assert.equal(readFileSync(task, 'utf8'), abstractTask);
   prepareAndroidToolchain(f.root);
   assert.equal(readFileSync(app, 'utf8'), updated);
