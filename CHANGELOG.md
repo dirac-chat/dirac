@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Importing encryption keys from a file says how many new keys it brought.
 - The emoji picker offers the emoji added in recent Unicode versions, such as the face with bags under eyes, the fingerprint and the orca. They show as your device's emoji font draws them.
+- A few emoji have new, clearer names, such as `:person_walking_facing_right:` and `:family_adult_adult_child:`. Their old names, such as `:person_walking_right:` and `:family_aac:`, still find them in the emoji picker and in the composer.
 
 ### Changed
 

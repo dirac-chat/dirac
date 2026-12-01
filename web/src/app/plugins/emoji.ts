@@ -24,6 +24,37 @@ export type IEmojiGroup = {
   emojis: IEmoji[];
 };
 
+/**
+ * Shortcodes emojibase-data 18 renamed, kept as search aliases so that a name
+ * people learned still finds its emoji. The new name is the one shown.
+ * plugins/emoji.test.ts fails if a shortcode of an earlier release no longer
+ * finds its emoji, which is when this list needs another entry.
+ */
+const RENAMED_SHORTCODES: Record<string, string[]> = {
+  '1F6B6-200D-27A1-FE0F': ['person_walking_right'],
+  '1F6B6-200D-2640-FE0F-200D-27A1-FE0F': ['woman_walking_right'],
+  '1F6B6-200D-2642-FE0F-200D-27A1-FE0F': ['man_walking_right'],
+  '1F9CE-200D-27A1-FE0F': ['person_kneeling_right'],
+  '1F9CE-200D-2640-FE0F-200D-27A1-FE0F': ['woman_kneeling_right'],
+  '1F9CE-200D-2642-FE0F-200D-27A1-FE0F': ['man_kneeling_right'],
+  '1F9D1-200D-1F9AF-200D-27A1-FE0F': ['person_with_white_cane_right'],
+  '1F468-200D-1F9AF-200D-27A1-FE0F': ['man_with_white_cane_right'],
+  '1F469-200D-1F9AF-200D-27A1-FE0F': ['woman_with_white_cane_right'],
+  '1F9D1-200D-1F9BC-200D-27A1-FE0F': ['person_in_motorized_wheelchair_right'],
+  '1F468-200D-1F9BC-200D-27A1-FE0F': ['man_in_motorized_wheelchair_right'],
+  '1F469-200D-1F9BC-200D-27A1-FE0F': ['woman_in_motorized_wheelchair_right'],
+  '1F9D1-200D-1F9BD-200D-27A1-FE0F': ['person_in_manual_wheelchair_right'],
+  '1F468-200D-1F9BD-200D-27A1-FE0F': ['man_in_manual_wheelchair_right'],
+  '1F469-200D-1F9BD-200D-27A1-FE0F': ['woman_in_manual_wheelchair_right'],
+  '1F3C3-200D-27A1-FE0F': ['person_running_right'],
+  '1F3C3-200D-2640-FE0F-200D-27A1-FE0F': ['woman_running_right'],
+  '1F3C3-200D-2642-FE0F-200D-27A1-FE0F': ['man_running_right'],
+  '1F9D1-200D-1F9D1-200D-1F9D2': ['family_aac'],
+  '1F9D1-200D-1F9D1-200D-1F9D2-200D-1F9D2': ['family_aacc'],
+  '1F9D1-200D-1F9D2': ['family_ac'],
+  '1F9D1-200D-1F9D2-200D-1F9D2': ['family_acc'],
+};
+
 export const getShortcodesFor = (hexcode: string): string[] | string | undefined =>
   joypixels[hexcode] || emojibase[hexcode];
 
@@ -100,10 +131,15 @@ emojisData.forEach((emoji) => {
   if (!myShortCodes) return;
   if (Array.isArray(myShortCodes) && myShortCodes.length === 0) return;
 
+  const shortcode = Array.isArray(myShortCodes) ? myShortCodes[0] : myShortCodes;
+  const aliases = RENAMED_SHORTCODES[emoji.hexcode];
+  let shortcodes = Array.isArray(myShortCodes) ? myShortCodes : emoji.shortcodes;
+  if (aliases) shortcodes = [...(shortcodes ?? [shortcode]), ...aliases];
+
   const em: IEmoji = {
     ...emoji,
-    shortcode: Array.isArray(myShortCodes) ? myShortCodes[0] : myShortCodes,
-    shortcodes: Array.isArray(myShortCodes) ? myShortCodes : emoji.shortcodes,
+    shortcode,
+    shortcodes,
   };
 
   const groupIndex = getGroupIndex(em);

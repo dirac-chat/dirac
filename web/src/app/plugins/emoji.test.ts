@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { emojis, IEmoji } from './emoji';
+import { getEmoticonSearchStr } from './utils';
+// Every shortcode the emoji board and the composer found with emojibase-data
+// 15.3.2, by the hexcode of its emoji.
+import shortcodes15 from './emoji-shortcodes-15.json';
+
+const sameEmoji = (a: string, b: string) => a.replace(/-FE0F/g, '') === b.replace(/-FE0F/g, '');
+
+// The names search matches as shortcodes: the one shown and its aliases.
+const shortcodesOf = (emoji: IEmoji): string[] => [emoji.shortcode, ...(emoji.shortcodes ?? [])];
+
+const searchNames = (emoji: IEmoji): string[] => {
+  const names = getEmoticonSearchStr(emoji, '');
+  return Array.isArray(names) ? names : [names];
+};
+
+const finds = (emoji: IEmoji, shortcode: string) => shortcodesOf(emoji).includes(shortcode);
+
+test('every shortcode of the earlier emoji data still finds its emoji', () => {
+  const lost = Object.entries(shortcodes15 as Record<string, string>).filter(
+    ([shortcode, hexcode]) =>
+      !emojis.some((emoji) => sameEmoji(emoji.hexcode, hexcode) && finds(emoji, shortcode))
+  );
+  assert.deepEqual(lost, []);
+});
+
+test('no shortcode of the earlier emoji data finds a different emoji', () => {
+  const moved = Object.entries(shortcodes15 as Record<string, string>).flatMap(
+    ([shortcode, hexcode]) =>
+      emojis
+        .filter((emoji) => !sameEmoji(emoji.hexcode, hexcode) && finds(emoji, shortcode))
+        .map((emoji) => `${shortcode}: ${hexcode} -> ${emoji.hexcode}`)
+  );
+  assert.deepEqual(moved, []);
+});
+
+test('a renamed shortcode is found under its old name but shows the new one', () => {
+  const walking = emojis.find((emoji) => emoji.hexcode === '1F6B6-200D-27A1-FE0F');
+  assert.ok(walking);
+  assert.equal(walking.shortcode, 'person_walking_facing_right');
+  assert.ok(searchNames(walking).includes('person_walking_right'));
+
+  const family = emojis.find((emoji) => emoji.hexcode === '1F9D1-200D-1F9D1-200D-1F9D2');
+  assert.ok(family);
+  assert.equal(family.shortcode, 'family_adult_adult_child');
+  assert.ok(searchNames(family).includes('family_aac'));
+});
