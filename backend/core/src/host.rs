@@ -77,6 +77,7 @@ pub mod native {
         collections::HashMap,
         path::PathBuf,
         sync::{Arc, Mutex},
+        time::{Duration, Instant},
     };
 
     use dirac_protocol::{Capability, HostKind};
@@ -178,10 +179,21 @@ pub mod native {
         }
 
         async fn delete_stores(&self, slot: &str) -> Result<(), String> {
-            match std::fs::remove_dir_all(self.root.join("stores").join(slot)) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e.to_string()),
+            // The SDK closes the last of a client's store files a moment
+            // after the client goes: under a second after a logout, on
+            // Linux, which deletes files that are still open. Windows does
+            // not, so a deletion that fails is tried again for a while.
+            const PATIENCE: Duration = Duration::from_secs(5);
+            const NAP: Duration = Duration::from_millis(100);
+            let dir = self.root.join("stores").join(slot);
+            let started = Instant::now();
+            loop {
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) if started.elapsed() >= PATIENCE => return Err(e.to_string()),
+                    Err(_) => tokio::time::sleep(NAP).await,
+                }
             }
         }
 
@@ -236,6 +248,39 @@ pub mod native {
                 Some(open) => open(url),
                 None => Err("this host cannot open a browser".to_owned()),
             }
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    mod tests {
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+        use super::{DirHost, Host};
+
+        #[tokio::test]
+        async fn stores_that_cannot_go_yet_go_once_they_can() {
+            let root =
+                std::env::temp_dir().join(format!("dirac-host-test-{}", crate::util::random_id()));
+            let stores = root.join("stores");
+            fs::create_dir_all(stores.join("slot")).unwrap();
+            fs::write(stores.join("slot").join("store.sqlite3"), b"x").unwrap();
+            let host = DirHost::new(&root, "Dirac test");
+
+            // Without the right to change `stores`, the slot's directory
+            // cannot leave it, as an open file cannot go on Windows.
+            fs::set_permissions(&stores, fs::Permissions::from_mode(0o500)).unwrap();
+            let allow = {
+                let stores = stores.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    fs::set_permissions(&stores, fs::Permissions::from_mode(0o700)).unwrap();
+                })
+            };
+            let deleted = host.delete_stores("slot").await;
+            allow.await.unwrap();
+            assert_eq!(deleted, Ok(()));
+            assert!(!stores.join("slot").exists());
+            fs::remove_dir_all(&root).unwrap();
         }
     }
 }
