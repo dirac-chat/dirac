@@ -472,7 +472,7 @@ export type LoginSsoParams = {
 /**
  * The server to log in to, as it was given to `auth.discover`.
  */
-server: string, idpId?: string, deviceName?: string, };
+server: string, idpId?: string, action?: SsoAction, deviceName?: string, };
 
 export type LoginTokenParams = { 
 /**
@@ -654,6 +654,49 @@ export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
 
 export type RedactParams = { roomId: string, focus: Focus, itemId: string, reason?: string, };
 
+/**
+ * Whether, and how, a homeserver takes new accounts.
+ */
+export type RegisterFlows = { status: RegistrationStatus, 
+/**
+ * The ways through, each a list of stages, while `open`. A form asks
+ * up front for what the stages need, such as a registration token or
+ * an email address; `auth.register` asks for the rest.
+ */
+flows: Array<Array<string>>, 
+/**
+ * What the homeserver says about each stage, by stage, such as the
+ * policies of `m.login.terms`.
+ */
+params: { [key in string]: JsonValue }, 
+/**
+ * While `limited`: how long to wait before trying again, if the
+ * homeserver said.
+ */
+retryAfterMs?: number, };
+
+export type RegisterFlowsParams = { 
+/**
+ * The server to register on, as it was given to `auth.discover`.
+ */
+server: string, };
+
+export type RegisterParams = { 
+/**
+ * The server to register on, as it was given to `auth.discover`.
+ */
+server: string, 
+/**
+ * The localpart of the new MXID.
+ */
+username: string, password: string, 
+/**
+ * The device's display name.
+ */
+deviceName?: string, };
+
+export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
+
 export type RenameDeviceParams = { deviceId: string, displayName: string, };
 
 export type ReorderParams = { 
@@ -667,6 +710,16 @@ export type ResetIdentityParams = {
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
 passphrase?: string, };
+
+export type ResetPasswordParams = { 
+/**
+ * The account's server, as it was given to `auth.discover`.
+ */
+server: string, 
+/**
+ * An address the account has, where the homeserver mails its link.
+ */
+email: string, newPassword: string, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.
@@ -906,6 +959,11 @@ export type SpecialLevel = "disable" | "showPing" | "notifySilent" | "notifyLoud
  */
 export type SpecialLevels = { userMention: SpecialLevel, displayName: SpecialLevel, username: SpecialLevel, roomMention: SpecialLevel, atRoom: SpecialLevel, keyword: SpecialLevel, };
 
+/**
+ * Why the user goes through single sign-on.
+ */
+export type SsoAction = "login" | "register";
+
 export type SsoInfo = { providers: Array<SsoProvider>, };
 
 export type SsoProvider = { id: string, name: string, icon?: string, brand?: string, };
@@ -920,7 +978,12 @@ server: string,
 /**
  * Where the homeserver sends the browser back to, with a `loginToken`.
  */
-redirectUrl: string, idpId?: string, };
+redirectUrl: string, idpId?: string, 
+/**
+ * What the user came for, which the homeserver may show; logging in
+ * when absent.
+ */
+action?: SsoAction, };
 
 export type SyncState = "idle" | "running" | "error" | "offline";
 
@@ -1158,6 +1221,9 @@ export interface Commands {
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
   'auth.loginToken': { params: LoginTokenParams; result: LoggedIn };
   'auth.loginSso': { params: LoginSsoParams; result: LoggedIn };
+  'auth.registerFlows': { params: RegisterFlowsParams; result: RegisterFlows };
+  'auth.register': { params: RegisterParams; result: LoggedIn };
+  'auth.resetPassword': { params: ResetPasswordParams; result: null };
   'auth.logout': { params: Empty; result: null };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
@@ -1247,6 +1313,9 @@ export const COMMANDS = {
   'auth.ssoUrl': { scope: 'account' },
   'auth.loginToken': { scope: 'account' },
   'auth.loginSso': { scope: 'account' },
+  'auth.registerFlows': { scope: 'account' },
+  'auth.register': { scope: 'account' },
+  'auth.resetPassword': { scope: 'account' },
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.send': { scope: 'account' },

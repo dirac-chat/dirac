@@ -32,15 +32,16 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
-    AuthSsoUrl, BackendError, Command, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
-    CryptoRecover, CryptoResetIdentity, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, UserIgnore, UserRoomsOf,
-    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
+    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoRecover, CryptoResetIdentity,
+    DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
+    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, UserIgnore, UserRoomsOf, UserUnignore, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     session::SyncState,
 };
@@ -391,6 +392,13 @@ impl Inner {
             Request::AuthSsoUrl(p) => reply::<AuthSsoUrl>(self.sso_url(p).await?),
             Request::AuthLoginToken(p) => reply::<AuthLoginToken>(self.login_token(p).await?),
             Request::AuthLoginSso(p) => reply::<AuthLoginSso>(self.login_sso(p).await?),
+            Request::AuthRegisterFlows(p) => {
+                reply::<AuthRegisterFlows>(self.register_flows(p).await?)
+            }
+            Request::AuthRegister(p) => reply::<AuthRegister>(self.register(p, asker).await?),
+            Request::AuthResetPassword(p) => {
+                reply::<AuthResetPassword>(self.reset_password(p, asker).await?)
+            }
             Request::AuthLogout(_) => reply::<AuthLogout>(self.logout().await?),
 
             Request::TimelinePaginate(p) => {

@@ -228,6 +228,19 @@ commands! {
     /// on a loopback address (hosts with `ssoLoopback`). Finishes with the
     /// login, or fails after five minutes; a second call gives up the first.
     "auth.loginSso" => AuthLoginSso(LoginSsoParams) -> LoggedIn, Account;
+    /// Whether the homeserver takes new accounts, and what it asks of them.
+    "auth.registerFlows" => AuthRegisterFlows(RegisterFlowsParams) -> RegisterFlows, Account;
+    /// Creates an account and logs in to it, like `auth.loginPassword`.
+    /// Asks (`uia`) for every stage the homeserver wants: a registration
+    /// token, accepting its terms, a CAPTCHA, the link of an email
+    /// (answer `sendTo` first to have it sent). Fails `cancelled` when the
+    /// user gives up.
+    "auth.register" => AuthRegister(RegisterParams) -> LoggedIn, Account;
+    /// Sets a new password for the account behind an email address, without
+    /// logging in. The homeserver mails a link first; the command then asks
+    /// (`uia`, with `emailSentTo`) until the user has followed it. Other
+    /// devices stay signed in.
+    "auth.resetPassword" => AuthResetPassword(ResetPasswordParams) -> (), Account;
     /// Ends the session on the homeserver. `accounts.remove` then deletes
     /// what is stored on this device.
     "auth.logout" => AuthLogout(Empty) -> (), Account;

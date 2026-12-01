@@ -15,7 +15,8 @@ use dirac_protocol::{
     accounts::{AccountPhase, AccountSummary, Attention},
     auth::{
         DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
-        ServerInfo, SsoInfo, SsoProvider, SsoUrl, SsoUrlParams,
+        RegisterFlows, RegisterFlowsParams, RegisterParams, RegistrationStatus,
+        ResetPasswordParams, ServerInfo, SsoAction, SsoInfo, SsoProvider, SsoUrl, SsoUrlParams,
     },
 };
 use matrix_sdk::{
@@ -25,6 +26,7 @@ use matrix_sdk::{
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     executor::spawn,
     ruma::api::client::{
+        account::{change_password, register},
         session::{
             get_login_types::v3::LoginType,
             login::v3::{LoginInfo, Password, Request as LoginRequest, Token},
@@ -39,9 +41,15 @@ use matrix_sdk::{
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
-use super::{Active, Inner, Phase, notifications, timeline::Timelines, unread, verification};
+use super::{
+    Active, Inner, Phase, notifications,
+    timeline::Timelines,
+    uia::{EmailPurpose, Refusal, Uia},
+    unread, verification,
+};
 use crate::{
-    error::{Context, Result},
+    conn::Asker,
+    error::{Context, IntoBackendError, Result},
     host::MediaSession,
 };
 
@@ -90,6 +98,40 @@ fn can_sync_with(versions: &[SlidingSyncVersion]) -> bool {
     versions
         .iter()
         .any(|version| matches!(version, SlidingSyncVersion::Unstable))
+}
+
+/// A single sign-on address that tells the homeserver what the user came
+/// for (`action`, in the spec since v1.8), which it may show or act on.
+fn for_action(url: String, action: Option<SsoAction>) -> Result<String> {
+    let action = match action {
+        None | Some(SsoAction::Login) => return Ok(url),
+        Some(SsoAction::Register) => "register",
+    };
+    let mut url = url::Url::parse(&url).context("reading the single sign-on address")?;
+    url.query_pairs_mut().append_pair("action", action);
+    Ok(url.to_string())
+}
+
+/// Requests sent while someone waits on the login or registration screen:
+/// a refusal, a limit with the time to try again included, is theirs to
+/// see at once. The SDK would otherwise wait out a rate limit, minutes on
+/// common servers.
+fn at_once() -> RequestConfig {
+    RequestConfig::default().disable_retry()
+}
+
+impl Discovered {
+    /// Refuses a homeserver the backend cannot sync with, before an account
+    /// is made or logged in there.
+    fn check_can_sync(&self) -> Result<()> {
+        if self.info.sliding_sync {
+            Ok(())
+        } else {
+            Err(BackendError::unsupported(
+                "this homeserver does not offer simplified sliding sync, which Dirac requires",
+            ))
+        }
+    }
 }
 
 impl Inner {
@@ -286,7 +328,157 @@ impl Inner {
             .get_sso_login_url(&params.redirect_url, params.idp_id.as_deref())
             .await
             .context("building the single sign-on address")?;
-        Ok(SsoUrl { url })
+        Ok(SsoUrl {
+            url: for_action(url, params.action)?,
+        })
+    }
+
+    pub(super) async fn register_flows(
+        &self,
+        params: RegisterFlowsParams,
+    ) -> Result<RegisterFlows> {
+        let discovered = self.discovered(&params.server)?;
+        let status = |status| RegisterFlows {
+            status,
+            flows: Vec::new(),
+            params: Default::default(),
+            retry_after_ms: None,
+        };
+        // Asked with nothing, a homeserver that takes new accounts answers
+        // with what it wants first.
+        let refused = match discovered
+            .probe
+            .send(register::v3::Request::new())
+            .with_request_config(at_once())
+            .await
+        {
+            Err(refused) => refused,
+            Ok(_) => {
+                return Err(BackendError::internal(
+                    "the homeserver made an account without a name or password",
+                ));
+            }
+        };
+        if let Some(info) = refused.as_uiaa_response() {
+            return Ok(RegisterFlows {
+                flows: info
+                    .flows
+                    .iter()
+                    .map(|flow| flow.stages.iter().map(|s| s.as_str().to_owned()).collect())
+                    .collect(),
+                params: info
+                    .params
+                    .as_ref()
+                    .and_then(|params| serde_json::from_str(params.get()).ok())
+                    .unwrap_or_default(),
+                ..status(RegistrationStatus::Open)
+            });
+        }
+        let error = refused.into_backend_error();
+        Ok(match error.matrix.as_ref() {
+            Some(matrix) if matrix.status == 403 => status(RegistrationStatus::Disabled),
+            Some(matrix) if matrix.status == 429 => RegisterFlows {
+                retry_after_ms: matrix.retry_after_ms,
+                ..status(RegistrationStatus::Limited)
+            },
+            Some(matrix) if matrix.status == 400 => status(RegistrationStatus::Invalid),
+            _ => return Err(error),
+        })
+    }
+
+    /// Creates the account, answering what the homeserver asks through the
+    /// user, and starts on the session the homeserver hands out with it.
+    pub(super) async fn register(
+        self: &Arc<Self>,
+        params: RegisterParams,
+        asker: &Asker,
+    ) -> Result<LoggedIn> {
+        if matches!(*self.phase.borrow(), Phase::Active(_)) {
+            return Err(BackendError::bad_request("already logged in"));
+        }
+        let discovered = self.discovered(&params.server)?;
+        discovered.check_can_sync()?;
+        let probe = discovered.probe.clone();
+        let device_name = params
+            .device_name
+            .clone()
+            .unwrap_or_else(|| self.host.device_name());
+        let username = params.username.trim().to_owned();
+        let password = params.password.clone();
+        let response = Uia::new(asker, probe.homeserver())
+            .email(probe.clone(), EmailPurpose::Register)
+            .run(|auth| {
+                let mut request = register::v3::Request::new();
+                request.username = Some(username.clone());
+                request.password = Some(password.clone());
+                request.initial_device_display_name = Some(device_name.clone());
+                request.refresh_token = true;
+                request.auth = auth;
+                let probe = probe.clone();
+                async move {
+                    probe
+                        .send(request)
+                        .with_request_config(at_once())
+                        .await
+                        .map_err(Refusal::from_http)
+                }
+            })
+            .await?;
+        let (Some(access_token), Some(device_id)) = (response.access_token, response.device_id)
+        else {
+            return Err(BackendError::internal(
+                "the homeserver made the account without logging in to it",
+            ));
+        };
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: response.user_id,
+                device_id,
+            },
+            tokens: SessionTokens {
+                access_token,
+                refresh_token: response.refresh_token,
+            },
+        };
+        let homeserver = discovered.info.base_url.clone();
+        let logged_in = self.start_session(&homeserver, session).await?;
+        // The homeserver may want the password again for the identity.
+        let identifier =
+            UserIdentifier::Matrix(MatrixUserIdentifier::new(logged_in.account.clone()));
+        let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
+        self.set_up_identity(Some(auth)).await;
+        Ok(logged_in)
+    }
+
+    /// Sets a new password for the account behind an email address: the
+    /// homeserver mails a link, and takes the password once the user has
+    /// followed it. Other devices stay signed in.
+    pub(super) async fn reset_password(
+        &self,
+        params: ResetPasswordParams,
+        asker: &Asker,
+    ) -> Result<()> {
+        let discovered = self.discovered(&params.server)?;
+        let probe = discovered.probe.clone();
+        let mut uia =
+            Uia::new(asker, probe.homeserver()).email(probe.clone(), EmailPurpose::ResetPassword);
+        uia.send_email_first(&params.email).await?;
+        let new_password = params.new_password;
+        uia.run(|auth| {
+            let mut request = change_password::v3::Request::new(new_password.clone());
+            request.logout_devices = false;
+            request.auth = auth;
+            let probe = probe.clone();
+            async move {
+                probe
+                    .send(request)
+                    .with_request_config(at_once())
+                    .await
+                    .map(|_| ())
+                    .map_err(Refusal::from_http)
+            }
+        })
+        .await
     }
 
     pub(super) async fn login_password(
@@ -357,6 +549,7 @@ impl Inner {
             .get_sso_login_url(&loopback.redirect_url, params.idp_id.as_deref())
             .await
             .context("building the single sign-on address")?;
+        let url = for_action(url, params.action)?;
 
         // A sign-on started again gives up the one before.
         let (give_up, given_up) = tokio::sync::oneshot::channel();
@@ -411,23 +604,16 @@ impl Inner {
             return Err(BackendError::bad_request("already logged in"));
         }
         let discovered = self.discovered(server)?;
-        if !discovered.info.sliding_sync {
-            return Err(BackendError::unsupported(
-                "this homeserver does not offer simplified sliding sync, which Dirac requires",
-            ));
-        }
+        discovered.check_can_sync()?;
 
         let mut request = LoginRequest::new(info);
         request.initial_device_display_name =
             Some(device_name.unwrap_or_else(|| self.host.device_name()));
         request.refresh_token = true;
-        // Someone is waiting at the login screen: a refusal, a limit with
-        // the time to try again included, is theirs to see at once. The SDK
-        // would otherwise wait out a rate limit, minutes on common servers.
         let response = discovered
             .probe
             .send(request)
-            .with_request_config(RequestConfig::default().disable_retry())
+            .with_request_config(at_once())
             .await
             .context("logging in")?;
 

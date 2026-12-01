@@ -73,7 +73,6 @@ import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotifica
 import { AppBackend, loggedInAccounts } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
-import { LegacyAuthFlows } from './auth/LegacyAuthFlows';
 import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
 import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
 import {
@@ -130,17 +129,17 @@ export const createRouter = (
         <Route
           path={REGISTER_PATH}
           element={
-            <LegacyAuthFlows>
+            <ServerInfoLoader>
               <Register />
-            </LegacyAuthFlows>
+            </ServerInfoLoader>
           }
         />
         <Route
           path={RESET_PASSWORD_PATH}
           element={
-            <LegacyAuthFlows>
+            <ServerInfoLoader>
               <ResetPassword />
-            </LegacyAuthFlows>
+            </ServerInfoLoader>
           }
         />
       </Route>

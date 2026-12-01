@@ -1,7 +1,9 @@
 import React, { FormEventHandler, useEffect, useState } from 'react';
-import { Box, Button, Spinner, Text, color } from 'folds';
+import ReCAPTCHA from 'react-google-recaptcha';
+import { Box, Button, Input, Spinner, Text, color } from 'folds';
 import { PasswordInput } from '../password-input';
 import { isTauriApp, openExternalUrl } from '../../utils/desktop';
+import type { UiaAsk } from '../../../backend/protocol.gen';
 import type { UiaQuestion } from './useUia';
 
 const STAGE_NAMES: Record<string, string> = {
@@ -23,12 +25,53 @@ const failureOf = (question: UiaQuestion): string | undefined => {
   return error.message || error.errcode;
 };
 
+/** The policies of the terms stage, each with a link in English if it has one. */
+export const termsPolicies = (ask: Pick<UiaAsk, 'params'>): { name: string; url: string }[] => {
+  const policies = ask.params['m.login.terms']?.policies;
+  if (!policies || typeof policies !== 'object') return [];
+  return Object.entries(policies as Record<string, Record<string, unknown>>).flatMap(
+    ([id, policy]) => {
+      if (!policy || typeof policy !== 'object') return [];
+      const languages = Object.entries(policy).filter(
+        ([key, value]) => key !== 'version' && value && typeof value === 'object'
+      ) as [string, { name?: unknown; url?: unknown }][];
+      const [, chosen] = languages.find(([lang]) => lang === 'en') ?? languages[0] ?? [];
+      if (!chosen || typeof chosen.url !== 'string') return [];
+      return [{ name: typeof chosen.name === 'string' ? chosen.name : id, url: chosen.url }];
+    }
+  );
+};
+
 function Failure({ text }: { text: string | undefined }) {
   if (!text) return null;
   return (
     <Text size="T200" style={{ color: color.Critical.Main }}>
       <b>{text}</b>
     </Text>
+  );
+}
+
+function BusyButton({
+  question,
+  label,
+  onClick,
+  submit,
+}: {
+  question: UiaQuestion;
+  label: string;
+  onClick?: () => void;
+  submit?: boolean;
+}) {
+  return (
+    <Button
+      type={submit ? 'submit' : 'button'}
+      variant="Primary"
+      disabled={question.busy}
+      onClick={onClick}
+      before={question.busy && <Spinner size="200" variant="Primary" fill="Solid" />}
+    >
+      <Text size="B400">{label}</Text>
+    </Button>
   );
 }
 
@@ -78,14 +121,11 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
       {opened && <Text size="T300">Once you are done there, come back and continue.</Text>}
       <Failure text={failureOf(question)} />
       {opened ? (
-        <Button
-          variant="Primary"
-          disabled={question.busy}
+        <BusyButton
+          question={question}
+          label="Continue"
           onClick={() => question.answer({ stage: 'fallback' })}
-          before={question.busy && <Spinner size="200" variant="Primary" fill="Solid" />}
-        >
-          <Text size="B400">Continue</Text>
-        </Button>
+        />
       ) : (
         <Button variant="Primary" disabled={question.busy} onClick={open}>
           <Text size="B400">{sso ? 'Continue with Single Sign-On' : 'Open the Page'}</Text>
@@ -95,41 +135,16 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
   );
 }
 
-type UiaStepProps = {
+function PasswordStep({
+  question,
+  action,
+  submit,
+}: {
   question: UiaQuestion;
-  /** What the homeserver does once the user is through, as in "before it {action}". */
   action: string;
-  /** The label of the button that sends a password. */
   submit: string;
-};
-/**
- * One stage of a homeserver's questions: the password, the homeserver's
- * own page for single sign-on and the stages the app has no form for, or
- * why none of its flows can be done here.
- */
-export function UiaStep({ question, action, submit }: UiaStepProps) {
-  const { stage, busy } = question;
-
-  if (!stage) {
-    const asked = Array.from(new Set(question.ask.flows.flat()))
-      .map((name) => STAGE_NAMES[name] ?? name)
-      .join(', ');
-    return (
-      <Box direction="Column" gap="400">
-        <Text size="T300">
-          {`Your homeserver asks for something Dirac cannot do before it ${action} (${asked}). Nothing was changed.`}
-        </Text>
-        <Button variant="Secondary" fill="Soft" onClick={() => question.answer(null)}>
-          <Text size="B400">Close</Text>
-        </Button>
-      </Box>
-    );
-  }
-
-  if (stage.fallback) {
-    return <FallbackStep question={question} url={stage.fallback} action={action} />;
-  }
-
+}) {
+  const { busy } = question;
   const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (busy) return;
@@ -154,4 +169,189 @@ export function UiaStep({ question, action, submit }: UiaStepProps) {
       </Button>
     </Box>
   );
+}
+
+function TokenStep({ question }: { question: UiaQuestion }) {
+  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (question.busy) return;
+    const input = (evt.target as HTMLFormElement).retryTokenInput as HTMLInputElement;
+    if (input.value.trim()) {
+      question.answer({ stage: 'm.login.registration_token', token: input.value });
+    }
+  };
+  return (
+    <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <Text size="T300">
+        Please submit the registration token provided by your homeserver admin.
+      </Text>
+      <Box direction="Column" gap="100">
+        <Text as="label" size="L400">
+          Registration Token
+        </Text>
+        <Input
+          name="retryTokenInput"
+          variant="Background"
+          size="500"
+          outlined
+          autoFocus
+          required
+          readOnly={question.busy}
+        />
+        <Failure text={failureOf(question)} />
+      </Box>
+      <BusyButton question={question} label="Continue" submit />
+    </Box>
+  );
+}
+
+function TermsStep({ question }: { question: UiaQuestion }) {
+  const policies = termsPolicies(question.ask);
+  return (
+    <Box direction="Column" gap="400">
+      <Text size="T300">The homeserver asks you to accept its terms.</Text>
+      {policies.map((policy) => (
+        <Text key={policy.url} size="T300">
+          <a href={policy.url} target="_blank" rel="noreferrer">
+            {policy.name}
+          </a>
+        </Text>
+      ))}
+      <Failure text={failureOf(question)} />
+      <BusyButton
+        question={question}
+        label="Accept"
+        onClick={() => question.answer({ stage: 'm.login.terms' })}
+      />
+    </Box>
+  );
+}
+
+function RecaptchaStep({ question }: { question: UiaQuestion }) {
+  const publicKey = question.ask.params['m.login.recaptcha']?.public_key;
+  if (typeof publicKey !== 'string') {
+    return (
+      <Box direction="Column" gap="400">
+        <Text size="T300">No valid data found to proceed with ReCAPTCHA.</Text>
+        <Button variant="Critical" fill="None" outlined onClick={() => question.answer(null)}>
+          <Text size="B400">Cancel</Text>
+        </Button>
+      </Box>
+    );
+  }
+  return (
+    <Box direction="Column" gap="400">
+      <Text size="T300">Please check the box below to proceed.</Text>
+      <Failure text={failureOf(question)} />
+      <ReCAPTCHA
+        sitekey={publicKey}
+        onChange={(response) => {
+          if (response) question.answer({ stage: 'm.login.recaptcha', response });
+        }}
+      />
+      {question.busy && <Spinner size="200" variant="Secondary" />}
+    </Box>
+  );
+}
+
+function EmailStep({ question, email }: { question: UiaQuestion; email?: string }) {
+  const sentTo = question.ask.emailSentTo;
+  const handleSend: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (question.busy) return;
+    const input = (evt.target as HTMLFormElement).retryEmailInput as HTMLInputElement;
+    if (input.value.trim()) {
+      question.answer({ stage: 'm.login.email.identity', sendTo: input.value });
+    }
+  };
+  if (!sentTo) {
+    return (
+      <Box as="form" onSubmit={handleSend} direction="Column" gap="400">
+        <Text size="T300">Please provide an email to send the verification request to.</Text>
+        <Box direction="Column" gap="100">
+          <Text as="label" size="L400">
+            Email
+          </Text>
+          <Input
+            name="retryEmailInput"
+            type="email"
+            variant="Background"
+            size="500"
+            outlined
+            defaultValue={email}
+            autoFocus
+            required
+            readOnly={question.busy}
+          />
+          <Failure text={failureOf(question)} />
+        </Box>
+        <BusyButton question={question} label="Send Verification Email" submit />
+      </Box>
+    );
+  }
+  return (
+    <Box direction="Column" gap="400" data-testid="uia-email-sent">
+      <Text size="H4">Verification Request Sent</Text>
+      <Text size="T300">
+        {`Please check your email "${sentTo}" and validate before continuing further.`}
+      </Text>
+      <Failure text={failureOf(question)} />
+      <BusyButton
+        question={question}
+        label="Continue"
+        onClick={() => question.answer({ stage: 'm.login.email.identity' })}
+      />
+    </Box>
+  );
+}
+
+type UiaStepProps = {
+  question: UiaQuestion;
+  /** What the homeserver does once the user is through, as in "before it {action}". */
+  action: string;
+  /** The label of the button that sends a password. */
+  submit?: string;
+  /** The address the email stage offers to send its link to. */
+  email?: string;
+};
+/**
+ * One stage of a homeserver's questions: a form for each stage the app can
+ * do itself, the homeserver's own page for single sign-on and the others,
+ * or why none of its flows can be done here.
+ */
+export function UiaStep({ question, action, submit = 'Continue', email }: UiaStepProps) {
+  const { stage } = question;
+
+  if (!stage) {
+    const asked = Array.from(new Set(question.ask.flows.flat()))
+      .map((name) => STAGE_NAMES[name] ?? name)
+      .join(', ');
+    return (
+      <Box direction="Column" gap="400">
+        <Text size="T300">
+          {`Your homeserver asks for something Dirac cannot do before it ${action} (${asked}). Nothing was changed.`}
+        </Text>
+        <Button variant="Secondary" fill="Soft" onClick={() => question.answer(null)}>
+          <Text size="B400">Close</Text>
+        </Button>
+      </Box>
+    );
+  }
+  if (stage.fallback) {
+    return <FallbackStep question={question} url={stage.fallback} action={action} />;
+  }
+  switch (stage.stage) {
+    case 'm.login.password':
+      return <PasswordStep question={question} action={action} submit={submit} />;
+    case 'm.login.registration_token':
+      return <TokenStep question={question} />;
+    case 'm.login.terms':
+      return <TermsStep question={question} />;
+    case 'm.login.recaptcha':
+      return <RecaptchaStep question={question} />;
+    case 'm.login.email.identity':
+      return <EmailStep question={question} email={email} />;
+    default:
+      return null;
+  }
 }

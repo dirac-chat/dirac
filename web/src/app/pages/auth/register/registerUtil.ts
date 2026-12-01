@@ -1,17 +1,7 @@
-import to from 'await-to-js';
-import {
-  IAuthData,
-  MatrixClient,
-  MatrixError,
-  RegisterRequest,
-  RegisterResponse,
-} from 'matrix-js-sdk';
-import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { LoginPathSearchParams } from '../../paths';
+import { BackendError } from '../../../../backend/client';
 import { ErrorCode } from '../../../cs-errorcode';
-import { getLoginPath, withSearchParam } from '../../pathUtils';
-import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
+import { tryAgainIn } from '../tryAgainIn';
+import { ALREADY_SIGNED_IN_MESSAGE } from '../login/loginUtil';
 
 export enum RegisterError {
   UserTaken = 'UserTaken',
@@ -22,113 +12,68 @@ export enum RegisterError {
   InvalidRequest = 'InvalidRequest',
   Forbidden = 'Forbidden',
   RateLimited = 'RateLimited',
+  AlreadySignedIn = 'AlreadySignedIn',
   Unknown = 'Unknown',
 }
 
-export type CustomRegisterResponse = {
-  baseUrl: string;
-  response: RegisterResponse;
-};
-export type RegisterResult = [IAuthData, undefined] | [undefined, CustomRegisterResponse];
-export const register = async (
-  mx: MatrixClient,
-  requestData: RegisterRequest
-): Promise<RegisterResult> => {
-  const [err, res] = await to<RegisterResponse, MatrixError>(mx.registerRequest(requestData));
+/** Why a registration did not go through. */
+export class RegisterFailure extends Error {
+  readonly errcode: RegisterError;
 
-  if (err) {
-    if (err.httpStatus === 401) {
-      const authData = err.data as IAuthData;
-      return [authData, undefined];
-    }
+  /** How long the homeserver wants the next attempt to wait, when it says. */
+  readonly retryAfterMs?: number;
 
-    if (err.errcode === ErrorCode.M_USER_IN_USE) {
-      throw new MatrixError({
-        errcode: RegisterError.UserTaken,
-      });
-    }
-    if (err.errcode === ErrorCode.M_INVALID_USERNAME) {
-      throw new MatrixError({
-        errcode: RegisterError.UserInvalid,
-      });
-    }
-    if (err.errcode === ErrorCode.M_EXCLUSIVE) {
-      throw new MatrixError({
-        errcode: RegisterError.UserExclusive,
-      });
-    }
-    if (err.errcode === ErrorCode.M_WEAK_PASSWORD) {
-      throw new MatrixError({
-        errcode: RegisterError.PasswordWeak,
-        error: err.data.error,
-      });
-    }
-    if (err.errcode === ErrorCode.M_PASSWORD_TOO_SHORT) {
-      throw new MatrixError({
-        errcode: RegisterError.PasswordShort,
-        error: err.data.error,
-      });
-    }
-
-    if (err.httpStatus === 429) {
-      throw new MatrixError({
-        errcode: RegisterError.RateLimited,
-      });
-    }
-
-    if (err.httpStatus === 400) {
-      throw new MatrixError({
-        errcode: RegisterError.InvalidRequest,
-      });
-    }
-
-    if (err.httpStatus === 403) {
-      throw new MatrixError({
-        errcode: RegisterError.Forbidden,
-      });
-    }
-
-    throw new MatrixError({
-      errcode: RegisterError.Unknown,
-      error: err.data.error,
-    });
+  constructor(errcode: RegisterError, message?: string, retryAfterMs?: number) {
+    super(message ?? errcode);
+    this.name = 'RegisterFailure';
+    this.errcode = errcode;
+    this.retryAfterMs = retryAfterMs;
   }
-  return [
-    undefined,
-    {
-      baseUrl: mx.baseUrl,
-      response: res,
-    },
-  ];
+}
+
+export const toRegisterFailure = (error: unknown): RegisterFailure => {
+  if (error instanceof RegisterFailure) return error;
+  if (!(error instanceof BackendError)) return new RegisterFailure(RegisterError.Unknown);
+  if (error.code === 'conflict') return new RegisterFailure(RegisterError.AlreadySignedIn);
+  const homeserverSaid = error.matrix ? error.message : undefined;
+  switch (error.errcode) {
+    case ErrorCode.M_USER_IN_USE:
+      return new RegisterFailure(RegisterError.UserTaken);
+    case ErrorCode.M_INVALID_USERNAME:
+      return new RegisterFailure(RegisterError.UserInvalid);
+    case ErrorCode.M_EXCLUSIVE:
+      return new RegisterFailure(RegisterError.UserExclusive);
+    case ErrorCode.M_WEAK_PASSWORD:
+      return new RegisterFailure(RegisterError.PasswordWeak, homeserverSaid);
+    case ErrorCode.M_PASSWORD_TOO_SHORT:
+      return new RegisterFailure(RegisterError.PasswordShort, homeserverSaid);
+    default:
+  }
+  const status = error.matrix?.status;
+  if (status === 429) {
+    return new RegisterFailure(RegisterError.RateLimited, undefined, error.matrix?.retryAfterMs);
+  }
+  if (status === 400) return new RegisterFailure(RegisterError.InvalidRequest);
+  if (status === 403) return new RegisterFailure(RegisterError.Forbidden);
+  return new RegisterFailure(RegisterError.Unknown, error.message);
 };
 
-export const useRegisterComplete = (data?: CustomRegisterResponse) => {
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    if (data) {
-      const { response, baseUrl } = data;
-
-      const userId = response.user_id;
-      const accessToken = response.access_token;
-
-      // Registration still runs outside the backend, and the backend owns
-      // every session. So a session the homeserver handed out here is ended
-      // again, and the new user logs in through the backend.
-      if (accessToken) {
-        fetch(`${baseUrl}/_matrix/client/v3/logout`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` },
-        }).catch(() => undefined);
-      }
-      const username = getMxIdLocalPart(userId);
-      const userServer = getMxIdServer(userId);
-      navigate(
-        withSearchParam<LoginPathSearchParams>(getLoginPath(userServer), {
-          username,
-        }),
-        { replace: true }
-      );
-    }
-  }, [data, navigate]);
+/** What the form says about a failure that is not about one field. */
+export const registerFailureMessage = (failure: RegisterFailure): string | undefined => {
+  switch (failure.errcode) {
+    case RegisterError.RateLimited:
+      return `Too many attempts to register. ${tryAgainIn(failure.retryAfterMs)}`;
+    case RegisterError.Forbidden:
+      return 'Failed to register. The homeserver does not permit registration.';
+    case RegisterError.InvalidRequest:
+      return 'Failed to register. Invalid request.';
+    case RegisterError.AlreadySignedIn:
+      return ALREADY_SIGNED_IN_MESSAGE;
+    case RegisterError.Unknown:
+      return failure.message && failure.message !== RegisterError.Unknown
+        ? failure.message
+        : 'Failed to register. Unknown Reason.';
+    default:
+      return undefined;
+  }
 };

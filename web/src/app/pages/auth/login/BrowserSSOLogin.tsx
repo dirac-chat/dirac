@@ -6,6 +6,7 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
+import type { SsoAction } from '../../../../backend/protocol.gen';
 import {
   ALREADY_SIGNED_IN_MESSAGE,
   LoginError,
@@ -31,6 +32,8 @@ const FAILURES: Record<LoginError, string | undefined> = {
 
 type BrowserSSOLoginProps = {
   providers?: SSOProvider[];
+  /** What the user came for; logging in when absent. */
+  action?: SsoAction;
   iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
@@ -40,15 +43,20 @@ type BrowserSSOLoginProps = {
  * the backend opens the browser, the homeserver sends it back to the
  * backend, and the app logs in. The page stays where it is meanwhile.
  */
-export function BrowserSSOLogin({ providers, iconUrl, saveScreenSpace }: BrowserSSOLoginProps) {
+export function BrowserSSOLogin({
+  providers,
+  action,
+  iconUrl,
+  saveScreenSpace,
+}: BrowserSSOLoginProps) {
   const displayName = useDeviceDisplayName();
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
 
   const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, [string | undefined]>(
     useCallback(
-      (idpId) => loginWithSso(backend, account, server, idpId, displayName),
-      [backend, account, server, displayName]
+      (idpId) => loginWithSso(backend, account, server, idpId, displayName, action),
+      [backend, account, server, displayName, action]
     )
   );
   useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);

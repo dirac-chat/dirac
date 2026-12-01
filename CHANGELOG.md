@@ -39,6 +39,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a newly signed-in device, encrypted search indexes the messages sent before you signed in only for the rooms you pick in the search settings, as it says. Before, verifying the device within a few seconds also indexed the latest messages of every encrypted room, so what search found depended on how fast you were.
 - When your homeserver limits login attempts, the login page says so at once and tells you when to try again, instead of waiting without a word.
 - Logging in to an account that is already signed in on this device is refused with a message that says so, instead of signing it in a second time.
+- Leaving a step of registration or password reset, such as the registration token or the email link, keeps what you typed in the form instead of reloading the page.
+- When your homeserver limits registration attempts, the registration page tells you when to try again.
+- Registering with single sign-on tells your homeserver that you came to create an account, so it can show its sign-up page instead of its login page.
 
 ## [v1.9.3] - 2026-10-02
 

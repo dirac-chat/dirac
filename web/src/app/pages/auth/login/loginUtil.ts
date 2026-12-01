@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
-import { ServerInfo } from '../../../../backend/protocol.gen';
+import { ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
 import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
 import { ErrorCode } from '../../../cs-errorcode';
 import {
@@ -42,7 +42,6 @@ export class LoginFailure extends Error {
     this.retryAfterMs = retryAfterMs;
   }
 }
-
 
 /** What the forms say when the homeserver limited the attempts. */
 export const rateLimitedMessage = (failure: LoginFailure): string =>
@@ -85,6 +84,11 @@ export const pendingAccount = (backend: AppBackend): Promise<string> => {
     });
   }
   return pending;
+};
+
+/** The pending account became a signed-in one, by registering: the next login needs another. */
+export const pendingAccountUsed = () => {
+  pending = undefined;
 };
 
 export type PasswordLogin = {
@@ -161,12 +165,13 @@ export const loginWithSso = async (
   account: string,
   server: string,
   idpId: string | undefined,
-  deviceName: string
+  deviceName: string,
+  action?: SsoAction
 ): Promise<string> => {
   try {
     const result = await backend.client.request(
       'auth.loginSso',
-      { server, idpId, deviceName },
+      { server, idpId, deviceName, action },
       account
     );
     pending = undefined;

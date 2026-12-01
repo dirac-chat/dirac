@@ -1,18 +1,21 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import { Box, Text, color } from 'folds';
 import { Link, useSearchParams } from 'react-router-dom';
-import { SSOAction, createClient } from 'matrix-js-sdk';
 import { useAuthServer } from '../../../hooks/useAuthServer';
-import { RegisterFlowStatus, useAuthFlows } from '../../../hooks/useAuthFlows';
-import { useParsedLoginFlows } from '../../../hooks/useParsedLoginFlows';
-import { PasswordRegisterForm, SUPPORTED_REGISTER_STAGES } from '../register/PasswordRegisterForm';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { PasswordRegisterForm } from './PasswordRegisterForm';
 import { OrDivider } from '../OrDivider';
 import { SSOLogin } from '../SSOLogin';
-import { SupportedUIAFlowsLoader } from '../../../components/SupportedUIAFlowsLoader';
+import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
+import { providerIconUrl } from '../login/Login';
 import { getLoginPath } from '../../pathUtils';
 import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { RegisterPathSearchParams } from '../../paths';
-import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
+import { REGISTER_STAGES } from '../../../components/uia';
+import { tryAgainIn } from '../tryAgainIn';
+import { AuthLayoutError, AuthLayoutLoading } from '../AuthLayout';
 
 const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
   useMemo(
@@ -26,71 +29,120 @@ const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSea
 
 export function Register() {
   const server = useAuthServer();
-  const { loginFlows, registerFlows } = useAuthFlows();
+  const backend = useAppBackend();
+  const { info, account, server: lookedUpServer } = useServerInfo();
   const [searchParams] = useSearchParams();
   const registerSearchParams = useRegisterSearchParams(searchParams);
-  const { sso } = useParsedLoginFlows(loginFlows.flows);
-
-  // redirect to /login because only that path handle m.login.token
+  // Back to /login, the page that takes the login token.
   const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
-  const baseUrl = useAutoDiscoveryInfo()['m.homeserver'].base_url;
-  const mx = useMemo(() => createClient({ baseUrl }), [baseUrl]);
+  const { sso } = info;
+
+  const [flowsState, loadFlows] = useAsyncCallback(
+    useCallback(
+      () => backend.client.request('auth.registerFlows', { server: lookedUpServer }, account),
+      [backend, lookedUpServer, account]
+    )
+  );
+  useEffect(() => {
+    // The state carries the error; the rejection has no other consumer.
+    loadFlows().catch(() => undefined);
+  }, [loadFlows]);
+
+  if (!info.slidingSync) {
+    return (
+      <Box direction="Column" gap="500">
+        <Text size="H2" priority="400">
+          Register
+        </Text>
+        <Text style={{ color: color.Critical.Main }}>
+          {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
+        </Text>
+        <span data-spacing-node />
+      </Box>
+    );
+  }
+  if (flowsState.status === AsyncStatus.Error) {
+    return <AuthLayoutError message="Failed to get authentication flow information." />;
+  }
+  if (flowsState.status !== AsyncStatus.Success) {
+    return <AuthLayoutLoading message="Loading authentication flow..." />;
+  }
+  const registration = flowsState.data;
+  const open = registration.status === 'open';
+  const supportedFlows = registration.flows.filter((flow) =>
+    flow.every((stage) => REGISTER_STAGES.has(stage))
+  );
 
   return (
     <Box direction="Column" gap="500">
       <Text size="H2" priority="400">
         Register
       </Text>
-      {registerFlows.status === RegisterFlowStatus.RegistrationDisabled && !sso && (
+      {registration.status === 'disabled' && !sso && (
         <Text style={{ color: color.Critical.Main }} size="T300">
           Registration has been disabled on this homeserver.
         </Text>
       )}
-      {registerFlows.status === RegisterFlowStatus.RateLimited && !sso && (
+      {registration.status === 'limited' && !sso && (
         <Text style={{ color: color.Critical.Main }} size="T300">
-          You have been rate-limited! Please try after some time.
+          {`Too many attempts to register. ${tryAgainIn(registration.retryAfterMs)}`}
         </Text>
       )}
-      {registerFlows.status === RegisterFlowStatus.InvalidRequest && !sso && (
+      {registration.status === 'invalid' && !sso && (
         <Text style={{ color: color.Critical.Main }} size="T300">
           Invalid Request! Failed to get any registration options.
         </Text>
       )}
-      {registerFlows.status === RegisterFlowStatus.FlowRequired && (
+      {open && (
         <>
-          <SupportedUIAFlowsLoader
-            flows={registerFlows.data.flows ?? []}
-            supportedStages={SUPPORTED_REGISTER_STAGES}
-          >
-            {(supportedFlows) =>
-              supportedFlows.length === 0 ? (
-                <Text style={{ color: color.Critical.Main }} size="T300">
-                  This application does not support registration on this homeserver.
-                </Text>
-              ) : (
-                <PasswordRegisterForm
-                  authData={registerFlows.data}
-                  uiaFlows={supportedFlows}
-                  defaultUsername={registerSearchParams.username}
-                  defaultEmail={registerSearchParams.email}
-                  defaultRegisterToken={registerSearchParams.token}
-                />
-              )
-            }
-          </SupportedUIAFlowsLoader>
+          {supportedFlows.length === 0 ? (
+            <Text style={{ color: color.Critical.Main }} size="T300">
+              This application does not support registration on this homeserver.
+            </Text>
+          ) : (
+            <PasswordRegisterForm
+              flows={supportedFlows}
+              params={registration.params}
+              defaultUsername={registerSearchParams.username}
+              defaultEmail={registerSearchParams.email}
+              defaultRegisterToken={registerSearchParams.token}
+            />
+          )}
           <span data-spacing-node />
           {sso && <OrDivider />}
         </>
       )}
-      {sso && (
+      {sso && backend.capabilities.includes('ssoLoopback') && (
+        <>
+          <BrowserSSOLogin
+            providers={sso.providers.length > 0 ? sso.providers : undefined}
+            action="register"
+            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+            saveScreenSpace={open}
+          />
+          <span data-spacing-node />
+        </>
+      )}
+      {sso && !backend.capabilities.includes('ssoLoopback') && (
         <>
           <SSOLogin
-            providers={sso.identity_providers}
-            ssoUrl={(providerId) =>
-              mx.getSsoLoginUrl(ssoRedirectUrl, 'sso', providerId, SSOAction.REGISTER)
+            providers={sso.providers.length > 0 ? sso.providers : undefined}
+            ssoUrl={async (idpId) =>
+              (
+                await backend.client.request(
+                  'auth.ssoUrl',
+                  {
+                    server: lookedUpServer,
+                    redirectUrl: ssoRedirectUrl,
+                    idpId,
+                    action: 'register',
+                  },
+                  account
+                )
+              ).url
             }
-            iconUrl={(mxc) => mx.mxcUrlToHttp(mxc, 96, 96, 'crop', false) ?? undefined}
-            saveScreenSpace={registerFlows.status === RegisterFlowStatus.FlowRequired}
+            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+            saveScreenSpace={open}
           />
           <span data-spacing-node />
         </>

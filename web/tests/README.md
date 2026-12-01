@@ -1,6 +1,6 @@
 # Browser suites
 
-Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `crypto`, `inbox`, `join`, `media-filter`, `members`, `notifications`, `packs`, `recovery`, `room`, `room-settings`, `search`, `search-encrypted`, `senders`, `settings`, `unread` and `verification` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
+Each `*.browser.mjs` script in this directory drives a harness page (`<name>.html` with `<name>.harness.tsx`) in a headless Chromium-based browser through Playwright (`playwright-core`, a dev dependency). The harness pages mount the real components against a mocked Matrix client and the local fixtures in `fixtures/`. Only the `app`, `backend`, `crypto`, `inbox`, `join`, `media-filter`, `members`, `notifications`, `packs`, `recovery`, `register`, `room`, `room-settings`, `search`, `search-encrypted`, `senders`, `settings`, `unread` and `verification` suites contact a homeserver and need accounts; what they share is in `support/homeserver.mjs`.
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
@@ -60,6 +60,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | packs | `node tests/packs.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | recent-mentions | `node tests/recent-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
 | recovery | `node tests/recovery.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| register | `node tests/register.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER` |
 | room | `node tests/room.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | room-display-name | `node tests/room-display-name.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
 | room-settings | `node tests/room-settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |

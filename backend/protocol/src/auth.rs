@@ -1,8 +1,12 @@
-//! Login and logout. Every `auth.*` command runs on a pending account from
-//! `accounts.beginLogin`, except `auth.logout`.
+//! Login, registration and logout. Every `auth.*` command runs on a pending
+//! account from `accounts.beginLogin`, except `auth.logout`.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+use crate::common::Json;
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +76,19 @@ pub struct SsoUrlParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub idp_id: Option<String>,
+    /// What the user came for, which the homeserver may show; logging in
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub action: Option<SsoAction>,
+}
+
+/// Why the user goes through single sign-on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SsoAction {
+    Login,
+    Register,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -101,6 +118,9 @@ pub struct LoginSsoParams {
     pub idp_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub action: Option<SsoAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub device_name: Option<String>,
 }
 
@@ -111,4 +131,67 @@ pub struct LoggedIn {
     /// The MXID, which replaces the pending key from here on.
     pub account: String,
     pub device_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterFlowsParams {
+    /// The server to register on, as it was given to `auth.discover`.
+    pub server: String,
+}
+
+/// Whether, and how, a homeserver takes new accounts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterFlows {
+    pub status: RegistrationStatus,
+    /// The ways through, each a list of stages, while `open`. A form asks
+    /// up front for what the stages need, such as a registration token or
+    /// an email address; `auth.register` asks for the rest.
+    pub flows: Vec<Vec<String>>,
+    /// What the homeserver says about each stage, by stage, such as the
+    /// policies of `m.login.terms`.
+    pub params: BTreeMap<String, Json>,
+    /// While `limited`: how long to wait before trying again, if the
+    /// homeserver said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_after_ms: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RegistrationStatus {
+    /// It takes new accounts through `flows`.
+    Open,
+    /// It takes none, or only through single sign-on.
+    Disabled,
+    /// It limits how often it is asked; try again later.
+    Limited,
+    /// It refused the question.
+    Invalid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterParams {
+    /// The server to register on, as it was given to `auth.discover`.
+    pub server: String,
+    /// The localpart of the new MXID.
+    pub username: String,
+    pub password: String,
+    /// The device's display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetPasswordParams {
+    /// The account's server, as it was given to `auth.discover`.
+    pub server: String,
+    /// An address the account has, where the homeserver mails its link.
+    pub email: String,
+    pub new_password: String,
 }

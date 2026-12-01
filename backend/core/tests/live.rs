@@ -14,7 +14,10 @@ use std::sync::Arc;
 use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
     accounts::AccountParams,
-    auth::{DiscoverParams, LoginPasswordParams, LoginSsoParams},
+    auth::{
+        DiscoverParams, LoginPasswordParams, LoginSsoParams, RegisterFlowsParams, RegisterParams,
+        RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
+    },
     crypto::{
         EnableRecoveryParams, ExportKeysParams, ImportKeysParams, RecoverParams,
         ResetIdentityParams,
@@ -2507,6 +2510,7 @@ async fn single_sign_on_comes_back_to_a_loopback_address() {
             LoginSsoParams {
                 server: homeserver.clone(),
                 idp_id: Some("invented-provider".to_owned()),
+                action: Some(SsoAction::Register),
                 device_name: None,
             },
         )
@@ -2523,6 +2527,23 @@ async fn single_sign_on_comes_back_to_a_loopback_address() {
     assert_eq!(opened.len(), 1);
     assert!(opened[0].contains("/login/sso/redirect"), "{}", opened[0]);
     assert!(opened[0].contains("invented-provider"), "{}", opened[0]);
+    // The homeserver hears that the user came to register.
+    assert!(opened[0].contains("action=register"), "{}", opened[0]);
+    for (action, expected) in [(None, false), (Some(SsoAction::Register), true)] {
+        let url = ui
+            .request::<p::AuthSsoUrl>(
+                Some(&pending),
+                SsoUrlParams {
+                    server: homeserver.clone(),
+                    redirect_url: "https://app.example/login".to_owned(),
+                    idp_id: None,
+                    action,
+                },
+            )
+            .await
+            .url;
+        assert_eq!(url.contains("action=register"), expected, "{url}");
+    }
 
     // The pending account can still log in another way.
     ui.request::<p::AuthLoginPassword>(
@@ -2694,6 +2715,455 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
     );
 
     ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pending account, with the server looked up.
+async fn pending_on(ui: &mut Ui, server: &str) -> String {
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.request::<p::AuthDiscover>(
+        Some(&pending),
+        DiscoverParams {
+            server: server.to_owned(),
+        },
+    )
+    .await;
+    pending
+}
+
+/// The next stage of a question: from the first flow, after the stages
+/// completed.
+fn next_stage(ask: &Value) -> String {
+    let completed = ask["completed"].as_array().unwrap();
+    ask["flows"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| !completed.contains(stage))
+        .and_then(Value::as_str)
+        .expect("a stage left")
+        .to_owned()
+}
+
+/// Registration asks for every stage the homeserver names, one at a time,
+/// and sends each answer the way the spec has it: a registration token
+/// (again, after a wrong one), the terms, a CAPTCHA, and an email link,
+/// which the backend has the homeserver send to the address the user
+/// gives. The test servers ask for a token at most, so a proxy plays the
+/// homeserver's part, and ends the registration once every stage is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_answers_every_stage() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const SESSION: &str = "registration-session-of-the-test";
+    const SID: &str = "email-sid-of-the-test";
+    let stages = [
+        "m.login.registration_token",
+        "m.login.terms",
+        "m.login.recaptcha",
+        "m.login.email.identity",
+    ];
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let completed = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let proxy = {
+        let bodies = bodies.clone();
+        let completed = completed.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "POST" {
+                return Verdict::Forward;
+            }
+            if seen.path.ends_with("/register/email/requestToken") {
+                bodies
+                    .lock()
+                    .unwrap()
+                    .push(("requestToken".to_owned(), seen.body.clone()));
+                return Verdict::Answer(200, json!({ "sid": SID }));
+            }
+            if !seen.path.ends_with("/register") {
+                return Verdict::Forward;
+            }
+            bodies
+                .lock()
+                .unwrap()
+                .push(("register".to_owned(), seen.body.clone()));
+            let auth = &seen.body["auth"];
+            let mut done = completed.lock().unwrap();
+            let mut error = None;
+            match auth["type"].as_str() {
+                Some("m.login.registration_token") if auth["token"] == "right-token" => {
+                    done.push(stages[0])
+                }
+                Some("m.login.registration_token") => {
+                    error = Some(("M_FORBIDDEN", "That token is not valid"))
+                }
+                Some("m.login.terms") => done.push(stages[1]),
+                Some("m.login.recaptcha") if auth["response"] == "captcha-response" => {
+                    done.push(stages[2])
+                }
+                Some("m.login.email.identity") if auth["threepid_creds"]["sid"] == SID => {
+                    return Verdict::Answer(
+                        403,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "the test ends here" }),
+                    );
+                }
+                _ => {}
+            }
+            let mut answer = json!({
+                "flows": [{ "stages": stages }],
+                "params": {
+                    "m.login.recaptcha": { "public_key": "public-key-of-the-test" },
+                    "m.login.terms": { "policies": { "privacy_policy": {
+                        "version": "1",
+                        "en": { "name": "Privacy", "url": "https://hs.example/privacy" },
+                    } } },
+                },
+                "session": SESSION,
+                "completed": *done,
+            });
+            if let Some((errcode, message)) = error {
+                answer["errcode"] = json!(errcode);
+                answer["error"] = json!(message);
+            }
+            Verdict::Answer(401, answer)
+        })
+        .await
+    };
+    let dir = data_dir("register-stages");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = pending_on(&mut ui, &proxy.url).await;
+
+    let flows = ui
+        .request::<p::AuthRegisterFlows>(
+            Some(&pending),
+            RegisterFlowsParams {
+                server: proxy.url.clone(),
+            },
+        )
+        .await;
+    assert_eq!(flows.status, RegistrationStatus::Open);
+    assert_eq!(flows.flows, vec![stages.map(str::to_owned).to_vec()]);
+    assert_eq!(
+        flows.params["m.login.recaptcha"]["public_key"],
+        "public-key-of-the-test"
+    );
+
+    let mut asked = Vec::new();
+    let ended = ui
+        .try_request_answering::<p::AuthRegister>(
+            Some(&pending),
+            RegisterParams {
+                server: proxy.url.clone(),
+                username: " newcomer ".to_owned(),
+                password: "a password of the test".to_owned(),
+                device_name: Some("Dirac test".to_owned()),
+            },
+            |kind, ask| {
+                assert_eq!(kind, p::AskKind::Uia);
+                asked.push(ask.clone());
+                match next_stage(ask).as_str() {
+                    "m.login.registration_token" if ask["error"].is_null() => {
+                        json!({ "stage": "m.login.registration_token", "token": "wrong-token" })
+                    }
+                    "m.login.registration_token" => {
+                        json!({ "stage": "m.login.registration_token", "token": " right-token " })
+                    }
+                    "m.login.terms" => json!({ "stage": "m.login.terms" }),
+                    "m.login.recaptcha" => {
+                        json!({ "stage": "m.login.recaptcha", "response": "captcha-response" })
+                    }
+                    "m.login.email.identity" if ask["emailSentTo"].is_null() => {
+                        json!({ "stage": "m.login.email.identity", "sendTo": " someone@example.org " })
+                    }
+                    "m.login.email.identity" => json!({ "stage": "m.login.email.identity" }),
+                    other => panic!("asked for {other}"),
+                }
+            },
+        )
+        .await
+        .expect_err("the proxy ends the registration");
+    assert_eq!(
+        ended.matrix.as_ref().unwrap().errcode,
+        "M_FORBIDDEN",
+        "{ended:?}"
+    );
+    assert!(ended.message.contains("the test ends here"), "{ended:?}");
+
+    // One question per stage, the token twice, and the email stage again
+    // once the link was sent.
+    let next: Vec<String> = asked.iter().map(next_stage).collect();
+    assert_eq!(
+        next,
+        [
+            stages[0], stages[0], stages[1], stages[2], stages[3], stages[3]
+        ],
+        "{asked:?}"
+    );
+    assert!(asked[0]["error"].is_null());
+    assert_eq!(asked[1]["error"]["errcode"], "M_FORBIDDEN", "{asked:?}");
+    assert!(asked[4]["emailSentTo"].is_null());
+    assert_eq!(asked[5]["emailSentTo"], "someone@example.org");
+    assert_eq!(
+        asked[0]["fallback"]["m.login.recaptcha"],
+        format!(
+            "{}/_matrix/client/v3/auth/m.login.recaptcha/fallback/web?session={SESSION}",
+            proxy.url.trim_end_matches('/')
+        )
+    );
+    assert_eq!(
+        asked[0]["params"]["m.login.terms"]["policies"]["privacy_policy"]["en"]["url"],
+        "https://hs.example/privacy"
+    );
+
+    let bodies = bodies.lock().unwrap().clone();
+    let registers: Vec<&Value> = bodies
+        .iter()
+        .filter(|(what, _)| what == "register")
+        .map(|(_, body)| body)
+        .collect();
+    // Asked once for the flows, then once without an answer, then with each.
+    assert_eq!(registers.len(), 7, "{registers:?}");
+    for body in &registers[1..] {
+        assert_eq!(body["username"], "newcomer");
+        assert_eq!(body["password"], "a password of the test");
+        assert_eq!(body["initial_device_display_name"], "Dirac test");
+    }
+    assert!(registers[1]["auth"].is_null());
+    for body in &registers[2..] {
+        assert_eq!(body["auth"]["session"], SESSION, "{body}");
+    }
+    assert_eq!(registers[3]["auth"]["token"], "right-token");
+    let sent: Vec<&Value> = bodies
+        .iter()
+        .filter(|(what, _)| what == "requestToken")
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["email"], "someone@example.org");
+    assert_eq!(sent[0]["send_attempt"], 1);
+    assert_eq!(
+        registers[6]["auth"]["threepid_creds"]["client_secret"],
+        sent[0]["client_secret"]
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A homeserver that takes new accounts gets one, with the registration
+/// token it asks for, and the new account is signed in at once, as it was
+/// in v1.9. One that takes none says so. Registration on the test servers
+/// needs their token, which `DIRAC_TEST_REGISTRATION_TOKEN` gives; without
+/// it, only the closed case is checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_signs_the_new_account_in() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("register");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = pending_on(&mut ui, &homeserver).await;
+    let flows = ui
+        .request::<p::AuthRegisterFlows>(
+            Some(&pending),
+            RegisterFlowsParams {
+                server: homeserver.clone(),
+            },
+        )
+        .await;
+    let username = format!("reg{}", dirac_core::util::random_id().to_lowercase());
+    let register = || RegisterParams {
+        server: homeserver.clone(),
+        username: username.clone(),
+        password: "a password of the test".to_owned(),
+        device_name: None,
+    };
+    if flows.status == RegistrationStatus::Disabled {
+        let refused = ui
+            .try_request::<p::AuthRegister>(Some(&pending), register())
+            .await
+            .expect_err("registration is closed");
+        assert_eq!(refused.matrix.unwrap().status, 403);
+    } else if let Ok(token) = std::env::var("DIRAC_TEST_REGISTRATION_TOKEN") {
+        assert_eq!(flows.status, RegistrationStatus::Open, "{flows:?}");
+        let mut asked = Vec::new();
+        let registered = ui
+            .try_request_answering::<p::AuthRegister>(Some(&pending), register(), |_, ask| {
+                asked.push(ask.clone());
+                match next_stage(ask).as_str() {
+                    "m.login.registration_token" => {
+                        json!({ "stage": "m.login.registration_token", "token": token })
+                    }
+                    "m.login.dummy" => json!({ "stage": "m.login.dummy" }),
+                    other => panic!("asked for {other}"),
+                }
+            })
+            .await
+            .expect("registered");
+        assert!(
+            registered.account.starts_with(&format!("@{username}:")),
+            "{registered:?}"
+        );
+        assert!(!asked.is_empty());
+        // Signed in: the account syncs and the homeserver knows the device.
+        let whoami = raw_get(
+            &mut ui,
+            &registered.account,
+            "/_matrix/client/v3/account/whoami".to_owned(),
+        )
+        .await;
+        assert_eq!(whoami["user_id"], registered.account);
+        assert_eq!(whoami["device_id"], registered.device_id);
+        ui.request::<p::AuthLogout>(Some(&registered.account), Empty {})
+            .await;
+    } else {
+        eprintln!("registration not tried: no DIRAC_TEST_REGISTRATION_TOKEN");
+    }
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A password reset has the homeserver mail its link first, then asks the
+/// user to follow it, and asks again while the homeserver says the link has
+/// not been followed. An address the homeserver does not know fails at
+/// once. The test servers send no email, so a proxy plays the
+/// homeserver's part.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_reset_waits_for_the_email_link() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const SESSION: &str = "reset-session-of-the-test";
+    const SID: &str = "reset-sid-of-the-test";
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let proxy = {
+        let bodies = bodies.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "POST" {
+                return Verdict::Forward;
+            }
+            if seen.path.ends_with("/account/password/email/requestToken") {
+                bodies
+                    .lock()
+                    .unwrap()
+                    .push(("requestToken".to_owned(), seen.body.clone()));
+                if seen.body["email"] == "nobody@example.org" {
+                    return Verdict::Answer(
+                        400,
+                        json!({ "errcode": "M_THREEPID_NOT_FOUND", "error": "No such address" }),
+                    );
+                }
+                return Verdict::Answer(200, json!({ "sid": SID }));
+            }
+            if !seen.path.ends_with("/account/password") {
+                return Verdict::Forward;
+            }
+            let mut bodies = bodies.lock().unwrap();
+            bodies.push(("password".to_owned(), seen.body.clone()));
+            let tries = bodies
+                .iter()
+                .filter(|(what, body)| what == "password" && !body["auth"].is_null())
+                .count();
+            let mut answer = json!({
+                "flows": [{ "stages": ["m.login.email.identity"] }],
+                "params": {},
+                "session": SESSION,
+            });
+            match tries {
+                0 => Verdict::Answer(401, answer),
+                1 => {
+                    answer["errcode"] = json!("M_UNAUTHORIZED");
+                    answer["error"] = json!("The email link has not been followed");
+                    Verdict::Answer(401, answer)
+                }
+                _ => Verdict::Answer(200, json!({})),
+            }
+        })
+        .await
+    };
+    let dir = data_dir("reset-password");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = pending_on(&mut ui, &proxy.url).await;
+    let reset = |email: &str| ResetPasswordParams {
+        server: proxy.url.clone(),
+        email: email.to_owned(),
+        new_password: "a new password of the test".to_owned(),
+    };
+
+    let mut asked = Vec::new();
+    let unknown = ui
+        .try_request_answering::<p::AuthResetPassword>(
+            Some(&pending),
+            reset("nobody@example.org"),
+            |_, ask| {
+                asked.push(ask.clone());
+                Value::Null
+            },
+        )
+        .await
+        .expect_err("an address the homeserver does not know");
+    assert_eq!(unknown.matrix.unwrap().errcode, "M_THREEPID_NOT_FOUND");
+    assert!(asked.is_empty(), "{asked:?}");
+
+    ui.try_request_answering::<p::AuthResetPassword>(
+        Some(&pending),
+        reset("someone@example.org"),
+        |kind, ask| {
+            assert_eq!(kind, p::AskKind::Uia);
+            asked.push(ask.clone());
+            json!({ "stage": "m.login.email.identity" })
+        },
+    )
+    .await
+    .expect("the password is reset");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for ask in &asked {
+        assert_eq!(ask["emailSentTo"], "someone@example.org");
+        assert_eq!(ask["flows"], json!([["m.login.email.identity"]]));
+    }
+    assert!(asked[0]["error"].is_null());
+    assert_eq!(asked[1]["error"]["errcode"], "M_UNAUTHORIZED");
+
+    let bodies = bodies.lock().unwrap().clone();
+    let sent: Vec<&Value> = bodies
+        .iter()
+        .filter(|(what, _)| what == "requestToken")
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let changes: Vec<&Value> = bodies
+        .iter()
+        .filter(|(what, _)| what == "password")
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    for body in &changes {
+        assert_eq!(body["new_password"], "a new password of the test");
+        assert_eq!(body["logout_devices"], false);
+    }
+    assert!(changes[0]["auth"].is_null());
+    for body in &changes[1..] {
+        assert_eq!(body["auth"]["type"], "m.login.email.identity");
+        assert_eq!(body["auth"]["session"], SESSION);
+        assert_eq!(body["auth"]["threepid_creds"]["sid"], SID);
+        assert_eq!(
+            body["auth"]["threepid_creds"]["client_secret"],
+            sent[1]["client_secret"]
+        );
+    }
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

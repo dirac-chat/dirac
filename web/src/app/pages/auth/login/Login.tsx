@@ -39,7 +39,7 @@ const useLoginSearchParams = (searchParams: URLSearchParams): LoginPathSearchPar
  * endpoint that needs no authentication. Servers that have turned it off
  * show no icon.
  */
-const providerIconUrl = (baseUrl: string, mxc: string): string | undefined => {
+export const providerIconUrl = (baseUrl: string, mxc: string): string | undefined => {
   const [, serverName, mediaId] = mxc.match(/^mxc:\/\/([^/]+)\/([^/?#]+)$/) ?? [];
   if (!serverName || !mediaId) return undefined;
   const url = new URL(

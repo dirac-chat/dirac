@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState } from 'react';
 import {
   Box,
   Button,
@@ -13,28 +13,20 @@ import {
   config,
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
-import { AuthDict, AuthType, MatrixError, createClient } from 'matrix-js-sdk';
-import { useAutoDiscoveryInfo } from '../../../hooks/useAutoDiscoveryInfo';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../../hooks/useAuthServer';
-import { usePasswordEmail } from '../../../hooks/usePasswordEmail';
+import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordInput } from '../../../components/password-input';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { FieldError } from '../FiledError';
 import { UIAFlowOverlay } from '../../../components/UIAFlowOverlay';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
-import { EmailStageDialog } from '../../../components/uia-stages';
-import { ResetPasswordResult, resetPassword } from './resetPasswordUtil';
+import { RESET_PASSWORD_STAGES, UiaStep, useUia } from '../../../components/uia';
+import { BackendError } from '../../../../backend/client';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { LoginPathSearchParams } from '../../paths';
-import { getUIAError, getUIAErrorCode } from '../../../utils/matrix-uia';
-
-type FormData = {
-  email: string;
-  password: string;
-  clientSecret: string;
-};
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
@@ -69,98 +61,68 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
   );
 }
 
+/** What the homeserver said, as the form shows it. */
+const failureText = (error: unknown, fallback: string): string => {
+  if (error instanceof BackendError && error.errcode) return `${error.errcode}: ${error.message}`;
+  return (error instanceof Error && error.message) || fallback;
+};
+
 type PasswordResetFormProps = {
   defaultEmail?: string;
 };
+/**
+ * Resets the password through the backend: the homeserver mails a link to
+ * the address, and the new password is set once the user has followed it.
+ */
 export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   const server = useAuthServer();
+  const backend = useAppBackend();
+  const { account, server: lookedUpServer } = useServerInfo();
+  const { question, run } = useUia(RESET_PASSWORD_STAGES);
+  const [email, setEmail] = useState<string>();
 
-  const serverDiscovery = useAutoDiscoveryInfo();
-  const baseUrl = serverDiscovery['m.homeserver'].base_url;
-  const mx = useMemo(() => createClient({ baseUrl }), [baseUrl]);
-
-  const [formData, setFormData] = useState<FormData>();
-
-  const [passwordEmailState, passwordEmail] = usePasswordEmail(mx);
-
-  const [resetPasswordState, handleResetPassword] = useAsyncCallback<
-    ResetPasswordResult,
-    MatrixError,
-    [AuthDict, string]
-  >(useCallback(async (authDict, newPassword) => resetPassword(mx, authDict, newPassword), [mx]));
-
-  const [ongoingAuthData, resetPasswordResult] =
-    resetPasswordState.status === AsyncStatus.Success ? resetPasswordState.data : [];
-  const resetPasswordError =
-    resetPasswordState.status === AsyncStatus.Error ? resetPasswordState.error : undefined;
-
-  const flowErrorCode = ongoingAuthData && getUIAErrorCode(ongoingAuthData);
-  const flowError = ongoingAuthData && getUIAError(ongoingAuthData);
-
-  let waitingToVerifyEmail = true;
-  if (resetPasswordResult) waitingToVerifyEmail = false;
-  if (ongoingAuthData && flowErrorCode === undefined) waitingToVerifyEmail = false;
-  if (resetPasswordError) waitingToVerifyEmail = false;
-  if (resetPasswordState.status === AsyncStatus.Loading) waitingToVerifyEmail = false;
-
-  // We only support UIA m.login.password stage for reset password
-  // So we will assume to process it as soon as
-  // we have 401 with no error on initial request.
-  useEffect(() => {
-    if (formData && ongoingAuthData && !flowErrorCode) {
-      handleResetPassword(
-        {
-          type: AuthType.Password,
-          identifier: {
-            type: 'm.id.thirdparty',
-            medium: 'email',
-            address: formData.email,
-          },
-          password: formData.password,
-        },
-        formData.password
-      );
-    }
-  }, [ongoingAuthData, flowErrorCode, formData, handleResetPassword]);
+  const [resetState, reset] = useAsyncCallback<boolean, unknown, [string, string]>(
+    useCallback(
+      async (address, newPassword) => {
+        const done = await run((onAsk) =>
+          backend.client.request(
+            'auth.resetPassword',
+            { server: lookedUpServer, email: address, newPassword },
+            account,
+            { onAsk }
+          )
+        );
+        // Undefined when the user gave up waiting for the email.
+        return done !== undefined;
+      },
+      [run, backend, lookedUpServer, account]
+    )
+  );
+  const resetError = resetState.status === AsyncStatus.Error ? resetState.error : undefined;
+  // Refused before the email went out: the address is what is wrong.
+  const emailRefused =
+    resetError instanceof BackendError &&
+    (resetError.errcode?.startsWith('M_THREEPID') || resetError.errcode === 'M_BAD_JSON');
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
+    if (resetState.status === AsyncStatus.Loading) return;
     const { emailInput, passwordInput, confirmPasswordInput } = evt.target as HTMLFormElement & {
       emailInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
       confirmPasswordInput: HTMLInputElement;
     };
 
-    const email = emailInput.value.trim();
+    const address = emailInput.value.trim();
     const password = passwordInput.value;
-    const confirmPassword = confirmPasswordInput.value;
-    if (!email) {
+    if (!address) {
       emailInput.focus();
       return;
     }
-    if (password !== confirmPassword) return;
-
-    const clientSecret = mx.generateClientSecret();
-    passwordEmail(email, clientSecret);
-    setFormData({
-      email,
-      password,
-      clientSecret,
-    });
+    if (password !== confirmPasswordInput.value) return;
+    setEmail(address);
+    reset(address, password).catch(() => undefined);
   };
-
-  const handleCancel = () => {
-    window.location.reload();
-  };
-
-  const handleSubmitRequest = useCallback(
-    (authDict: AuthDict) => {
-      if (!formData) return;
-      const { password } = formData;
-      handleResetPassword(authDict, password);
-    },
-    [formData, handleResetPassword]
-  );
 
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
@@ -180,11 +142,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
           required
           outlined
         />
-        {passwordEmailState.status === AsyncStatus.Error && (
-          <FieldError
-            message={`${passwordEmailState.error.errcode}: ${passwordEmailState.error.data?.error}`}
-          />
-        )}
+        {emailRefused && <FieldError message={failureText(resetError, 'Failed to send email.')} />}
       </Box>
       <ConfirmPasswordMatch initialValue>
         {(match, doMatch, passRef, confPassRef) => (
@@ -221,12 +179,8 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
           </>
         )}
       </ConfirmPasswordMatch>
-      {resetPasswordError && (
-        <FieldError
-          message={`${resetPasswordError.errcode}: ${
-            resetPasswordError.data?.error ?? 'Failed to reset password.'
-          }`}
-        />
+      {resetError !== undefined && !emailRefused && (
+        <FieldError message={failureText(resetError, 'Failed to reset password.')} />
       )}
       <span data-spacing-node />
       <Button type="submit" variant="Primary" size="500">
@@ -235,32 +189,22 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         </Text>
       </Button>
 
-      {resetPasswordResult && <ResetPasswordComplete email={formData?.email} />}
+      {resetState.status === AsyncStatus.Success && resetState.data && (
+        <ResetPasswordComplete email={email} />
+      )}
 
-      {passwordEmailState.status === AsyncStatus.Success && formData && waitingToVerifyEmail && (
-        <UIAFlowOverlay currentStep={1} stepCount={1} onCancel={handleCancel}>
-          <EmailStageDialog
-            stageData={{
-              type: AuthType.Email,
-              errorCode: flowErrorCode,
-              error: flowError,
-              session: ongoingAuthData?.session,
-            }}
-            submitAuthDict={handleSubmitRequest}
-            email={formData.email}
-            clientSecret={formData.clientSecret}
-            requestEmailToken={passwordEmail}
-            emailTokenState={passwordEmailState}
-            onCancel={handleCancel}
-          />
+      {question && (
+        <UIAFlowOverlay currentStep={1} stepCount={1} onCancel={() => question.answer(null)}>
+          <Dialog data-testid="reset-password-stage">
+            <Box style={{ padding: config.space.S400 }} direction="Column">
+              <UiaStep question={question} action="sets your new password" email={email} />
+            </Box>
+          </Dialog>
         </UIAFlowOverlay>
       )}
 
       <Overlay
-        open={
-          passwordEmailState.status === AsyncStatus.Loading ||
-          resetPasswordState.status === AsyncStatus.Loading
-        }
+        open={resetState.status === AsyncStatus.Loading && !question}
         backdrop={<OverlayBackdrop />}
       >
         <OverlayCenter>
