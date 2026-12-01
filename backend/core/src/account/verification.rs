@@ -157,10 +157,21 @@ impl Verifications {
                 if own == Some(&*event.sender) || own != Some(&*content.to) {
                     return;
                 }
-                let request = client
-                    .encryption()
+                let encryption = client.encryption();
+                let mut request = encryption
                     .get_verification_request(&event.sender, &event.event_id)
                     .await;
+                if request.is_none() {
+                    // In a room just joined, the request can come before the
+                    // keys of the device that sent it. Our SDK fork sets it
+                    // aside and takes it in once they are fetched.
+                    if let Err(error) = encryption.request_user_identity(&event.sender).await {
+                        tracing::debug!(%error, "could not fetch the keys of the user who asks");
+                    }
+                    request = encryption
+                        .get_verification_request(&event.sender, &event.event_id)
+                        .await;
+                }
                 // A request the sync brings again, long after it was
                 // answered or gave up, is not asked anew.
                 if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
