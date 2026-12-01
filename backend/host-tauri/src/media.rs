@@ -54,11 +54,6 @@ pub(crate) const ANSWER_WITHIN: Option<Duration> = if cfg!(target_os = "android"
 } else {
     None
 };
-/// Whether the webview cuts the asked-for range out of the answer itself.
-/// Android's does (it skips to the range's first byte in the body it is
-/// given), so there the body of a range answer starts at the file's first
-/// byte and ends at the range's last.
-const WEBVIEW_SKIPS_TO_RANGE: bool = cfg!(target_os = "android");
 /// What a request that came too early is told to wait before asking again.
 const RETRY_AFTER_SECONDS: u64 = 1;
 /// The most one answer to a range request carries. Players ask for the
@@ -261,7 +256,7 @@ fn content_type(body: &[u8]) -> &'static str {
 
 /// The first byte range of a `Range` header, clamped to the body and, when
 /// it names its first byte, to [`MAX_RANGE`]. A range of the last `n` bytes
-/// is answered whole: Android's webview reads it against the body it gets.
+/// is answered whole.
 fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
@@ -340,21 +335,15 @@ fn failure_status(error: &BackendError) -> u16 {
 /// The answer to a body that was found, honoring `Range`. A decrypted body
 /// is never stored by the webview's cache, where it would sit on disk in
 /// the clear.
+///
+/// The body of a range answer is the range alone, on every platform.
+/// Android's webview skips to a range's first byte in the body it is given;
+/// wry (0.57 and later) puts that many bytes in front of a `206` body
+/// without ever reading them out, so the skip lands on the body's start.
 pub(crate) fn body_response(
     body: &[u8],
     range: Option<&str>,
     decrypted: bool,
-) -> Response<Vec<u8>> {
-    answer_body(body, range, decrypted, WEBVIEW_SKIPS_TO_RANGE)
-}
-
-/// [`body_response`], for a webview that does or does not skip to the
-/// range's first byte itself.
-fn answer_body(
-    body: &[u8],
-    range: Option<&str>,
-    decrypted: bool,
-    webview_skips: bool,
 ) -> Response<Vec<u8>> {
     let len = body.len();
     let ok = |status: u16| {
@@ -375,11 +364,7 @@ fn answer_body(
         None => ok(200).body(body.to_vec()).unwrap(),
         Some(Ok((start, end))) => ok(206)
             .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
-            .body(if webview_skips {
-                body[..=end].to_vec()
-            } else {
-                body[start..=end].to_vec()
-            })
+            .body(body[start..=end].to_vec())
             .unwrap(),
         Some(Err(())) => base(416)
             .header(header::CONTENT_RANGE, format!("bytes */{len}"))
@@ -588,39 +573,45 @@ mod tests {
     }
 
     #[test]
-    fn where_the_webview_skips_to_the_range_the_body_starts_at_the_file_start() {
+    fn what_androids_webview_makes_of_a_range_answer_is_the_range() {
         let len = MAX_RANGE * 2 + 10;
         let body: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        // What Android's webview does with the answer: skip to the first
-        // byte the request named.
+        // What reaches the page on Android. For `bytes=N-` and `bytes=N-M`,
+        // wry puts the Content-Range start's worth of bytes in front of a
+        // 206 body, and the webview skips to N, using up those bytes. For
+        // `bytes=-n` wry adds nothing and the webview skips to n bytes
+        // before the end of the body it is given.
         let delivered = |range: &str| {
-            let answer = answer_body(&body, Some(range), false, true);
-            let first: usize = range[6..].split('-').next().unwrap().parse().unwrap();
-            (
-                answer.status(),
-                answer.headers()[header::CONTENT_RANGE].clone(),
-                answer.body()[first..].to_vec(),
-            )
+            let answer = body_response(&body, Some(range), false);
+            assert_eq!(answer.status(), 206);
+            let spec = &range["bytes=".len()..];
+            let skip = if let Some(n) = spec.strip_prefix('-') {
+                answer.body().len() - n.parse::<usize>().unwrap()
+            } else {
+                let content_range = answer.headers()[header::CONTENT_RANGE].to_str().unwrap();
+                let prefix: usize = content_range["bytes ".len()..]
+                    .split('-')
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let first: usize = spec.split('-').next().unwrap().parse().unwrap();
+                assert_eq!(prefix, first);
+                first - prefix
+            };
+            answer.body()[skip..].to_vec()
         };
-        let (status, content_range, bytes) = delivered("bytes=100-199");
-        assert_eq!(status, 206);
-        assert_eq!(content_range, format!("bytes 100-199/{len}").as_str());
-        assert_eq!(bytes, &body[100..200]);
+        assert_eq!(delivered("bytes=100-199"), &body[100..200]);
         let start = MAX_RANGE + 7;
-        let (_, content_range, bytes) = delivered(&format!("bytes={start}-"));
-        let end = start + MAX_RANGE - 1;
-        assert_eq!(content_range, format!("bytes {start}-{end}/{len}").as_str());
-        assert_eq!(bytes, &body[start..=end]);
-        let (_, content_range, bytes) = delivered("bytes=0-");
         assert_eq!(
-            content_range,
-            format!("bytes 0-{}/{len}", MAX_RANGE - 1).as_str()
+            delivered(&format!("bytes={start}-")),
+            &body[start..start + MAX_RANGE]
         );
-        assert_eq!(bytes, &body[..MAX_RANGE]);
-        // Where the webview passes the answer on as it is, it carries the
-        // range only.
-        let plain = answer_body(&body, Some("bytes=100-199"), false, false);
-        assert_eq!(plain.body(), &body[100..200]);
+        assert_eq!(delivered("bytes=0-"), &body[..MAX_RANGE]);
+        assert_eq!(delivered("bytes=-20"), &body[len - 20..]);
+        // A seek deep into the file carries no more than one part.
+        let deep = body_response(&body, Some(&format!("bytes={}-", len - 30)), false);
+        assert_eq!(deep.body().len(), 30);
     }
 
     #[test]
