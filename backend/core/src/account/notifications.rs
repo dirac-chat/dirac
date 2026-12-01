@@ -27,7 +27,6 @@ use matrix_sdk::{
     sleep::sleep,
     sync::RoomUpdates,
 };
-use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
@@ -332,22 +331,14 @@ impl Active {
     }
 
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {
-        let mut feed = self.notifications.subscribe();
         emitter.snap(&None::<Notification>);
+        // Nothing of the first sync is announced (see `unread::sync_task`).
+        // The room list says it is loaded before that, from the store.
+        self.first_sync().await;
+        let mut feed = self.notifications.subscribe();
         loop {
             match feed.recv().await {
-                Ok(notification) => {
-                    // The first sync brings what happened while the app was
-                    // closed. The unread counts tell about that; announcing
-                    // every event of it would not.
-                    let loaded = matches!(
-                        self.room_list.loading_state().get(),
-                        RoomListLoadingState::Loaded { .. }
-                    );
-                    if loaded {
-                        emitter.snap(&Some(notification));
-                    }
-                }
+                Ok(notification) => emitter.snap(&Some(notification)),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return Ok(()),
             }

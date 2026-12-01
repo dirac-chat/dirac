@@ -1453,13 +1453,20 @@ pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Recei
             // Syncs of the encryption, which carry no rooms, do not count.
             Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
             Ok(updates) => {
+                // The first sync of a run brings what happened while the app
+                // was closed: the counts tell about that, and announcing every
+                // event of it would not. Its rooms reach this before the room
+                // list says the sync has been applied.
+                let live = active.has_synced();
                 forget_renamed(&active, &updates);
                 let touched = chases.take_in(&updates, |room_id| {
                     let room = active.client.get_room(room_id)?;
                     room.read_receipts().latest_active.map(|r| r.event_id)
                 });
                 let _ = chases.synced.send(Some(touched));
-                super::notifications::announce(&active, &updates).await;
+                if live {
+                    super::notifications::announce(&active, &updates).await;
+                }
             }
             Err(RecvError::Lagged(missed)) => {
                 // Counts that came with the missed syncs are not known: what

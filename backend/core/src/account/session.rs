@@ -61,6 +61,11 @@ fn has_synced(state: &RoomListState) -> bool {
 }
 
 impl Active {
+    /// Whether the first sync response of this run has been applied.
+    pub(super) fn has_synced(&self) -> bool {
+        has_synced(&self.sync.room_list_service().state().get())
+    }
+
     /// Waits until the first sync response of this run has been applied,
     /// and with it everything the homeserver has that the store had not.
     /// Never returns while the homeserver cannot be reached.

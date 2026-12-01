@@ -3318,6 +3318,126 @@ async fn a_room_is_muted_with_the_standard_push_rule() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_announces_only_what_comes_after_it() {
+    const AWAY: usize = 5;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    // The writer stays up while the reader's device is off.
+    let writer_dir = data_dir("restart-writer");
+    let writer_backend = start(&writer_dir).await;
+    let mut there = Ui::connect(&writer_backend);
+    let writer = login(&mut there, &homeserver, &accounts[0]).await;
+
+    let dir = data_dir("restart-reader");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&writer),
+            CreateRoomParams {
+                request: json!({ "name": "Night shift", "invite": [me.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let writer_rooms = there.subscribe::<p::Rooms>(Some(&writer), Empty {}).await;
+    there
+        .wait(writer_rooms, "the reader in the room", |r| {
+            (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+    // Every message in the room notifies.
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifySilent;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+
+    let say = async |there: &mut Ui, body: String| -> String {
+        let txn = dirac_core::util::random_id();
+        let event = there
+            .request::<p::RawRequest>(
+                Some(&writer),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": body })),
+                },
+            )
+            .await;
+        event["event_id"].as_str().unwrap().to_owned()
+    };
+    let announced = std::cell::RefCell::new(Vec::<Value>::new());
+    let heard = |r: &support::Replica, event_id: &str| -> Option<()> {
+        let value = &r.value;
+        let mut announced = announced.borrow_mut();
+        if value["roomId"] == room_id.as_str() && !announced.contains(value) {
+            announced.push(value.clone());
+        }
+        announced
+            .iter()
+            .any(|n| n["eventId"] == event_id)
+            .then_some(())
+    };
+
+    // While the device is up, a message is announced.
+    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let before = say(&mut there, "before the night".to_owned()).await;
+    ui.wait(notifications, "the message while up", |r| heard(r, &before))
+        .await;
+
+    // What comes while it is off is counted after a restart, and not
+    // announced: the first sync brings it all at once.
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    for index in 0..AWAY {
+        say(&mut there, format!("while away {index}")).await;
+    }
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "what came while away to be counted", |r| {
+        // The message from before the restart is unread too.
+        (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
+    })
+    .await;
+    let after = say(&mut there, "after the night".to_owned()).await;
+    ui.wait(notifications, "the message after the restart", |r| {
+        heard(r, &after)
+    })
+    .await;
+    let bodies: Vec<Value> = announced
+        .borrow()
+        .iter()
+        .map(|n| n["content"]["body"].clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![json!("before the night"), json!("after the night")],
+        "only what came while the device was up is announced"
+    );
+}
+
 async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
     ui.try_request::<p::RawRequest>(
         Some(account),
