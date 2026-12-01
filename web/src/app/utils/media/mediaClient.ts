@@ -111,6 +111,24 @@ const NATIVE_PATIENCE_MS = 10 * 60_000;
  */
 const WHOLE_REFUSED = 413;
 
+/**
+ * The largest file put together in the page from ranges, for a reader that
+ * needs it whole (a picture, a PDF, a text file). Every part and then the
+ * whole sit in the page's memory together, so a file this size takes about
+ * twice that while it is assembled: 64 MiB keeps that near the size of the
+ * largest answer the backend gives whole (32 MiB) times four, which an
+ * Android renderer holds, while pictures and documents people send are far
+ * smaller. A larger file is refused as {@link MEDIA_TOO_LARGE}, and the user
+ * saves it instead.
+ */
+export const ASSEMBLE_LIMIT = 64 * 1024 * 1024;
+
+/** The status of a file too large to be read whole in the page. */
+export const MEDIA_TOO_LARGE = 413;
+
+const tooLarge = (): Response =>
+  new Response(null, { status: MEDIA_TOO_LARGE, statusText: 'too large to preview' });
+
 const hasRange = (init: RequestInit): boolean => new Headers(init.headers).has('Range');
 
 /** The start and size a `Content-Range` answer states. */
@@ -144,6 +162,7 @@ const fetchInRanges = async (
     if (!range || range.start !== offset) {
       return new Response(null, { status: 502, statusText: 'unexpected range' });
     }
+    if (range.total > ASSEMBLE_LIMIT) return tooLarge();
     // eslint-disable-next-line no-await-in-loop
     const part = await response.blob();
     if (part.size === 0) return new Response(null, { status: 502, statusText: 'empty range' });
@@ -176,6 +195,9 @@ export const fetchNative = async (
     !hasRange(init) &&
     (init.method ?? 'GET').toUpperCase() === 'GET'
   ) {
+    // The backend says how large the file is when it knows: one too large
+    // to assemble is not asked for at all.
+    if (Number(response.headers.get('Dirac-Size')) > ASSEMBLE_LIMIT) return tooLarge();
     return fetchInRanges(src, init, (part) => fetchNative(src, part, until));
   }
   const retryAfter = Number(response.headers.get('Retry-After'));

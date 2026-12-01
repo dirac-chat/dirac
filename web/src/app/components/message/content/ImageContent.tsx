@@ -32,7 +32,12 @@ import {
   isAnimatedImageSource,
   isDefinitelyStaticImageMimeType,
 } from '../../../utils/mimeTypes';
-import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
+import {
+  MediaTooLargeError,
+  downloadDecryptedMedia,
+  downloadMedia,
+  mxcUrlToHttp,
+} from '../../../utils/matrix';
 import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../../utils/media-cache';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
@@ -415,6 +420,11 @@ export const ImageContent = as<'div', ImageContentProps>(
     const requestFailed = cachedPack
       ? packDisplay.error
       : pendingKey === requestKey && srcState.status === AsyncStatus.Error;
+    const tooLargeToShow =
+      !cachedPack &&
+      pendingKey === requestKey &&
+      srcState.status === AsyncStatus.Error &&
+      srcState.error instanceof MediaTooLargeError;
     const srcForCurrent = cachedPack ? packDisplay.src : successForCurrent ?? resolvedForCurrent;
     const resolvedBytesForCurrent =
       resolved?.key === requestKey && typeof resolved.bytes === 'number'
@@ -597,7 +607,12 @@ export const ImageContent = as<'div', ImageContentProps>(
             <Spinner variant="Secondary" />
           </Box>
         )}
-        {(error || requestFailed) && !srcForCurrent && (
+        {tooLargeToShow && !srcForCurrent && (
+          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+            <Text size="T300">Too large to preview</Text>
+          </Box>
+        )}
+        {(error || requestFailed) && !tooLargeToShow && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

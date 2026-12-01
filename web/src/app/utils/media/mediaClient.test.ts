@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ASSEMBLE_LIMIT,
+  MEDIA_TOO_LARGE,
   fetchNative,
   isNativeMediaAddress,
   mayRetryOutsideWebview,
@@ -209,6 +211,31 @@ test('a file too large to be answered whole is asked for in ranges', async () =>
       return new Response(null, { status: calls === 1 ? 413 : 404 });
     }) as typeof fetch;
     assert.equal((await fetchNative(src)).status, 404);
+
+    // A file too large to put together in the page is refused: at once when
+    // the backend says its size, after the first range otherwise.
+    ranges.length = 0;
+    globalThis.fetch = (async (_input: string, init?: RequestInit) => {
+      ranges.push(new Headers(init?.headers).get('Range'));
+      return new Response(null, {
+        status: 413,
+        headers: { 'Dirac-Size': String(ASSEMBLE_LIMIT + 1) },
+      });
+    }) as typeof fetch;
+    assert.equal((await fetchNative(src)).status, MEDIA_TOO_LARGE);
+    assert.deepEqual(ranges, [null]);
+    ranges.length = 0;
+    globalThis.fetch = (async (_input: string, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get('Range');
+      ranges.push(range);
+      if (!range) return new Response(null, { status: 413 });
+      return new Response(new Uint8Array(10), {
+        status: 206,
+        headers: { 'Content-Range': `bytes 0-9/${ASSEMBLE_LIMIT + 1}` },
+      });
+    }) as typeof fetch;
+    assert.equal((await fetchNative(src)).status, MEDIA_TOO_LARGE);
+    assert.deepEqual(ranges, [null, 'bytes=0-']);
   } finally {
     globalThis.fetch = realFetch;
     globals.window = before;

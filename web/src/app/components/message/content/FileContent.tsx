@@ -11,12 +11,26 @@ import {
   getFileNameExt,
   mimeTypeToExt,
 } from '../../../utils/mimeTypes';
-import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
+import {
+  MediaTooLargeError,
+  downloadDecryptedMedia,
+  downloadMedia,
+  mxcUrlToHttp,
+} from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
+
+/** For a file too large to read in the page: it can only be downloaded. */
+const renderTooLarge = () => (
+  <Button variant="Secondary" fill="Soft" radii="300" size="400" disabled>
+    <Text size="B400" truncate>
+      Too large to preview
+    </Text>
+  </Button>
+);
 
 const renderErrorButton = (retry: () => void, text: string) => (
   <TooltipProvider
@@ -46,6 +60,9 @@ const renderErrorButton = (retry: () => void, text: string) => (
     )}
   </TooltipProvider>
 );
+
+const renderFailure = (error: unknown, retry: () => void, text: string) =>
+  error instanceof MediaTooLargeError ? renderTooLarge() : renderErrorButton(retry, text);
 
 type RenderTextViewerProps = {
   name: string;
@@ -95,7 +112,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
         </AttachmentViewerOverlay>
       )}
       {textState.status === AsyncStatus.Error ? (
-        renderErrorButton(loadText, 'Open File')
+        renderFailure(textState.error, loadText, 'Open File')
       ) : (
         <Button
           variant="Secondary"
@@ -165,7 +182,7 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
         </AttachmentViewerOverlay>
       )}
       {pdfState.status === AsyncStatus.Error ? (
-        renderErrorButton(loadPdf, 'Open PDF')
+        renderFailure(pdfState.error, loadPdf, 'Open PDF')
       ) : (
         <Button
           variant="Secondary"
@@ -214,6 +231,7 @@ export function DownloadFile({ body, mimeType, url, info, encInfo }: DownloadFil
       stableId: mediaStableId(encInfo, url),
       nameUrl: url,
       kind: 'file',
+      size: info.size,
     });
   };
 

@@ -12,7 +12,13 @@ import {
   RoomMember,
 } from 'matrix-js-sdk';
 import to from 'await-to-js';
-import { MediaClient, fetchNative, nativeDecryptingSrc } from './media/mediaClient';
+import {
+  MEDIA_TOO_LARGE,
+  MediaClient,
+  fetchNative,
+  isNativeMediaSrc,
+  nativeDecryptingSrc,
+} from './media/mediaClient';
 import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
@@ -277,6 +283,17 @@ export const tokenForSameOrigin = (
   }
 };
 
+/**
+ * A file too large to be read whole in the page (see `ASSEMBLE_LIMIT`): it
+ * can be saved, not previewed.
+ */
+export class MediaTooLargeError extends Error {
+  constructor() {
+    super('Too large to preview');
+    this.name = 'MediaTooLargeError';
+  }
+}
+
 export const downloadMedia = async (
   src: string,
   accessToken?: string | null,
@@ -287,6 +304,7 @@ export const downloadMedia = async (
     headers.Authorization = `Bearer ${accessToken}`;
   }
   const res = await fetchNative(src, { method: 'GET', headers, signal });
+  if (res.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src)) throw new MediaTooLargeError();
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
   const blob = await res.blob();
   return blob;
