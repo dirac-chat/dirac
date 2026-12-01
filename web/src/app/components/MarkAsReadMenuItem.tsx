@@ -1,7 +1,9 @@
-import React, { ComponentProps, useState } from 'react';
+import React, { ComponentProps, useEffect, useRef } from 'react';
+import { useAtom } from 'jotai';
 import { Icon, Icons, MenuItem, Spinner, Text, color, config } from 'folds';
 import { useMarkAsRead } from '../hooks/useMarkAsRead';
-import { markAsReadFailure } from '../utils/markRoomsRead';
+import { markAsReadFailure, roomSetKey } from '../utils/markRoomsRead';
+import { markingReadAtom } from '../state/markingRead';
 
 type MarkAsReadMenuItemProps = Omit<
   ComponentProps<typeof MenuItem>,
@@ -13,24 +15,41 @@ type MarkAsReadMenuItemProps = Omit<
 
 /**
  * "Mark as Read" for a list of rooms. The menu stays open until every room
- * is marked, and says so when some could not be; clicking again retries.
+ * is marked, and says so when some could not be; clicking again retries. The
+ * operation outlives the menu: opened again meanwhile, the menu shows it
+ * running.
  */
 export function MarkAsReadMenuItem({ roomIds, requestClose, ...props }: MarkAsReadMenuItemProps) {
   const markAsRead = useMarkAsRead();
-  const [marking, setMarking] = useState(false);
-  const [error, setError] = useState<string>();
+  const [operations, setOperations] = useAtom(markingReadAtom);
+  const key = roomSetKey(roomIds);
+  const operation = operations[key];
+  const marking = operation?.running ?? false;
+
+  // The operation this menu saw running ended with every room marked.
+  const sawRunning = useRef(marking);
+  useEffect(() => {
+    if (marking) {
+      sawRunning.current = true;
+    } else if (sawRunning.current && !operation) {
+      sawRunning.current = false;
+      requestClose();
+    }
+  }, [marking, operation, requestClose]);
 
   const handleClick = async () => {
     if (marking || props.disabled || props['aria-disabled']) return;
-    setMarking(true);
-    setError(undefined);
+    setOperations((all) => ({ ...all, [key]: { running: true } }));
     const failed = await markAsRead(roomIds);
-    setMarking(false);
-    if (failed.length === 0) {
-      requestClose();
-      return;
-    }
-    setError(markAsReadFailure(failed.length, roomIds.length));
+    setOperations((all) => {
+      const rest = { ...all };
+      delete rest[key];
+      if (failed.length === 0) return rest;
+      return {
+        ...rest,
+        [key]: { running: false, error: markAsReadFailure(failed.length, roomIds.length) },
+      };
+    });
   };
 
   return (
@@ -50,13 +69,13 @@ export function MarkAsReadMenuItem({ roomIds, requestClose, ...props }: MarkAsRe
           Mark as Read
         </Text>
       </MenuItem>
-      {error && (
+      {operation?.error && (
         <Text
           role="alert"
           size="T200"
           style={{ color: color.Critical.Main, padding: `0 ${config.space.S200}` }}
         >
-          {error}
+          {operation.error}
         </Text>
       )}
     </>

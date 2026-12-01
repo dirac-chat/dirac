@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { markAsReadFailure, markRoomsRead } from './markRoomsRead';
+import { markAsReadFailure, markRoomsRead, roomSetKey } from './markRoomsRead';
 
 test('the rooms that could not be marked are the ones reported', async () => {
   const marked: string[] = [];
@@ -25,6 +25,31 @@ test('a room that fails before it is sent is reported too', async () => {
 
 test('nothing to mark is no failure', async () => {
   assert.deepEqual(await markRoomsRead([], () => Promise.reject(new Error('unused'))), []);
+});
+
+test('only so many rooms are marked at once', async () => {
+  const rooms = Array.from({ length: 10 }, (_, i) => `!${i}:example.org`);
+  let running = 0;
+  let most = 0;
+  const failed = await markRoomsRead(
+    rooms,
+    async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1);
+      });
+      running -= 1;
+    },
+    3
+  );
+  assert.deepEqual(failed, []);
+  assert.equal(most, 3);
+});
+
+test('a set of rooms is one operation in any order', () => {
+  assert.equal(roomSetKey(['!b:x', '!a:x']), roomSetKey(['!a:x', '!b:x']));
+  assert.notEqual(roomSetKey(['!a:x']), roomSetKey(['!a:x', '!b:x']));
 });
 
 test('the message says how many rooms stayed unread', () => {
