@@ -1,5 +1,19 @@
-import React, { useCallback } from 'react';
-import { Box, Text } from 'folds';
+import React, { useCallback, useState } from 'react';
+import { FocusTrap } from 'focus-trap-react';
+import {
+  Box,
+  Button,
+  Dialog,
+  Header,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
+  Text,
+  config,
+} from 'folds';
+import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
+import { isDesktopApp } from '../../../utils/desktop';
+import { stopPropagation } from '../../../utils/keyboard';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -12,6 +26,7 @@ import {
   LoginError,
   LoginFailure,
   loginWithSso,
+  loginWithSsoInApp,
   rateLimitedMessage,
   useLoginComplete,
 } from './loginUtil';
@@ -38,10 +53,69 @@ type BrowserSSOLoginProps = {
   saveScreenSpace?: boolean;
 };
 
+type ProxyChoiceProps = {
+  onBrowser: () => void;
+  onInApp: () => void;
+  onCancel: () => void;
+};
+/**
+ * Asks where to sign on when the app goes through a proxy: the system's
+ * browser does not.
+ */
+function ProxyChoice({ onBrowser, onInApp, onCancel }: ProxyChoiceProps) {
+  return (
+    <Overlay open backdrop={<OverlayBackdrop />}>
+      <OverlayCenter>
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: onCancel,
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Dialog variant="Surface" data-testid="sso-proxy-choice">
+            <Header
+              style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
+              variant="Surface"
+              size="500"
+            >
+              <Box grow="Yes">
+                <Text size="H4">Single Sign-On and Your Proxy</Text>
+              </Box>
+            </Header>
+            <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
+              <Text size="T300">
+                Your web browser does not use the proxy you set in Dirac. If you sign in there, your
+                homeserver and the sign-in provider see your own IP address.
+              </Text>
+              <Text size="T300">
+                A sign-in window inside Dirac uses the proxy. It keeps no cookies, so you sign in to
+                the provider again there even if your browser is signed in already.
+              </Text>
+              <Button variant="Primary" onClick={onInApp}>
+                <Text size="B400">Sign In Inside Dirac</Text>
+              </Button>
+              <Button variant="Secondary" fill="Soft" onClick={onBrowser}>
+                <Text size="B400">Use My Browser Anyway</Text>
+              </Button>
+              <Button variant="Secondary" fill="None" onClick={onCancel}>
+                <Text size="B400">Cancel</Text>
+              </Button>
+            </Box>
+          </Dialog>
+        </FocusTrap>
+      </OverlayCenter>
+    </Overlay>
+  );
+}
+
 /**
  * Single sign-on in the system's browser, for the desktop and mobile apps:
  * the backend opens the browser, the homeserver sends it back to the
- * backend, and the app logs in. The page stays where it is meanwhile.
+ * backend, and the app logs in. The page stays where it is meanwhile. With
+ * a proxy set, which the browser does not use, the user may sign on in a
+ * window of the app instead.
  */
 export function BrowserSSOLogin({
   providers,
@@ -53,12 +127,31 @@ export function BrowserSSOLogin({
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
 
-  const [loginState, startLogin] = useAsyncCallback<string, LoginFailure, [string | undefined]>(
+  const settings = useDesktopSettings();
+  const proxied = isDesktopApp() && !!settings?.activeProxyUrl;
+  // The provider picked while the user chooses where to sign on.
+  const [choosing, setChoosing] = useState<{ idpId?: string }>();
+
+  const [loginState, startLogin] = useAsyncCallback<
+    string,
+    LoginFailure,
+    [string | undefined, boolean]
+  >(
     useCallback(
-      (idpId) => loginWithSso(backend, account, server, idpId, displayName, action),
+      (idpId, inApp) =>
+        inApp
+          ? loginWithSsoInApp(backend, account, server, idpId, displayName, action)
+          : loginWithSso(backend, account, server, idpId, displayName, action),
       [backend, account, server, displayName, action]
     )
   );
+  const [inApp, setInApp] = useState(false);
+  const start = (idpId: string | undefined, inAppWindow: boolean) => {
+    setChoosing(undefined);
+    setInApp(inAppWindow);
+    // The state carries the error; the rejection has no other consumer.
+    startLogin(idpId, inAppWindow).catch(() => undefined);
+  };
   useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
 
   let failure: string | undefined;
@@ -74,16 +167,25 @@ export function BrowserSSOLogin({
       <SSOLogin
         providers={providers}
         onStart={(idpId) => {
-          // The state carries the error; the rejection has no other consumer.
-          startLogin(idpId).catch(() => undefined);
+          if (proxied) setChoosing({ idpId });
+          else start(idpId, false);
         }}
         iconUrl={iconUrl}
         saveScreenSpace={saveScreenSpace}
       />
       {loginState.status === AsyncStatus.Loading && (
         <Text size="T300" align="Center" data-testid="sso-in-browser">
-          Continue in your browser. Dirac carries on here once you have signed in there.
+          {inApp
+            ? 'Continue in the sign-in window. Dirac carries on here once you have signed in there.'
+            : 'Continue in your browser. Dirac carries on here once you have signed in there.'}
         </Text>
+      )}
+      {choosing && (
+        <ProxyChoice
+          onInApp={() => start(choosing.idpId, true)}
+          onBrowser={() => start(choosing.idpId, false)}
+          onCancel={() => setChoosing(undefined)}
+        />
       )}
       {failure && <LoginTokenError message={failure} />}
     </Box>

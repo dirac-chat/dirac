@@ -59,6 +59,7 @@ fn main() {
             desktop::set_proxy_url,
             desktop::set_calls_disabled,
             desktop::restart_app,
+            desktop::sso_in_app,
         ])
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)

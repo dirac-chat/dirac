@@ -14,7 +14,7 @@ use tauri::{
         CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem,
     },
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Emitter, Manager, State, Url, Window, WindowEvent,
+    App, AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
@@ -583,6 +583,76 @@ fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
     effective_proxy_url(&settings)
 }
 
+/// The launch proxy as the webview takes it, for a window opened later.
+fn launch_proxy_for_webview() -> Option<Url> {
+    let raw = LAUNCH_PROXY_URL.get()?.as_deref()?;
+    parse_proxy_url(raw).ok().map(webview_proxy_url)
+}
+
+/// The label of the window single sign-on runs in when it must use the
+/// app's proxy.
+const SSO_WINDOW_LABEL: &str = "sso";
+
+/// Whether a navigation of the single sign-on window is the homeserver
+/// sending it back to the app: then the login token it carries, if any.
+/// That navigation never happens, so the token goes nowhere else.
+fn sso_return(url: &Url, back: &Url) -> Option<Option<String>> {
+    let same = url.scheme() == back.scheme()
+        && url.host_str() == back.host_str()
+        && url.port_or_known_default() == back.port_or_known_default()
+        && url.path() == back.path();
+    same.then(|| {
+        url.query_pairs()
+            .find(|(key, _)| key == "loginToken")
+            .map(|(_, token)| token.into_owned())
+    })
+}
+
+/// Single sign-on in a window of the app, which uses the app's proxy, unlike
+/// the system browser. Opens `url`, the homeserver's sign-on page, and
+/// resolves to the login token once the homeserver sends the window back to
+/// `back`. The window keeps nothing (no cookies) once it closes. Fails when
+/// the user closes it first.
+#[tauri::command]
+pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<String, String> {
+    let url = Url::parse(&url).map_err(|err| format!("invalid sign-on address: {err}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("the sign-on address is not a web address".to_owned());
+    }
+    let back = Url::parse(&back).map_err(|err| format!("invalid return address: {err}"))?;
+    // A sign-on started again replaces the one before.
+    if let Some(previous) = app.get_webview_window(SSO_WINDOW_LABEL) {
+        let _ = previous.destroy();
+    }
+    let (done, mut finished) = tauri::async_runtime::channel::<Option<String>>(1);
+    let returned = done.clone();
+    let mut builder = WebviewWindowBuilder::new(&app, SSO_WINDOW_LABEL, WebviewUrl::External(url))
+        .title("Single Sign-On")
+        .inner_size(520.0, 720.0)
+        .incognito(true)
+        .on_navigation(move |navigation| match sso_return(navigation, &back) {
+            Some(token) => {
+                let _ = returned.try_send(token);
+                false
+            }
+            None => true,
+        });
+    if let Some(proxy) = launch_proxy_for_webview() {
+        builder = builder.proxy_url(proxy);
+    }
+    let window = builder
+        .build()
+        .map_err(|err| format!("opening the sign-on window: {err}"))?;
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            let _ = done.try_send(None);
+        }
+    });
+    let token = finished.recv().await.flatten();
+    let _ = window.destroy();
+    token.ok_or_else(|| "the sign-on window closed before signing in".to_owned())
+}
+
 /// The launch proxy for native (reqwest-based) clients: the backend and the
 /// updater. Keeps the raw scheme: socks5h means proxy-side DNS to reqwest.
 pub fn launch_proxy_for_native() -> Option<Url> {
@@ -874,4 +944,31 @@ fn build_tray(
         toggle_visibility_item,
         close_to_tray_item,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_on_window_stops_where_the_homeserver_sends_it_back() {
+        let back = Url::parse("http://127.0.0.1/dirac-sso/abc").unwrap();
+        let returned =
+            Url::parse("http://127.0.0.1/dirac-sso/abc?loginToken=a%20token&other=1").unwrap();
+        assert_eq!(
+            sso_return(&returned, &back),
+            Some(Some("a token".to_owned()))
+        );
+        let without = Url::parse("http://127.0.0.1:80/dirac-sso/abc").unwrap();
+        assert_eq!(sso_return(&without, &back), Some(None));
+        for elsewhere in [
+            "http://127.0.0.1/dirac-sso/abcd?loginToken=x",
+            "http://127.0.0.1:8080/dirac-sso/abc?loginToken=x",
+            "https://127.0.0.1/dirac-sso/abc?loginToken=x",
+            "https://idp.example/login?next=http://127.0.0.1/dirac-sso/abc",
+        ] {
+            let url = Url::parse(elsewhere).unwrap();
+            assert_eq!(sso_return(&url, &back), None, "{elsewhere}");
+        }
+    }
 }

@@ -18,6 +18,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With Dirac open in several tabs, a message is announced once, by the tab in front, instead of once per tab.
 - The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port.
 - Single sign-on in the desktop and Android apps happens in your web browser, which hands you back to the app once you are signed in.
+- With a proxy set in the desktop app, single sign-on first asks where to sign in, because your web browser does not use Dirac's proxy: in a window inside Dirac, which does, or in your browser anyway.
 - Unread counts are worked out once for all open tabs. A muted room shows nothing, every message in a direct chat counts as a mention, a mention in a room where mentions are turned off is not counted, and replies in a thread count toward their room. After time offline, or when many messages arrive at once, a room counts everything you have not read, not only the latest messages; on some homeservers the count climbs to the full number over a few seconds, but it never goes back down on the way.
 - A message that names the whole room (@room) counts as a mention only when its sender may notify the whole room, as the room's power levels set.
 - Settings changed in one tab now take effect in Dirac's other open tabs at once, so an older tab can no longer undo them.

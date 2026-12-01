@@ -189,6 +189,14 @@ export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettin
 
 export const restartApp = async (): Promise<void> => invoke('restart_app');
 
+/**
+ * Single sign-on in a window of the desktop app, which uses the app's proxy:
+ * opens `url` and resolves to the login token once the homeserver sends the
+ * window back to `back`. Rejects when the window is closed first.
+ */
+export const ssoInApp = (url: string, back: string): Promise<string> =>
+  invoke<string>('sso_in_app', { url, back });
+
 // --- Desktop settings store --------------------------------------------------
 // Single source of truth for the desktop settings on the web side: one fetch
 // (retried — it guards privacy enforcement) plus one process-lifetime event

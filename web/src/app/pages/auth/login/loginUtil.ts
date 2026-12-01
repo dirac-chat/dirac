@@ -12,6 +12,7 @@ import { getHomePath } from '../../pathUtils';
 import { AppBackend, waitForAccount } from '../../../state/backend';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { tryAgainIn } from '../tryAgainIn';
+import { ssoInApp } from '../../../utils/desktop';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -179,6 +180,36 @@ export const loginWithSso = async (
   } catch (error) {
     throw toLoginFailure(error);
   }
+};
+
+/**
+ * Single sign-on in a window of the desktop app, which uses the app's proxy
+ * where the system browser would not: the window stops where the homeserver
+ * sends it back, and the token it carries logs in.
+ */
+export const loginWithSsoInApp = async (
+  backend: AppBackend,
+  account: string,
+  server: string,
+  idpId: string | undefined,
+  deviceName: string,
+  action?: SsoAction
+): Promise<string> => {
+  // Never loaded: the window stops there.
+  const back = `http://127.0.0.1/dirac-sso/${crypto.randomUUID()}`;
+  let token: string;
+  try {
+    const { url } = await backend.client.request(
+      'auth.ssoUrl',
+      { server, redirectUrl: back, idpId, action },
+      account
+    );
+    token = await ssoInApp(url, back);
+  } catch (error) {
+    if (error instanceof BackendError) throw toLoginFailure(error);
+    throw new LoginFailure(LoginError.Cancelled);
+  }
+  return loginWithToken(backend, account, server, token, deviceName);
 };
 
 /** Opens the app once the account that just logged in is ready. */
