@@ -38,7 +38,12 @@ fn from_http(error: &HttpError) -> BackendError {
                         Some(RetryAfter::Delay(delay)) => {
                             Some(delay.as_millis().min(u32::MAX as u128) as u32)
                         }
-                        _ => None,
+                        // A `Retry-After` header with a date.
+                        Some(RetryAfter::DateTime(when)) => Some(
+                            when.duration_since(matrix_sdk::ruma::time::SystemTime::now())
+                                .map_or(0, |delay| delay.as_millis().min(u32::MAX as u128) as u32),
+                        ),
+                        None => None,
                     },
                     _ => None,
                 };

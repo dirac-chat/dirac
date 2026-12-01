@@ -6,14 +6,22 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
-import { LoginError, LoginFailure, loginWithSso, useLoginComplete } from './loginUtil';
+import {
+  ALREADY_SIGNED_IN_MESSAGE,
+  LoginError,
+  LoginFailure,
+  loginWithSso,
+  rateLimitedMessage,
+  useLoginComplete,
+} from './loginUtil';
 
 const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.Forbidden]: 'The homeserver did not accept the sign-in.',
   [LoginError.UserDeactivated]: 'This account has been deactivated.',
   [LoginError.InvalidRequest]: 'Failed to login. Part of your request data is invalid.',
-  [LoginError.RateLimited]:
-    'Failed to login. Your login request has been rate-limited by server, Please try after some time.',
+  // Said with the time to wait, below.
+  [LoginError.RateLimited]: undefined,
+  [LoginError.AlreadySignedIn]: ALREADY_SIGNED_IN_MESSAGE,
   [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
   [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
   [LoginError.ServerNotAllowed]: undefined,
@@ -45,8 +53,13 @@ export function BrowserSSOLogin({ providers, iconUrl, saveScreenSpace }: Browser
   );
   useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
 
-  const failure =
-    loginState.status === AsyncStatus.Error ? FAILURES[loginState.error.errcode] : undefined;
+  let failure: string | undefined;
+  if (loginState.status === AsyncStatus.Error) {
+    failure =
+      loginState.error.errcode === LoginError.RateLimited
+        ? rateLimitedMessage(loginState.error)
+        : FAILURES[loginState.error.errcode];
+  }
 
   return (
     <Box direction="Column" gap="400">

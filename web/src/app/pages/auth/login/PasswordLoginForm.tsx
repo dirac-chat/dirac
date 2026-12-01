@@ -30,10 +30,12 @@ import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
+  ALREADY_SIGNED_IN_MESSAGE,
   LoginError,
   LoginFailure,
   PasswordLogin,
   loginWithPassword,
+  rateLimitedMessage,
   useLoginComplete,
 } from './loginUtil';
 import { PasswordInput } from '../../../components/password-input';
@@ -211,7 +213,10 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
                 <FieldError message="Failed to login. Part of your request data is invalid." />
               )}
               {loginState.error.errcode === LoginError.RateLimited && (
-                <FieldError message="Failed to login. Your login request has been rate-limited by server, Please try after some time." />
+                <FieldError message={rateLimitedMessage(loginState.error)} />
+              )}
+              {loginState.error.errcode === LoginError.AlreadySignedIn && (
+                <FieldError message={ALREADY_SIGNED_IN_MESSAGE} />
               )}
               {loginState.error.errcode === LoginError.UnsupportedServer && (
                 <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />

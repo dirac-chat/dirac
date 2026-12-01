@@ -227,7 +227,7 @@ impl Inner {
         if let Some(account) = accounts.get(slot) {
             return account.clone();
         }
-        let account = AccountBackend::new(self.host.clone(), slot);
+        let account = AccountBackend::new(self.host.clone(), slot, self.app.clone());
         accounts.insert(slot.to_owned(), account.clone());
 
         let app = self.app.clone();

@@ -11,6 +11,7 @@ import {
 import { getHomePath } from '../../pathUtils';
 import { AppBackend, waitForAccount } from '../../../state/backend';
 import { useAppBackend } from '../../../components/BackendLoader';
+import { tryAgainIn } from '../tryAgainIn';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -20,6 +21,8 @@ export enum LoginError {
   UserDeactivated = 'UserDeactivated',
   InvalidRequest = 'InvalidRequest',
   RateLimited = 'RateLimited',
+  /** This device has the account signed in already. */
+  AlreadySignedIn = 'AlreadySignedIn',
   /** Single sign-on in the browser was given up, or took too long. */
   Cancelled = 'Cancelled',
   Unknown = 'Unknown',
@@ -29,21 +32,35 @@ export enum LoginError {
 export class LoginFailure extends Error {
   readonly errcode: LoginError;
 
-  constructor(errcode: LoginError) {
+  /** How long the homeserver wants the next attempt to wait, when it says. */
+  readonly retryAfterMs?: number;
+
+  constructor(errcode: LoginError, retryAfterMs?: number) {
     super(errcode);
     this.name = 'LoginFailure';
     this.errcode = errcode;
+    this.retryAfterMs = retryAfterMs;
   }
 }
+
+
+/** What the forms say when the homeserver limited the attempts. */
+export const rateLimitedMessage = (failure: LoginFailure): string =>
+  `Too many attempts to log in. ${tryAgainIn(failure.retryAfterMs)}`;
+
+export const ALREADY_SIGNED_IN_MESSAGE = 'This account is already signed in on this device.';
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
+  if (error.code === 'conflict') return new LoginFailure(LoginError.AlreadySignedIn);
   const status = error.matrix?.status;
   if (status === 400) return new LoginFailure(LoginError.InvalidRequest);
-  if (status === 429) return new LoginFailure(LoginError.RateLimited);
+  if (status === 429) {
+    return new LoginFailure(LoginError.RateLimited, error.matrix?.retryAfterMs);
+  }
   if (error.errcode === ErrorCode.M_USER_DEACTIVATED) {
     return new LoginFailure(LoginError.UserDeactivated);
   }

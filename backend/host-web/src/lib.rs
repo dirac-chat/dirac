@@ -17,7 +17,8 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use dirac_core::{
-    AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession, app::pending_key,
+    AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession, account::Claims,
+    app::pending_key,
 };
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
@@ -175,6 +176,85 @@ enum Bus {
     Wiped {
         slot: String,
     },
+    /// An account asks the hub to record which user it is signed in as.
+    Claim {
+        slot: String,
+        nonce: u32,
+        user_id: String,
+    },
+    /// An account gives its user up.
+    Release {
+        slot: String,
+        nonce: u32,
+    },
+    /// The hub's answer to `Claim` or `Release`.
+    Claimed {
+        slot: String,
+        nonce: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<BackendError>,
+    },
+}
+
+/// How long an account waits for the hub to answer a claim.
+const CLAIM_PATIENCE: Duration = Duration::from_secs(10);
+
+/// An account's claims, made through the hub, which keeps the registry.
+struct BusClaims {
+    channel: RefCell<std::rc::Weak<Channel>>,
+    next: std::cell::Cell<u32>,
+    waiting: RefCell<HashMap<u32, oneshot::Sender<Option<BackendError>>>>,
+}
+
+impl BusClaims {
+    async fn ask(&self, message: impl FnOnce(u32) -> Bus) -> Result<(), BackendError> {
+        let nonce = self.next.get();
+        self.next.set(nonce.wrapping_add(1));
+        let (answer, answered) = oneshot::channel();
+        self.waiting.borrow_mut().insert(nonce, answer);
+        match self.channel.borrow().upgrade() {
+            Some(channel) => channel.post(&message(nonce)),
+            None => return Err(BackendError::internal("the account's worker is closing")),
+        }
+        let timeout = sleep(CLAIM_PATIENCE);
+        pin_mut!(answered, timeout);
+        match select(answered, timeout).await {
+            Either::Left((Ok(None), _)) => Ok(()),
+            Either::Left((Ok(Some(error)), _)) => Err(error),
+            Either::Left((Err(_), _)) | Either::Right(_) => {
+                self.waiting.borrow_mut().remove(&nonce);
+                Err(BackendError::internal(
+                    "the account registry did not answer",
+                ))
+            }
+        }
+    }
+
+    fn answered(&self, nonce: u32, error: Option<BackendError>) {
+        if let Some(answer) = self.waiting.borrow_mut().remove(&nonce) {
+            let _ = answer.send(error);
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Claims for BusClaims {
+    async fn claim(&self, slot: &str, user_id: &str) -> Result<(), BackendError> {
+        self.ask(|nonce| Bus::Claim {
+            slot: slot.to_owned(),
+            nonce,
+            user_id: user_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn release(&self, slot: &str) -> Result<(), BackendError> {
+        self.ask(|nonce| Bus::Release {
+            slot: slot.to_owned(),
+            nonce,
+        })
+        .await
+    }
 }
 
 struct Channel {
@@ -343,11 +423,17 @@ impl Worker {
 }
 
 fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
-    let account = AccountBackend::new(host, slot);
+    let claims = Arc::new(BusClaims {
+        channel: RefCell::new(std::rc::Weak::new()),
+        next: std::cell::Cell::new(0),
+        waiting: RefCell::new(HashMap::new()),
+    });
+    let account = AccountBackend::new(host, slot, claims.clone());
 
     let channel = Rc::new_cyclic(|channel: &std::rc::Weak<Channel>| {
         let channel = channel.clone();
         let account = account.clone();
+        let claims = claims.clone();
         Channel::open(move |message| match message {
             Bus::Hello => {
                 if let Some(channel) = channel.upgrade() {
@@ -367,9 +453,13 @@ fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
                     }
                 });
             }
+            Bus::Claimed { slot, nonce, error } if slot == account.slot() => {
+                claims.answered(nonce, error);
+            }
             _ => {}
         })
     });
+    *claims.channel.borrow_mut() = Rc::downgrade(&channel);
 
     let mut summaries = account.summary();
     let announce = channel.clone();
@@ -421,7 +511,23 @@ impl Hub {
                         let _ = done.send(());
                     }
                 }
-                Bus::Hello | Bus::Wipe { .. } => {}
+                Bus::Claim {
+                    slot,
+                    nonce,
+                    user_id,
+                } => {
+                    spawn(async move {
+                        let error = hub.app.claim(&slot, &user_id).await.err();
+                        hub.post(&Bus::Claimed { slot, nonce, error });
+                    });
+                }
+                Bus::Release { slot, nonce } => {
+                    spawn(async move {
+                        let error = hub.app.release(&slot).await.err();
+                        hub.post(&Bus::Claimed { slot, nonce, error });
+                    });
+                }
+                Bus::Hello | Bus::Wipe { .. } | Bus::Claimed { .. } => {}
             }
         });
         channel.post(&Bus::Hello);

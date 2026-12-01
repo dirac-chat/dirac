@@ -68,6 +68,9 @@ pub enum ErrorCode {
     Unsupported,
     /// The message itself was wrong: unknown method, bad parameters.
     BadRequest,
+    /// It is in the way of something already there, such as a login of an
+    /// account that is signed in on this device already.
+    Conflict,
     Internal,
 }
 

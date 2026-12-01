@@ -12,7 +12,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError, Hello, HelloParams, PROTOCOL_VERSION,
+    BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
     accounts::{AccountPhase, AccountSummary, AppState, UnreadTotals},
     session::SyncState,
 };
@@ -133,7 +133,8 @@ impl AppBackend {
         }
     }
 
-    /// The slot behind an account key: an MXID, or a pending key.
+    /// The slot behind an account key: an MXID, or a pending key. An MXID
+    /// names one slot at most (see `claim`).
     pub fn slot_of(&self, account: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let entries = &state.registry.accounts;
@@ -144,6 +145,56 @@ impl AppBackend {
                 .find(|e| e.user_id.as_deref() == Some(account)),
         }
         .map(|e| e.slot.clone())
+    }
+
+    /// Records that a slot is signed in as `user_id`, before it starts on
+    /// the new session. Refused while another account on this device is that
+    /// user, whether its session is live or has ended: an MXID is the key
+    /// of one account only.
+    pub async fn claim(&self, slot: &str, user_id: &str) -> Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            let entries = &mut state.registry.accounts;
+            if entries
+                .iter()
+                .any(|e| e.slot != slot && e.user_id.as_deref() == Some(user_id))
+            {
+                return Err(BackendError::new(
+                    ErrorCode::Conflict,
+                    format!("{user_id} is already signed in on this device"),
+                ));
+            }
+            let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
+                return Err(BackendError::not_found("no such account"));
+            };
+            entry.user_id = Some(user_id.to_owned());
+        }
+        self.save().await?;
+        self.notify();
+        Ok(())
+    }
+
+    /// Gives a slot's user up: its login did not go through after all, or
+    /// it logged out. The slot is a blank login again.
+    pub async fn release(&self, slot: &str) -> Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            let registry = &mut state.registry;
+            let Some(user_id) = registry
+                .accounts
+                .iter_mut()
+                .find(|e| e.slot == slot)
+                .and_then(|e| e.user_id.take())
+            else {
+                return Ok(());
+            };
+            if registry.last_active.as_deref() == Some(&user_id) {
+                registry.last_active = None;
+            }
+        }
+        self.save().await?;
+        self.notify();
+        Ok(())
     }
 
     /// Registers a new, empty account and returns its slot.
@@ -226,27 +277,20 @@ impl AppBackend {
     }
 
     /// Takes in what an account reports about itself. Returns false when
-    /// the registry does not know the account.
+    /// the registry does not know the account. Which user a slot is comes
+    /// from `claim` and `release` alone.
     pub async fn update_summary(&self, summary: AccountSummary) -> Result<bool> {
-        let logged_in = {
+        {
             let mut state = self.state.lock().unwrap();
-            let Some(entry) = state
+            if !state
                 .registry
                 .accounts
-                .iter_mut()
-                .find(|e| e.slot == summary.slot)
-            else {
+                .iter()
+                .any(|e| e.slot == summary.slot)
+            {
                 return Ok(false);
-            };
-            let logged_in = entry.user_id.is_none() && summary.user_id.is_some();
-            if logged_in {
-                entry.user_id = summary.user_id.clone();
             }
             state.summaries.insert(summary.slot.clone(), summary);
-            logged_in
-        };
-        if logged_in {
-            self.save().await?;
         }
         self.notify();
         Ok(true)
@@ -312,5 +356,17 @@ impl AppBackend {
             emitter.diff(&differ.update(keyed(&self.accounts())));
         }
         Ok(())
+    }
+}
+
+#[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
+#[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
+impl crate::account::Claims for AppBackend {
+    async fn claim(&self, slot: &str, user_id: &str) -> Result<()> {
+        AppBackend::claim(self, slot, user_id).await
+    }
+
+    async fn release(&self, slot: &str) -> Result<()> {
+        AppBackend::release(self, slot).await
     }
 }

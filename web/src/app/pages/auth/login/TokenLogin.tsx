@@ -15,7 +15,14 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
-import { LoginError, LoginFailure, loginWithToken, useLoginComplete } from './loginUtil';
+import {
+  ALREADY_SIGNED_IN_MESSAGE,
+  LoginError,
+  LoginFailure,
+  loginWithToken,
+  rateLimitedMessage,
+  useLoginComplete,
+} from './loginUtil';
 
 export function LoginTokenError({ message }: { message: string }) {
   return (
@@ -77,7 +84,10 @@ export function TokenLogin({ token }: TokenLoginProps) {
             <LoginTokenError message="Failed to login. Part of your request data is invalid." />
           )}
           {loginState.error.errcode === LoginError.RateLimited && (
-            <LoginTokenError message="Failed to login. Your login request has been rate-limited by server, Please try after some time." />
+            <LoginTokenError message={rateLimitedMessage(loginState.error)} />
+          )}
+          {loginState.error.errcode === LoginError.AlreadySignedIn && (
+            <LoginTokenError message={ALREADY_SIGNED_IN_MESSAGE} />
           )}
           {loginState.error.errcode === LoginError.UnsupportedServer && (
             <LoginTokenError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />

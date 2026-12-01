@@ -63,6 +63,19 @@ use crate::{
     host::Host,
 };
 
+/// What an account needs from the registry that lists it: the registry
+/// decides which slot an MXID names, and names one slot at most.
+#[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
+#[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
+pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 'static {
+    /// Records that `slot` is signed in as `user_id`. Fails `conflict` when
+    /// another account on this device is that user.
+    async fn claim(&self, slot: &str, user_id: &str) -> Result<()>;
+
+    /// Gives the slot's user up: the slot is a blank login again.
+    async fn release(&self, slot: &str) -> Result<()>;
+}
+
 /// What an account is doing, as the rest of the backend waits on it.
 #[derive(Clone)]
 enum Phase {
@@ -176,6 +189,7 @@ impl Drop for Active {
 pub(crate) struct Inner {
     pub host: Arc<dyn Host>,
     pub slot: String,
+    claims: Arc<dyn Claims>,
     phase: watch::Sender<Phase>,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
@@ -194,7 +208,7 @@ pub struct AccountBackend {
 
 impl AccountBackend {
     /// Creates the account and starts restoring its session, if it has one.
-    pub fn new(host: Arc<dyn Host>, slot: &str) -> Self {
+    pub fn new(host: Arc<dyn Host>, slot: &str, claims: Arc<dyn Claims>) -> Self {
         let summary = AccountSummary {
             account: format!("pending:{slot}"),
             slot: slot.to_owned(),
@@ -213,6 +227,7 @@ impl AccountBackend {
         let inner = Arc::new(Inner {
             host,
             slot: slot.to_owned(),
+            claims,
             phase: watch::channel(Phase::Starting).0,
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),

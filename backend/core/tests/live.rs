@@ -41,7 +41,7 @@ use matrix_sdk::{
     ruma::events::room::MediaSource,
 };
 use serde_json::{Value, json};
-use support::{TestAccount, Ui, data_dir, live, start, start_with_host};
+use support::{Proxy, TestAccount, Ui, Verdict, data_dir, live, start, start_with_host};
 
 /// Logs an account in on a fresh slot and returns its MXID.
 async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
@@ -2540,13 +2540,17 @@ async fn single_sign_on_comes_back_to_a_loopback_address() {
 
 /// Logging out, or quitting, right after a login stops the sync at once.
 /// The SDK loses a stop that arrives before its sync loop first runs, which
-/// once left a logout or an exit waiting forever.
+/// once left a logout or an exit waiting forever. Each logout reaches the
+/// account it names: the slot of an earlier login of the same account,
+/// logged out already, once stood in for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_stopped_right_after_it_starts_stops() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let homeserver = proxy.url.clone();
     let dir = data_dir("stop-at-once");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
@@ -2582,6 +2586,11 @@ async fn an_account_stopped_right_after_it_starts_stops() {
         ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
         let took = started.elapsed();
         assert!(took < quick, "round {round}: the logout took {took:?}");
+        assert_eq!(
+            proxy.count("POST /_matrix/client/v3/logout"),
+            round + 1,
+            "round {round}: the logout reached the homeserver"
+        );
     }
     log_in(&mut ui).await;
     let started = std::time::Instant::now();
@@ -2590,6 +2599,190 @@ async fn an_account_stopped_right_after_it_starts_stops() {
         .expect("the shutdown ends");
     let took = started.elapsed();
     assert!(took < quick, "the shutdown took {took:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A login the homeserver limits fails at once, with the time to wait that
+/// the homeserver gave, instead of waiting that time out (over five minutes
+/// on common servers) while the login screen spins. The test servers run
+/// without login limits, so a proxy plays the homeserver's part.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_login_says_when_to_try_again() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |seen| {
+        if seen.method == "POST" && seen.path.ends_with("/login") {
+            Verdict::Answer(
+                429,
+                json!({
+                    "errcode": "M_LIMIT_EXCEEDED",
+                    "error": "Too many requests",
+                    "retry_after_ms": 330_000,
+                }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("limited-login");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.request::<p::AuthDiscover>(
+        Some(&pending),
+        DiscoverParams {
+            server: proxy.url.clone(),
+        },
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let refused = ui
+        .try_request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: proxy.url.clone(),
+                user: accounts[0].user.clone(),
+                password: accounts[0].password.clone(),
+                device_name: None,
+            },
+        )
+        .await
+        .expect_err("the login is limited");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+    let matrix = refused.matrix.expect("the homeserver's error");
+    assert_eq!(matrix.status, 429);
+    assert_eq!(matrix.errcode, "M_LIMIT_EXCEEDED");
+    assert_eq!(matrix.retry_after_ms, Some(330_000));
+    assert_eq!(
+        proxy.count("POST /_matrix/client/v3/login"),
+        1,
+        "the login was not sent again"
+    );
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account is signed in once per device. A second login of it is
+/// refused with a message that says so, and the device the homeserver made
+/// for it is signed out again. Logging out frees the account, and the slot
+/// that logged out signs in again on new stores.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_signs_in_once_per_device() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("sign-in-once");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = &accounts[0];
+    let begin = async |ui: &mut Ui| {
+        let pending = ui
+            .request::<p::AccountsBeginLogin>(None, Empty {})
+            .await
+            .account;
+        ui.request::<p::AuthDiscover>(
+            Some(&pending),
+            DiscoverParams {
+                server: homeserver.clone(),
+            },
+        )
+        .await;
+        pending
+    };
+    // Other tests sign the same accounts in and out meanwhile: each login
+    // here names its device, so that it can be told apart.
+    let tag = dirac_core::util::random_id();
+    let sign_in = async |ui: &mut Ui, pending: &str, device: &str| {
+        ui.try_request::<p::AuthLoginPassword>(
+            Some(pending),
+            LoginPasswordParams {
+                server: homeserver.clone(),
+                user: account.user.clone(),
+                password: account.password.clone(),
+                device_name: Some(format!("{device} {tag}")),
+            },
+        )
+        .await
+    };
+    let devices = async |ui: &mut Ui, mxid: &str| {
+        let listed = raw_get(ui, mxid, "/_matrix/client/v3/devices".to_owned()).await;
+        listed["devices"]
+            .as_array()
+            .expect("the devices")
+            .iter()
+            .filter_map(|d| d["display_name"].as_str())
+            .filter(|name| name.ends_with(&tag))
+            .map(|name| name.split(' ').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let first = begin(&mut ui).await;
+    let mxid = sign_in(&mut ui, &first, "first")
+        .await
+        .expect("the first login")
+        .account;
+
+    let second = begin(&mut ui).await;
+    let refused = sign_in(&mut ui, &second, "second")
+        .await
+        .expect_err("a second login of the account is refused");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+    assert!(refused.message.contains(&mxid), "{}", refused.message);
+    assert_eq!(
+        devices(&mut ui, &mxid).await,
+        ["first"],
+        "the refused login's device is signed out again"
+    );
+    // The account still works on its first slot.
+    ui.request::<p::RawRequest>(
+        Some(&mxid),
+        RawRequestParams {
+            method: "GET".to_owned(),
+            path: "/_matrix/client/v3/account/whoami".to_owned(),
+            query: None,
+            body: None,
+        },
+    )
+    .await;
+
+    // Logging out frees the account for the second slot, and the first slot
+    // is a blank login again: the MXID names nothing until then.
+    ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    let gone = ui
+        .try_request::<p::AuthLogout>(Some(&mxid), Empty {})
+        .await
+        .expect_err("the account is gone");
+    assert_eq!(gone.code, ErrorCode::NotFound, "{gone:?}");
+    let again = sign_in(&mut ui, &second, "again")
+        .await
+        .expect("the second login");
+    assert_eq!(again.account, mxid);
+    ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    // The first slot signs in again, on stores of its own new device.
+    let third = sign_in(&mut ui, &first, "third")
+        .await
+        .expect("a login on the first slot");
+    assert_eq!(third.account, mxid);
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&mxid), Empty {})
+        .await;
+    ui.wait(session, "the room list", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+
+    drop(ui);
+    backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

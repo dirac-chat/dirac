@@ -287,3 +287,180 @@ impl Ui {
         .await
     }
 }
+
+/// What a [`Proxy`] does with one request.
+pub enum Verdict {
+    /// Passes it on to the homeserver, and the answer back.
+    Forward,
+    /// Answers it itself, with a status and a JSON body.
+    Answer(u16, Value),
+    /// Passes it on, and changes the homeserver's JSON answer: the function
+    /// gets the status and the body and returns them as the client sees
+    /// them.
+    Edit(Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
+}
+
+/// A request as a [`Proxy`]'s rule sees it.
+pub struct Seen<'a> {
+    pub method: &'a str,
+    /// Without the query.
+    pub path: &'a str,
+    pub body: Value,
+}
+
+type Rule = dyn Fn(&Seen<'_>) -> Verdict + Send + Sync;
+
+/// A reverse proxy in front of the homeserver whose rule decides, request by
+/// request, whether the homeserver answers, the proxy answers instead, or
+/// the homeserver's answer is changed on the way. It records the request
+/// line of everything that passes. It has no well-known file, so that a
+/// client that looks for one stays with the proxy.
+pub struct Proxy {
+    pub url: String,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Proxy {
+    pub async fn start(
+        homeserver: &str,
+        rule: impl Fn(&Seen<'_>) -> Verdict + Send + Sync + 'static,
+    ) -> Self {
+        let upstream = url::Url::parse(homeserver).expect("the homeserver's URL");
+        let upstream = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port for the proxy");
+        let proxy = Self {
+            url: format!(
+                "http://{}",
+                listener.local_addr().expect("the proxy's port")
+            ),
+            seen: Default::default(),
+        };
+        let rule: Arc<Rule> = Arc::new(rule);
+        let seen = proxy.seen.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let (upstream, rule, seen) = (upstream.clone(), rule.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let _ = relay(client, &upstream, &*rule, &seen).await;
+                });
+            }
+        });
+        proxy
+    }
+
+    /// How many requests passed whose request line (`POST /path?query`)
+    /// contains `part`.
+    pub fn count(&self, part: &str) -> usize {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(part))
+            .count()
+    }
+}
+
+fn response(status: u16, body: &Value) -> Vec<u8> {
+    let body = body.to_string();
+    format!(
+        "HTTP/1.1 {status} Proxy\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+async fn relay(
+    mut client: tokio::net::TcpStream,
+    upstream: &str,
+    rule: &Rule,
+    seen: &std::sync::Mutex<Vec<String>>,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // The whole request: its head, then as much body as it says it has.
+    let mut request = Vec::new();
+    let mut buffer = [0; 8192];
+    let head_end = loop {
+        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end + 4;
+        }
+        let read = client.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        request.extend_from_slice(&buffer[..read]);
+    };
+    let head = String::from_utf8_lossy(&request[..head_end]).into_owned();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    while request.len() < head_end + length {
+        let read = client.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&buffer[..read]);
+    }
+    let line = head.lines().next().unwrap_or_default().to_owned();
+    let mut parts = line.split(' ');
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+    seen.lock().unwrap().push(format!("{method} {target}"));
+    if method == "GET" && target.starts_with("/.well-known/") {
+        let refusal = serde_json::json!({ "errcode": "M_NOT_FOUND" });
+        return client.write_all(&response(404, &refusal)).await;
+    }
+    let body = serde_json::from_slice(&request[head_end..]).unwrap_or(Value::Null);
+    let verdict = rule(&Seen {
+        method,
+        path: target.split('?').next().unwrap_or_default(),
+        body,
+    });
+    let edit = match verdict {
+        Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
+        Verdict::Forward => None,
+        Verdict::Edit(edit) => Some(edit),
+    };
+
+    // The homeserver closes the connection after its answer, so that every
+    // request comes through here with its own head.
+    let mut server = tokio::net::TcpStream::connect(upstream).await?;
+    let first_end = head.find("\r\n").unwrap_or(head.len());
+    let mut forwarded = head.as_bytes()[..first_end].to_vec();
+    forwarded.extend_from_slice(b"\r\nConnection: close");
+    forwarded.extend_from_slice(&request[first_end..]);
+    server.write_all(&forwarded).await?;
+    let Some(edit) = edit else {
+        tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+        return Ok(());
+    };
+    let mut answer = Vec::new();
+    server.read_to_end(&mut answer).await?;
+    let split = answer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(answer.len(), |end| end + 4);
+    let status = String::from_utf8_lossy(&answer[..split])
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(500);
+    // Small JSON answers only, never chunked ones.
+    let body = serde_json::from_slice(&answer[split..]).unwrap_or(Value::Null);
+    let (status, body) = edit(status, body);
+    client.write_all(&response(status, &body)).await
+}

@@ -12,7 +12,7 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    accounts::{AccountPhase, Attention},
+    accounts::{AccountPhase, AccountSummary, Attention},
     auth::{
         DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
         ServerInfo, SsoInfo, SsoProvider, SsoUrl, SsoUrlParams,
@@ -21,6 +21,7 @@ use dirac_protocol::{
 use matrix_sdk::{
     Client, SessionChange, SessionMeta, SessionTokens, ThreadingSupport,
     authentication::matrix::MatrixSession,
+    config::RequestConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     executor::spawn,
     ruma::api::client::{
@@ -140,6 +141,11 @@ impl Inner {
                 serde_json::from_str::<StoredSession>(&json).map_err(|e| e.to_string())
             }
             Ok(None) => {
+                // A login that stopped before it stored its session may have
+                // claimed its user already.
+                if let Err(error) = self.claims.release(&self.slot).await {
+                    tracing::warn!(%error, "could not give the account's user up");
+                }
                 self.update_summary(|s| s.phase = AccountPhase::Pending);
                 self.phase.send_replace(Phase::NoSession);
                 return;
@@ -415,7 +421,15 @@ impl Inner {
         request.initial_device_display_name =
             Some(device_name.unwrap_or_else(|| self.host.device_name()));
         request.refresh_token = true;
-        let response = discovered.probe.send(request).await.context("logging in")?;
+        // Someone is waiting at the login screen: a refusal, a limit with
+        // the time to try again included, is theirs to see at once. The SDK
+        // would otherwise wait out a rate limit, minutes on common servers.
+        let response = discovered
+            .probe
+            .send(request)
+            .with_request_config(RequestConfig::default().disable_retry())
+            .await
+            .context("logging in")?;
 
         let session = MatrixSession {
             meta: SessionMeta {
@@ -428,19 +442,68 @@ impl Inner {
             },
         };
         let homeserver = discovered.info.base_url.clone();
+        self.start_session(&homeserver, session).await
+    }
+
+    /// Takes a session the homeserver has just handed out (a login or a
+    /// registration) and starts on it, unless this device has the account
+    /// already. A session that cannot start is ended on the homeserver, so
+    /// that it does not stay behind as a device nobody uses.
+    async fn start_session(
+        self: &Arc<Self>,
+        homeserver: &str,
+        session: MatrixSession,
+    ) -> Result<LoggedIn> {
         let logged_in = LoggedIn {
             account: session.meta.user_id.to_string(),
             device_id: session.meta.device_id.to_string(),
         };
-
-        let client = self.build_client(&homeserver).await?;
-        client
-            .restore_session(session)
-            .await
-            .context("starting the session")?;
-        self.save_session(&client).await?;
-        self.activate(client).await?;
+        if let Err(error) = self.claims.claim(&self.slot, &logged_in.account).await {
+            self.end_session(homeserver, session).await;
+            return Err(error);
+        }
+        let started = async {
+            let client = self.build_client(homeserver).await?;
+            client
+                .restore_session(session.clone())
+                .await
+                .context("starting the session")?;
+            self.save_session(&client).await?;
+            self.activate(client).await
+        }
+        .await;
+        if let Err(error) = started {
+            let _ = self.host.remove(&self.session_key()).await;
+            if let Err(error) = self.claims.release(&self.slot).await {
+                tracing::warn!(%error, "could not give the account's user up");
+            }
+            self.end_session(homeserver, session).await;
+            return Err(error);
+        }
         Ok(logged_in)
+    }
+
+    /// Ends a session on the homeserver that this device will not use, from
+    /// a client of its own that stores nothing.
+    async fn end_session(&self, homeserver: &str, session: MatrixSession) {
+        let builder = Client::builder().homeserver_url(homeserver);
+        #[cfg(not(target_family = "wasm"))]
+        let builder = match self.host.proxy() {
+            Some(proxy) => builder.proxy(proxy),
+            None => builder,
+        };
+        let ended = async {
+            let client = builder.build().await.map_err(|e| e.to_string())?;
+            client
+                .restore_session(session)
+                .await
+                .map_err(|e| e.to_string())?;
+            client.logout().await.map_err(|e| e.to_string())
+        }
+        .await;
+        if let Err(error) = ended {
+            tracing::warn!(%error, "could not end a session this device does not use");
+        }
     }
 
     /// Hands the host's media route the current access token.
@@ -599,7 +662,10 @@ impl Inner {
         Ok(active)
     }
 
-    /// Stops the account and ends its session on the homeserver.
+    /// Stops the account, ends its session on the homeserver and deletes
+    /// what this device stored for it. The slot is a blank login again: its
+    /// MXID is free for another login, and a login on it starts on new
+    /// stores, not on the ones of a device that no longer exists.
     pub(super) async fn logout(&self) -> Result<()> {
         let phase = self.phase.borrow().clone();
         let Phase::Active(active) = phase else {
@@ -620,11 +686,33 @@ impl Inner {
             .await
             .context("removing the stored session")?;
         self.forget_unread_rules().await;
-        self.update_summary(|s| {
-            s.phase = AccountPhase::Pending;
-            s.sync = Default::default();
-        });
         self.phase.send_replace(Phase::NoSession);
+        // Streams end once they see the phase change; this was the last
+        // hold on the client the commands had.
+        drop(active);
+        self.host
+            .delete_stores(&self.slot)
+            .await
+            .context("deleting the account's stores")?;
+        self.claims.release(&self.slot).await?;
+        let slot = self.slot.clone();
+        self.update_summary(|s| {
+            *s = AccountSummary {
+                account: crate::app::pending_key(&slot),
+                slot,
+                phase: AccountPhase::Pending,
+                user_id: None,
+                device_id: None,
+                homeserver: None,
+                display_name: None,
+                avatar_url: None,
+                label: None,
+                order: 0,
+                sync: Default::default(),
+                unread: Default::default(),
+                attention: None,
+            };
+        });
         Ok(())
     }
 
