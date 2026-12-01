@@ -2441,6 +2441,64 @@ fn unread_of(r: &support::Replica, room_id: &str) -> Option<(u64, u64, u64, bool
     ))
 }
 
+/// The counts of one room as they changed, each with the homeserver's count
+/// at the time, `((messages, notifications, mentions), server)`: whether they
+/// only climbed. Tuwunel and Continuwuity can send a count that already
+/// includes messages they have not delivered yet; the backend shows it until
+/// it holds the history and counts for itself, and then the count steps back.
+/// Such a drop is let through while the backend's floor is not tied to a
+/// position in the room: the count taken back must be one the homeserver sent
+/// with that change or the one before, it may only take back what the last
+/// two changes added, and the count must not fall below one the backend
+/// counted for itself.
+fn only_climbs(seen: &[((u64, u64, u64), u64)]) -> bool {
+    let below = |a: (u64, u64, u64), b: (u64, u64, u64)| a.0 < b.0 || a.1 < b.1 || a.2 < b.2;
+    let from_server = |index: usize| {
+        let messages = seen[index].0.0;
+        seen[index.saturating_sub(1)..=index]
+            .iter()
+            .any(|&(_, server)| server == messages)
+    };
+    seen.windows(2).enumerate().all(|(index, pair)| {
+        let (before, after) = (pair[0].0, pair[1].0);
+        if !below(after, before) {
+            return true;
+        }
+        from_server(index)
+            && !below(after, seen[index.saturating_sub(2)].0)
+            && (0..=index)
+                .filter(|&own| !from_server(own))
+                .all(|own| !below(after, seen[own].0))
+    })
+}
+
+#[test]
+fn a_count_steps_back_only_from_the_homeservers() {
+    let n = |count: u64, server: u64| ((count, count, count), server);
+    // Climbing is always fine.
+    assert!(only_climbs(&[n(120, 120), n(125, 120), n(151, 151)]));
+    // The homeserver counted a message it had not delivered yet.
+    assert!(only_climbs(&[
+        n(120, 120),
+        n(121, 120),
+        n(123, 123),
+        n(122, 123),
+        n(151, 151)
+    ]));
+    // Not below what the backend counted for itself, nor further back than
+    // the last two changes added.
+    assert!(!only_climbs(&[n(121, 120), n(123, 123), n(120, 123)]));
+    assert!(!only_climbs(&[
+        n(120, 120),
+        n(121, 121),
+        n(122, 122),
+        n(123, 123),
+        n(3, 123)
+    ]));
+    // Not from a count the homeserver did not send.
+    assert!(!only_climbs(&[n(120, 120), n(125, 120), n(124, 120)]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unread_counts_follow_the_rules() {
     // More than a sync brings back, and more than a recent room is paged
@@ -2890,11 +2948,16 @@ async fn unread_counts_follow_the_rules() {
     }
     let mut seen = Vec::new();
     let mut follow = |ui: &mut Ui, wanted: u64| {
-        let now = unread_of(ui.replica(rooms), &plain).map(|(m, n, h, _)| (m, n, h));
-        if let Some(now) = now
-            && seen.last() != Some(&now)
+        let r = ui.replica(rooms);
+        let now = unread_of(r, &plain).map(|(m, n, h, _)| (m, n, h));
+        let server = r
+            .keyed
+            .get(&plain)
+            .and_then(|room| room["unread"]["server"]["notifications"].as_u64());
+        if let (Some(now), Some(server)) = (now, server)
+            && seen.last() != Some(&(now, server))
         {
-            seen.push(now);
+            seen.push((now, server));
         }
         (now == Some((wanted, wanted, wanted))).then_some(())
     };
@@ -2928,8 +2991,7 @@ async fn unread_counts_follow_the_rules() {
     let burst = burst.elapsed();
     eprintln!("hurried messages counted after {burst:?}: {seen:?}");
     assert!(
-        seen.windows(2)
-            .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1 && pair[0].2 <= pair[1].2),
+        only_climbs(&seen),
         "a count went back down after a later gap: {seen:?}"
     );
     assert!(
