@@ -27,9 +27,15 @@ import React, {
 } from 'react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
-import { Room } from 'matrix-js-sdk';
-import { useDirects, useOrphanSpaces, useRooms, useSpaces } from '../../state/hooks/roomList';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useRooms } from '../../hooks/useRooms';
+import { useMediaUrl } from '../../hooks/useMediaClient';
+import {
+  Rooms as RoomSummaries,
+  allParents,
+  byActivity,
+  byName,
+  roomAvatarMxc,
+} from '../../state/rooms';
 import { mDirectAtom } from '../../state/mDirectList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import {
@@ -37,26 +43,17 @@ import {
   useAsyncSearch,
   UseAsyncSearchOptions,
 } from '../../hooks/useAsyncSearch';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import {
-  getAllParents,
-  getDirectRoomAvatarUrl,
-  getRoomAvatarUrl,
-  guessPerfectParent,
-} from '../../utils/room';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
-import { factoryRoomIdByActivity } from '../../utils/sort';
 import { nameInitials } from '../../utils/common';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useListFocusIndex } from '../../hooks/useListFocusIndex';
-import { getMxIdLocalPart, getMxIdServer, guessDmRoomUserId } from '../../utils/matrix';
+import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { searchModalAtom } from '../../state/searchModal';
 import { useKeyDown } from '../../hooks/useKeyDown';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { KeySymbol } from '../../utils/key-symbol';
 import { isMacOS } from '../../utils/user-agent';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -81,33 +78,29 @@ const useTopActiveRooms = (
   searchRoomType: SearchRoomType | undefined,
   rooms: string[],
   directs: string[],
-  spaces: string[]
-) => {
-  const mx = useMatrixClient();
-
-  return useMemo(() => {
+  spaces: string[],
+  summaries: RoomSummaries
+) =>
+  useMemo(() => {
     if (searchRoomType === SearchRoomType.Spaces) {
       return spaces;
     }
     if (searchRoomType === SearchRoomType.Directs) {
-      return [...directs].sort(factoryRoomIdByActivity(mx)).slice(0, 20);
+      return [...directs].sort(byActivity(summaries)).slice(0, 20);
     }
     if (searchRoomType === SearchRoomType.Rooms) {
-      return [...rooms].sort(factoryRoomIdByActivity(mx)).slice(0, 20);
+      return [...rooms].sort(byActivity(summaries)).slice(0, 20);
     }
-    return [...rooms, ...directs].sort(factoryRoomIdByActivity(mx)).slice(0, 20);
-  }, [mx, rooms, directs, spaces, searchRoomType]);
-};
+    return [...rooms, ...directs].sort(byActivity(summaries)).slice(0, 20);
+  }, [rooms, directs, spaces, searchRoomType, summaries]);
 
-const getDmUserId = (
-  roomId: string,
-  getRoom: (roomId: string) => Room | undefined,
-  myUserId: string
-): string | undefined => {
-  const room = getRoom(roomId);
-  const targetUserId = room && guessDmRoomUserId(room, myUserId);
-  return targetUserId;
-};
+/** The other person of a direct chat. */
+const getDmUserId = (summaries: RoomSummaries, roomId: string): string | undefined =>
+  summaries.get(roomId)?.directTargets[0];
+
+/** The parent a room is listed under: the only one, or the first by name. */
+const firstParent = (summaries: RoomSummaries, parents: string[]): string | undefined =>
+  [...parents].sort(byName(summaries))[0];
 
 const useSearchTargetRooms = (
   searchRoomType: SearchRoomType | undefined,
@@ -168,38 +161,53 @@ export function SearchContent({
   filterRoom,
   inputRef,
 }: SearchContentProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const summaries = useRooms();
+  const mediaUrl = useMediaUrl();
   const scrollRef = useRef<HTMLDivElement>(null);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
   const [searchRoomType, setSearchRoomType] = useState<SearchRoomType>();
 
-  const allRoomsSet = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allRoomsSet);
+  const getRoom = useCallback((roomId: string) => summaries.get(roomId), [summaries]);
 
   const roomToParents = useAtomValue(roomToParentsAtom);
-  const orphanSpaces = useOrphanSpaces(mx, allRoomsAtom, roomToParents);
   const mDirects = useAtomValue(mDirectAtom);
-  const rooms = useFilteredRoomIds(useRooms(mx, allRoomsAtom, mDirects), filterRoom);
-  const spaces = useFilteredRoomIds(useSpaces(mx, allRoomsAtom), filterRoom);
-  const directs = useFilteredRoomIds(useDirects(mx, allRoomsAtom, mDirects), filterRoom);
+  const joined = useAtomValue(allRoomsAtom);
+  // The joined rooms sorted into spaces, direct chats and the other rooms.
+  const [allRooms, allSpaces, allDirects] = useMemo(() => {
+    const roomIds: string[] = [];
+    const spaceIds: string[] = [];
+    const directIds: string[] = [];
+    joined.forEach((roomId) => {
+      if (summaries.get(roomId)?.isSpace) spaceIds.push(roomId);
+      else if (mDirects.has(roomId)) directIds.push(roomId);
+      else roomIds.push(roomId);
+    });
+    return [roomIds, spaceIds, directIds];
+  }, [joined, mDirects, summaries]);
+  const orphanSpaces = useMemo(
+    () => allSpaces.filter((roomId) => !roomToParents.has(roomId)),
+    [allSpaces, roomToParents]
+  );
+  const rooms = useFilteredRoomIds(allRooms, filterRoom);
+  const spaces = useFilteredRoomIds(allSpaces, filterRoom);
+  const directs = useFilteredRoomIds(allDirects, filterRoom);
 
-  const topActiveRooms = useTopActiveRooms(searchRoomType, rooms, directs, spaces);
+  const topActiveRooms = useTopActiveRooms(searchRoomType, rooms, directs, spaces, summaries);
   const targetRooms = useSearchTargetRooms(searchRoomType, rooms, directs, spaces);
 
   const getTargetStr: SearchItemStrGetter<string> = useCallback(
     (roomId: string) => {
       const roomName = getRoom(roomId)?.name ?? roomId;
       if (mDirects.has(roomId)) {
-        const targetUserId = getDmUserId(roomId, getRoom, mx.getSafeUserId());
+        const targetUserId = getDmUserId(summaries, roomId);
         const targetUsername = targetUserId && getMxIdLocalPart(targetUserId);
         if (targetUsername) return [roomName, targetUsername];
       }
       return roomName;
     },
-    [getRoom, mDirects, mx]
+    [getRoom, mDirects, summaries]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(targetRooms, getTargetStr, SEARCH_OPTIONS);
@@ -330,18 +338,19 @@ export function SearchContent({
                 if (!room) return null;
 
                 const dm = mDirects.has(roomId);
-                const dmUserId = dm && getDmUserId(roomId, getRoom, mx.getSafeUserId());
+                const dmUserId = dm && getDmUserId(summaries, roomId);
                 const dmUsername = dmUserId && getMxIdLocalPart(dmUserId);
                 const dmUserServer = dmUserId && getMxIdServer(dmUserId);
 
-                const allParents = getAllParents(roomToParents, roomId);
-                const orphanParents = allParents && orphanSpaces.filter((o) => allParents.has(o));
-                const perfectOrphanParent =
-                  orphanParents && guessPerfectParent(mx, roomId, orphanParents);
+                const ancestors = allParents(roomToParents, roomId);
+                const perfectOrphanParent = firstParent(
+                  summaries,
+                  orphanSpaces.filter((o) => ancestors.has(o))
+                );
 
                 const exactParents = roomToParents.get(roomId);
                 const perfectParent =
-                  exactParents && guessPerfectParent(mx, roomId, Array.from(exactParents));
+                  exactParents && firstParent(summaries, Array.from(exactParents));
 
                 const unread = roomToUnread.get(roomId);
 
@@ -351,7 +360,7 @@ export function SearchContent({
                     as="button"
                     data-focus-index={index}
                     data-room-id={roomId}
-                    data-space={room.isSpaceRoom()}
+                    data-space={room.isSpace}
                     onClick={handleRoomClick}
                     variant={listFocus.index === index ? 'Primary' : 'Surface'}
                     aria-pressed={listFocus.index === index}
@@ -377,14 +386,10 @@ export function SearchContent({
                     }
                     before={
                       <Avatar size="200" radii={dm ? '400' : '300'}>
-                        {dm || room.isSpaceRoom() ? (
+                        {dm || room.isSpace ? (
                           <RoomAvatar
                             roomId={room.roomId}
-                            src={
-                              dm
-                                ? getDirectRoomAvatarUrl(mx, room, 32, useAuthentication)
-                                : getRoomAvatarUrl(mx, room, 32, useAuthentication)
-                            }
+                            src={mediaUrl(roomAvatarMxc(room, dm), 32)}
                             alt={room.name}
                             renderFallback={() => (
                               <Text as="span" size="H6">
@@ -393,11 +398,7 @@ export function SearchContent({
                             )}
                           />
                         ) : (
-                          <RoomIcon
-                            size="100"
-                            joinRule={room.getJoinRule()}
-                            roomType={room.getType()}
-                          />
+                          <RoomIcon size="100" joinRule={room.joinRule} roomType={room.roomType} />
                         )}
                       </Avatar>
                     }

@@ -1,5 +1,4 @@
 import { Descendant, Element, Node } from 'slate';
-import { Room } from 'matrix-js-sdk';
 import { createStore } from 'jotai';
 import { safeFile } from '../../utils/mimeTypes';
 import {
@@ -71,12 +70,12 @@ export const appendTextToDraft = (draft: Descendant[], text: string): Descendant
  */
 export const stageShareToRoom = async (
   store: JotaiStore,
-  room: Room,
+  roomId: string,
   share: PendingShare
 ): Promise<void> => {
   if (share.files.length > 0) {
     const items = buildUploadItems(share.files);
-    store.set(roomIdToUploadItemsAtomFamily(room.roomId), { type: 'PUT', item: items });
+    store.set(roomIdToUploadItemsAtomFamily(roomId), { type: 'PUT', item: items });
   }
   if (share.text) {
     // Append, don't replace: a draft already sitting in the atom is either the
@@ -85,7 +84,7 @@ export const stageShareToRoom = async (
     // several links in a row) accumulate into one message. The composer clears
     // the atom whenever it consumes it, so this never duplicates text that
     // already made it into the editor.
-    const draftAtom = roomIdToMsgDraftAtomFamily(room.roomId);
+    const draftAtom = roomIdToMsgDraftAtomFamily(roomId);
     store.set(draftAtom, appendTextToDraft(store.get(draftAtom), share.text));
   }
 };

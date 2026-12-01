@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useReducer } from 'react';
 import { useStore } from 'jotai';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useRooms } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import {
@@ -138,7 +138,7 @@ const drainShares = async () => {
 const LISTEN_MAX_ATTEMPTS = 5;
 
 export function ShareTargetManager() {
-  const mx = useMatrixClient();
+  const rooms = useRooms();
   const store = useStore();
   const { navigateRoom } = useRoomNavigate();
   const [, forceRender] = useReducer((c: number) => c + 1, 0);
@@ -200,18 +200,17 @@ export function ShareTargetManager() {
   const handleSelectRoom = useCallback(
     async (roomId: string, isSpace: boolean) => {
       if (isSpace) return; // can't post into a space — keep the picker open
-      const room = mx.getRoom(roomId);
-      if (!room || !current) {
+      if (!rooms.get(roomId) || !current) {
         dropCurrent();
         return;
       }
-      await stageShareToRoom(store, room, current);
+      await stageShareToRoom(store, roomId, current);
       navigateAfterModalHistory(() => {
         navigateRoom(roomId);
         dropCurrent();
       });
     },
-    [mx, store, current, navigateRoom, dropCurrent]
+    [rooms, store, current, navigateRoom, dropCurrent]
   );
 
   if (!current) return null;

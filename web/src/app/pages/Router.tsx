@@ -55,6 +55,7 @@ import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
+import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { EncryptedRoomIndexer } from '../features/message-index/EncryptedRoomIndexer';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
@@ -190,6 +191,9 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Sharing">
+                        <ShareTargetManager />
                       </FeatureErrorBoundary>
                       {/* Client-level, not per-room: the media auto-load
                           question has to be asked before the first room is
