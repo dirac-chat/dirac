@@ -35,6 +35,25 @@ const tokenOnly = flows.some(
   (stages) => stages.includes('m.login.registration_token') && stages.length <= 2
 );
 
+/**
+ * Waits for the question after `before` to be on screen, or for the
+ * question to close (the form then says what went wrong). Returns the new
+ * round, or undefined when the question closed.
+ */
+const nextRound = async (stage, before) => {
+  const deadline = Date.now() + PATIENCE.timeout;
+  for (;;) {
+    if ((await stage.count()) === 0) return undefined;
+    const round = Number(await stage.getAttribute('data-round'));
+    const busy = await stage.getAttribute('data-busy');
+    if (round > before && busy === 'false') return round;
+    assert.ok(Date.now() < deadline, `no new question after round ${before}`);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+};
+
 const run = async (page) => {
   await page.goto(`${base}/#/register/${server}/`);
   if (asked.status === 403) {
@@ -56,10 +75,15 @@ const run = async (page) => {
     await stage.locator('input[name="retryTokenInput"]').waitFor(PATIENCE);
     await page.getByText(/^Step 1\/\d$/).waitFor();
     assert.ok((await stage.locator('b').count()) > 0, 'the reason is shown');
-    // Another wrong one is refused the same way.
+    // Another wrong one is refused the same way: the homeserver's answer is
+    // a new question, not the one already on screen.
+    const before = Number(await stage.getAttribute('data-round'));
     await stage.locator('input[name="retryTokenInput"]').fill('still-not-a-token');
     await stage.getByRole('button', { name: 'Continue' }).click();
+    const round = await nextRound(stage, before);
+    assert.ok(round !== undefined, 'the second token is asked for again, not given up');
     await stage.locator('input[name="retryTokenInput"]').waitFor(PATIENCE);
+    assert.ok((await stage.locator('b').count()) > 0, 'the reason is shown again');
 
     // Giving up closes the question and leaves the form as it was.
     await page.getByRole('button', { name: 'Exit authentication' }).click();

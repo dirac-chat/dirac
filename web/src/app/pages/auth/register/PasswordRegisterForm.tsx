@@ -332,7 +332,11 @@ export function PasswordRegisterForm({
           stepCount={question.stage?.steps ?? 1}
           onCancel={() => question.answer(null)}
         >
-          <Dialog data-testid="register-stage">
+          <Dialog
+            data-testid="register-stage"
+            data-round={question.round}
+            data-busy={question.busy}
+          >
             <Box style={{ padding: config.space.S400 }} direction="Column">
               <UiaStep question={question} action="creates your account" />
             </Box>

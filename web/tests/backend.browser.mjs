@@ -335,6 +335,33 @@ try {
   await until(second, reloaded, 'no account left', (s) => s.items.length === 0);
   await storesGone(second, aliceSlot);
 
+  // Two logins at once on one slot (a double click on Login): one signs in,
+  // the other is refused, and the slot holds the one session.
+  const { account: racing } = await request(second, 'accounts.beginLogin', {});
+  await request(second, 'auth.discover', { server: homeserver }, racing);
+  const twice = await Promise.allSettled(
+    [0, 1].map(() =>
+      request(
+        second,
+        'auth.loginPassword',
+        { server: homeserver, user: accounts[2].user, password: accounts[2].password },
+        racing
+      )
+    )
+  );
+  const outcomes = twice.map((r) => (r.status === 'fulfilled' ? 'signed in' : r.reason.message));
+  const won = twice.filter((r) => r.status === 'fulfilled');
+  assert.equal(won.length, 1, `two logins at once: ${JSON.stringify(outcomes)}`);
+  const one = await until(
+    second,
+    reloaded,
+    'the one session',
+    (s) => s.items.length === 1 && s.items[0].phase === 'ready'
+  );
+  assert.equal(one.items[0].account, won[0].value.account);
+  await request(second, 'accounts.remove', { account: won[0].value.account });
+  await until(second, reloaded, 'no account left', (s) => s.items.length === 0);
+
   const fatal = await second.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
   assert.deepEqual(errors, []);
@@ -350,6 +377,7 @@ try {
       carolAgainMs,
       removeMs,
       unfinishedRemoval: true,
+      twoLoginsAtOnce: outcomes,
     })
   );
   await context.close();
