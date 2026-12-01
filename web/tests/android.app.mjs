@@ -94,6 +94,11 @@ const [phone] = await android.devices();
 if (!phone) throw new Error('no Android device');
 const webview = await phone.webView({ pkg });
 const page = await webview.page();
+// What the page says about shares, for when one does not arrive.
+const shareConsole = [];
+page.on('console', (message) => {
+  if (/sharetarget|share/i.test(message.text())) shareConsole.push(message.text());
+});
 // Presses a system UI button by its label through adb alone, as a person
 // would: the system pickers are outside the webview. A slow emulator may
 // cover the picker with a "System UI isn't responding" dialog; that one is
@@ -107,11 +112,25 @@ const pressSystemButton = async (label, { timeout, press = true }) => {
     await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
     return true;
   };
+  // A dump can hang for good (uiautomator waits for the screen to settle):
+  // each adb call gets what is left of the time, and fails the step after.
+  const bounded = (command) => {
+    let timer;
+    return Promise.race([
+      phone.shell(command),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${command} did not finish; no ${label} button found`)),
+          Math.max(deadline - Date.now(), 5000)
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
-    await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
+    await bounded('uiautomator dump /sdcard/dirac-ui.xml');
     // eslint-disable-next-line no-await-in-loop
-    const nodes = (await phone.shell('cat /sdcard/dirac-ui.xml')).toString().split('<node ');
+    const nodes = (await bounded('cat /sdcard/dirac-ui.xml')).toString().split('<node ');
     const wait = nodes.find((n) => n.includes('resource-id="android:id/aerr_wait"'));
     const node = nodes.find(
       (n) => label.test(/ text="([^"]*)"/.exec(n)?.[1] ?? '') && / clickable="true"/.test(n)
@@ -335,10 +354,20 @@ const run = async () => {
     const { invoke } = internals;
     window.shareCalls = [];
     internals.invoke = (cmd, args, options) => {
-      if (/sharetarget\|copy_share|dirac-host-tauri\|(stage|stage_share|shared_file)$/.test(cmd)) {
-        window.shareCalls.push({ cmd, share: args?.share ?? args?.payload?.id });
+      const result = invoke(cmd, args, options);
+      if (/sharetarget\||dirac-host-tauri\|(stage|stage_share|shared_file)$/.test(cmd)) {
+        const call = { cmd, share: args?.share ?? args?.payload?.id };
+        window.shareCalls.push(call);
+        result.then(
+          (value) => {
+            call.answer = cmd.endsWith('|pop_share_queue') ? value : 'ok';
+          },
+          (error) => {
+            call.error = String(error);
+          }
+        );
       }
-      return invoke(cmd, args, options);
+      return result;
     };
   });
   const shareStarted = await phone.shell(
@@ -349,6 +378,9 @@ const run = async () => {
   await picker.waitFor(PATIENCE).catch(async (error) => {
     const log = await phone.shell('logcat -d -s ShareTarget:* chromium:*');
     console.log(`share log: ${log.toString().split('\n').slice(-30).join(' | ')}`);
+    const calls = await page.evaluate(() => window.shareCalls).catch(() => undefined);
+    console.log(`share calls: ${JSON.stringify(calls)}`);
+    console.log(`share console: ${shareConsole.join(' | ')}`);
     throw error;
   });
   await page.getByText('Talk', { exact: true }).last().click();
