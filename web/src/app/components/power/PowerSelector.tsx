@@ -1,5 +1,5 @@
 import React, { forwardRef, MouseEventHandler, ReactNode, useState } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { Box, config, Menu, MenuItem, Scroll, Text, toRem, RectCords } from 'folds';
 import { getPowers, PowerLevelTags } from '../../hooks/usePowerLevelTags';

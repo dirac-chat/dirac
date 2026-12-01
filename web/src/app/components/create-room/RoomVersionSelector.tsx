@@ -1,6 +1,6 @@
 import React, { MouseEventHandler, useRef, useState } from 'react';
 import { Box, Button, Chip, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { SettingTile } from '../setting-tile';
 import { SequenceCard } from '../sequence-card';

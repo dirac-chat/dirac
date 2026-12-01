@@ -19,7 +19,7 @@ import {
   as,
   config,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import * as css from './PdfViewer.css';
 import { AsyncStatus } from '../../hooks/useAsyncCallback';

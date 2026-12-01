@@ -1,6 +1,6 @@
 import React, { MouseEventHandler, useState } from 'react';
 import { Box, config, Icon, Icons, Menu, RectCords, Text } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { useNavigate } from 'react-router-dom';
 import {
   drawerAwareAllowOutsideClick,

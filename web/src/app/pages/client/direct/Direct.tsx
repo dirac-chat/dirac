@@ -15,7 +15,7 @@ import {
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,

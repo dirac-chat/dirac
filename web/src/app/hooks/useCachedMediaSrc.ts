@@ -103,7 +103,7 @@ export const useCachedMediaSrc = (
     useCallback(() => getPackResource(key), [key])
   );
   const token = useRef(Symbol('pack consumer'));
-  const release = useRef<(() => void) | undefined>();
+  const release = useRef<(() => void) | undefined>(undefined);
   useEffect(
     () => () => {
       release.current?.();

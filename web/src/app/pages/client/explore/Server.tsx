@@ -27,7 +27,7 @@ import {
   toRem,
 } from 'folds';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { useAtomValue } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
@@ -109,7 +109,7 @@ const FALLBACK_ROOMS_LIMIT = 24;
 type SearchProps = {
   active?: boolean;
   loading?: boolean;
-  searchInputRef: RefObject<HTMLInputElement>;
+  searchInputRef: RefObject<HTMLInputElement | null>;
   onSearch: (term: string) => void;
   onReset: () => void;
 };

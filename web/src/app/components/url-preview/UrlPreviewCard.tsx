@@ -2135,7 +2135,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
       scrollWidth: 0,
       viewWidth: 0,
     });
-    const followEndRafRef = useRef<number>();
+    const followEndRafRef = useRef<number>(undefined);
     const resolversRef = useRef<Map<string, UrlPreviewImageResolver>>(new Map());
     const [resolverVersion, setResolverVersion] = useState(0);
     const [galleryViewer, setGalleryViewer] = useState<UrlPreviewGalleryViewerState | null>(null);

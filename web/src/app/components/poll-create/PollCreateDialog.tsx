@@ -23,7 +23,7 @@ import {
   config,
   color,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   draggable,
   dropTargetForElements,

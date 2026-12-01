@@ -25,7 +25,7 @@ import {
   toRem,
 } from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,

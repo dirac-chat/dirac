@@ -67,7 +67,7 @@ export function PackUpload({
   const [attempt, setAttempt] = useState(0);
   const completeRef = useRef(onComplete);
   completeRef.current = onComplete;
-  const preparation = useRef<PreparedPackMedia>();
+  const preparation = useRef<PreparedPackMedia>(undefined);
   useEffect(() => {
     const controller = new AbortController();
     setError(undefined);

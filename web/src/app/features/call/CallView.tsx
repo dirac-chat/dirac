@@ -221,7 +221,7 @@ function CallRetrying({ message }: { message: string }) {
 }
 
 type CallJoinedProps = {
-  containerRef: RefObject<HTMLDivElement>;
+  containerRef: RefObject<HTMLDivElement | null>;
   joined: boolean;
   errorMessage?: string;
   canRetry?: boolean;

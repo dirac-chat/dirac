@@ -25,7 +25,7 @@ export function useOptimizePack(
   allowed.current = canEdit;
   const callback = useRef(onResult);
   callback.current = onResult;
-  const active = useRef<AbortController>();
+  const active = useRef<AbortController>(undefined);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState('');
   // Keep only uploaded metadata, not source blobs, across runs in this editor.

@@ -1,6 +1,6 @@
 import React, { ReactNode } from 'react';
 import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { ModalWide } from '../../styles/Modal.css';
 import { stopPropagation } from '../../utils/keyboard';
 import { useMediaQuery } from '../../hooks/useMediaQuery';

@@ -57,7 +57,7 @@ type PinnedRoomsCategoryProps = {
   categoryId: string;
   closed: boolean;
   onCategoryClick: MouseEventHandler<HTMLButtonElement>;
-  scrollRef: RefObject<HTMLElement>;
+  scrollRef: RefObject<HTMLElement | null>;
   getLinkPath: (roomId: string) => string;
   getNotificationMode: (roomId: string) => RoomNotificationMode | undefined;
   showAvatar?: (roomId: string) => boolean;
@@ -219,9 +219,9 @@ export function PinnedRoomsCategory({
   const rooms = useRooms();
   const { setPinnedRooms } = usePinnedRoomsActions();
   const [dragSession, setDragSession] = useState<DragSession>();
-  const dragSessionRef = useRef<DragSession>();
+  const dragSessionRef = useRef<DragSession>(undefined);
   const [hoverState, setHoverState] = useState<HoverState>();
-  const hoverStateRef = useRef<HoverState>();
+  const hoverStateRef = useRef<HoverState>(undefined);
   const [reorderState, reorderPinnedRooms] = useAsyncCallback<void, Error, [string[]]>(
     useCallback(
       async (nextPinnedRooms) => {

@@ -21,7 +21,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { useHover, useFocusWithin, useFocusRing } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import classNames from 'classnames';
@@ -736,7 +736,7 @@ export const Message = as<'div', MessageProps>(
     // case from re-rendering this component on every hover.
     const [everInteracted, setEverInteracted] = useState(false);
     const touchAutoRevealBlockRef = useRef(false);
-    const touchAutoRevealTimeoutRef = useRef<number>();
+    const touchAutoRevealTimeoutRef = useRef<number>(undefined);
     const handleAutoRevealChange = useCallback(
       (nextHover: boolean) => {
         if (touchAutoRevealBlockRef.current) return;

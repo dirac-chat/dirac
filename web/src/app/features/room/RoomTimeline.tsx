@@ -535,7 +535,7 @@ type RoomTimelineProps = {
   onJump: (eventId?: string) => void;
   /** Opens the thread that starts at an event. */
   onOpenThread: (eventId: string) => void;
-  roomInputRef: RefObject<HTMLElement>;
+  roomInputRef: RefObject<HTMLElement | null>;
   editor: Editor;
   /** The `id` of the item being edited. */
   editId?: string;
@@ -687,7 +687,7 @@ export function RoomTimeline({
   const followingRef = useRef(live);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
-  const anchorRef = useRef<{ id: string; top: number }>();
+  const anchorRef = useRef<{ id: string; top: number }>(undefined);
   const positionedRef = useRef(false);
   const [highlightId, setHighlightId] = useState<string>();
 
@@ -913,7 +913,7 @@ export function RoomTimeline({
     room.unread.notifications > 0 ||
     room.unread.mentions > 0 ||
     room.unread.markedUnread;
-  const markedRef = useRef<string>();
+  const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
 
@@ -921,7 +921,7 @@ export function RoomTimeline({
   // place is more than a screen above what is shown: the user is offered to
   // go there, and the room is not marked as read behind their back.
   const [unreadTarget, setUnreadTarget] = useState<string>();
-  const unreadTargetRef = useRef<string>();
+  const unreadTargetRef = useRef<string>(undefined);
   unreadTargetRef.current = unreadTarget;
   // Whether it has been decided to make the offer or not. Until then the
   // room is not marked as read either.

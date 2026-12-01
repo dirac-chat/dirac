@@ -15,7 +15,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,

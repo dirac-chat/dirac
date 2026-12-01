@@ -67,7 +67,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
     const saving = useRef(false);
-    const initializedKey = useRef<string>();
+    const initializedKey = useRef<string>(undefined);
     const handleCancel = onCancel;
 
     const [autocompleteQuery, setAutocompleteQuery] =

@@ -1,5 +1,5 @@
 import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import {
   Avatar,

@@ -12,7 +12,7 @@ import {
   Spinner,
   Text,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {

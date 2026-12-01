@@ -1,5 +1,5 @@
 import React, { ComponentProps, ReactNode, isValidElement, cloneElement } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 
 import { Drawer } from '../drawer/Drawer';
 

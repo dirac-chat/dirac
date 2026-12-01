@@ -1,5 +1,5 @@
 import React, { ReactNode } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { stopPropagation } from '../utils/keyboard';

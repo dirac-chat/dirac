@@ -57,7 +57,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
 
   // Starts (or, on a retry, replaces) the embed for a call. Kept in a ref so the retry
   // controller, created once, always uses the current client, theme and container.
-  const launchRef = useRef<(params: CallStartParams) => void>();
+  const launchRef = useRef<(params: CallStartParams) => void>(undefined);
   launchRef.current = ({ room, dm, pref, getWellKnown }) => {
     const container = callEmbedRef.current;
     if (!container) {

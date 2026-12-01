@@ -1,6 +1,6 @@
 import React from 'react';
 import { Menu, toRem } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,

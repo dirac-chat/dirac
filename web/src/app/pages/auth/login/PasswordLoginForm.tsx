@@ -16,7 +16,7 @@ import {
   Text,
   config,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { Link } from 'react-router-dom';
 import {
   drawerAwareAllowOutsideClick,

@@ -26,7 +26,7 @@ import {
   Button,
   Spinner,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { useAccount } from '../../../backend/hooks';

@@ -56,8 +56,8 @@ export function AvatarUpload({
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const prepared = useRef<PreparedPackMedia>();
-  const uploaded = useRef<string>();
+  const prepared = useRef<PreparedPackMedia>(undefined);
+  const uploaded = useRef<string>(undefined);
   const complete = useRef(onComplete);
   complete.current = onComplete;
   useEffect(() => {

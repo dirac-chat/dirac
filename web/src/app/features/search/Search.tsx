@@ -1,4 +1,4 @@
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -151,7 +151,7 @@ type SearchContentProps = {
   /** Limits which joined rooms are offered. Keep the function identity stable. */
   filterRoom?: (roomId: string) => boolean;
   /** Ref for the search input, e.g. so a container can set its initial focus. */
-  inputRef?: React.RefObject<HTMLInputElement>;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 };
 
 /**

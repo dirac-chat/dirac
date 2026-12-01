@@ -21,8 +21,8 @@ export const useLongPress = (
   { ignoreInteractive = true, identity, disabled = false }: LongPressOptions = {}
 ) => {
   const callbackRef = useRef(onLongPress);
-  const sessionRef = useRef<TouchGesture>();
-  const cleanupRef = useRef<() => void>();
+  const sessionRef = useRef<TouchGesture>(undefined);
+  const cleanupRef = useRef<() => void>(undefined);
   const clear = useCallback(() => {
     cleanupRef.current?.();
     cleanupRef.current = undefined;

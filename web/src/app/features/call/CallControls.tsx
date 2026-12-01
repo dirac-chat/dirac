@@ -13,7 +13,7 @@ import {
   Text,
   toRem,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
 import { SequenceCard } from '../../components/sequence-card';
 import * as css from './styles.css';

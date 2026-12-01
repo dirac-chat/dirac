@@ -1,6 +1,6 @@
 import { Box, Button, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text, config } from 'folds';
 import React, { MouseEventHandler, useState } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';

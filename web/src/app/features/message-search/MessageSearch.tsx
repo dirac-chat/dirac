@@ -267,7 +267,7 @@ type MessageSearchProps = {
   allowGlobal?: boolean;
   rooms: string[];
   senders?: string[];
-  scrollRef: RefObject<HTMLDivElement>;
+  scrollRef: RefObject<HTMLDivElement | null>;
 };
 export function MessageSearch({
   defaultRoomsFilterName,
@@ -329,7 +329,7 @@ export function MessageSearch({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
-  const encryptedRefreshRetryKeyRef = useRef<string>();
+  const encryptedRefreshRetryKeyRef = useRef<string>(undefined);
   const [searchParams, setSearchParams] = useSearchParams();
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();

@@ -223,7 +223,7 @@ type TouchGestureState =
  * only re-bound when the element (or `enabled`) changes, not on every render.
  */
 const useNonPassiveWheel = (
-  ref: React.RefObject<HTMLElement>,
+  ref: React.RefObject<HTMLElement | null>,
   handler: (event: WheelEvent) => void,
   enabled: boolean
 ) => {

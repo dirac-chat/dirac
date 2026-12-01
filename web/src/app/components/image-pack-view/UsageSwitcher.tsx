@@ -1,6 +1,6 @@
 import React, { MouseEventHandler, useMemo, useState } from 'react';
 import { Box, Button, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { ImageUsage } from '../../plugins/custom-emoji';
 import { stopPropagation } from '../../utils/keyboard';

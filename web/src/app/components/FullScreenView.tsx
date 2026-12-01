@@ -1,5 +1,5 @@
 import React, { ComponentProps, ReactNode } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import classNames from 'classnames';
 import { Box, Icon, IconButton, Icons, Modal, Text } from 'folds';

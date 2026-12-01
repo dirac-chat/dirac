@@ -1,5 +1,5 @@
 import React, { ComponentProps, ReactNode, useRef } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { Dialog, Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
 
 import { Drawer } from './Drawer';

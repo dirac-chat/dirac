@@ -5,7 +5,7 @@ type SearchProps = {
   active?: boolean;
   loading?: boolean;
   value?: string;
-  searchInputRef: RefObject<HTMLInputElement>;
+  searchInputRef: RefObject<HTMLInputElement | null>;
   onSearch: (term: string) => void;
   onReset: () => void;
 };

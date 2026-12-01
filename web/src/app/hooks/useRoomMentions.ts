@@ -138,7 +138,7 @@ export function useRoomMentions(
       : []
   );
   const activeRef = useRef(true);
-  const requestAbortRef = useRef<AbortController>();
+  const requestAbortRef = useRef<AbortController>(undefined);
   useEffect(() => {
     activeRef.current = true;
     return () => {
@@ -166,18 +166,18 @@ export function useRoomMentions(
   const scannedIdsRef = useRef<Set<string>>(new Set());
   const mentionsRef = useRef<RoomMentionItem[]>([]);
   // Bottom of the single contiguous scanned interval; the deep-extend frontier.
-  const tailTokenRef = useRef<string | undefined>();
+  const tailTokenRef = useRef<string | undefined>(undefined);
   // Top of the contiguous interval (newest scanned event id), and the heal state
   // used to bridge a gap that opens above it when the live timeline is reset.
-  const topEventIdRef = useRef<string | undefined>();
-  const healTokenRef = useRef<string | undefined>();
-  const pendingTopRef = useRef<string | undefined>();
+  const topEventIdRef = useRef<string | undefined>(undefined);
+  const healTokenRef = useRef<string | undefined>(undefined);
+  const pendingTopRef = useRef<string | undefined>(undefined);
   const decryptionFailuresRef = useRef(0);
   // Oldest origin_server_ts seen across all scanned events; how far back we reached.
-  const oldestScannedTsRef = useRef<number | undefined>();
+  const oldestScannedTsRef = useRef<number | undefined>(undefined);
   // Chronological result cursor, independent of fallback scan progress.
-  const resultCursorRef = useRef<MentionCursor>();
-  const indexedProgressRef = useRef<IndexedMentionProgress>();
+  const resultCursorRef = useRef<MentionCursor>(undefined);
+  const indexedProgressRef = useRef<IndexedMentionProgress>(undefined);
   const scanProgressRef = useRef(0);
   const modeRef = useRef<ScanMode>('unknown');
   const hydratedRef = useRef(false);

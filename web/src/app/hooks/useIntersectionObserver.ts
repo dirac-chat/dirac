@@ -29,12 +29,12 @@ export const useIntersectionObserver = (
   opts?: IntersectionObserverOpts | (() => IntersectionObserverOpts),
   observeElement?: Element | null | (() => Element | null)
 ): IntersectionObserverHandle => {
-  const observerRef = useRef<IntersectionObserver>();
+  const observerRef = useRef<IntersectionObserver>(undefined);
   // Targets registered through the handle. They outlive the observer so a
   // target registered before the observer exists (callback refs run during
   // commit, before effects) or before an option change is attached to the
   // observer that is live at that time.
-  const targetsRef = useRef<Set<Element>>();
+  const targetsRef = useRef<Set<Element>>(undefined);
   if (!targetsRef.current) targetsRef.current = new Set();
 
   const handle = useMemo<IntersectionObserverHandle>(

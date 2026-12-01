@@ -75,7 +75,7 @@ function FaviconUpdater() {
   // Last applied (hasUnread, ping) pair. roomToUnread changes identity on every
   // count update, but the favicon and OS badge only care about the aggregate,
   // so skip the DOM swap and the Tauri IPC when that aggregate is unchanged.
-  const appliedRef = useRef<{ hasUnread: boolean; ping: number }>();
+  const appliedRef = useRef<{ hasUnread: boolean; ping: number }>(undefined);
 
   useEffect(() => {
     let hasUnread = false;
@@ -132,7 +132,7 @@ function InviteNotifications() {
   const session = useStreamValue('session', {}, account);
   // The invitations that were there when the account came up are not news.
   const live = session?.roomListLoaded === true;
-  const knownCountRef = useRef<number>();
+  const knownCountRef = useRef<number>(undefined);
 
   const navigate = useNavigate();
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
@@ -194,8 +194,8 @@ function InviteNotifications() {
 
 function MessageNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
-  const notifRef = useRef<Notification>();
-  const releaseIconRef = useRef<() => void>();
+  const notifRef = useRef<Notification>(undefined);
+  const releaseIconRef = useRef<() => void>(undefined);
   useEffect(
     () => () => {
       notifRef.current?.close();

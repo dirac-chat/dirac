@@ -20,7 +20,7 @@ type EventDeveloperInfoProps = {
  */
 export function EventDeveloperInfo({ eventId, eventType, stateKey }: EventDeveloperInfoProps) {
   const [copied, setCopied] = useState(false);
-  const timeoutRef = useRef<number>();
+  const timeoutRef = useRef<number>(undefined);
 
   useEffect(() => () => window.clearTimeout(timeoutRef.current), []);
 

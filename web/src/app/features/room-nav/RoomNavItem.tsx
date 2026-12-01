@@ -22,7 +22,7 @@ import {
   Spinner,
 } from 'folds';
 import { useFocusWithin, useHover } from 'react-aria';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -221,7 +221,7 @@ type RoomNavItemProps = {
   showAvatar?: boolean;
   direct?: boolean;
   itemOptions?: ReactNode;
-  dragHandleRef?: RefObject<HTMLElement>;
+  dragHandleRef?: RefObject<HTMLElement | null>;
 };
 
 function RoomNavRow({

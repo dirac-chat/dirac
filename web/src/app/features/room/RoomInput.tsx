@@ -141,7 +141,7 @@ const LIVE: Focus = { t: 'live' };
 interface RoomInputProps {
   editor: Editor;
   /** Dropping files anywhere on this element attaches them. */
-  fileDropContainerRef: RefObject<HTMLElement>;
+  fileDropContainerRef: RefObject<HTMLElement | null>;
   roomName: string;
   /** Files for an encrypted room are encrypted before they leave the device. */
   encrypted: boolean;
@@ -223,7 +223,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [uploadBoard, setUploadBoard] = useState(true);
     const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(roomId));
     const selectedFilesRef = useRef(selectedFiles);
-    const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>();
+    const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>(undefined);
     const initializedAnimatedUploadsRef = useRef(new Set<string>());
     const uploadFamilyObserverAtom = createUploadFamilyObserverAtom(
       roomUploadAtomFamily,
@@ -893,7 +893,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // the composer hands its space straight to the keyboard instead of dropping
     // to the bottom and bouncing back up.
     const closingEmojiRef = useRef(false);
-    const closeFallbackRef = useRef<number>();
+    const closeFallbackRef = useRef<number>(undefined);
 
     const unmountEmojiBoard = useCallback(() => {
       closingEmojiRef.current = false;

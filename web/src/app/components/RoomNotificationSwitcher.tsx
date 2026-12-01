@@ -10,7 +10,7 @@ import {
   Text,
 } from 'folds';
 import React, { MouseEventHandler, ReactNode, useState } from 'react';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { PopOut } from './popout';

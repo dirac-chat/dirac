@@ -12,7 +12,7 @@ import {
   Chip,
   IconButton,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { FullScreenView } from './FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { mobileOrTablet } from '../utils/user-agent';

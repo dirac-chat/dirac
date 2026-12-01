@@ -13,7 +13,7 @@ import {
   Spinner,
 } from 'folds';
 import { JoinRule } from 'matrix-js-sdk';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { PopOut } from './popout';
