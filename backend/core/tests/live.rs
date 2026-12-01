@@ -4986,7 +4986,7 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
             UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
             password.to_owned(),
         );
-        auth.session = Some(info.session().to_owned());
+        auth.session = info.session().map(ToOwned::to_owned);
         AuthData::Password(auth)
     };
 
