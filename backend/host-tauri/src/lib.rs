@@ -523,6 +523,16 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             });
             Ok(())
         })
+        // A page that starts loading is a new page: until it connects, it
+        // owns nothing the page before it made.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview
+                    .app_handle()
+                    .state::<HostState>()
+                    .disconnect(webview.label());
+            }
+        })
         .on_event(|app, event| match event {
             RunEvent::WindowEvent {
                 label,
