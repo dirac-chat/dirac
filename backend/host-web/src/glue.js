@@ -214,3 +214,22 @@ export function waitForLock(name, granted) {
     else stop.abort();
   };
 }
+
+// PBKDF2 with HMAC-SHA-512, 64 bytes, for room key exports. WebCrypto runs
+// the rounds off this worker's thread, so that the account's sync goes on.
+export async function pbkdf2Sha512(passphrase, salt, rounds) {
+  const { subtle } = globalThis.crypto;
+  const key = await subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-512', salt, iterations: rounds },
+    key,
+    512
+  );
+  return new Uint8Array(bits);
+}

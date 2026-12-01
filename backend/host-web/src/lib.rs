@@ -55,6 +55,8 @@ extern "C" {
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionRemove, catch)]
     async fn media_session_remove(slot: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = pbkdf2Sha512, catch)]
+    async fn pbkdf2_sha512(passphrase: &str, salt: &[u8], rounds: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = openBus)]
     fn open_bus(name: &str, on_message: &js_sys::Function) -> JsValue;
     #[wasm_bindgen(js_name = postBus)]
@@ -278,6 +280,22 @@ impl Host for WebHost {
 
     async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
         self.files.borrow_mut().remove(id)
+    }
+
+    fn derives_key_exports(&self) -> bool {
+        true
+    }
+
+    async fn pbkdf2_sha512(
+        &self,
+        passphrase: &str,
+        salt: &[u8],
+        rounds: u32,
+    ) -> Result<Vec<u8>, String> {
+        let bits = pbkdf2_sha512(passphrase, salt, rounds)
+            .await
+            .map_err(js_error)?;
+        Ok(js_sys::Uint8Array::new(&bits).to_vec())
     }
 }
 

@@ -53,6 +53,26 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Err("this host cannot open a browser".to_owned())
     }
 
+    /// Whether the host runs the key derivation of room key exports, the
+    /// 500,000 rounds of PBKDF2 a passphrase takes, outside the backend's
+    /// own thread (`pbkdf2_sha512`). The web host must: there the backend
+    /// shares one thread with an account's sync, which the rounds would stall
+    /// for seconds. Elsewhere the SDK runs them on a thread of their own.
+    fn derives_key_exports(&self) -> bool {
+        false
+    }
+
+    /// PBKDF2 with HMAC-SHA-512 of `passphrase`, 64 bytes long, on a host
+    /// that `derives_key_exports`.
+    async fn pbkdf2_sha512(
+        &self,
+        _passphrase: &str,
+        _salt: &[u8],
+        _rounds: u32,
+    ) -> Result<Vec<u8>, String> {
+        Err("this host does not derive keys".to_owned())
+    }
+
     /// The proxy every request to a homeserver goes through, as a URL
     /// (`http://`, `socks5://` or `socks5h://`). Only native hosts have one;
     /// in a browser the browser decides.

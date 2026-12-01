@@ -395,6 +395,47 @@ try {
     'after the first tab closed',
   ]);
 
+  // A room key export, and the import of it, run their 500,000 rounds of
+  // PBKDF2 without stalling the account's worker: a request sent while one
+  // runs is answered before it is done.
+  const keys = await second.evaluate(async ([account]) => {
+    const h = window.backendHarness;
+    const finished = [];
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+    const exporting = h
+      .request('crypto.exportKeys', { passphrase: 'tide tables' }, account)
+      .then((reply) => {
+        finished.push('export');
+        return reply;
+      });
+    await pause();
+    const whoami = { method: 'GET', path: '/_matrix/client/v3/account/whoami' };
+    await h.request('raw.request', whoami, account);
+    finished.push('request during the export');
+    const { data } = await exporting;
+
+    const file = await h.stage(data, account);
+    const importing = h
+      .request('crypto.importKeys', { passphrase: 'tide tables', file }, account)
+      .then((reply) => {
+        finished.push('import');
+        return reply;
+      });
+    await pause();
+    await h.request('raw.request', whoami, account);
+    finished.push('request during the import');
+    const imported = await importing;
+    return { finished, header: data.split('\n')[0], imported };
+  }, [alice]);
+  assert.equal(keys.header, '-----BEGIN MEGOLM SESSION DATA-----');
+  assert.equal(keys.imported.imported, 0, 'the account has these keys already');
+  assert.deepEqual(keys.finished, [
+    'request during the export',
+    'export',
+    'request during the import',
+    'import',
+  ]);
+
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
   const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
@@ -760,6 +801,7 @@ try {
       uploadProgress: progress,
       cancelAborts: true,
       progressSteps: true,
+      keyExportsKeepTheWorkerFree: true,
     })
   );
   await context.close();

@@ -746,7 +746,7 @@ impl Inner {
                 reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p, asker).await?)
             }
             Request::CryptoExportKeys(p) => {
-                reply::<CryptoExportKeys>(self.active().await?.export_keys(p).await?)
+                reply::<CryptoExportKeys>(self.active().await?.export_keys(p, &self.host).await?)
             }
             Request::CryptoImportKeys(p) => {
                 let file = match &p.file {
@@ -755,7 +755,12 @@ impl Inner {
                     })?),
                     None => None,
                 };
-                reply::<CryptoImportKeys>(self.active().await?.import_keys(p, file).await?)
+                reply::<CryptoImportKeys>(
+                    self.active()
+                        .await?
+                        .import_keys(p, file, &self.host)
+                        .await?,
+                )
             }
             Request::VerificationRequest(_) => {
                 reply::<VerificationRequest>(self.active().await?.request_verification().await?)

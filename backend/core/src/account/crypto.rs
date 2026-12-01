@@ -1,7 +1,7 @@
 //! End-to-end encryption: recovery of the account's secrets, resetting the
 //! account's identity, and exporting and importing room keys.
 
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
@@ -11,6 +11,7 @@ use dirac_protocol::{
     },
 };
 use matrix_sdk::{
+    BoxFuture,
     encryption::{
         CrossSigningResetAuthType, CrossSigningResetHandle, KeyExportError, RoomKeyImportError,
         recovery::RecoveryError, secret_storage::SecretStorageError,
@@ -23,6 +24,7 @@ use super::{Active, uia::Refusal};
 use crate::{
     conn::Asker,
     error::{Context, IntoBackendError, Result},
+    host::Host,
 };
 
 fn recovery_error(error: RecoveryError) -> BackendError {
@@ -45,11 +47,25 @@ fn import_error(error: RoomKeyImportError) -> BackendError {
         RoomKeyImportError::Export(KeyExportError::InvalidMac) => {
             BackendError::bad_request("wrong passphrase, or a damaged file")
         }
+        RoomKeyImportError::Export(KeyExportError::KeyDerivation(error)) => {
+            BackendError::internal(format!("deriving the file's key: {error}"))
+        }
         RoomKeyImportError::Export(_) => BackendError::bad_request("not a key export file"),
         RoomKeyImportError::Io(error) => {
             BackendError::bad_request(format!("could not read the file: {error}"))
         }
         other => BackendError::internal(other.to_string()),
+    }
+}
+
+/// The key derivation of a room key export, done by the host.
+fn derivation(
+    host: &Arc<dyn Host>,
+    passphrase: String,
+) -> impl FnOnce(Vec<u8>, u32) -> BoxFuture<'static, std::result::Result<Vec<u8>, String>> {
+    let host = host.clone();
+    move |salt, rounds| {
+        Box::pin(async move { host.pbkdf2_sha512(&passphrase, &salt, rounds).await })
     }
 }
 
@@ -363,7 +379,11 @@ impl Active {
             .await
     }
 
-    pub(super) async fn export_keys(&self, params: ExportKeysParams) -> Result<ExportedKeys> {
+    pub(super) async fn export_keys(
+        &self,
+        params: ExportKeysParams,
+        host: &Arc<dyn Host>,
+    ) -> Result<ExportedKeys> {
         if params.passphrase.is_empty() {
             return Err(BackendError::bad_request("an export needs a passphrase"));
         }
@@ -382,6 +402,13 @@ impl Active {
                 ErrorCode::Unsupported,
                 "this host has no file paths",
             )),
+            None if host.derives_key_exports() => {
+                let data = encryption
+                    .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
+                    .await
+                    .context("exporting the room keys")?;
+                Ok(ExportedKeys { data: Some(data) })
+            }
             None => {
                 let data = encryption
                     .export_room_keys_to_string(&params.passphrase, |_| true)
@@ -398,15 +425,25 @@ impl Active {
         &self,
         params: ImportKeysParams,
         file: Option<Vec<u8>>,
+        host: &Arc<dyn Host>,
     ) -> Result<ImportedKeys> {
         let encryption = self.client.encryption();
         let result = match (file, params.path) {
             (Some(data), _) => {
                 let export = String::from_utf8(data)
                     .map_err(|_| BackendError::bad_request("not a key export file"))?;
-                encryption
-                    .import_room_keys_from_string(export, &params.passphrase)
-                    .await
+                if host.derives_key_exports() {
+                    encryption
+                        .import_room_keys_from_string_with(
+                            export,
+                            derivation(host, params.passphrase),
+                        )
+                        .await
+                } else {
+                    encryption
+                        .import_room_keys_from_string(export, &params.passphrase)
+                        .await
+                }
             }
             #[cfg(not(target_family = "wasm"))]
             (None, Some(path)) => {
