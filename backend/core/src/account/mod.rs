@@ -47,7 +47,7 @@ use dirac_protocol::{
     TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
     UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -781,8 +781,8 @@ impl Inner {
                         .await?,
                 )
             }
-            Request::VerificationRequest(_) => {
-                reply::<VerificationRequest>(self.active().await?.request_verification().await?)
+            Request::VerificationRequest(p) => {
+                reply::<VerificationRequest>(self.active().await?.request_verification(p).await?)
             }
             Request::VerificationRequestUser(p) => reply::<VerificationRequestUser>(
                 self.active().await?.request_user_verification(p).await?,
@@ -792,6 +792,12 @@ impl Inner {
             }
             Request::VerificationAccept(p) => {
                 reply::<VerificationAccept>(self.active().await?.accept_verification(p).await?)
+            }
+            Request::VerificationStartSas(p) => {
+                reply::<VerificationStartSas>(self.active().await?.start_sas_verification(p).await?)
+            }
+            Request::VerificationScan(p) => {
+                reply::<VerificationScan>(self.active().await?.scan_verification(p).await?)
             }
             Request::VerificationConfirm(p) => {
                 reply::<VerificationConfirm>(self.active().await?.confirm_verification(p).await?)

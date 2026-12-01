@@ -32,6 +32,14 @@ export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'),
       if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
         manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n</manifest>');
       }
+      // The camera scans the QR code another device shows to verify it. It
+      // is asked for only then, and a device without one installs the app.
+      if (!manifest.includes('android.permission.CAMERA')) {
+        manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>');
+      }
+      if (!manifest.includes('android.hardware.camera"')) {
+        manifest = manifest.replace('</manifest>', '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>');
+      }
     }
     if (['all', 'manifest', 'share'].includes(mode)) {
       let found = false;

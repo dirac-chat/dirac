@@ -36,7 +36,10 @@ use dirac_core::protocol::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
         RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
-    verification::{CancelVerificationParams, VerificationParams},
+    verification::{
+        AcceptVerificationParams, CancelVerificationParams, RequestUserVerificationParams,
+        RequestVerificationParams, ScanVerificationParams, VerificationParams,
+    },
 };
 use dirac_core::{Backend, host::native::DirHost};
 use matrix_sdk::{
@@ -602,8 +605,14 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     let bob_flow = ui
         .subscribe::<p::VerificationStream>(Some(bob), Empty {})
         .await;
-    ui.request::<p::VerificationRequestUser>(Some(alice), of(bob))
-        .await;
+    ui.request::<p::VerificationRequestUser>(
+        Some(alice),
+        RequestUserVerificationParams {
+            user_id: bob.to_owned(),
+            can_scan: false,
+        },
+    )
+    .await;
     let (flow_id, room_id) = ui
         .wait(alice_flow, "the request to be out", |r| {
             (r.value["phase"] == "requested"
@@ -643,7 +652,14 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     // The replies the SDK sends by itself in the room go out at once, not
     // after the next long poll of the encryption sync (30 seconds each).
     let accepted = std::time::Instant::now();
-    ui.request::<p::VerificationAccept>(Some(bob), flow()).await;
+    ui.request::<p::VerificationAccept>(
+        Some(bob),
+        AcceptVerificationParams {
+            flow_id: flow_id.clone(),
+            can_scan: false,
+        },
+    )
+    .await;
     let emojis =
         |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
     let on_alice = ui.wait(alice_flow, "emoji for Alice", emojis).await;
@@ -1742,9 +1758,10 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
 
-    // The new device asks, and the first is told.
+    // The new device asks, and the first is told. Neither can scan a QR
+    // code, so they compare emoji.
     second
-        .request::<p::VerificationRequest>(Some(&ivan), Empty {})
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
         .await;
     let flow_id = first
         .wait(first_flow, "the request to arrive", |r| {
@@ -1764,7 +1781,13 @@ async fn a_new_device_is_verified_by_another() {
 
     // The first accepts, and both show the same seven emoji.
     first
-        .request::<p::VerificationAccept>(Some(&ivan), flow())
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: false,
+            },
+        )
         .await;
     let emojis =
         |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
@@ -1803,15 +1826,72 @@ async fn a_new_device_is_verified_by_another() {
         .await;
     read_diary(&mut second, &ivan, &room_id).await;
 
+    // The two verified devices verify each other again by QR code: the new
+    // one asks, and scans the code of the first.
+    verify_by_qr_code(
+        (&mut first, first_flow),
+        (&mut second, second_flow),
+        false,
+        &ivan,
+    )
+    .await;
+
+    // A third device is verified by QR code: it asks and shows a code, which
+    // the first scans. It is given the account's secrets, as by emoji.
+    let third_dir = data_dir("verify-third");
+    let third_backend = start(&third_dir).await;
+    let mut third = Ui::connect(&third_backend);
+    assert_eq!(login(&mut third, &homeserver, account).await, ivan);
+    let third_session = third
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    third
+        .wait(third_session, "the third device to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+    let third_flow = third
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(devices, "the first to list three devices", |r| {
+            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() == 3).then_some(())
+        })
+        .await;
+    verify_by_qr_code(
+        (&mut third, third_flow),
+        (&mut first, first_flow),
+        true,
+        &ivan,
+    )
+    .await;
+    third
+        .wait(third_session, "the third device to be verified", |r| {
+            ready(r, "enabled", true)
+        })
+        .await;
+    read_diary(&mut third, &ivan, &room_id).await;
+    drop(third);
+    third_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&third_dir);
+
     // A request that is turned down says so on both devices.
     first
-        .request::<p::VerificationRequest>(Some(&ivan), Empty {})
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
         .await;
-    let again = second
-        .wait(second_flow, "the second request to arrive", |r| {
-            (r.value["phase"] == "requested" && r.value["incoming"] == true)
+    let again = first
+        .wait(first_flow, "the second request to be out", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == false)
                 .then(|| r.value["flowId"].as_str().map(str::to_owned))
                 .flatten()
+        })
+        .await;
+    second
+        .wait(second_flow, "the second request to arrive", |r| {
+            (r.value["flowId"] == again.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
         })
         .await;
     assert_ne!(again, flow_id);
@@ -1844,6 +1924,162 @@ async fn a_new_device_is_verified_by_another() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// Reads a QR code the way a camera would: drawn four pixels a module, with
+/// a light margin, and decoded from the picture.
+fn scan(code: &serde_json::Value) -> Vec<u8> {
+    const SCALE: usize = 4;
+    const MARGIN: usize = 4;
+    let width = code["width"].as_u64().expect("the code's width") as usize;
+    let modules = code["modules"]
+        .as_str()
+        .expect("the code's modules")
+        .as_bytes();
+    assert_eq!(modules.len(), width * width, "{code}");
+    let side = (width + 2 * MARGIN) * SCALE;
+    let mut picture = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+        let (x, y) = (x / SCALE, y / SCALE);
+        let inside = (MARGIN..MARGIN + width).contains(&x) && (MARGIN..MARGIN + width).contains(&y);
+        if inside && modules[(y - MARGIN) * width + (x - MARGIN)] == b'1' {
+            0
+        } else {
+            255
+        }
+    });
+    let grids = picture.detect_grids();
+    assert_eq!(grids.len(), 1, "one code in the picture");
+    let mut data = Vec::new();
+    grids[0].decode_to(&mut data).expect("a readable code");
+    data
+}
+
+/// Two devices of the account verify each other by QR code: the scanner
+/// reads the code the shower shows, and the shower says that the scan
+/// worked. Either may ask; each says that it can scan only if it is the
+/// scanner.
+async fn verify_by_qr_code(
+    (shower, shower_flow): (&mut Ui, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    shower_asks: bool,
+    ivan: &str,
+) {
+    let (asker, asker_flow, answerer, answerer_flow) = if shower_asks {
+        (&mut *shower, shower_flow, &mut *scanner, scanner_flow)
+    } else {
+        (&mut *scanner, scanner_flow, &mut *shower, shower_flow)
+    };
+    asker
+        .request::<p::VerificationRequest>(
+            Some(ivan),
+            RequestVerificationParams {
+                can_scan: !shower_asks,
+            },
+        )
+        .await;
+    // Known by the asker's flow: the answerer's stream may still hold an
+    // earlier request it has not been read past.
+    let flow_id = asker
+        .wait(asker_flow, "the QR request to be out", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == false)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    answerer
+        .wait(answerer_flow, "the QR request to arrive", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
+        })
+        .await;
+    answerer
+        .request::<p::VerificationAccept>(
+            Some(ivan),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: shower_asks,
+            },
+        )
+        .await;
+
+    // The shower shows a code, which the scanner can scan; the scanner has
+    // none to show the shower, which cannot scan. Neither starts comparing
+    // emoji: the user picks.
+    let code = shower
+        .wait(shower_flow, "the shower to show a code", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "ready")
+                .then(|| r.value.get("qrCode").cloned())
+                .flatten()
+        })
+        .await;
+    assert_eq!(shower.replica(shower_flow).value["canScan"], false);
+    scanner
+        .wait(scanner_flow, "the scanner to offer scanning", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "ready"
+                && r.value["canScan"] == true)
+                .then_some(())
+        })
+        .await;
+    assert!(scanner.replica(scanner_flow).value.get("qrCode").is_none());
+
+    // A code of something else is refused, and changes nothing.
+    let refused = scanner
+        .try_request::<p::VerificationScan>(
+            Some(ivan),
+            ScanVerificationParams {
+                flow_id: flow_id.clone(),
+                data: b"not a verification".to_vec(),
+            },
+        )
+        .await
+        .expect_err("a code of something else");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+
+    // The scanner scans the code and waits for the shower to say that it
+    // worked, which the shower is asked.
+    let data = scan(&code);
+    assert!(data.starts_with(b"MATRIX"), "{data:?}");
+    scanner
+        .request::<p::VerificationScan>(
+            Some(ivan),
+            ScanVerificationParams {
+                flow_id: flow_id.clone(),
+                data,
+            },
+        )
+        .await;
+    scanner
+        .wait(scanner_flow, "the scanner to wait for the shower", |r| {
+            (r.value["phase"] == "confirmed" && r.value["scanned"] == "theirs").then_some(())
+        })
+        .await;
+    shower
+        .wait(shower_flow, "the shower to be asked about the scan", |r| {
+            (r.value["phase"] == "compare" && r.value["scanned"] == "ours").then_some(())
+        })
+        .await;
+    assert!(shower.replica(shower_flow).value.get("emojis").is_none());
+    assert!(shower.replica(shower_flow).value.get("qrCode").is_none());
+    shower
+        .request::<p::VerificationConfirm>(
+            Some(ivan),
+            VerificationParams {
+                flow_id: flow_id.clone(),
+            },
+        )
+        .await;
+    let done = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "done").then_some(())
+    };
+    shower
+        .wait(shower_flow, "the shower to be done by QR code", done)
+        .await;
+    scanner
+        .wait(scanner_flow, "the scanner to be done by QR code", done)
+        .await;
 }
 
 /// A room with recent activity is ready before anyone opens it: what was

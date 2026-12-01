@@ -33,6 +33,7 @@ import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
+import { hasCamera } from '../verification/qr';
 
 type RecoveryDialogProps = {
   title: string;
@@ -111,7 +112,7 @@ function UseAnotherDevice({ onAsked, disabled }: UseAnotherDeviceProps) {
   const command = useCommand();
   const [state, ask] = useAsyncCallback<void, unknown, []>(
     useCallback(async () => {
-      await command('verification.request', {});
+      await command('verification.request', { canScan: await hasCamera() });
       onAsked();
     }, [command, onAsked])
   );

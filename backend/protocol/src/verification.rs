@@ -29,6 +29,27 @@ pub struct VerificationEmoji {
     pub description: String,
 }
 
+/// A QR code, module by module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QrCode {
+    /// The number of modules on each side.
+    pub width: u32,
+    /// The modules row by row, from the top left: `1` for a dark one and `0`
+    /// for a light one. The code needs a light margin around it.
+    pub modules: String,
+}
+
+/// Whose QR code was scanned, in a verification by QR code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum QrScanned {
+    /// The other side scanned the code this device shows.
+    Ours,
+    /// This device scanned the code the other side shows.
+    Theirs,
+}
+
 /// A verification between this device and another device of the account,
 /// or between the account and another user. The `verification` stream
 /// carries the one under way, or the last one.
@@ -55,6 +76,20 @@ pub struct Verification {
     #[ts(optional)]
     pub other_device_name: Option<String>,
     pub phase: VerificationPhase,
+    /// In the `ready` phase: a code for the other side to scan, when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub qr_code: Option<QrCode>,
+    /// In the `ready` phase: whether the other side shows a code that this
+    /// device can scan, with `verification.scan`.
+    #[serde(default)]
+    pub can_scan: bool,
+    /// Set when a QR code was scanned, from the `compare` phase on. In the
+    /// `compare` phase the other side scanned this device's code, and the
+    /// user says whether it shows that it worked; there are no emoji.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scanned: Option<QrScanned>,
     /// What to compare, from the `compare` phase on: seven emoji when both
     /// devices can show them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,11 +114,50 @@ pub struct VerificationParams {
     pub flow_id: String,
 }
 
+/// Asking the account's other devices to verify this one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestVerificationParams {
+    /// Whether the UI can scan a QR code with a camera.
+    #[serde(default)]
+    pub can_scan: bool,
+}
+
+/// Asking another user to verify the account with theirs.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestUserVerificationParams {
+    pub user_id: String,
+    /// Whether the UI can scan a QR code with a camera.
+    #[serde(default)]
+    pub can_scan: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptVerificationParams {
+    pub flow_id: String,
+    /// Whether the UI can scan a QR code with a camera.
+    #[serde(default)]
+    pub can_scan: bool,
+}
+
+/// The QR code the other side shows, as the camera read it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanVerificationParams {
+    pub flow_id: String,
+    /// The code's content, byte by byte.
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelVerificationParams {
     pub flow_id: String,
-    /// The two devices show different things: somebody may be listening in.
+    /// The two devices show different things, or the other side does not
+    /// show that it scanned this device's code: somebody may be listening
+    /// in.
     #[serde(default)]
     pub mismatch: bool,
 }

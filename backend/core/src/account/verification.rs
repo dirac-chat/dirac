@@ -1,10 +1,11 @@
 //! Verifying this device with another device of the account, or the account
 //! with another user.
 //!
-//! One side asks, the other accepts, both show the same seven emoji, and the
-//! user says on both that they match. The account's own devices ask each
-//! other from device to device; another user is asked in a direct chat, and
-//! may ask either way.
+//! One side asks, the other accepts, and then either both show the same
+//! seven emoji and the user says on both that they match, or one side scans
+//! the QR code the other shows and the user says on the shown side that the
+//! scan worked. The account's own devices ask each other from device to
+//! device; another user is asked in a direct chat, and may ask either way.
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -13,21 +14,23 @@ use dirac_protocol::{
     rooms::UserParams,
     timeline::Focus,
     verification::{
-        CancelVerificationParams, UserVerification, Verification, VerificationEmoji,
-        VerificationParams, VerificationPhase,
+        AcceptVerificationParams, CancelVerificationParams, QrCode, QrScanned,
+        RequestUserVerificationParams, RequestVerificationParams, ScanVerificationParams,
+        UserVerification, Verification, VerificationEmoji, VerificationParams, VerificationPhase,
     },
 };
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use matrix_sdk::{
     Client,
     encryption::verification::{
-        CancelInfo, SasState, SasVerification, VerificationRequest, VerificationRequestState,
+        CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
+        SasVerification, VerificationRequest, VerificationRequestState,
     },
     executor::spawn,
     ruma::{
         OwnedUserId,
         events::{
-            key::verification::request::ToDeviceKeyVerificationRequestEvent,
+            key::verification::{VerificationMethod, request::ToDeviceKeyVerificationRequestEvent},
             room::message::{MessageType, OriginalSyncRoomMessageEvent},
         },
     },
@@ -50,10 +53,46 @@ macro_rules! other_device {
     }};
 }
 
+/// The ways to verify this device offers: comparing emoji, showing a QR
+/// code and answering the scan of one, and scanning one when the UI can.
+fn methods(can_scan: bool) -> Vec<VerificationMethod> {
+    let mut methods = vec![
+        VerificationMethod::SasV1,
+        VerificationMethod::QrCodeShowV1,
+        VerificationMethod::ReciprocateV1,
+    ];
+    if can_scan {
+        methods.push(VerificationMethod::QrCodeScanV1);
+    }
+    methods
+}
+
+/// The modules of the QR code a verification shows.
+fn qr_code(qr: &QrVerification) -> Option<QrCode> {
+    let code = qr
+        .to_qr_code()
+        .inspect_err(|error| tracing::warn!(%error, "could not make the QR code"))
+        .ok()?;
+    Some(QrCode {
+        width: code.width() as u32,
+        modules: code
+            .to_colors()
+            .iter()
+            .map(|color| color.select('1', '0'))
+            .collect(),
+    })
+}
+
 /// The SDK's handles on the verification under way.
 struct Flow {
     request: VerificationRequest,
     sas: Option<SasVerification>,
+    /// The verification by QR code under way, with its code's content to
+    /// tell it apart: the code this device shows, or the other side's once
+    /// this device scanned it.
+    qr: Option<(Vec<u8>, QrVerification)>,
+    /// Whether the UI can scan the other side's code.
+    can_scan: bool,
     /// The live timeline of the room a verification goes through, held while
     /// it runs: a built timeline is a subscribed room, whose events all come
     /// down with the sync instead of the newest one only.
@@ -125,7 +164,7 @@ impl Verifications {
                 // A request the sync brings again, long after it was
                 // answered or gave up, is not asked anew.
                 if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
-                    this.follow(request, true);
+                    this.follow(request, true, false);
                 }
             }
         });
@@ -140,7 +179,7 @@ impl Verifications {
                         .get_verification_request(&event.sender, &event.content.transaction_id)
                         .await;
                     match request {
-                        Some(request) => this.follow(request, true),
+                        Some(request) => this.follow(request, true, false),
                         // The SDK drops a request from a device whose keys it
                         // has not seen, and a device that just logged in can
                         // ask before the homeserver has said that it exists.
@@ -165,7 +204,7 @@ impl Verifications {
 
     /// Makes a request the account's verification and reports on it until
     /// it is over.
-    fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool) {
+    fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool, can_scan: bool) {
         {
             let mut flow = self.flow.lock().unwrap();
             // A verification the user is in the middle of is not pushed
@@ -176,6 +215,8 @@ impl Verifications {
             *flow = Some(Flow {
                 request: request.clone(),
                 sas: None,
+                qr: None,
+                can_scan,
                 room: None,
             });
         }
@@ -190,6 +231,9 @@ impl Verifications {
             other_device_id: None,
             other_device_name: None,
             phase: VerificationPhase::Requested,
+            qr_code: None,
+            can_scan: false,
+            scanned: None,
             emojis: None,
             decimals: None,
             cancel_reason: None,
@@ -217,9 +261,10 @@ impl Verifications {
                             other_device!(v, &other_device_data);
                             v.phase = VerificationPhase::Ready;
                         });
-                        // The device that asked is the one that starts the
-                        // comparison; the other waits for it.
-                        if request.we_started() {
+                        // With a QR code to show or to scan, the user picks
+                        // how to verify. Otherwise the device that asked
+                        // starts comparing emoji, and the other waits for it.
+                        if !this.offer_qr(&request).await && request.we_started() {
                             match request.start_sas().await {
                                 Ok(Some(sas)) => return this.follow_sas(&request, sas).await,
                                 Ok(None) => {}
@@ -230,9 +275,13 @@ impl Verifications {
                         }
                     }
                     VerificationRequestState::Transitioned { verification } => {
-                        match verification.sas() {
-                            Some(sas) => return this.follow_sas(&request, sas).await,
-                            // Nothing but the emoji comparison is offered.
+                        if let Some(sas) = verification.clone().sas() {
+                            return this.follow_sas(&request, sas).await;
+                        }
+                        match verification.qr() {
+                            // Followed alongside the request, which turns to
+                            // comparing emoji if either side asks for it.
+                            Some(qr) => this.follow_qr(&request, qr),
                             None => {
                                 let _ = request.cancel().await;
                             }
@@ -281,15 +330,132 @@ impl Verifications {
         });
     }
 
+    /// Shows this device's QR code when the other side can scan it, and
+    /// tells the UI whether it can scan the other side's. Says whether
+    /// either is possible.
+    async fn offer_qr(&self, request: &VerificationRequest) -> bool {
+        let can_scan = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|flow| flow.request.flow_id() == request.flow_id() && flow.can_scan);
+        let theirs = request.their_supported_methods().unwrap_or_default();
+        let scan = can_scan && theirs.contains(&VerificationMethod::QrCodeShowV1);
+        self.update(request, |v| v.can_scan = scan);
+        if !theirs.contains(&VerificationMethod::QrCodeScanV1) {
+            return scan;
+        }
+        // The request moves on to the code, which `follow_qr` shows.
+        match request.generate_qr_code().await {
+            Ok(Some(_)) => true,
+            Ok(None) => scan,
+            Err(error) => {
+                tracing::warn!(%error, "could not make a QR code");
+                scan
+            }
+        }
+    }
+
+    /// Reports on a verification by QR code while it is the request's.
+    fn follow_qr(self: &Arc<Self>, request: &VerificationRequest, qr: QrVerification) {
+        let Ok(key) = qr.to_bytes() else { return };
+        {
+            let mut flow = self.flow.lock().unwrap();
+            let Some(flow) = flow
+                .as_mut()
+                .filter(|f| f.request.flow_id() == request.flow_id())
+            else {
+                return;
+            };
+            if flow.qr.as_ref().is_some_and(|(known, _)| *known == key) {
+                return;
+            }
+            flow.qr = Some((key.clone(), qr.clone()));
+        }
+
+        let this = self.clone();
+        let request = request.clone();
+        spawn(async move {
+            // Woken by the request too, which drops the code when the
+            // verification turns to emoji, ends, or scans another code.
+            let mut changes =
+                stream::select(qr.changes().map(|_| ()), request.changes().map(|_| ()));
+            loop {
+                if !this.current_qr(&request, &key) {
+                    return;
+                }
+                match qr.state() {
+                    QrVerificationState::Started => {
+                        let code = qr_code(&qr);
+                        this.update(&request, |v| {
+                            other_device!(v, qr.other_device());
+                            v.phase = VerificationPhase::Ready;
+                            v.qr_code = code;
+                        });
+                    }
+                    QrVerificationState::Scanned => {
+                        this.update(&request, |v| {
+                            v.phase = VerificationPhase::Compare;
+                            v.scanned = Some(QrScanned::Ours);
+                            v.qr_code = None;
+                            v.can_scan = false;
+                        });
+                    }
+                    QrVerificationState::Confirmed => {
+                        this.update(&request, |v| {
+                            v.phase = VerificationPhase::Confirmed;
+                            v.scanned = Some(QrScanned::Ours);
+                        });
+                    }
+                    QrVerificationState::Reciprocated => {
+                        this.update(&request, |v| {
+                            other_device!(v, qr.other_device());
+                            v.phase = VerificationPhase::Confirmed;
+                            v.scanned = Some(QrScanned::Theirs);
+                            v.qr_code = None;
+                            v.can_scan = false;
+                        });
+                    }
+                    QrVerificationState::Done { .. } => {
+                        this.finish(&request);
+                        return;
+                    }
+                    QrVerificationState::Cancelled(info) => {
+                        this.update(&request, |v| cancelled(v, &info));
+                        this.release_room(&request);
+                        return;
+                    }
+                }
+                if changes.next().await.is_none() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Whether a QR code is still the one the verification goes by.
+    fn current_qr(&self, request: &VerificationRequest, key: &[u8]) -> bool {
+        self.flow.lock().unwrap().as_ref().is_some_and(|flow| {
+            flow.request.flow_id() == request.flow_id()
+                && flow.sas.is_none()
+                && flow.qr.as_ref().is_some_and(|(known, _)| known == key)
+        })
+    }
+
     async fn follow_sas(self: &Arc<Self>, request: &VerificationRequest, sas: SasVerification) {
         if let Some(flow) = self.flow.lock().unwrap().as_mut()
             && flow.request.flow_id() == request.flow_id()
         {
             flow.sas = Some(sas.clone());
+            flow.qr = None;
         }
         self.update(request, |v| {
             other_device!(v, sas.other_device());
             v.phase = VerificationPhase::Ready;
+            v.qr_code = None;
+            v.can_scan = false;
+            v.scanned = None;
         });
 
         let mut changes = sas.changes();
@@ -342,10 +508,18 @@ impl Verifications {
         }
     }
 
+    /// Reports a verification done, once: both the request and the QR code
+    /// say so.
     fn finish(&self, request: &VerificationRequest) {
-        self.update(request, |v| v.phase = VerificationPhase::Done);
+        let finished = self.update(request, |v| {
+            v.phase = VerificationPhase::Done;
+            v.qr_code = None;
+            v.can_scan = false;
+        });
         self.release_room(request);
-        let _ = self.done.send(());
+        if finished {
+            let _ = self.done.send(());
+        }
     }
 
     /// Lets the room a verification went through go, once it is over.
@@ -358,8 +532,12 @@ impl Verifications {
     }
 
     /// Changes what the UIs are told, as long as it is still about this
-    /// request.
-    fn update(&self, request: &VerificationRequest, change: impl FnOnce(&mut Verification)) {
+    /// request. Says whether that changed anything.
+    fn update(
+        &self,
+        request: &VerificationRequest,
+        change: impl FnOnce(&mut Verification),
+    ) -> bool {
         self.state.send_if_modified(|state| match state {
             Some(verification) if verification.flow_id == request.flow_id() => {
                 let before = verification.clone();
@@ -367,18 +545,38 @@ impl Verifications {
                 *verification != before
             }
             _ => false,
-        });
+        })
     }
 
-    fn request(&self, flow_id: &str) -> Result<(VerificationRequest, Option<SasVerification>)> {
+    /// The handles of a verification, read under the lock, with a change to
+    /// it made there too.
+    fn request_with(&self, flow_id: &str, change: impl FnOnce(&mut Flow)) -> Result<Handles> {
         self.flow
             .lock()
             .unwrap()
-            .as_ref()
+            .as_mut()
             .filter(|flow| flow.request.flow_id() == flow_id)
-            .map(|flow| (flow.request.clone(), flow.sas.clone()))
+            .map(|flow| {
+                change(flow);
+                Handles {
+                    request: flow.request.clone(),
+                    sas: flow.sas.clone(),
+                    qr: flow.qr.as_ref().map(|(_, qr)| qr.clone()),
+                }
+            })
             .ok_or_else(|| BackendError::not_found("no such verification"))
     }
+
+    fn request(&self, flow_id: &str) -> Result<Handles> {
+        self.request_with(flow_id, |_| {})
+    }
+}
+
+/// What the commands act on.
+struct Handles {
+    request: VerificationRequest,
+    sas: Option<SasVerification>,
+    qr: Option<QrVerification>,
 }
 
 fn cancelled(verification: &mut Verification, info: &CancelInfo) {
@@ -400,7 +598,10 @@ impl Active {
     }
 
     /// Asks the account's other devices to verify this one.
-    pub(super) async fn request_verification(&self) -> Result<()> {
+    pub(super) async fn request_verification(
+        &self,
+        params: RequestVerificationParams,
+    ) -> Result<()> {
         let identity = self
             .client
             .encryption()
@@ -412,10 +613,13 @@ impl Active {
             .ok_or_else(|| BackendError::not_found("the account has no identity to verify with"))?;
 
         self.give_up_verification().await;
-        let request = identity.request_verification().await.map_err(|error| {
-            BackendError::internal(format!("asking the other devices: {error}"))
-        })?;
-        self.verifications.follow(request, false);
+        let request = identity
+            .request_verification_with_methods(methods(params.can_scan))
+            .await
+            .map_err(|error| {
+                BackendError::internal(format!("asking the other devices: {error}"))
+            })?;
+        self.verifications.follow(request, false, params.can_scan);
         Ok(())
     }
 
@@ -434,16 +638,23 @@ impl Active {
         }
     }
 
-    fn other_user(&self, params: &UserParams) -> Result<OwnedUserId> {
-        OwnedUserId::try_from(params.user_id.as_str())
+    fn other_user(&self, user_id: &str) -> Result<OwnedUserId> {
+        OwnedUserId::try_from(user_id)
             .map_err(|error| BackendError::bad_request(format!("user ID: {error}")))
     }
 
     /// Asks another user to verify the account with theirs.
-    pub(super) async fn request_user_verification(&self, params: UserParams) -> Result<()> {
-        let user_id = self.other_user(&params)?;
+    pub(super) async fn request_user_verification(
+        &self,
+        params: RequestUserVerificationParams,
+    ) -> Result<()> {
+        let user_id = self.other_user(&params.user_id)?;
         if user_id == self.user_id {
-            return self.request_verification().await;
+            return self
+                .request_verification(RequestVerificationParams {
+                    can_scan: params.can_scan,
+                })
+                .await;
         }
         let identity = self
             .client
@@ -454,16 +665,16 @@ impl Active {
             .ok_or_else(|| BackendError::not_found("the user has no identity to verify"))?;
         self.give_up_verification().await;
         let request = identity
-            .request_verification()
+            .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the user: {error}")))?;
-        self.verifications.follow(request, false);
+        self.verifications.follow(request, false, params.can_scan);
         Ok(())
     }
 
     /// Whether the account vouches for a user's identity.
     pub(super) async fn user_verification(&self, params: UserParams) -> Result<UserVerification> {
-        let user_id = self.other_user(&params)?;
+        let user_id = self.other_user(&params.user_id)?;
         let encryption = self.client.encryption();
         let known = encryption
             .get_user_identity(&user_id)
@@ -486,24 +697,70 @@ impl Active {
         })
     }
 
-    pub(super) async fn accept_verification(&self, params: VerificationParams) -> Result<()> {
-        let (request, _) = self.verifications.request(&params.flow_id)?;
-        request.accept().await.context("accepting the verification")
+    pub(super) async fn accept_verification(&self, params: AcceptVerificationParams) -> Result<()> {
+        let handles = self
+            .verifications
+            .request_with(&params.flow_id, |flow| flow.can_scan = params.can_scan)?;
+        handles
+            .request
+            .accept_with_methods(methods(params.can_scan))
+            .await
+            .context("accepting the verification")
     }
 
-    /// The user says that both devices show the same.
+    /// Compares emoji instead of scanning a QR code.
+    pub(super) async fn start_sas_verification(&self, params: VerificationParams) -> Result<()> {
+        let handles = self.verifications.request(&params.flow_id)?;
+        // The request moves on to the comparison, which `follow` reports on.
+        handles
+            .request
+            .start_sas()
+            .await
+            .context("starting the comparison")?
+            .map(|_| ())
+            .ok_or_else(|| BackendError::bad_request("the verification cannot compare emoji now"))
+    }
+
+    /// Takes the QR code the other side shows.
+    pub(super) async fn scan_verification(&self, params: ScanVerificationParams) -> Result<()> {
+        let handles = self.verifications.request(&params.flow_id)?;
+        let data = QrVerificationData::from_bytes(&params.data).map_err(|error| {
+            BackendError::bad_request(format!("not a verification code: {error}"))
+        })?;
+        // The request moves on to the scanned code, which `follow` reports on.
+        match handles.request.scan_qr_code(data).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(BackendError::bad_request(
+                "the verification cannot scan a code now",
+            )),
+            Err(matrix_sdk::Error::QrCodeScanError(error)) => Err(BackendError::bad_request(
+                format!("not this verification's code: {error}"),
+            )),
+            Err(error) => Err(BackendError::internal(format!(
+                "answering the code: {error}"
+            ))),
+        }
+    }
+
+    /// The user says that both devices show the same, or that the other side
+    /// shows that it scanned this device's code.
     pub(super) async fn confirm_verification(&self, params: VerificationParams) -> Result<()> {
-        let (_, sas) = self.verifications.request(&params.flow_id)?;
-        let sas = sas.ok_or_else(|| BackendError::bad_request("nothing to confirm yet"))?;
-        sas.confirm().await.context("confirming the verification")
+        let handles = self.verifications.request(&params.flow_id)?;
+        match (handles.sas, handles.qr) {
+            (Some(sas), _) => sas.confirm().await,
+            (None, Some(qr)) if qr.has_been_scanned() => qr.confirm().await,
+            _ => return Err(BackendError::bad_request("nothing to confirm yet")),
+        }
+        .context("confirming the verification")
     }
 
     pub(super) async fn cancel_verification(&self, params: CancelVerificationParams) -> Result<()> {
-        let (request, sas) = self.verifications.request(&params.flow_id)?;
-        match sas {
-            Some(sas) if params.mismatch => sas.mismatch().await,
-            Some(sas) => sas.cancel().await,
-            None => request.cancel().await,
+        let handles = self.verifications.request(&params.flow_id)?;
+        match (handles.sas, handles.qr) {
+            (Some(sas), _) if params.mismatch => sas.mismatch().await,
+            (Some(sas), _) => sas.cancel().await,
+            (None, Some(qr)) if !qr.is_done() && !qr.is_cancelled() => qr.cancel().await,
+            _ => handles.request.cancel().await,
         }
         .context("cancelling the verification")
     }

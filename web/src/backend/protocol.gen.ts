@@ -25,6 +25,12 @@ export type AskKind = keyof Asks;
 /** Raw JSON, passed through untouched. */
 export type JsonValue = any;
 
+export type AcceptVerificationParams = { flowId: string, 
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean, };
+
 export type AccountDataParams = { 
 /**
  * The event type.
@@ -123,7 +129,9 @@ progress: string, };
 
 export type CancelVerificationParams = { flowId: string, 
 /**
- * The two devices show different things: somebody may be listening in.
+ * The two devices show different things, or the other side does not
+ * show that it scanned this device's code: somebody may be listening
+ * in.
  */
 mismatch: boolean, };
 
@@ -705,6 +713,25 @@ export type PollVotes = { answerId: string, voters: Array<string>, };
 export type Progress = { current: number, total: number, };
 
 /**
+ * A QR code, module by module.
+ */
+export type QrCode = { 
+/**
+ * The number of modules on each side.
+ */
+width: number, 
+/**
+ * The modules row by row, from the top left: `1` for a dark one and `0`
+ * for a light one. The code needs a light margin around it.
+ */
+modules: string, };
+
+/**
+ * Whose QR code was scanned, in a verification by QR code.
+ */
+export type QrScanned = "ours" | "theirs";
+
+/**
  * `raw.request`: any client-server API request, for the rare features that
  * do not deserve a command of their own.
  */
@@ -834,6 +861,24 @@ export type ReorderParams = {
  * Every account key, in the new order.
  */
 accounts: Array<string>, };
+
+/**
+ * Asking another user to verify the account with theirs.
+ */
+export type RequestUserVerificationParams = { userId: string, 
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean, };
+
+/**
+ * Asking the account's other devices to verify this one.
+ */
+export type RequestVerificationParams = { 
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean, };
 
 export type ResetIdentityParams = { 
 /**
@@ -989,6 +1034,15 @@ suppressAtRoom: boolean,
  * The room shows nothing unread and notifies about nothing.
  */
 muted: boolean, };
+
+/**
+ * The QR code the other side shows, as the camera read it.
+ */
+export type ScanVerificationParams = { flowId: string, 
+/**
+ * The code's content, byte by byte.
+ */
+data: Array<number>, };
 
 /**
  * An attachment, queued like a message: it is in the timeline at once, and
@@ -1422,6 +1476,21 @@ roomId?: string,
  */
 otherDeviceId?: string, otherDeviceName?: string, phase: VerificationPhase, 
 /**
+ * In the `ready` phase: a code for the other side to scan, when it can.
+ */
+qrCode?: QrCode, 
+/**
+ * In the `ready` phase: whether the other side shows a code that this
+ * device can scan, with `verification.scan`.
+ */
+canScan: boolean, 
+/**
+ * Set when a QR code was scanned, from the `compare` phase on. In the
+ * `compare` phase the other side scanned this device's code, and the
+ * user says whether it shows that it worked; there are no emoji.
+ */
+scanned?: QrScanned, 
+/**
  * What to compare, from the `compare` phase on: seven emoji when both
  * devices can show them.
  */
@@ -1522,10 +1591,12 @@ export interface Commands {
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
-  'verification.request': { params: Empty; result: null };
-  'verification.requestUser': { params: UserParams; result: null };
+  'verification.request': { params: RequestVerificationParams; result: null };
+  'verification.requestUser': { params: RequestUserVerificationParams; result: null };
   'user.verification': { params: UserParams; result: UserVerification };
-  'verification.accept': { params: VerificationParams; result: null };
+  'verification.accept': { params: AcceptVerificationParams; result: null };
+  'verification.startSas': { params: VerificationParams; result: null };
+  'verification.scan': { params: ScanVerificationParams; result: null };
   'verification.confirm': { params: VerificationParams; result: null };
   'verification.cancel': { params: CancelVerificationParams; result: null };
   'media.upload': { params: UploadParams; result: Uploaded };
@@ -1627,6 +1698,8 @@ export const COMMANDS = {
   'verification.requestUser': { scope: 'account' },
   'user.verification': { scope: 'account' },
   'verification.accept': { scope: 'account' },
+  'verification.startSas': { scope: 'account' },
+  'verification.scan': { scope: 'account' },
   'verification.confirm': { scope: 'account' },
   'verification.cancel': { scope: 'account' },
   'media.upload': { scope: 'account' },

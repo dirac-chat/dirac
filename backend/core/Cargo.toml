@@ -40,5 +40,7 @@ matrix-sdk-ui = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 matrix-sdk-base.workspace = true
+# Reads the QR codes verifications show back, as a camera would.
+rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

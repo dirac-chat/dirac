@@ -2,9 +2,14 @@
 // a real homeserver, with a browser per device of one account: a new device
 // asks, a verified one accepts, both show the same emoji and both say so.
 // The new device then reads the encrypted history. A third device is turned
-// down. It needs what the `app` suite needs; see the README.
+// down. In Chromium, a fourth device scans the QR code of the first with a
+// camera that films the code. It needs what the `app` suite needs; see the
+// README.
 
 import assert from 'node:assert/strict';
+import { writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
 
@@ -18,9 +23,53 @@ if (!homeserver || accounts.length < 1) {
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const launch = (options = {}) =>
+  engines[browserName]
+    ? engines[browserName].launch({ headless: true, ...options })
+    : chromium.launch({ channel: browserName, headless: true, ...options });
+const browser = await launch();
+
+// What the fake camera films, as a Y4M video of one frame: what is written
+// there before the camera opens is what it sees.
+const filmDir = mkdtempSync(join(tmpdir(), 'dirac-qr-'));
+const film = join(filmDir, 'camera.y4m');
+const FILM_WIDTH = 640;
+const FILM_HEIGHT = 480;
+/** Films dark squares at `dark` (module coordinates of a `side` square). */
+const shoot = (side, dark) => {
+  const scale = Math.floor(Math.min(FILM_WIDTH, FILM_HEIGHT) / (side + 4));
+  const left = Math.floor((FILM_WIDTH - side * scale) / 2);
+  const top = Math.floor((FILM_HEIGHT - side * scale) / 2);
+  const luma = Buffer.alloc(FILM_WIDTH * FILM_HEIGHT, 235);
+  dark.forEach(([x, y]) => {
+    for (let row = 0; row < scale; row += 1) {
+      const start = (top + y * scale + row) * FILM_WIDTH + left + x * scale;
+      luma.fill(16, start, start + scale);
+    }
+  });
+  const chroma = Buffer.alloc((FILM_WIDTH / 2) * (FILM_HEIGHT / 2), 128);
+  writeFileSync(
+    film,
+    Buffer.concat([
+      Buffer.from(`YUV4MPEG2 W${FILM_WIDTH} H${FILM_HEIGHT} F10:1 Ip A1:1 C420jpeg\nFRAME\n`),
+      luma,
+      chroma,
+      chroma,
+    ])
+  );
+};
+shoot(1, []);
+// Only Chromium can film a file.
+const camera =
+  browserName === 'firefox' || browserName === 'webkit'
+    ? undefined
+    : await launch({
+        args: [
+          '--use-fake-device-for-media-stream',
+          '--use-fake-ui-for-media-stream',
+          `--use-file-for-fake-video-capture=${film}`,
+        ],
+      });
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
@@ -31,8 +80,9 @@ const consoleLines = [];
 const pages = [];
 
 /** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async () => {
-  const context = await browser.newContext();
+const newDevice = async (from = browser) => {
+  const context = await from.newContext();
+  if (from === camera) await context.grantPermissions(['camera'], { origin: base });
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -91,6 +141,7 @@ const ask = async (from, to) => {
 };
 
 let asked = 0;
+let qr = false;
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -184,6 +235,41 @@ const run = async () => {
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
 
+  if (camera) {
+    // A fourth device, with a camera, asks. The first, without one, shows a
+    // code; the fourth offers to scan it, and scans it.
+    const fourth = await newDevice(camera);
+    await ask(fourth, first);
+    await dialogOf(first).getByRole('button', { name: 'Accept' }).click();
+    const code = inPhase(first, 'ready').getByTestId('verification-qr-code');
+    await code.waitFor(PATIENCE);
+    assert.equal(await dialogOf(first).getByTestId('verification-scan').count(), 0);
+    const [side, path] = await code.evaluate((svg) => [
+      svg.viewBox.baseVal.width,
+      svg.querySelector('path').getAttribute('d'),
+    ]);
+    const dark = [...path.matchAll(/M(\d+) (\d+)h1v1h-1z/g)].map((m) => [
+      Number(m[1]),
+      Number(m[2]),
+    ]);
+    assert.ok(dark.length > 100, path);
+    shoot(side, dark);
+    await inPhase(fourth, 'ready').getByTestId('verification-scan').click();
+
+    // The fourth knows the code is right and waits; the first is asked
+    // whether the fourth shows that, and says so. Both are done.
+    await inPhase(fourth, 'confirmed').getByText('and it is right').waitFor(PATIENCE);
+    await inPhase(first, 'compare').getByText('scanned your code').waitFor(PATIENCE);
+    await dialogOf(first).getByRole('button', { name: 'Yes, It Worked' }).click();
+    await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
+    await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
+    await dialogOf(fourth).getByRole('button', { name: 'Done' }).click();
+    await fourth.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
+    await openVault(fourth);
+    await fourth.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
+    qr = true;
+  }
+
   assert.deepEqual(errors, []);
 };
 
@@ -205,8 +291,9 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, verify: true, history: true, decline: true, asked })
+    JSON.stringify({ browser: browserName, verify: true, history: true, decline: true, qr, asked })
   );
 } finally {
   await browser.close();
+  await camera?.close();
 }

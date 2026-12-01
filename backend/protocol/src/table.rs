@@ -374,17 +374,24 @@ commands! {
     /// Asks the account's other devices to verify this one. The
     /// `verification` stream reports how it goes; asking again gives up on
     /// what was asked before.
-    "verification.request" => VerificationRequest(Empty) -> (), Account;
+    "verification.request" => VerificationRequest(RequestVerificationParams) -> (), Account;
     /// Asks another user to verify the account with theirs, in a direct
     /// chat with them, made for it if there is none. The `verification`
     /// stream reports how it goes; asking again gives up on what was asked
     /// before.
-    "verification.requestUser" => VerificationRequestUser(UserParams) -> (), Account;
+    "verification.requestUser" => VerificationRequestUser(RequestUserVerificationParams) -> (), Account;
     /// Whether the account vouches for a user's identity.
     "user.verification" => UserVerificationOf(UserParams) -> UserVerification, Account;
     /// Agrees to a verification another device, or another user, asked for.
-    "verification.accept" => VerificationAccept(VerificationParams) -> (), Account;
-    /// Says that both devices show the same. The verification is done once
+    "verification.accept" => VerificationAccept(AcceptVerificationParams) -> (), Account;
+    /// Compares emoji instead of scanning a QR code, in the `ready` phase.
+    "verification.startSas" => VerificationStartSas(VerificationParams) -> (), Account;
+    /// Hands over the QR code the other side shows, scanned in the `ready`
+    /// phase. A code that is not of this verification is refused with
+    /// `bad_request`.
+    "verification.scan" => VerificationScan(ScanVerificationParams) -> (), Account;
+    /// Says that both devices show the same, or that the other side shows
+    /// that it scanned this device's code. The verification is done once
     /// both have said so.
     "verification.confirm" => VerificationConfirm(VerificationParams) -> (), Account;
     /// Ends a verification, at any point before it is done.

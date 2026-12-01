@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
@@ -6,8 +6,10 @@ import { Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { isLive, otherDeviceLabel } from './verification';
+import { QrCodeView, QrScanner, useCanScan } from './qr';
+import { BackendError } from '../../../backend/client';
 
-type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again';
+type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again' | 'emoji';
 
 function Emojis({ verification }: { verification: Verification }) {
   const { emojis, decimals } = verification;
@@ -70,6 +72,8 @@ export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   const command = useCommand();
+  const canScan = useCanScan();
+  const [scanning, setScanning] = useState<string>();
 
   // The end of a verification is shown only to who saw it under way: the
   // stream keeps the last one, also for a tab that is opened later.
@@ -88,30 +92,53 @@ export function DeviceVerification() {
     useCallback(
       async (action) => {
         if (action === 'again') {
-          if (otherUser) await command('verification.requestUser', { userId: otherUser });
-          else await command('verification.request', {});
+          if (otherUser) await command('verification.requestUser', { userId: otherUser, canScan });
+          else await command('verification.request', { canScan });
           return;
         }
         if (!flowId) return;
-        if (action === 'accept') await command('verification.accept', { flowId });
+        if (action === 'accept') await command('verification.accept', { flowId, canScan });
+        if (action === 'emoji') await command('verification.startSas', { flowId });
         if (action === 'confirm') await command('verification.confirm', { flowId });
         if (action === 'cancel' || action === 'mismatch') {
           await command('verification.cancel', { flowId, mismatch: action === 'mismatch' });
         }
       },
-      [command, flowId, otherUser]
+      [command, flowId, otherUser, canScan]
     )
   );
   const busy = state.status === AsyncStatus.Loading;
   // The failure is shown from the state.
   const run = (action: Action) => act(action).catch(() => undefined);
+  // Each code the camera reads is handed over once.
+  // Each code the camera reads is handed over once, one at a time.
+  const tried = useRef<string>(undefined);
+  const [scanState, scan] = useAsyncCallback<void, unknown, [string, number[]]>(
+    useCallback(
+      async (flow, data) => {
+        await command('verification.scan', { flowId: flow, data });
+      },
+      [command]
+    )
+  );
+  const handleScan = useCallback(
+    (data: number[]) => {
+      if (!flowId) return;
+      const key = `${flowId}:${data.join(',')}`;
+      if (tried.current === key) return;
+      tried.current = key;
+      scan(flowId, data).catch(() => undefined);
+    },
+    [flowId, scan]
+  );
 
   if (!verification || !flowId || dismissed === flowId) return null;
   if (!live && seen !== flowId) return null;
   // Turned down or given up here: there is nothing to tell the user.
   if (verification.phase === 'cancelled' && verification.cancelledHere) return null;
 
-  const { phase, incoming } = verification;
+  const { phase, incoming, qrCode, scanned } = verification;
+  const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
   const dismiss = () => setDismissed(flowId);
   const close = () => {
@@ -127,6 +154,17 @@ export function DeviceVerification() {
       <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
     </Text>
   );
+  const scanFailure = scannerOpen && scanState.status === AsyncStatus.Error && (
+    <Text size="T200" style={{ color: color.Critical.Main }}>
+      <b>
+        {scanState.error instanceof BackendError && scanState.error.code === 'bad_request'
+          ? 'That is not the code of this verification.'
+          : 'The code could not be used. Try again, or compare emoji instead.'}
+      </b>
+    </Text>
+  );
+  // Both sides are in, and a QR code can be shown or scanned: the user picks.
+  const choosing = phase === 'ready' && (!!qrCode || verification.canScan);
   const waiting = (text: string) => (
     <Box alignItems="Center" gap="300">
       <Spinner size="200" variant="Secondary" />
@@ -196,8 +234,100 @@ export function DeviceVerification() {
           </Box>
         </>
       )}
-      {phase === 'ready' && waiting('Getting ready to compare...')}
-      {(phase === 'compare' || phase === 'confirmed') && (
+      {phase === 'ready' && !choosing && waiting('Getting ready to compare...')}
+      {choosing && (
+        <>
+          {qrCode && !scannerOpen && (
+            <>
+              <Text size="T300">
+                Scan this code with <b>{other}</b>.
+              </Text>
+              <QrCodeView code={qrCode} />
+            </>
+          )}
+          {scannerOpen && (
+            <>
+              <Text size="T300">
+                Point the camera at the code <b>{other}</b> shows.
+              </Text>
+              <QrScanner onScan={handleScan} />
+              {scanState.status === AsyncStatus.Loading && waiting('Checking the code...')}
+              {scanFailure}
+            </>
+          )}
+          <Box direction="Column" gap="200">
+            {verification.canScan && !scannerOpen && (
+              <Button
+                variant="Primary"
+                disabled={busy}
+                onClick={() => setScanning(flowId)}
+                data-testid="verification-scan"
+              >
+                <Text size="B400">{qrCode ? 'Scan Their Code Instead' : 'Scan Their Code'}</Text>
+              </Button>
+            )}
+            {scannerOpen && qrCode && (
+              <Button
+                variant="Secondary"
+                fill="Soft"
+                disabled={busy}
+                onClick={() => setScanning(undefined)}
+              >
+                <Text size="B400">Show My Code Instead</Text>
+              </Button>
+            )}
+            <Button
+              variant="Secondary"
+              fill="Soft"
+              disabled={busy}
+              onClick={() => run('emoji')}
+              data-testid="verification-emoji"
+            >
+              <Text size="B400">Compare Emoji Instead</Text>
+            </Button>
+            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={close}>
+              <Text size="B400">Cancel</Text>
+            </Button>
+          </Box>
+        </>
+      )}
+      {phase === 'compare' && scanned === 'ours' && (
+        <>
+          <Text size="T300">
+            <b>{other}</b> scanned your code. Does it show that the verification worked?
+          </Text>
+          <Box direction="Column" gap="200">
+            <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
+              <Text size="B400">Yes, It Worked</Text>
+            </Button>
+            <Button
+              variant="Critical"
+              fill="Soft"
+              disabled={busy}
+              onClick={() => {
+                dismiss();
+                run('mismatch');
+              }}
+            >
+              <Text size="B400">No</Text>
+            </Button>
+          </Box>
+        </>
+      )}
+      {phase === 'confirmed' && scanned === 'ours' && waiting(`Finishing with ${other}...`)}
+      {phase === 'confirmed' && scanned === 'theirs' && (
+        <>
+          <Text size="T300">
+            You scanned the code of <b>{other}</b>, and it is right.
+          </Text>
+          {waiting(
+            otherUser
+              ? `Waiting for ${other} to confirm...`
+              : 'Waiting for your other device to confirm...'
+          )}
+        </>
+      )}
+      {(phase === 'compare' || phase === 'confirmed') && !scanned && (
         <>
           <Text size="T300">
             Check that <b>{other}</b> shows the same, in the same order.

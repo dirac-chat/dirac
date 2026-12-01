@@ -3,6 +3,7 @@ import { Chip, Icon, Icons, Spinner, Text } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { UserVerification } from '../../../backend/protocol.gen';
+import { hasCamera } from '../../features/verification/qr';
 
 /**
  * Whether the account vouches for a user, and a way to verify them: the
@@ -26,7 +27,10 @@ export function VerifyChip({ userId }: { userId: string }) {
   }, [load, doneWithUser]);
 
   const [askState, ask] = useAsyncCallback(
-    useCallback(() => command('verification.requestUser', { userId }), [command, userId])
+    useCallback(
+      async () => command('verification.requestUser', { userId, canScan: await hasCamera() }),
+      [command, userId]
+    )
   );
   const asking = askState.status === AsyncStatus.Loading;
 
