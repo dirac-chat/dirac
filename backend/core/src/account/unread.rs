@@ -585,6 +585,7 @@ impl Revision {
         {
             return None;
         }
+        tracing::trace!(target: "dirac::cost", "revision read");
         let target = OwnedEventId::try_from(relation.event_id.as_deref()?).ok()?;
         let content = full_content(event)?
             .get("m.new_content")
@@ -1063,6 +1064,7 @@ impl Receipts {
     }
 
     async fn of(room: &Room) -> Self {
+        tracing::trace!(target: "dirac::cost", "receipts looked up");
         let user = room.own_user_id();
         let kinds = [ReceiptType::Read, ReceiptType::ReadPrivate]
             .into_iter()
