@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Added
 
 - Importing encryption keys from a file says how many new keys it brought.
+- The emoji picker offers the emoji added in recent Unicode versions, such as the face with bags under eyes, the fingerprint and the orca. They show as your device's emoji font draws them.
 
 ### Changed
 
