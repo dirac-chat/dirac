@@ -187,7 +187,7 @@ export const RoomCard = as<'div', RoomCardProps>(
     const openTopic = () => setViewTopic(true);
 
     return (
-      <RoomCardBase {...props} ref={ref}>
+      <RoomCardBase data-testid="room-card" {...props} ref={ref}>
         <Box gap="200" justifyContent="SpaceBetween">
           <Avatar size="500">
             <RoomAvatar

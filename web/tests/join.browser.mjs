@@ -22,6 +22,14 @@ const browser = engines[browserName]
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
+// The card of one room, by its name: lists and dialogs can show other rooms'
+// cards, each with its own Join and View buttons.
+const card = (scope, name) => {
+  const page = typeof scope.page === 'function' ? scope.page() : scope;
+  return scope
+    .getByTestId('room-card')
+    .filter({ has: page.getByRole('heading', { name, exact: true }) });
+};
 
 const errors = [];
 const consoleLines = [];
@@ -61,7 +69,7 @@ const run = async (page) => {
   await page.locator('input[name="addressInput"]').fill(`#${alias}:${friend.server}`);
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await page.getByRole('heading', { name: 'Open house' }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Join', exact: true }).click();
+  await card(page, 'Open house').getByRole('button', { name: 'Join', exact: true }).click();
   await title.getByText('Open house', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('welcome').waitFor(PATIENCE);
   await row(openHouse).waitFor(PATIENCE);
@@ -130,10 +138,10 @@ const run = async (page) => {
   await page.locator(`button[data-id="${harbor}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
   const lobby = page.getByTestId('space-lobby');
-  await lobby.getByText('Docks', { exact: true }).waitFor(PATIENCE);
-  await lobby.getByText('Ships come and go').first().waitFor(PATIENCE);
-  await lobby.getByRole('button', { name: 'Join', exact: true }).click();
-  await lobby.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+  const dock = card(lobby, 'Docks');
+  await dock.getByText('Ships come and go').waitFor(PATIENCE);
+  await dock.getByRole('button', { name: 'Join', exact: true }).click();
+  await dock.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
   await title.getByText('Docks', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('ahoy').waitFor(PATIENCE);
   await row(docks).waitFor(PATIENCE);
@@ -160,10 +168,12 @@ const run = async (page) => {
   if (listed) {
     await search.fill(marker);
     await page.keyboard.press('Enter');
-    await page.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
-    await page.getByText('Everyone welcome').first().waitFor(PATIENCE);
-    await page.getByRole('button', { name: 'Join', exact: true }).click();
-    await page.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+    // The room can be on screen before the search narrows the directory,
+    // among other rooms with their own Join buttons: its own card is used.
+    const town = card(page, `Town ${marker}`);
+    await town.getByText('Everyone welcome').waitFor(PATIENCE);
+    await town.getByRole('button', { name: 'Join', exact: true }).click();
+    await town.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
     await title.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
     await page.getByTestId('timeline').getByText('come on in').waitFor(PATIENCE);
   } else {
