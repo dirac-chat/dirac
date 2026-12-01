@@ -33,7 +33,7 @@ use matrix_sdk::{
             UserIdentifier,
         },
     },
-    sliding_sync::VersionBuilder,
+    sliding_sync::{Version as SlidingSyncVersion, VersionBuilder},
 };
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,17 @@ fn server_of(input: &str) -> &str {
     }
 }
 
+/// Whether the backend can sync with a homeserver offering these sliding sync
+/// versions. The SDK's sync loop sends the unstable (MSC4186) request only,
+/// which is also what a login and a restart ask for, so a homeserver that
+/// offers only the stable endpoint would take a login and then never send a
+/// room list.
+fn can_sync_with(versions: &[SlidingSyncVersion]) -> bool {
+    versions
+        .iter()
+        .any(|version| matches!(version, SlidingSyncVersion::Unstable))
+}
+
 impl Inner {
     fn session_key(&self) -> String {
         format!("session/{}", self.slot)
@@ -91,7 +102,9 @@ impl Inner {
         let builder = Client::builder()
             .homeserver_url(homeserver)
             // The backend requires simplified sliding sync; asking for it
-            // outright keeps a restart from needing the network.
+            // outright keeps a restart from needing the network. Unstable
+            // is the only version the SDK's sync loop speaks; see
+            // `can_sync_with`.
             .sliding_sync_version_builder(VersionBuilder::Unstable)
             .handle_refresh_tokens()
             // Threads are kept apart from the room's own timeline, with a
@@ -189,7 +202,7 @@ impl Inner {
             .supported_versions()
             .await
             .context("asking the homeserver for its versions")?;
-        let sliding_sync = !probe.available_sliding_sync_versions().await.is_empty();
+        let sliding_sync = can_sync_with(&probe.available_sliding_sync_versions().await);
         let flows = probe
             .matrix_auth()
             .get_login_types()
@@ -617,5 +630,21 @@ impl Inner {
             .delete_stores(&self.slot)
             .await
             .context("deleting the account's stores")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_unstable_sliding_sync_can_be_synced_with() {
+        use SlidingSyncVersion::{Stable, Unstable};
+        assert!(can_sync_with(&[Unstable]));
+        assert!(can_sync_with(&[Stable, Unstable]));
+        // The stable endpoint alone: a login would go through, and no room
+        // list would ever come.
+        assert!(!can_sync_with(&[Stable]));
+        assert!(!can_sync_with(&[]));
     }
 }
