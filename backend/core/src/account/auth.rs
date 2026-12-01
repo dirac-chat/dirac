@@ -492,13 +492,9 @@ impl Inner {
 
         // What the push rules make of each synced event is handed to the
         // UIs that listen for notifications.
+        // The events of each sync that notify by the rules are handed to
+        // the UIs that listen (`unread::sync_task`).
         let notifications = notifications::feed();
-        let feed = notifications.clone();
-        client
-            .register_notification_handler(move |notification, room, _| {
-                notifications::deliver(feed.clone(), notification, room)
-            })
-            .await;
 
         let devices_changed = tokio::sync::broadcast::channel(8).0;
         let verifications = verification::Verifications::new(devices_changed.clone());

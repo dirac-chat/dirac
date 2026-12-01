@@ -16,10 +16,13 @@
 //! - takes the homeserver's count as a floor tied to where the room was when
 //!   it came (Tuwunel and Continuwuity can count messages they deliver only
 //!   with the next sync), until events after that point arrive;
-//! - applies the rules the UI hands it (`notifications.setRules`): muted
-//!   rooms show nothing, a room's level decides whether its messages are
-//!   counted, in a direct chat every message that notifies is a ping, and a
-//!   room set to ignore its messages is unread in its own row only.
+//! - counts each event by the rules the UI hands it
+//!   (`notifications.setRules`, see `matching`): an ordinary message by its
+//!   room's level, a message that names the user by the level of what names
+//!   them; muted rooms show nothing, in a direct chat every message that
+//!   notifies is a ping, and a room set to ignore its messages is unread in
+//!   its own row only. An event this device cannot decrypt counts as the
+//!   homeserver's push rules say.
 //!
 //! The settings themselves stay where the user makes them, on this device;
 //! this module is the one place that turns them into counts, for every tab
@@ -27,6 +30,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -35,7 +39,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    notifications::{MessageLevel, RoomUnreadRule, UnreadRules},
+    notifications::{KeywordMatch, MessageLevel, RoomUnreadRule, UnreadRules},
     rooms::{ServerUnread, Unread},
 };
 use futures_util::{Stream, StreamExt, stream};
@@ -47,7 +51,10 @@ use matrix_sdk::{
     latest_events::LatestEventValue,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
-        events::receipt::{ReceiptThread, ReceiptType},
+        events::{
+            receipt::{ReceiptThread, ReceiptType},
+            relation::RelationType,
+        },
     },
     sleep::sleep,
     sync::RoomUpdates,
@@ -58,7 +65,10 @@ use tokio::sync::{
     broadcast::{self, error::RecvError},
 };
 
-use super::{Active, Inner};
+use super::{
+    Active, Inner,
+    matching::{self, Matcher, Me, Traits},
+};
 use crate::{
     error::{Context, Result},
     util::{BoxStream, boxed, clamp_u32},
@@ -67,11 +77,15 @@ use crate::{
 /// How far back in the events held in memory thread replies are looked for.
 const SCAN_LIMIT: usize = 2000;
 
-/// The rules with the rooms looked up by ID.
+/// The rules with the rooms looked up by ID and the keywords ready to match.
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
     pub rules: UnreadRules,
     rooms: HashMap<String, RoomUnreadRule>,
+    /// Each keyword normalized, with the way the user wrote it.
+    pub keywords: Vec<(String, String)>,
+    /// Changes whenever the keywords or how they match change.
+    generation: u64,
 }
 
 impl Rules {
@@ -81,7 +95,19 @@ impl Rules {
             .iter()
             .map(|rule| (rule.room_id.clone(), rule.clone()))
             .collect();
-        Self { rules, rooms }
+        let keywords = matching::prepare_keywords(&rules.keywords);
+        let mut hasher = DefaultHasher::new();
+        (&keywords, rules.keyword_match == KeywordMatch::Substring).hash(&mut hasher);
+        Self {
+            rules,
+            rooms,
+            keywords,
+            generation: hasher.finish(),
+        }
+    }
+
+    pub fn room(&self, room_id: &str) -> Option<&RoomUnreadRule> {
+        self.rooms.get(room_id)
     }
 }
 
@@ -133,7 +159,7 @@ impl Counts {
 
 /// The level a room's messages are at: the room's own, or the default for
 /// its kind.
-fn level_of(rules: &Rules, room_id: &str, kind: RoomKind) -> MessageLevel {
+pub(crate) fn level_of(rules: &Rules, room_id: &str, kind: RoomKind) -> MessageLevel {
     let defaults = &rules.rules.defaults;
     let rule = rules.rooms.get(room_id);
     rule.and_then(|rule| rule.level).unwrap_or(match kind {
@@ -167,7 +193,9 @@ pub(crate) struct Shown {
     pub local: bool,
 }
 
-/// Applies the rules to a room's counts. A room the user marked as unread
+/// Applies the rules of the room to its counts, in which each event already
+/// counts by the rules of its own (`Tally`): `notifications` are the events
+/// counted, `mentions` the special ones. A room the user marked as unread
 /// counts as one message.
 pub(crate) fn apply(
     rules: &Rules,
@@ -184,17 +212,9 @@ pub(crate) fn apply(
         };
     }
     let level = level_of(rules, room_id, kind);
-    let pings = rule
-        .and_then(|rule| rule.pings)
-        .unwrap_or(rules.rules.pings);
-    // With mentions turned off, a message that mentions the user is not
-    // counted at all, not even as an ordinary message: it only leaves the
-    // room unread.
-    let (notifying, mut mentions) = if pings {
-        (counts.notifications, counts.mentions)
-    } else {
-        (counts.notifications.saturating_sub(counts.mentions), 0)
-    };
+    // A message whose kind of naming is turned off is in neither count: it
+    // only leaves the room unread.
+    let (notifying, mut mentions) = (counts.notifications, counts.mentions);
     // A message with a sound is a ping, and so is every message that
     // notifies in a direct chat: it is addressed to the user.
     let every_message_pings =
@@ -286,6 +306,254 @@ fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
         return None;
     }
     OwnedEventId::try_from(relation.event_id.as_deref()?).ok()
+}
+
+/// Counts events by the rules: what each adds to a room's counts.
+pub(crate) struct Tally<'a> {
+    pub rules: &'a Rules,
+    pub kind: RoomKind,
+    pub me: Me<'a>,
+    pub room_id: &'a RoomId,
+    matcher: &'a Matcher,
+    /// What the traits of an event depend on besides the event.
+    key: u64,
+}
+
+/// An edit to count once the text before it is found.
+struct Edit {
+    id: OwnedEventId,
+    target: OwnedEventId,
+    sender: String,
+    ts: u64,
+    event_type: String,
+    content: serde_json::Value,
+}
+
+/// What one event adds to the counts.
+enum Tallied {
+    Counts(Counts),
+    /// An edit, which counts by what it adds to the text before it.
+    Edit(Edit),
+}
+
+impl<'a> Tally<'a> {
+    pub fn new(
+        rules: &'a Rules,
+        kind: RoomKind,
+        me: Me<'a>,
+        room_id: &'a RoomId,
+        matcher: &'a Matcher,
+    ) -> Self {
+        let mut hasher = DefaultHasher::new();
+        (rules.generation, me.display_name).hash(&mut hasher);
+        Self {
+            rules,
+            kind,
+            me,
+            room_id,
+            matcher,
+            key: hasher.finish(),
+        }
+    }
+
+    fn counts(&self, traits: Option<&Traits>, message: bool) -> Counts {
+        let effect = traits
+            .map(|traits| matching::effect(self.rules, self.room_id, self.kind, traits))
+            .unwrap_or_default();
+        Counts {
+            messages: u32::from(message),
+            notifications: u32::from(effect.counted),
+            mentions: u32::from(effect.special),
+        }
+    }
+
+    /// What an event someone else sent adds to the counts.
+    fn event(&self, event: &TimelineEvent, peek: &Peek) -> Tallied {
+        let message = is_message(peek);
+        if peek.kind == "m.room.encrypted" {
+            // Sealed: only the homeserver's push rules know what it is.
+            let actions = event.push_actions().unwrap_or_default();
+            return Tallied::Counts(Counts {
+                messages: u32::from(message),
+                notifications: u32::from(actions.iter().any(|a| a.should_notify())),
+                mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
+            });
+        }
+        if peek.unsigned.redacted_because.is_some() || !matching::notifying_type(&peek.kind) {
+            return Tallied::Counts(Counts {
+                messages: u32::from(message),
+                ..Counts::default()
+            });
+        }
+        let Some(event_id) = event.event_id() else {
+            return Tallied::Counts(Counts::default());
+        };
+        let relation = peek.content.relates_to.as_ref();
+        if relation.and_then(|r| r.rel_type.as_deref()) == Some("m.replace") {
+            let target = relation
+                .and_then(|r| r.event_id.as_deref())
+                .and_then(|id| OwnedEventId::try_from(id).ok());
+            let content = full_content(event);
+            return match (target, peek.origin_server_ts, content) {
+                (Some(target), Some(ts), Some(content)) => Tallied::Edit(Edit {
+                    id: event_id.to_owned(),
+                    target,
+                    sender: peek.sender.clone(),
+                    ts,
+                    event_type: peek.kind.clone(),
+                    content,
+                }),
+                _ => Tallied::Counts(Counts::default()),
+            };
+        }
+        let traits = self.matcher.traits(event_id, self.key, || {
+            let content = full_content(event)?;
+            matching::traits(&peek.kind, &content, None, &self.me, self.rules)
+        });
+        Tallied::Counts(self.counts(traits.as_ref(), message))
+    }
+
+    /// What edits add to the counts: an edit counts by what it adds that
+    /// names the user, against the text before it.
+    async fn edits(&self, cache: &RoomEventCache, edits: Vec<Edit>) -> Counts {
+        let mut counts = Counts::default();
+        for edit in edits {
+            let traits = match self.matcher.known(&edit.id, self.key) {
+                Some(traits) => traits,
+                None => {
+                    let previous = revision_before(
+                        cache,
+                        &edit.target,
+                        &edit.id,
+                        &edit.sender,
+                        edit.ts,
+                        msgtype_of_replacement(&edit.content),
+                        true,
+                    )
+                    .await;
+                    let traits = previous.as_ref().and_then(|previous| {
+                        matching::traits(
+                            &edit.event_type,
+                            &edit.content,
+                            Some(previous),
+                            &self.me,
+                            self.rules,
+                        )
+                    });
+                    // Only the edit of a known message is worth keeping:
+                    // the message may come in later.
+                    if previous.is_some() {
+                        self.matcher.keep(&edit.id, self.key, traits.clone());
+                    }
+                    traits
+                }
+            };
+            counts = counts.plus(self.counts(traits.as_ref(), false));
+        }
+        counts
+    }
+}
+
+/// The content of an event, decrypted.
+fn full_content(event: &TimelineEvent) -> Option<serde_json::Value> {
+    #[derive(Deserialize)]
+    struct Content {
+        #[serde(default)]
+        content: serde_json::Value,
+    }
+    event
+        .raw()
+        .deserialize_as_unchecked::<Content>()
+        .ok()
+        .map(|c| c.content)
+}
+
+/// The message an event with this content edits, if it is an edit.
+pub(crate) fn edited(content: &serde_json::Value) -> Option<OwnedEventId> {
+    let relation = content.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.replace" {
+        return None;
+    }
+    OwnedEventId::try_from(relation.get("event_id")?.as_str()?).ok()
+}
+
+/// The content of the message as it read before an edit, from the room's
+/// event cache, unless a later edit of the sender's replaced it already;
+/// see `revision_before`. For a notification about the edit.
+pub(crate) async fn revision_before_edit(
+    room: &Room,
+    target: &EventId,
+    edit_id: &str,
+    sender: &str,
+    edit: &TimelineEvent,
+) -> Option<serde_json::Value> {
+    let ts = ts_of(edit)?;
+    let edit_id = OwnedEventId::try_from(edit_id).ok()?;
+    let msgtype = full_content(edit)
+        .and_then(|content| msgtype_of_replacement(&content).map(ToOwned::to_owned));
+    let (cache, _handles) = crate::util::room_event_cache(room).await?;
+    revision_before(
+        &cache,
+        target,
+        &edit_id,
+        sender,
+        ts,
+        msgtype.as_deref(),
+        false,
+    )
+    .await
+}
+
+/// The `msgtype` an edit gives the message.
+fn msgtype_of_replacement(content: &serde_json::Value) -> Option<&str> {
+    content.get("m.new_content")?.get("msgtype")?.as_str()
+}
+
+/// The content of the message as it read before the edit: the latest
+/// earlier edit by the same sender, or the message itself. `None` when the
+/// message is not known, was removed, is someone else's, or the edit gives
+/// it another `msgtype`; and, unless `superseded` is allowed, when a later
+/// edit of the sender's replaces this one: what it adds is no news then.
+async fn revision_before(
+    cache: &RoomEventCache,
+    target: &EventId,
+    edit_id: &EventId,
+    sender: &str,
+    edit_ts: u64,
+    msgtype: Option<&str>,
+    superseded: bool,
+) -> Option<serde_json::Value> {
+    let (original, related) = cache
+        .find_event_with_relations(target, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()??;
+    let original_peek = peek(&original)?;
+    if original_peek.sender != sender || original_peek.unsigned.redacted_because.is_some() {
+        return None;
+    }
+    let original_content = full_content(&original)?;
+    if original_content.get("msgtype").and_then(|t| t.as_str()) != msgtype {
+        return None;
+    }
+    let edits: Vec<_> = related
+        .iter()
+        .filter(|event| event.event_id() != Some(edit_id))
+        .filter_map(|event| Some((peek(event)?, event)))
+        .filter(|(peek, _)| peek.sender == sender && peek.unsigned.redacted_because.is_none())
+        .collect();
+    let later = |ts: Option<u64>| ts.is_some_and(|ts| ts >= edit_ts);
+    if !superseded && edits.iter().any(|(peek, _)| later(peek.origin_server_ts)) {
+        return None;
+    }
+    let earlier = edits
+        .iter()
+        .filter(|(peek, _)| peek.origin_server_ts.is_some_and(|ts| ts < edit_ts))
+        .max_by_key(|(peek, _)| peek.origin_server_ts)
+        .map(|(_, event)| *event);
+    match earlier {
+        Some(event) => full_content(event)?.get("m.new_content").cloned(),
+        None => Some(original_content),
+    }
 }
 
 /// Where marking a room as read puts its marks, from the room's events newest
@@ -444,16 +712,15 @@ async fn read_up_to(
 struct Reply {
     ts: u64,
     own: bool,
-    message: bool,
-    notify: bool,
-    highlight: bool,
+    /// What it adds to the counts when it is unread.
+    counts: Counts,
 }
 
 /// Counts the thread replies the account has not read, among the events held
 /// in memory; `None` when none is held. A reply is read when it is no later
 /// than the room's unthreaded receipt, the thread's own receipt, or the
 /// account's own latest reply in the thread.
-async fn thread_counts(room: &Room, cache: &RoomEventCache) -> Option<Counts> {
+async fn thread_counts(room: &Room, cache: &RoomEventCache, tally: &Tally<'_>) -> Option<Counts> {
     let user = room.own_user_id();
 
     // The replies held in memory come first: most rooms have none, and then
@@ -469,14 +736,15 @@ async fn thread_counts(room: &Room, cache: &RoomEventCache) -> Option<Counts> {
             let peek = peek(event)?;
             let ts = peek.origin_server_ts?;
             let root = thread_root(&peek)?;
-            let actions = event.push_actions().unwrap_or_default();
-            threads.entry(root).or_default().push(Reply {
-                ts,
-                own: peek.sender == user.as_str(),
-                message: is_message(&peek),
-                notify: actions.iter().any(|a| a.should_notify()),
-                highlight: actions.iter().any(|a| a.is_highlight()),
-            });
+            let own = peek.sender == user.as_str();
+            let counts = match tally.event(event, &peek) {
+                Tallied::Counts(counts) if !own => counts,
+                _ => Counts::default(),
+            };
+            threads
+                .entry(root)
+                .or_default()
+                .push(Reply { ts, own, counts });
             None
         })
         .await;
@@ -491,13 +759,11 @@ async fn thread_counts(room: &Room, cache: &RoomEventCache) -> Option<Counts> {
         let own_latest = replies.iter().filter(|r| r.own).map(|r| r.ts).max();
         let thread_read = read_up_to(room, cache, &ReceiptThread::Thread(root.clone()), user).await;
         let read = own_latest.max(thread_read).max(room_read);
-        let unread: Vec<&Reply> = replies
-            .iter()
-            .filter(|r| r.message && !r.own && read.is_none_or(|read| r.ts > read))
-            .collect();
-        counts.messages += clamp_u32(unread.len());
-        counts.notifications += clamp_u32(unread.iter().filter(|r| r.notify).count());
-        counts.mentions += clamp_u32(unread.iter().filter(|r| r.highlight).count());
+        for reply in &replies {
+            if !reply.own && read.is_none_or(|read| reply.ts > read) {
+                counts = counts.plus(reply.counts);
+            }
+        }
     }
     Some(counts)
 }
@@ -553,9 +819,15 @@ async fn receipt_on_thread_reply(room: &Room, cache: &RoomEventCache) -> Option<
 /// Counts the room's own timeline after the given time, among the events
 /// held in memory, as the SDK counts from a receipt: back to the account's
 /// own latest message at most, which is read by having been written.
-async fn main_counts_after(room: &Room, cache: &RoomEventCache, read: u64) -> Counts {
+async fn main_counts_after(
+    room: &Room,
+    cache: &RoomEventCache,
+    read: u64,
+    tally: &Tally<'_>,
+) -> Counts {
     let user = room.own_user_id().as_str();
     let mut counts = Counts::default();
+    let mut edits = Vec::new();
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
             let peek = peek(event)?;
@@ -566,38 +838,45 @@ async fn main_counts_after(room: &Room, cache: &RoomEventCache, read: u64) -> Co
             if ts <= read || peek.sender == user {
                 return Some(());
             }
-            if is_message(&peek) {
-                counts.messages += 1;
-            }
-            let actions = event.push_actions().unwrap_or_default();
-            if actions.iter().any(|a| a.should_notify()) {
-                counts.notifications += 1;
-            }
-            if actions.iter().any(|a| a.is_highlight()) {
-                counts.mentions += 1;
+            match tally.event(event, &peek) {
+                Tallied::Counts(more) => counts = counts.plus(more),
+                Tallied::Edit(edit) => edits.push(edit),
             }
             None
         })
         .await;
-    counts
+    counts.plus(tally.edits(cache, edits).await)
 }
 
-/// What is unread in a room, before the rules: the SDK's counts of the
-/// room's own timeline and the unread thread replies. While the room is
-/// behind, the homeserver's counts and the highest count shown since the
-/// room was last caught up are floors. `chase`: fetch the history back to
-/// the read receipt when the room is behind (not for a muted room, whose
-/// count nobody sees).
-pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts {
+/// What is unread in a room, each event counted by the rules
+/// (`Tally`), before the rules of the room as a whole (`apply`): the room's
+/// own timeline after the read receipt the SDK counts from, and the unread
+/// thread replies. While the room is behind, the homeserver's counts and the
+/// highest count shown since the room was last caught up are floors.
+/// `chase`: fetch the history back to the read receipt when the room is
+/// behind (not for a muted room, whose count nobody sees).
+pub(crate) async fn counts(
+    room: &Room,
+    chases: &Chases,
+    rules: &Rules,
+    kind: RoomKind,
+    chase: bool,
+) -> Counts {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return sdk_counts(room);
     };
+    let name = chases.matcher.name(room).await;
+    let me = Me {
+        user_id: room.own_user_id(),
+        display_name: name.as_deref(),
+    };
+    let tally = Tally::new(rules, kind, me, room.room_id(), &chases.matcher);
     // Most rooms hold no thread reply, and then no receipt can name one.
-    let threads = thread_counts(room, &cache).await;
+    let threads = thread_counts(room, &cache, &tally).await;
     if threads.is_some()
         && let Some(read) = receipt_on_thread_reply(room, &cache).await
     {
-        return main_counts_after(room, &cache, read)
+        return main_counts_after(room, &cache, read, &tally)
             .await
             .plus(threads.unwrap_or_default());
     }
@@ -608,8 +887,12 @@ pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts 
     // them, and from the next event on it counts only what came since the
     // gap: too few. The history back to the receipt is fetched; until it is
     // there, the room is behind.
-    let snapshot = snapshot(room, &cache).await;
-    let counts = snapshot.sdk.plus(threads.unwrap_or_default());
+    let mut snapshot = snapshot(room, &cache, &tally).await;
+    let edits = std::mem::take(&mut snapshot.edits);
+    let counts = snapshot
+        .counts
+        .plus(tally.edits(&cache, edits).await)
+        .plus(threads.unwrap_or_default());
     let room_id = room.room_id();
     let Some(receipt) = snapshot.receipt else {
         // No receipt at all: everything held counts, and more may come.
@@ -644,8 +927,11 @@ fn sdk_counts(room: &Room) -> Counts {
 
 /// A room's counts and events as the event cache held them at one moment.
 struct Snapshot {
-    /// The SDK's counts of the room's own timeline.
-    sdk: Counts,
+    /// The counts of the room's own timeline after the receipt, or of
+    /// everything held when the receipt is not.
+    counts: Counts,
+    /// Edits among those events, to be counted against the text before them.
+    edits: Vec<Edit>,
     /// The read receipt the SDK counts from.
     receipt: Option<OwnedEventId>,
     /// The newest event held.
@@ -653,47 +939,60 @@ struct Snapshot {
     /// The receipt's event is held in memory, and with it the history from
     /// there to the newest event: when a sync skips events, the SDK puts a
     /// gap after what it held and unloads everything before the gap, and
-    /// paging back fills the gap before it loads older events again.
+    /// paging back fills the gap before it loads older events again. A
+    /// message of the account's own reads what came before it, as a receipt
+    /// does.
     held: bool,
 }
 
-/// Takes the SDK's counts, its receipt and whether the receipt's event is
-/// held all at once. The SDK works its counts out while it changes the
-/// events it holds, under the lock that a look at those events takes too;
-/// read under that lock, the counts belong to the events looked at. Read
-/// apart, a gap that unloads the history, or a page that brings the receipt
-/// in, could fall between them.
-async fn snapshot(room: &Room, cache: &RoomEventCache) -> Snapshot {
-    let take = || {
-        let receipts = room.read_receipts();
-        Snapshot {
-            sdk: Counts {
-                messages: clamp_u32(receipts.num_unread),
-                notifications: clamp_u32(receipts.num_notifications),
-                mentions: clamp_u32(receipts.num_mentions),
-            },
-            receipt: receipts.latest_active.map(|r| r.event_id),
-            newest: None,
-            held: false,
-        }
+/// Counts the room's own timeline after the read receipt, and finds whether
+/// the receipt's event is held, all at once. The SDK chooses its receipt
+/// while it changes the events it holds, under the lock that a look at
+/// those events takes too: read under that lock, the receipt belongs to the
+/// events looked at. Read apart, a gap that unloads the history, or a page
+/// that brings the receipt in, could fall between them.
+async fn snapshot(room: &Room, cache: &RoomEventCache, tally: &Tally<'_>) -> Snapshot {
+    let user = room.own_user_id().as_str();
+    let mut snapshot = Snapshot {
+        counts: Counts::default(),
+        edits: Vec::new(),
+        receipt: None,
+        newest: None,
+        held: false,
     };
-    let mut taken: Option<Snapshot> = None;
+    let mut first = true;
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
-            let snapshot = taken.get_or_insert_with(|| Snapshot {
-                newest: event.event_id().map(ToOwned::to_owned),
-                ..take()
-            });
-            let receipt = snapshot.receipt.as_deref()?;
-            if event.event_id() == Some(receipt) {
+            if first {
+                first = false;
+                snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+                snapshot.newest = event.event_id().map(ToOwned::to_owned);
+            }
+            if snapshot.receipt.is_some() && event.event_id() == snapshot.receipt.as_deref() {
                 snapshot.held = true;
                 return Some(());
+            }
+            let peek = peek(event)?;
+            // Thread replies are counted with their threads.
+            if thread_root(&peek).is_some() {
+                return None;
+            }
+            if peek.sender == user {
+                snapshot.held = snapshot.receipt.is_some();
+                return Some(());
+            }
+            match tally.event(event, &peek) {
+                Tallied::Counts(more) => snapshot.counts = snapshot.counts.plus(more),
+                Tallied::Edit(edit) => snapshot.edits.push(edit),
             }
             None
         })
         .await;
-    // Nothing held at all.
-    taken.unwrap_or_else(take)
+    if first {
+        // Nothing held at all.
+        snapshot.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+    }
+    snapshot
 }
 
 /// The homeserver's counts. Synapse's sliding sync does not give any: they
@@ -715,7 +1014,7 @@ pub(crate) async fn unread(room: &Room, rules: &Rules, chases: &Chases, kind: Ro
         .rooms
         .get(room.room_id().as_str())
         .is_some_and(|rule| rule.muted);
-    let counts = counts(room, chases, !muted).await;
+    let counts = counts(room, chases, rules, kind, !muted).await;
     let marked_unread = room.is_marked_unread();
     let shown = apply(rules, room.room_id().as_str(), kind, counts, marked_unread);
     Unread {
@@ -896,6 +1195,8 @@ pub(crate) struct Chases {
     /// Rooms a sync brought, once their counts from it are taken in; `None`
     /// when syncs were missed.
     synced: broadcast::Sender<Option<Vec<OwnedRoomId>>>,
+    /// What events were found to be by the rules, and the account's names.
+    pub matcher: Matcher,
     /// At most this many rooms are paged back at once: at the start of a
     /// large account, many rooms can be behind.
     running: Arc<Semaphore>,
@@ -912,6 +1213,7 @@ impl Default for Chases {
             excess: Mutex::default(),
             syncs: AtomicU64::default(),
             synced: broadcast::channel(64).0,
+            matcher: Matcher::default(),
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
             ended: broadcast::channel(64).0,
         }
@@ -1147,23 +1449,62 @@ impl Chases {
 pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
     let chases = &active.chases;
     loop {
-        let touched = match updates.recv().await {
+        match updates.recv().await {
             // Syncs of the encryption, which carry no rooms, do not count.
-            Ok(updates) if updates.iter_all_room_ids().next().is_none() => continue,
-            Ok(updates) => Some(chases.take_in(&updates, |room_id| {
-                let room = active.client.get_room(room_id)?;
-                room.read_receipts().latest_active.map(|r| r.event_id)
-            })),
+            Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
+            Ok(updates) => {
+                forget_renamed(&active, &updates);
+                let touched = chases.take_in(&updates, |room_id| {
+                    let room = active.client.get_room(room_id)?;
+                    room.read_receipts().latest_active.map(|r| r.event_id)
+                });
+                let _ = chases.synced.send(Some(touched));
+                super::notifications::announce(&active, &updates).await;
+            }
             Err(RecvError::Lagged(missed)) => {
                 // Counts that came with the missed syncs are not known: what
-                // was taken in before is older than it looks, and goes.
+                // was taken in before is older than it looks, and goes. So do
+                // the names, which may have changed.
                 chases.syncs.fetch_add(missed, Ordering::Relaxed);
                 chases.sent.lock().unwrap().clear();
-                None
+                chases.matcher.forget_names();
+                let _ = chases.synced.send(None);
             }
             Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Forgets the account's display name in the rooms where a sync brought a
+/// member event of the account, so that the rules read the new one.
+fn forget_renamed(active: &Active, updates: &RoomUpdates) {
+    let own = active.user_id.as_str();
+    for (room_id, update) in &updates.joined {
+        let state = match &update.state {
+            matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
+                events.iter().map(|e| e.get_field::<String>("state_key"))
+            }
         };
-        let _ = chases.synced.send(touched);
+        let in_timeline = update
+            .timeline
+            .events
+            .iter()
+            .filter(|event| {
+                event
+                    .raw()
+                    .get_field::<String>("type")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some("m.room.member")
+            })
+            .map(|event| event.raw().get_field::<String>("state_key"));
+        let renamed = state
+            .chain(in_timeline)
+            .any(|key| key.ok().flatten().as_deref() == Some(own));
+        if renamed {
+            active.chases.matcher.forget_name(room_id);
+        }
     }
 }
 
@@ -1313,11 +1654,12 @@ mod tests {
         })
     }
 
-    fn room(level: Option<MessageLevel>, pings: Option<bool>, muted: bool) -> RoomUnreadRule {
+    fn room(level: Option<MessageLevel>, muted: bool) -> RoomUnreadRule {
         RoomUnreadRule {
             room_id: "!room:example.org".to_owned(),
             level,
-            pings,
+            special: None,
+            suppress_at_room: false,
             muted,
         }
     }
@@ -1503,7 +1845,7 @@ mod tests {
             (3, 0, false)
         );
         // A direct chat that only shows as unread has no count and no ping.
-        let quiet = with_room(room(Some(MessageLevel::ShowUnread), None, false));
+        let quiet = with_room(room(Some(MessageLevel::ShowUnread), false));
         assert_eq!(
             applied(&quiet, "!room:example.org", DM, counts(3, 0)),
             (0, 0, false)
@@ -1512,7 +1854,7 @@ mod tests {
 
     #[test]
     fn a_muted_room_shows_nothing() {
-        let rules = with_room(room(Some(MessageLevel::NotifyLoud), None, true));
+        let rules = with_room(room(Some(MessageLevel::NotifyLoud), true));
         assert_eq!(
             applied(&rules, "!room:example.org", DM, counts(4, 2)),
             (0, 0, true)
@@ -1526,7 +1868,7 @@ mod tests {
 
     #[test]
     fn a_loud_room_counts_and_pings_every_message() {
-        let rules = with_room(room(Some(MessageLevel::NotifyLoud), None, false));
+        let rules = with_room(room(Some(MessageLevel::NotifyLoud), false));
         assert_eq!(
             applied(&rules, "!room:example.org", GROUP, counts(4, 1)),
             (4, 4, false)
@@ -1534,51 +1876,8 @@ mod tests {
     }
 
     #[test]
-    fn mentions_can_be_turned_off() {
-        let rules = with_room(room(None, Some(false), false));
-        assert_eq!(
-            applied(&rules, "!room:example.org", GROUP, counts(4, 1)),
-            (0, 0, false)
-        );
-        let off = Rules::new(UnreadRules {
-            pings: false,
-            ..UnreadRules::default()
-        });
-        assert_eq!(
-            applied(&off, "!room:example.org", GROUP, counts(4, 1)),
-            (0, 0, false)
-        );
-        // A room can turn them back on.
-        let on = Rules::new(UnreadRules {
-            pings: false,
-            rooms: vec![room(None, Some(true), false)],
-            ..UnreadRules::default()
-        });
-        assert_eq!(
-            applied(&on, "!room:example.org", GROUP, counts(4, 1)),
-            (1, 1, false)
-        );
-    }
-
-    #[test]
-    fn a_mention_turned_off_is_not_counted_even_where_every_message_is() {
-        // Three messages in a direct chat, one of them a mention: with
-        // mentions off, the other two still ping.
-        let off = with_room(room(None, Some(false), false));
-        assert_eq!(
-            applied(&off, "!room:example.org", DM, counts(3, 1)),
-            (2, 2, false)
-        );
-        let loud = with_room(room(Some(MessageLevel::NotifyLoud), Some(false), false));
-        assert_eq!(
-            applied(&loud, "!room:example.org", GROUP, counts(1, 1)),
-            (0, 0, false)
-        );
-    }
-
-    #[test]
     fn an_ignored_room_shows_its_unread_only_in_its_own_row() {
-        let rules = with_room(room(Some(MessageLevel::Ignore), None, false));
+        let rules = with_room(room(Some(MessageLevel::Ignore), false));
         let shown = apply(&rules, "!room:example.org", GROUP, counts(3, 0), false);
         assert_eq!(
             (shown.notifications, shown.mentions, shown.local),
@@ -1591,14 +1890,14 @@ mod tests {
             (1, 1, false)
         );
         // A room that only shows as unread is not local.
-        let unread = with_room(room(Some(MessageLevel::ShowUnread), None, false));
+        let unread = with_room(room(Some(MessageLevel::ShowUnread), false));
         let shown = apply(&unread, "!room:example.org", GROUP, counts(3, 0), false);
         assert_eq!((shown.notifications, shown.local), (0, false));
     }
 
     #[test]
     fn a_room_marked_unread_counts_one_where_messages_are_counted() {
-        let loud = with_room(room(Some(MessageLevel::NotifyLoud), None, false));
+        let loud = with_room(room(Some(MessageLevel::NotifyLoud), false));
         let shown = apply(&loud, "!room:example.org", GROUP, Counts::default(), true);
         assert_eq!(shown.notifications, 1);
         let shown = apply(&loud, "!room:example.org", GROUP, counts(3, 0), true);
@@ -1612,7 +1911,7 @@ mod tests {
             true,
         );
         assert_eq!(shown.notifications, 0);
-        let muted = with_room(room(Some(MessageLevel::NotifyLoud), None, true));
+        let muted = with_room(room(Some(MessageLevel::NotifyLoud), true));
         let shown = apply(&muted, "!room:example.org", GROUP, Counts::default(), true);
         assert_eq!((shown.notifications, shown.muted), (0, true));
     }
@@ -1800,7 +2099,7 @@ mod tests {
     #[test]
     fn rules_survive_a_round_trip_through_storage() {
         let rules = UnreadRules {
-            rooms: vec![room(Some(MessageLevel::Ignore), Some(true), true)],
+            rooms: vec![room(Some(MessageLevel::Ignore), true)],
             ..UnreadRules::default()
         };
         let json = serde_json::to_string(&rules).unwrap();

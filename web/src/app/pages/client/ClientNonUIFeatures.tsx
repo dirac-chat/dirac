@@ -16,11 +16,9 @@ import { allInvitesAtom } from '../../state/room-list/inviteList';
 import { getInboxInvitesPath } from '../pathUtils';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { mDirectAtom } from '../../state/mDirectList';
-import { useNotificationSettings } from '../../hooks/useNotificationSettings';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
-import { claimNotification, classifyBackendNotification } from '../../notifications/backend';
-import { useRoomsNotificationPreferencesContext } from '../../hooks/useRoomsNotificationPreferences';
-import { useAccount, useStreamItem, useStreamValue } from '../../../backend/hooks';
+import { claimNotification } from '../../notifications/backend';
+import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Notification as BackendNotification } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -207,12 +205,9 @@ function MessageNotifications() {
   const account = useAccount();
   const mediaClient = useMediaClient();
   const rooms = useRooms();
-  const summary = useStreamItem('accounts', {}, undefined, account);
   const latest = useStreamValue('notifications', {}, account);
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
-  const notificationSettings = useNotificationSettings();
-  const { roomTargets } = useRoomsNotificationPreferencesContext();
   const directRooms = useAtomValue(mDirectAtom);
   const selectedRoomId = useSelectedRoom();
   const { navigateRoom } = useRoomNavigate();
@@ -221,22 +216,16 @@ function MessageNotifications() {
   // is whatever is current when the notification arrives.
   const stateRef = useRef({
     rooms,
-    displayName: summary?.displayName,
     showNotifications,
     notificationSound,
-    notificationSettings,
-    roomTargets,
     directRooms,
     selectedRoomId,
     navigateRoom,
   });
   stateRef.current = {
     rooms,
-    displayName: summary?.displayName,
     showNotifications,
     notificationSound,
-    notificationSettings,
-    roomTargets,
     directRooms,
     selectedRoomId,
     navigateRoom,
@@ -288,14 +277,8 @@ function MessageNotifications() {
     const room = state.rooms.get(roomId);
     if (!room || isSpaceRoom(room)) return;
 
-    const outcome = classifyBackendNotification(latest, {
-      myUserId: account,
-      displayName: state.displayName,
-      settings: state.notificationSettings,
-      target: state.roomTargets.get(roomId) ?? 'room',
-    });
-    if (!outcome || (!outcome.desktopNotification && !outcome.sound)) return;
-
+    // The backend sends only what this device's rules make a notification,
+    // and says whether it rings.
     // Of the tabs the app is open in, one deals with the event: the one in
     // front, if there is one. It stays quiet when it already shows the room.
     claimNotification(eventId).then((mine) => {
@@ -304,7 +287,6 @@ function MessageNotifications() {
       if (document.hasFocus() && now.selectedRoomId === roomId) return;
 
       if (
-        outcome.desktopNotification &&
         now.showNotifications &&
         notificationPermission('granted') &&
         deliveryLedgerRef.current.markDesktopDelivered(eventId)
@@ -313,14 +295,14 @@ function MessageNotifications() {
       }
 
       if (
-        outcome.sound &&
+        latest.sound &&
         now.notificationSound &&
         deliveryLedgerRef.current.markSoundDelivered(eventId)
       ) {
         playSound();
       }
     });
-  }, [latest, account, notify, playSound]);
+  }, [latest, notify, playSound]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

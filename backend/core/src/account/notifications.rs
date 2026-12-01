@@ -1,27 +1,33 @@
-//! Events the account's push rules say to tell the user about.
+//! Events to tell the user about: those of each sync that notify by this
+//! device's rules (`matching`), and the homeserver's record of the ones its
+//! push rules notified about (the inbox).
 
 use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
     notifications::{ListNotificationsParams, ListedNotification, Notification, NotificationsPage},
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::{
     Room,
-    deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
+    deserialized_responses::TimelineEvent,
     executor::spawn,
-    ruma::{OwnedUserId, RoomId, events::AnySyncTimelineEvent, push::Action, serde::Raw},
+    ruma::{OwnedUserId, RoomId, events::AnySyncTimelineEvent, serde::Raw},
     sleep::sleep,
-    sync::Notification as SyncNotification,
+    sync::RoomUpdates,
 };
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use super::Active;
+use super::{
+    Active,
+    matching::{self, Me},
+    unread::RoomKind,
+};
 use crate::{conn::Emitter, error::Result};
 
-/// What the SDK found worth a notification in a sync response, on its way
-/// to the UIs that listen.
+/// The events found worth a notification, on their way to the UIs that
+/// listen.
 pub(crate) type Feed = broadcast::Sender<Notification>;
 
 pub(crate) fn feed() -> Feed {
@@ -33,100 +39,136 @@ pub(crate) fn feed() -> Feed {
 const KEY_WAIT_TRIES: usize = 10;
 const KEY_WAIT_STEP: Duration = Duration::from_secs(1);
 
-/// Passes one notification of the SDK on to the feed.
-///
-/// The SDK reports an event as it comes with the sync. The key of an
-/// encrypted one can arrive a moment later, and an event that cannot be read
-/// tells the UI nothing to go by: so such an event is tried again for a
-/// while, off the sync's own path, and passed on once it can be read.
-pub(crate) async fn deliver(feed: Feed, notification: SyncNotification, room: Room) {
-    let Some(mut described) = describe(&notification, &room).await else {
-        return;
-    };
-    let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = notification.event else {
-        return;
-    };
-    if described.event_type != ENCRYPTED {
-        // Nobody listening is not an error.
-        let _ = feed.send(described);
-        return;
-    }
-    spawn(async move {
-        for _ in 0..KEY_WAIT_TRIES {
-            sleep(KEY_WAIT_STEP).await;
-            if let Some((event_type, content)) = decrypted(&room, &raw).await {
-                described.event_type = event_type;
-                described.content = content;
-                break;
-            }
-        }
-        // Still sealed after all that: the UI is told as much.
-        let _ = feed.send(described);
-    });
-}
-
 const ENCRYPTED: &str = "m.room.encrypted";
 
-/// The type and content of an encrypted event, once this device has its key.
-async fn decrypted(
-    room: &Room,
-    raw: &Raw<AnySyncTimelineEvent>,
-) -> Option<(String, serde_json::Value)> {
-    #[derive(serde::Deserialize)]
-    struct Plain {
-        #[serde(rename = "type")]
-        event_type: String,
-        #[serde(default)]
-        content: serde_json::Value,
-    }
-
-    let event = room
-        .decrypt_event(raw.cast_ref_unchecked(), None)
-        .await
-        .ok()?;
-    let plain: Plain = serde_json::from_str(event.raw().json().get()).ok()?;
-    (plain.event_type != ENCRYPTED).then_some((plain.event_type, plain.content))
+/// The fields of an event a notification needs.
+#[derive(serde::Deserialize)]
+struct Event {
+    event_id: String,
+    sender: OwnedUserId,
+    #[serde(rename = "type")]
+    event_type: String,
+    #[serde(default)]
+    content: serde_json::Value,
+    #[serde(default)]
+    unsigned: serde_json::Value,
 }
 
-/// Turns what the SDK reports into what the UI is told. Invitations are left
-/// out: the room list carries them, with more than an event could say.
-async fn describe(notification: &SyncNotification, room: &Room) -> Option<Notification> {
-    #[derive(serde::Deserialize)]
-    struct Event {
-        event_id: String,
-        sender: OwnedUserId,
-        #[serde(rename = "type")]
-        event_type: String,
-        #[serde(default)]
-        content: serde_json::Value,
+/// Passes the events of a sync that notify by the rules on to the feed.
+///
+/// The key of an encrypted event can arrive a moment after it: such an
+/// event is tried again for a while, off the sync's own path, and passed on
+/// once it can be read. One that cannot be read tells the rules nothing, and
+/// nobody is told.
+pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
+    for (room_id, update) in &updates.joined {
+        if update.timeline.events.is_empty() {
+            continue;
+        }
+        let Some(room) = active.client.get_room(room_id) else {
+            continue;
+        };
+        for event in &update.timeline.events {
+            let Ok(Some(event_type)) = event.raw().get_field::<String>("type") else {
+                continue;
+            };
+            if event_type != ENCRYPTED {
+                if let Some(notification) = notice(active, &room, event).await {
+                    let _ = active.notifications.send(notification);
+                }
+                continue;
+            }
+            let active = active.clone();
+            let room = room.clone();
+            let raw = event.raw().clone();
+            spawn(async move {
+                for _ in 0..KEY_WAIT_TRIES {
+                    sleep(KEY_WAIT_STEP).await;
+                    if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
+                        if let Some(notification) = notice(&active, &room, &event).await {
+                            let _ = active.notifications.send(notification);
+                        }
+                        return;
+                    }
+                }
+            });
+        }
     }
+}
 
-    let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &notification.event else {
-        return None;
-    };
-    if !notification.actions.iter().any(Action::should_notify) {
+/// What to tell the user about an event, if it notifies by the rules.
+async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<Notification> {
+    let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
+    if parsed.sender == active.user_id || parsed.event_type == ENCRYPTED {
         return None;
     }
-    let event: Event = serde_json::from_str(raw.json().get()).ok()?;
+    if parsed.unsigned.get("redacted_because").is_some() {
+        return None;
+    }
+    // A reply in a thread belongs to the thread, not to the room, unless it
+    // replies to a message of its own.
+    let relation = parsed.content.get("m.relates_to");
+    if relation
+        .and_then(|r| r.get("rel_type"))
+        .and_then(|t| t.as_str())
+        == Some("m.thread")
+        && relation
+            .and_then(|r| r.get("is_falling_back"))
+            .and_then(|f| f.as_bool())
+            == Some(true)
+    {
+        return None;
+    }
+    let rules = active.rules();
+    let name = active.chases.matcher.name(room).await;
+    let me = Me {
+        user_id: &active.user_id,
+        display_name: name.as_deref(),
+    };
+    let previous = match super::unread::edited(&parsed.content) {
+        Some(target) => {
+            super::unread::revision_before_edit(
+                room,
+                &target,
+                &parsed.event_id,
+                parsed.sender.as_str(),
+                event,
+            )
+            .await
+        }
+        None => None,
+    };
+    let traits = matching::traits(
+        &parsed.event_type,
+        &parsed.content,
+        previous.as_ref(),
+        &me,
+        &rules,
+    )?;
+    let kind = RoomKind {
+        direct: room.is_direct().await.unwrap_or(false),
+        encrypted: room.encryption_state().is_encrypted(),
+    };
+    let effect = matching::effect(&rules, room.room_id(), kind, &traits);
+    if !effect.notify {
+        return None;
+    }
     let sender_name = room
-        .get_member_no_sync(&event.sender)
+        .get_member_no_sync(&parsed.sender)
         .await
         .ok()
         .flatten()
         .and_then(|member| member.display_name().map(str::to_owned));
-
     Some(Notification {
         room_id: room.room_id().to_string(),
-        event_id: event.event_id,
-        sender: event.sender.to_string(),
+        event_id: parsed.event_id,
+        sender: parsed.sender.to_string(),
         sender_name,
-        event_type: event.event_type,
-        content: event.content,
-        sound: notification
-            .actions
-            .iter()
-            .any(|action| action.sound().is_some()),
-        highlight: notification.actions.iter().any(Action::is_highlight),
+        event_type: parsed.event_type,
+        content: parsed.content,
+        sound: effect.sound,
+        highlight: effect.ping,
+        matched: effect.matched,
     })
 }
 

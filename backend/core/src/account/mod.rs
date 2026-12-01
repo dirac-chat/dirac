@@ -8,6 +8,7 @@ mod devices;
 mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
+mod matching;
 mod media;
 mod notifications;
 mod profile;

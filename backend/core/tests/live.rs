@@ -1910,7 +1910,12 @@ async fn the_member_list_follows_moderation() {
     membership(&mut ui, members, &grace, "joined").await;
 
     // A message from someone else is worth a notification, once the first
-    // sync is through. It says who wrote, and where.
+    // sync is through, in rooms set to notify. It says who wrote, and where.
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifySilent;
+    rules.defaults.encrypted_room = p::notifications::MessageLevel::NotifySilent;
+    ui.request::<p::NotificationsSetRules>(Some(&frank), rules)
+        .await;
     let session = ui
         .subscribe::<p::SessionStream>(Some(&frank), Empty {})
         .await;
@@ -2621,7 +2626,8 @@ async fn unread_counts_follow_the_rules() {
         rooms: vec![p::notifications::RoomUnreadRule {
             room_id: yard.clone(),
             level: None,
-            pings: None,
+            special: None,
+            suppress_at_room: false,
             muted,
         }],
         ..Default::default()
@@ -3049,6 +3055,179 @@ async fn unread_counts_follow_the_rules() {
 }
 
 /// A GET of the client-server API, as the homeserver answers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_name_the_user_follow_the_device_settings() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("matching");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let writer = login(&mut ui, &homeserver, &accounts[0]).await;
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&writer),
+            CreateRoomParams {
+                request: json!({ "name": "Lantern room", "invite": [me.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let writer_rooms = ui.subscribe::<p::Rooms>(Some(&writer), Empty {}).await;
+    ui.wait(writer_rooms, "the reader in the room", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+
+    // A keyword, and the user's names turned off: the test accounts' display
+    // names can be their usernames.
+    let mut rules = p::notifications::UnreadRules {
+        keywords: vec!["Lantern oil".to_owned()],
+        ..Default::default()
+    };
+    rules.specials.display_name = p::notifications::SpecialLevel::Disable;
+    rules.specials.username = p::notifications::SpecialLevel::Disable;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+
+    let say = async |ui: &mut Ui, content: Value| -> String {
+        let txn = dirac_core::util::random_id();
+        let event = ui
+            .request::<p::RawRequest>(
+                Some(&writer),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(content),
+                },
+            )
+            .await;
+        event["event_id"].as_str().unwrap().to_owned()
+    };
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let matched_on_timeline = |r: &support::Replica, event_id: &str| -> Option<Value> {
+        r.list
+            .iter()
+            .find(|item| item["eventId"] == event_id)
+            .map(|item| item["matched"].clone())
+    };
+    let announced = std::cell::RefCell::new(Vec::<Value>::new());
+    let heard = |r: &support::Replica, event_id: &str| -> Option<Value> {
+        let value = &r.value;
+        let mut announced = announced.borrow_mut();
+        if value.is_object() && !announced.contains(value) {
+            announced.push(value.clone());
+        }
+        announced.iter().find(|n| n["eventId"] == event_id).cloned()
+    };
+
+    // A keyword, written in other letters, pings in a room that only shows
+    // ordinary messages as unread: it is counted, notifies without a sound,
+    // and the timeline says why.
+    let keyword = say(&mut ui, text("who has the lantern OIL?")).await;
+    let notification = ui
+        .wait(notifications, "the keyword's notification", |r| {
+            heard(r, &keyword)
+        })
+        .await;
+    assert_eq!(notification["sound"], false);
+    assert_eq!(notification["highlight"], true);
+    assert_eq!(
+        notification["matched"],
+        json!({ "kinds": ["keyword"], "keywords": ["Lantern oil"] })
+    );
+    ui.wait(rooms, "the keyword to count", |r| {
+        (unread_of(r, &room_id)? == (1, 1, 1, false)).then_some(())
+    })
+    .await;
+
+    // The user's name, with names turned off, is only a message: nothing
+    // rings, and the timeline does not mark it.
+    let localpart = me.trim_start_matches('@').split(':').next().unwrap();
+    let named = say(&mut ui, text(&format!("ask {localpart} about it"))).await;
+    // A keyword only as part of a word is not one.
+    let partial = say(&mut ui, text("lantern oils are sold out")).await;
+    ui.wait(rooms, "the other messages to be unread", |r| {
+        (unread_of(r, &room_id)? == (3, 1, 1, false)).then_some(())
+    })
+    .await;
+
+    // A mention rings.
+    let mention = say(
+        &mut ui,
+        json!({
+            "msgtype": "m.text",
+            "body": "over to you",
+            "m.mentions": { "user_ids": [me] },
+        }),
+    )
+    .await;
+    let notification = ui
+        .wait(notifications, "the mention's notification", |r| {
+            heard(r, &mention)
+        })
+        .await;
+    assert_eq!(notification["sound"], true);
+    assert_eq!(notification["matched"]["kinds"], json!(["userMention"]));
+    ui.wait(rooms, "the mention to count", |r| {
+        (unread_of(r, &room_id)? == (4, 2, 2, false)).then_some(())
+    })
+    .await;
+    let heard_ids: Vec<Value> = announced
+        .borrow()
+        .iter()
+        .map(|n| n["eventId"].clone())
+        .collect();
+    assert!(
+        !heard_ids.contains(&json!(named)) && !heard_ids.contains(&json!(partial)),
+        "only the keyword and the mention notify: {heard_ids:?}"
+    );
+
+    let marks = ui
+        .wait(timeline, "the marks on the timeline", |r| {
+            let marks = [&keyword, &named, &partial, &mention].map(|id| matched_on_timeline(r, id));
+            marks.iter().all(Option::is_some).then_some(marks)
+        })
+        .await;
+    assert_eq!(
+        marks[0],
+        Some(json!({ "kinds": ["keyword"], "keywords": ["Lantern oil"] }))
+    );
+    assert_eq!(marks[1], Some(Value::Null));
+    assert_eq!(marks[2], Some(Value::Null));
+    assert_eq!(
+        marks[3],
+        Some(json!({ "kinds": ["userMention"], "keywords": [] }))
+    );
+}
+
 async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
     ui.try_request::<p::RawRequest>(
         Some(account),

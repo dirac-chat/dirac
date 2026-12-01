@@ -12,6 +12,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, Json, ListOp, UserRef,
+    notifications::Matched,
     timeline::{
         Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams, EventSummary,
         Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer,
@@ -25,7 +26,8 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+        api::client::receipt::create_receipt::v3::ReceiptType,
         events::room::message::RoomMessageEventContent, serde::Raw,
     },
 };
@@ -134,6 +136,32 @@ fn user_ref(user_id: &str, profile: &TimelineDetails<Profile>) -> Option<UserRef
             avatar_url: profile.avatar_url.as_ref().map(|u| u.to_string()),
         }),
         _ => None,
+    }
+}
+
+/// What a timeline marks in its events: what names the user or matches a
+/// keyword, by the rules as they were when it was opened.
+struct Marks {
+    rules: Arc<super::unread::Rules>,
+    room_id: OwnedRoomId,
+    user_id: OwnedUserId,
+    name: Option<String>,
+}
+
+impl Marks {
+    /// What names the user in an event that shows `content`, the content of
+    /// its latest edit if it has one: read as a message of its own, it names
+    /// the user in what it says now.
+    fn matched(&self, item: &EventTimelineItem, content: &Value) -> Option<Matched> {
+        let event_type = item
+            .original_json()
+            .and_then(|raw| raw.get_field::<String>("type").ok().flatten())?;
+        let me = super::matching::Me {
+            user_id: &self.user_id,
+            display_name: self.name.as_deref(),
+        };
+        let traits = super::matching::traits(&event_type, content, None, &me, &self.rules)?;
+        super::matching::matched(&self.rules, &self.room_id, &traits)
     }
 }
 
@@ -315,7 +343,7 @@ fn shield(item: &EventTimelineItem) -> Option<Shield> {
 }
 
 impl Active {
-    fn event_item(&self, id: &str, item: &EventTimelineItem) -> EventItem {
+    fn event_item(&self, id: &str, item: &EventTimelineItem, marks: &Marks) -> EventItem {
         let txn_id = item.transaction_id().map(|t| t.to_string());
         // A local echo has no JSON of its own; what was sent is remembered.
         let raw = shown_content(item).or_else(|| {
@@ -350,6 +378,12 @@ impl Active {
             edited: content.as_message().is_some_and(|m| m.is_edited()),
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
+            matched: if item.is_own() {
+                None
+            } else {
+                raw.as_ref()
+                    .and_then(|content| marks.matched(item, content))
+            },
             send_state,
             body: body(content, raw, unsigned(item)),
             reactions: item
@@ -397,11 +431,11 @@ impl Active {
         }
     }
 
-    fn item(&self, item: &SdkItem) -> TimelineItem {
+    fn item(&self, item: &SdkItem, marks: &Marks) -> TimelineItem {
         let id = item.unique_id().0.clone();
         match item.kind() {
             TimelineItemKind::Event(event) => {
-                TimelineItem::Event(Box::new(self.event_item(&id, event)))
+                TimelineItem::Event(Box::new(self.event_item(&id, event, marks)))
             }
             TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
                 id,
@@ -416,27 +450,27 @@ impl Active {
         }
     }
 
-    fn list_op(&self, diff: VectorDiff<Arc<SdkItem>>) -> ListOp<TimelineItem> {
+    fn list_op(&self, diff: VectorDiff<Arc<SdkItem>>, marks: &Marks) -> ListOp<TimelineItem> {
         match diff {
             VectorDiff::Append { values } => ListOp::Append {
-                values: values.iter().map(|i| self.item(i)).collect(),
+                values: values.iter().map(|i| self.item(i, marks)).collect(),
             },
             VectorDiff::Clear => ListOp::Clear,
             VectorDiff::PushFront { value } => ListOp::PushFront {
-                value: self.item(&value),
+                value: self.item(&value, marks),
             },
             VectorDiff::PushBack { value } => ListOp::PushBack {
-                value: self.item(&value),
+                value: self.item(&value, marks),
             },
             VectorDiff::PopFront => ListOp::PopFront,
             VectorDiff::PopBack => ListOp::PopBack,
             VectorDiff::Insert { index, value } => ListOp::Insert {
                 index: clamp_u32(index),
-                value: self.item(&value),
+                value: self.item(&value, marks),
             },
             VectorDiff::Set { index, value } => ListOp::Set {
                 index: clamp_u32(index),
-                value: self.item(&value),
+                value: self.item(&value, marks),
             },
             VectorDiff::Remove { index } => ListOp::Remove {
                 index: clamp_u32(index),
@@ -445,7 +479,7 @@ impl Active {
                 length: clamp_u32(length),
             },
             VectorDiff::Reset { values } => ListOp::Reset {
-                values: values.iter().map(|i| self.item(i)).collect(),
+                values: values.iter().map(|i| self.item(i, marks)).collect(),
             },
         }
     }
@@ -557,13 +591,25 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
+        let room = self.room(&params.room_id)?;
+        let marks = Marks {
+            rules: self.rules(),
+            room_id: room.room_id().to_owned(),
+            user_id: self.user_id.clone(),
+            name: self.chases.matcher.name(&room).await,
+        };
         let (items, mut diffs) = timeline.subscribe().await;
-        emitter.snap(&items.iter().map(|item| self.item(item)).collect::<Vec<_>>());
+        emitter.snap(
+            &items
+                .iter()
+                .map(|item| self.item(item, &marks))
+                .collect::<Vec<_>>(),
+        );
         while let Some(batch) = diffs.next().await {
             emitter.diff(
                 &batch
                     .into_iter()
-                    .map(|diff| self.list_op(diff))
+                    .map(|diff| self.list_op(diff, &marks))
                     .collect::<Vec<_>>(),
             );
         }

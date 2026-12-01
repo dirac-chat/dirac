@@ -76,6 +76,11 @@ pub struct EventItem {
     pub can_reply: bool,
     /// A push rule highlighted this event for the user.
     pub highlighted: bool,
+    /// What in the event names the user or matches a keyword, by this
+    /// device's rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub matched: Option<crate::notifications::Matched>,
     /// Present on local echoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -11,7 +11,16 @@ test('the default settings count direct chats and only pings elsewhere', () => {
       room: 'showUnread',
       encryptedRoom: 'showUnread',
     },
-    pings: true,
+    specials: {
+      userMention: 'notifyLoud',
+      displayName: 'notifyLoud',
+      username: 'notifyLoud',
+      roomMention: 'notifySilent',
+      atRoom: 'notifySilent',
+      keyword: 'notifySilent',
+    },
+    keywords: [],
+    keywordMatch: 'wholeWord',
     rooms: [],
   });
 });
@@ -22,24 +31,30 @@ test('per-room choices travel with the room, and empty ones do not', () => {
     '!b:example.org': { muted: true },
     '!a:example.org': { regularMessages: 'notify_silent', specialMessages: 'disable' },
     '!c:example.org': { suppressAtRoom: true },
+    '!d:example.org': { suppressAtRoom: false },
   };
   assert.deepEqual(unreadRulesOf(settings).rooms, [
-    { roomId: '!a:example.org', muted: false, level: 'notifySilent', pings: false },
-    { roomId: '!b:example.org', muted: true },
+    {
+      roomId: '!a:example.org',
+      muted: false,
+      suppressAtRoom: false,
+      level: 'notifySilent',
+      special: 'disable',
+    },
+    { roomId: '!b:example.org', muted: true, suppressAtRoom: false },
+    { roomId: '!c:example.org', muted: false, suppressAtRoom: true },
   ]);
 });
 
-test('mentions stop pinging only when every special kind is off', () => {
+test('each kind of special message and the keywords are handed over', () => {
   const settings = getDefaultNotificationSettings();
-  settings.specials = {
-    user_mention: 'disable',
-    display_name: 'disable',
-    username: 'disable',
-    room_mention: 'disable',
-    at_room: 'disable',
-    keyword: 'show_ping',
-  };
-  assert.equal(unreadRulesOf(settings).pings, true);
-  settings.specials.keyword = 'disable';
-  assert.equal(unreadRulesOf(settings).pings, false);
+  settings.specials.username = 'disable';
+  settings.specials.keyword = 'show_ping';
+  settings.keywords = ['deploy', 'Ada'];
+  settings.keywordMatchMode = 'substring';
+  const rules = unreadRulesOf(settings);
+  assert.equal(rules.specials.username, 'disable');
+  assert.equal(rules.specials.keyword, 'showPing');
+  assert.deepEqual(rules.keywords, ['deploy', 'Ada']);
+  assert.equal(rules.keywordMatch, 'substring');
 });

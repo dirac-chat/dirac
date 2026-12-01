@@ -160,7 +160,13 @@ impl Active {
         let room = self.room(&params.room_id)?;
         // "Mark all as read" sends this for every room in scope, read ones
         // too: those cost nothing.
-        let unread = unread::counts(&room, &self.chases, false).await != Default::default()
+        let kind = unread::RoomKind {
+            direct: room.is_direct().await.unwrap_or(false),
+            encrypted: room.encryption_state().is_encrypted(),
+        };
+        let rules = self.rules();
+        let unread = unread::counts(&room, &self.chases, &rules, kind, false).await
+            != Default::default()
             || room.unread_notification_counts().notification_count > 0;
         let marks = match crate::util::room_event_cache(&room).await {
             Some((cache, _handles)) => {

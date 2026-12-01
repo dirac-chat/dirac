@@ -229,6 +229,11 @@ id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: Us
  */
 highlighted: boolean, 
 /**
+ * What in the event names the user or matches a keyword, by this
+ * device's rules.
+ */
+matched?: Matched, 
+/**
  * Present on local echoes.
  */
 sendState?: SendState, body: EventBody, 
@@ -372,6 +377,11 @@ export type JoinParams = { idOrAlias: string, via: Array<string>, };
 export type KeyedOp<T> = { "op": "upsert", value: T, } | { "op": "remove", key: string, };
 
 /**
+ * How a keyword is found in the text.
+ */
+export type KeywordMatch = "wholeWord" | "substring";
+
+/**
  * The level of ordinary messages by the kind of room.
  */
 export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
@@ -465,6 +475,26 @@ export type MarkRoomReadParams = { roomId: string,
  */
 private: boolean, };
 
+/**
+ * A kind of message that names the user.
+ */
+export type MatchKind = "userMention" | "displayName" | "username" | "roomMention" | "atRoom" | "keyword";
+
+/**
+ * What in an event names the user or matches one of their keywords, as
+ * this device's rules see it.
+ */
+export type Matched = { 
+/**
+ * The kinds that matched and are not turned off for the room; never
+ * empty: where every kind that matched is turned off, nothing is said.
+ */
+kinds: Array<MatchKind>, 
+/**
+ * The keywords found, as the user wrote them in the settings.
+ */
+keywords: Array<string>, };
+
 export type MatrixErrorInfo = { errcode: string, status: number, retryAfterMs?: number, };
 
 /**
@@ -494,9 +524,10 @@ export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignor
  * one: every new value is a new notification, and the value a subscription
  * starts with is `null`, so that nothing is announced twice.
  *
- * The homeserver's push rules only say that the event is worth telling
- * about. The UI decides whether to show a notification and what it says:
- * the room may be on screen, and the user's own settings come on top.
+ * The backend matched the event against this device's rules
+ * (`notifications.setRules`): the event notifies. The UI decides whether to
+ * show it: the room may be on screen, and notifications or their sound may
+ * be turned off on this device.
  */
 export type Notification = { roomId: string, eventId: string, sender: string, 
 /**
@@ -509,18 +540,22 @@ senderName?: string,
  */
 type: string, 
 /**
- * The content of the event, decrypted. The UI reads it for the rules
- * that are its own: keywords, names, and how a room is set to notify.
+ * The content of the event, decrypted; for an edit, the edit's own.
  */
 content: JsonValue, 
 /**
- * The push rules ask for a sound.
+ * The rules ask for a sound.
  */
 sound: boolean, 
 /**
- * The push rules mark the event as one that names the user.
+ * The event pings the user: it mentions them, matches a keyword, or
+ * the room sets every message to.
  */
-highlight: boolean, };
+highlight: boolean, 
+/**
+ * What in the event matched, when something did.
+ */
+matched?: Matched, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 
@@ -716,11 +751,17 @@ notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, 
 
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel, 
 /**
- * Whether mentions and keywords ping in this room, when it says.
+ * One level for every kind of message that names the user in this
+ * room, when it sets one.
  */
-pings?: boolean, 
+special?: SpecialLevel, 
 /**
- * The room shows nothing unread.
+ * `@room`, written out or in `m.mentions`, does not make a message
+ * special here.
+ */
+suppressAtRoom: boolean, 
+/**
+ * The room shows nothing unread and notifies about nothing.
  */
 muted: boolean, };
 
@@ -831,6 +872,17 @@ export type SpaceNode = { roomId: string,
  */
 children: Array<SpaceChild>, };
 
+/**
+ * What a message that names the user does. Every level but `disable`
+ * counts it and makes it a ping.
+ */
+export type SpecialLevel = "disable" | "showPing" | "notifySilent" | "notifyLoud";
+
+/**
+ * The level of each kind of message that names the user.
+ */
+export type SpecialLevels = { userMention: SpecialLevel, displayName: SpecialLevel, username: SpecialLevel, roomMention: SpecialLevel, atRoom: SpecialLevel, keyword: SpecialLevel, };
+
 export type SsoInfo = { providers: Array<SsoProvider>, };
 
 export type SsoProvider = { id: string, name: string, icon?: string, brand?: string, };
@@ -904,11 +956,11 @@ server: ServerUnread,
 markedUnread: boolean, };
 
 /**
- * How this device shows unread messages: the part of its notification
- * settings that decides what a room's counts are. The settings themselves
- * are kept by the UI; the backend applies them to the counts in the `rooms`
- * and `accounts` streams, and keeps the last ones it was given for the next
- * start.
+ * This device's notification settings: what an event does, by what it is
+ * and where it was sent. The settings themselves are kept by the UI; the
+ * backend matches events against them for the counts in the `rooms` and
+ * `accounts` streams, for the `notifications` stream and for what the
+ * timeline marks, and keeps the last ones it was given for the next start.
  */
 export type UnreadRules = { 
 /**
@@ -916,10 +968,14 @@ export type UnreadRules = {
  */
 defaults: LevelDefaults, 
 /**
- * Whether mentions and keywords count as pings in rooms that do not
- * say otherwise.
+ * The level of each kind of message that names the user, in rooms that
+ * do not set one level for them all.
  */
-pings: boolean, 
+specials: SpecialLevels, 
+/**
+ * Words that make a message special, as the user wrote them.
+ */
+keywords: Array<string>, keywordMatch: KeywordMatch, 
 /**
  * The rooms that set something of their own.
  */

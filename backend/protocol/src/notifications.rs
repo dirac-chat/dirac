@@ -1,4 +1,4 @@
-//! Events the account's push rules say to tell the user about.
+//! Events to tell the user about, and the rules that decide them.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -9,9 +9,10 @@ use crate::Json;
 /// one: every new value is a new notification, and the value a subscription
 /// starts with is `null`, so that nothing is announced twice.
 ///
-/// The homeserver's push rules only say that the event is worth telling
-/// about. The UI decides whether to show a notification and what it says:
-/// the room may be on screen, and the user's own settings come on top.
+/// The backend matched the event against this device's rules
+/// (`notifications.setRules`): the event notifies. The UI decides whether to
+/// show it: the room may be on screen, and notifications or their sound may
+/// be turned off on this device.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Notification {
@@ -26,13 +27,48 @@ pub struct Notification {
     /// not decrypt.
     #[serde(rename = "type")]
     pub event_type: String,
-    /// The content of the event, decrypted. The UI reads it for the rules
-    /// that are its own: keywords, names, and how a room is set to notify.
+    /// The content of the event, decrypted; for an edit, the edit's own.
     pub content: Json,
-    /// The push rules ask for a sound.
+    /// The rules ask for a sound.
     pub sound: bool,
-    /// The push rules mark the event as one that names the user.
+    /// The event pings the user: it mentions them, matches a keyword, or
+    /// the room sets every message to.
     pub highlight: bool,
+    /// What in the event matched, when something did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub matched: Option<Matched>,
+}
+
+/// What in an event names the user or matches one of their keywords, as
+/// this device's rules see it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Matched {
+    /// The kinds that matched and are not turned off for the room; never
+    /// empty: where every kind that matched is turned off, nothing is said.
+    pub kinds: Vec<MatchKind>,
+    /// The keywords found, as the user wrote them in the settings.
+    pub keywords: Vec<String>,
+}
+
+/// A kind of message that names the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MatchKind {
+    /// The user is mentioned by ID: in the event's `m.mentions`, or by a
+    /// link to the user where the event has no `m.mentions`.
+    UserMention,
+    /// The user's display name is written out in the text.
+    DisplayName,
+    /// The local part of the user's ID is written out in the text.
+    Username,
+    /// The event mentions the whole room in its `m.mentions`.
+    RoomMention,
+    /// `@room` is written out in the text.
+    AtRoom,
+    /// One of the user's keywords is in the text.
+    Keyword,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -81,19 +117,25 @@ pub struct NotificationsPage {
     pub next_token: Option<String>,
 }
 
-/// How this device shows unread messages: the part of its notification
-/// settings that decides what a room's counts are. The settings themselves
-/// are kept by the UI; the backend applies them to the counts in the `rooms`
-/// and `accounts` streams, and keeps the last ones it was given for the next
-/// start.
+/// This device's notification settings: what an event does, by what it is
+/// and where it was sent. The settings themselves are kept by the UI; the
+/// backend matches events against them for the counts in the `rooms` and
+/// `accounts` streams, for the `notifications` stream and for what the
+/// timeline marks, and keeps the last ones it was given for the next start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UnreadRules {
     /// The level of ordinary messages in rooms that do not set their own.
     pub defaults: LevelDefaults,
-    /// Whether mentions and keywords count as pings in rooms that do not
-    /// say otherwise.
-    pub pings: bool,
+    /// The level of each kind of message that names the user, in rooms that
+    /// do not set one level for them all.
+    #[serde(default)]
+    pub specials: SpecialLevels,
+    /// Words that make a message special, as the user wrote them.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub keyword_match: KeywordMatch,
     /// The rooms that set something of their own.
     pub rooms: Vec<RoomUnreadRule>,
 }
@@ -107,10 +149,63 @@ impl Default for UnreadRules {
                 room: MessageLevel::ShowUnread,
                 encrypted_room: MessageLevel::ShowUnread,
             },
-            pings: true,
+            specials: SpecialLevels::default(),
+            keywords: Vec::new(),
+            keyword_match: KeywordMatch::default(),
             rooms: Vec::new(),
         }
     }
+}
+
+/// The level of each kind of message that names the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecialLevels {
+    pub user_mention: SpecialLevel,
+    pub display_name: SpecialLevel,
+    pub username: SpecialLevel,
+    pub room_mention: SpecialLevel,
+    pub at_room: SpecialLevel,
+    pub keyword: SpecialLevel,
+}
+
+impl Default for SpecialLevels {
+    fn default() -> Self {
+        Self {
+            user_mention: SpecialLevel::NotifyLoud,
+            display_name: SpecialLevel::NotifyLoud,
+            username: SpecialLevel::NotifyLoud,
+            room_mention: SpecialLevel::NotifySilent,
+            at_room: SpecialLevel::NotifySilent,
+            keyword: SpecialLevel::NotifySilent,
+        }
+    }
+}
+
+/// What a message that names the user does. Every level but `disable`
+/// counts it and makes it a ping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SpecialLevel {
+    /// Only unread: not counted, no ping, no notification.
+    Disable,
+    /// Counted as a ping, without a notification.
+    ShowPing,
+    /// A ping that notifies without a sound.
+    NotifySilent,
+    /// A ping that notifies with a sound.
+    NotifyLoud,
+}
+
+/// How a keyword is found in the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum KeywordMatch {
+    /// As a word of its own: not inside a longer word.
+    #[default]
+    WholeWord,
+    /// Anywhere, inside other words too.
+    Substring,
 }
 
 /// The level of ordinary messages by the kind of room.
@@ -144,11 +239,16 @@ pub struct RoomUnreadRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub level: Option<MessageLevel>,
-    /// Whether mentions and keywords ping in this room, when it says.
+    /// One level for every kind of message that names the user in this
+    /// room, when it sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub pings: Option<bool>,
-    /// The room shows nothing unread.
+    pub special: Option<SpecialLevel>,
+    /// `@room`, written out or in `m.mentions`, does not make a message
+    /// special here.
+    #[serde(default)]
+    pub suppress_at_room: bool,
+    /// The room shows nothing unread and notifies about nothing.
     #[serde(default)]
     pub muted: bool,
 }

@@ -964,7 +964,9 @@ export const Message = as<'div', MessageProps>(
         space={messageSpacing}
         collapse={collapse}
         highlight={highlight}
-        mention={item.highlighted && !item.isOwn && !redacted}
+        // Marked by this device's notification settings, as the backend
+        // matched the message against them.
+        mention={!!item.matched?.kinds.length && !item.isOwn && !redacted}
         selected={!!menuAnchor || !!emojiBoardAnchor}
         {...props}
         {...hoverProps}
