@@ -541,6 +541,8 @@ async fn two_accounts_talk_and_survive_a_restart() {
     })
     .await;
 
+    hold_the_identity(&mut ui, &alice, &accounts[0].password).await;
+    hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
@@ -585,6 +587,40 @@ async fn two_accounts_talk_and_survive_a_restart() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Other tests log in to the same fresh accounts at the same moment, and
+/// each new device may set up the account's identity: the last one wins. A
+/// device that lost holds no part of the identity the homeserver has, and
+/// cannot vouch for anyone. It takes the identity back as a user would, by
+/// resetting it.
+async fn hold_the_identity(ui: &mut Ui, user: &str, password: &str) {
+    let session = ui.subscribe::<p::SessionStream>(Some(user), Empty {}).await;
+    let verified = |r: &support::Replica| (r.value["verified"] == true).then_some(());
+    let held = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ui.wait(session, "the device to hold the identity", verified),
+    )
+    .await
+    .is_ok();
+    if !held {
+        eprintln!("{user} lost its identity to another device, and resets it");
+        ui.request::<p::CryptoResetIdentity>(
+            Some(user),
+            ResetIdentityParams {
+                passphrase: None,
+                password: Some(password.to_owned()),
+            },
+        )
+        .await;
+        ui.wait(
+            session,
+            "the device to hold the identity it reset",
+            verified,
+        )
+        .await;
+    }
+    ui.unsubscribe(session);
 }
 
 /// Two users verify each other: one asks in a direct chat made for it, the
