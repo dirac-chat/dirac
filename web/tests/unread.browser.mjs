@@ -394,13 +394,21 @@ const run = async () => {
   // Long enough for the rooms to be readied and their counts redone.
   await other.waitForTimeout(6000);
   await away(other);
-  // The muted room is unread there, with its mention: the badges can be
+  // A new message in the direct chat is a ping there: the badges can be
   // read on that device.
-  await eventually(async () => (await badgeOn(other, cellar))?.highlight === true, PATIENCE);
-  // Cellar is left out: its mute is kept on the first device only.
-  const readRooms = [pier, harbor.roomId, quay.roomId];
-  const otherBadges = await Promise.all(readRooms.map((roomId) => badgeOn(other, roomId)));
-  assert.deepEqual(otherBadges, [undefined, undefined, undefined], readRooms.join(' '));
+  await other.goto(`${base}/#/direct/`);
+  await other.locator(`[data-room-id="${chat}"]`).waitFor(PATIENCE);
+  await friend.send(chat, 'welcome to the new device');
+  await away(other);
+  await eventually(async () => (await badgeOn(other, chat))?.highlight === true, PATIENCE);
+  await other.goto(`${base}/#/home/`);
+  await otherPier.waitFor(PATIENCE);
+  await away(other);
+  // The mute travels with the account: the muted room shows nothing there
+  // either, not even its mention.
+  const quietRooms = [pier, harbor.roomId, quay.roomId, cellar];
+  const otherBadges = await Promise.all(quietRooms.map((roomId) => badgeOn(other, roomId)));
+  assert.deepEqual(otherBadges, [undefined, undefined, undefined, undefined], quietRooms.join(' '));
   await other.context().close();
 
   assert.deepEqual(errors, []);
