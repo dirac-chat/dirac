@@ -472,6 +472,9 @@ impl Inner {
 
     /// Starts syncing and everything else a logged-in account does.
     async fn activate(self: &Arc<Self>, client: Client) -> Result<Arc<Active>> {
+        // Before anything here sends a request: the homeserver can end the
+        // session in answer to the very first.
+        let mut changes = client.subscribe_to_session_changes();
         let user_id = client
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
@@ -537,7 +540,6 @@ impl Inner {
 
         // Refreshed tokens must outlive this run; a token the server no
         // longer knows means the user has to log in again.
-        let mut changes = client.subscribe_to_session_changes();
         let this = self.clone();
         let session_client = client.clone();
         let sync = active.sync.clone();
