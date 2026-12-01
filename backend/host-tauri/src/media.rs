@@ -66,7 +66,8 @@ const RETRY_AFTER_SECONDS: u64 = 1;
 /// The most one answer to a range request carries. Players ask for the
 /// rest of the file (`bytes=N-`) and take less, asking again for what they
 /// still need; every answer is copied whole into the webview (on Android
-/// into the Java heap), so it stays small whatever the file's size.
+/// into the Java heap), so it stays small whatever the file's size. A range
+/// of the last bytes is cut only on Android (see [`byte_range`]).
 const MAX_RANGE: usize = 4 * 1024 * 1024;
 
 type Body = Arc<Vec<u8>>;
@@ -261,40 +262,54 @@ fn content_type(body: &[u8]) -> &'static str {
     }
 }
 
-/// The first byte range of a `Range` header, clamped to the body and to
-/// [`MAX_RANGE`]; a range of the last `n` bytes starts where they start.
-fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
+/// The first byte range of a `Range` header, clamped to the body. A range
+/// that starts at a byte is cut to [`MAX_RANGE`]; a range of the last `n`
+/// bytes starts where they start, and is cut the same way only when
+/// `cap_suffix` (see [`answer_body`]). Numbers are read as 64-bit, like the
+/// webview reads them, whatever the width of `usize`.
+fn byte_range(header: &str, len: usize, cap_suffix: bool) -> Option<Result<(usize, usize), ()>> {
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
     let (start, end) = first.split_once('-')?;
     if len == 0 {
         return Some(Err(()));
     }
-    let range = match (start.trim(), end.trim()) {
+    let total = len as u64;
+    let last = total - 1;
+    let max = MAX_RANGE as u64;
+    let (start, end) = match (start.trim(), end.trim()) {
         ("", "") => return Some(Err(())),
         // The last `n` bytes.
         ("", suffix) => {
-            let n: usize = suffix.parse().ok()?;
+            let n: u64 = suffix.parse().ok()?;
             if n == 0 {
                 return Some(Err(()));
             }
-            (len.saturating_sub(n), len - 1)
+            let start = total.saturating_sub(n);
+            (
+                start,
+                if cap_suffix {
+                    last.min(start + max - 1)
+                } else {
+                    last
+                },
+            )
         }
         (start, end) => {
-            let start: usize = start.parse().ok()?;
-            let end: usize = if end.is_empty() {
-                len - 1
+            let start: u64 = start.parse().ok()?;
+            let end: u64 = if end.is_empty() {
+                last
             } else {
-                end.parse::<usize>().ok()?.min(len - 1)
+                end.parse::<u64>().ok()?.min(last)
             };
-            if start > end || start >= len {
+            if start > end || start >= total {
                 return Some(Err(()));
             }
-            (start, end)
+            (start, end.min(start + max - 1))
         }
     };
-    let (start, end) = range;
-    Some(Ok((start, end.min(start + MAX_RANGE - 1))))
+    // Both are below `len` now, so they fit.
+    Some(Ok((start as usize, end as usize)))
 }
 
 /// Whether a `Range` value is one of the forms whose answer reaches the page
@@ -399,8 +414,8 @@ fn answer_body(
         None => None,
         Some(r) if webview_skips && !exact_range_form(r) => Some(Err(())),
         // An exact form that does not parse (a number too large).
-        Some(r) if webview_skips => Some(byte_range(r, len).unwrap_or(Err(()))),
-        Some(r) => byte_range(r, len),
+        Some(r) if webview_skips => Some(byte_range(r, len, true).unwrap_or(Err(()))),
+        Some(r) => byte_range(r, len, false),
     };
     match range {
         None => ok(200).body(body.to_vec()).unwrap(),
@@ -623,12 +638,21 @@ mod tests {
             got.extend_from_slice(part.body());
         }
         assert_eq!(got, body);
-        // The last bytes come a part at a time too, from where they start.
-        let suffix = body_response(&body, Some(&format!("bytes=-{}", MAX_RANGE + 5)), false);
+        // The last bytes come whole, as they always have, except where the
+        // webview skips (Android): there they too come a part at a time,
+        // from where they start, and the caller asks on with `bytes=N-`.
+        let suffix = format!("bytes=-{}", MAX_RANGE + 5);
         let from = len - MAX_RANGE - 5;
-        assert_eq!(suffix.body(), &body[from..from + MAX_RANGE]);
+        let whole = answer_body(&body, Some(&suffix), false, false);
+        assert_eq!(whole.body(), &body[from..]);
         assert_eq!(
-            suffix.headers()[header::CONTENT_RANGE],
+            whole.headers()[header::CONTENT_RANGE],
+            format!("bytes {from}-{}/{len}", len - 1)
+        );
+        let capped = answer_body(&body, Some(&suffix), false, true);
+        assert_eq!(capped.body(), &body[from..from + MAX_RANGE]);
+        assert_eq!(
+            capped.headers()[header::CONTENT_RANGE],
             format!("bytes {from}-{}/{len}", from + MAX_RANGE - 1)
         );
         let bounded = body_response(&body, Some("bytes=5-14"), false);
@@ -700,6 +724,31 @@ mod tests {
             let past = answer_body(&body, Some(&format!("bytes={len}-")), false, webview_skips);
             assert_eq!(past.status(), 416);
             assert!(past.body().is_empty());
+        }
+    }
+
+    /// Numbers past 32 bits are clamped to the body, not refused, on every
+    /// width of `usize` (Android armv7 is 32-bit; the webview reads 64-bit).
+    #[test]
+    fn range_numbers_past_32_bits_are_clamped() {
+        let body: Vec<u8> = (0..100).collect();
+        let past = u64::from(u32::MAX) + 1;
+        for webview_skips in [true, false] {
+            let end = answer_body(
+                &body,
+                Some(&format!("bytes=0-{past}")),
+                false,
+                webview_skips,
+            );
+            assert_eq!(end.status(), 206);
+            assert_eq!(end.headers()[header::CONTENT_RANGE], "bytes 0-99/100");
+            assert_eq!(end.body(), &body);
+            let suffix = answer_body(&body, Some(&format!("bytes=-{past}")), false, webview_skips);
+            assert_eq!(suffix.status(), 206);
+            assert_eq!(suffix.body(), &body);
+            let start = answer_body(&body, Some(&format!("bytes={past}-")), false, webview_skips);
+            assert_eq!(start.status(), 416);
+            assert!(start.body().is_empty());
         }
     }
 
