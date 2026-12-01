@@ -28,6 +28,7 @@ use matrix_sdk::{
     },
 };
 
+use super::auth::at_once;
 use crate::{
     conn::Asker,
     error::{IntoBackendError, Result},
@@ -402,6 +403,8 @@ impl<'a> Uia<'a> {
         let attempt = UInt::from(email.attempts);
         let secret = email.client_secret.clone();
         let sent = match email.purpose {
+            // Someone waits on the form for these: a limit the homeserver
+            // sets is theirs to see at once.
             EmailPurpose::Register => email
                 .client
                 .send(request_registration_token_via_email::v3::Request::new(
@@ -409,6 +412,7 @@ impl<'a> Uia<'a> {
                     address.clone(),
                     attempt,
                 ))
+                .with_request_config(at_once())
                 .await
                 .map(|response| response.sid),
             EmailPurpose::ResetPassword => email
@@ -418,6 +422,7 @@ impl<'a> Uia<'a> {
                     address.clone(),
                     attempt,
                 ))
+                .with_request_config(at_once())
                 .await
                 .map(|response| response.sid),
         };
@@ -644,6 +649,66 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1]["password"], "second");
         assert_eq!(sent[1]["session"], "s");
+    }
+
+    /// A homeserver that knows its versions and answers everything else
+    /// with a limit of a minute. Returns its address.
+    async fn limiting_homeserver() -> url::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0; 4096];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => request.extend_from_slice(&buffer[..read]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&request);
+                    let (status, body) = if head.contains("/_matrix/client/versions") {
+                        ("200 OK", r#"{"versions":["v1.11"]}"#)
+                    } else {
+                        (
+                            "429 Too Many Requests",
+                            r#"{"errcode":"M_LIMIT_EXCEEDED","error":"Slow down","retry_after_ms":60000}"#,
+                        )
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{address}").parse().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limited_email_request_answers_at_once() {
+        let homeserver = limiting_homeserver().await;
+        let client = Client::builder()
+            .homeserver_url(homeserver.as_str())
+            .build()
+            .await
+            .unwrap();
+        let (conn, _received) = ui();
+        let asker = Asker::new(conn, 1);
+        let mut uia = Uia::new(&asker, homeserver).email(client, EmailPurpose::Register);
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            uia.send_email_first("someone@example.org"),
+        )
+        .await
+        .expect("the request waited out the limit");
+        let error = sent.unwrap_err();
+        let matrix = error.matrix.expect("the homeserver's error");
+        assert_eq!(matrix.errcode, "M_LIMIT_EXCEEDED");
+        assert_eq!(matrix.retry_after_ms, Some(60_000));
     }
 
     #[tokio::test]

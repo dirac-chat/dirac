@@ -116,7 +116,7 @@ fn for_action(url: String, action: Option<SsoAction>) -> Result<String> {
 /// a refusal, a limit with the time to try again included, is theirs to
 /// see at once. The SDK would otherwise wait out a rate limit, minutes on
 /// common servers.
-fn at_once() -> RequestConfig {
+pub(super) fn at_once() -> RequestConfig {
     RequestConfig::default().disable_retry()
 }
 

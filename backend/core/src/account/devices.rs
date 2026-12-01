@@ -5,7 +5,7 @@ use futures_util::{
     StreamExt,
     stream::{self, select_all},
 };
-use matrix_sdk::ruma::OwnedDeviceId;
+use matrix_sdk::ruma::{OwnedDeviceId, api::client::device::delete_devices};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{Active, uia::Refusal};
@@ -120,8 +120,13 @@ impl Active {
             .run(|auth| {
                 let device_ids = &device_ids;
                 async move {
+                    let mut request = delete_devices::v3::Request::new(device_ids.clone());
+                    request.auth = auth;
+                    // The dialog waits on this: a limit the homeserver sets
+                    // is the user's to see at once.
                     self.client
-                        .delete_devices(device_ids, auth)
+                        .send(request)
+                        .with_request_config(super::auth::at_once())
                         .await
                         .map(|_| ())
                         .map_err(Refusal::from_http)
