@@ -11,6 +11,7 @@ import React, {
 import parse, {
   Element,
   Text as DOMText,
+  DOMNode,
   HTMLReactParserOptions,
   attributesToProps,
   domToReact,
@@ -246,7 +247,7 @@ export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode =
         const reason = domNode.attribs['data-mx-spoiler'];
         return (
           <span className={css.Spoiler({ active: true })} title={reason || undefined}>
-            {domToReact(domNode.children, opts)}
+            {domToReact(domNode.children as DOMNode[], opts)}
           </span>
         );
       }
@@ -428,8 +429,12 @@ export const getHtmlParser = (
   const opts: HTMLReactParserOptions = {
     replace: (domNode) => {
       if (domNode instanceof Element && 'name' in domNode) {
-        const { name, attribs, children } = domNode;
-        const props = attributesToProps(attribs);
+        const { name, attribs } = domNode;
+        // An element parsed from HTML holds only these kinds of nodes.
+        const children = domNode.children as DOMNode[];
+        // The attributes read below come from the HTML as text.
+        const props = attributesToProps(attribs) as ReturnType<typeof attributesToProps> &
+          Record<string, string>;
 
         if (name === 'h1') {
           return (
