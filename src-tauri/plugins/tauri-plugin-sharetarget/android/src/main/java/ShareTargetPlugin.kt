@@ -176,6 +176,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                 if (!partial.renameTo(target)) throw java.io.IOException("could not keep the copy")
                 val ret = JSObject()
                 ret.put("size", target.length())
+                Log.i(TAG, "copyShare: copied $id (${target.length()} bytes)")
                 invoke.resolve(ret)
             } catch (e: Exception) {
                 partial.delete()

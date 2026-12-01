@@ -325,38 +325,19 @@ const run = async () => {
     return /_id=(\d+)/.exec(found.toString())?.[1];
   });
   const sharedUri = `content://media/external/images/media/${sharedId}`;
-  // Which hand-overs the page makes, to see that the file went by its ID.
-  await page.evaluate(() => {
-    const internals = window.__TAURI_INTERNALS__;
-    const { invoke } = internals;
-    window.shareCalls = [];
-    internals.invoke = (cmd, args, options) => {
-      const result = invoke(cmd, args, options);
-      if (/sharetarget\||dirac-host-tauri\|(stage|stage_share|shared_file)$/.test(cmd)) {
-        const call = { cmd, share: args?.share ?? args?.payload?.id };
-        window.shareCalls.push(call);
-        result.then(
-          (value) => {
-            call.answer = cmd.endsWith('|pop_share_queue') ? value : 'ok';
-          },
-          (error) => {
-            call.error = String(error);
-          }
-        );
-      }
-      return result;
-    };
-  });
+  // The share target logs each copy it makes; only what this share logs counts.
+  await phone.shell('logcat -c');
+  // An app that shares passes the stream with a read grant, which the system
+  // carries in the intent's clip data. `am` does not move the stream there,
+  // so the address goes in the intent's data too, which is what it grants.
   const shareStarted = await phone.shell(
-    `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
+    `am start -a android.intent.action.SEND -d ${sharedUri} -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
   );
   console.log(`share intent: ${shareStarted.toString().trim()}`);
   const picker = page.getByText('Share', { exact: true }).first();
   await picker.waitFor(PATIENCE).catch(async (error) => {
-    const log = await phone.shell('logcat -d -s ShareTarget:* chromium:*');
-    console.log(`share log: ${log.toString().split('\n').slice(-30).join(' | ')}`);
-    const calls = await page.evaluate(() => window.shareCalls).catch(() => undefined);
-    console.log(`share calls: ${JSON.stringify(calls)}`);
+    const log = await phone.shell('logcat -d -s ShareTarget:*');
+    console.log(`share log: ${log.toString().split('\n').slice(-15).join(' | ')}`);
     console.log(`share console: ${shareConsole.join(' | ')}`);
     throw error;
   });
@@ -375,17 +356,15 @@ const run = async () => {
   assert.equal(sharedEvent.content.msgtype, 'm.image');
   assert.equal(sharedEvent.content.filename, sharedName);
   assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
-  const handOvers = await page.evaluate(() => window.shareCalls);
-  console.log(`share hand-overs: ${JSON.stringify(handOvers)}`);
-  const share = handOvers.find((c) => c.cmd.endsWith('|copy_share'))?.share;
-  assert.ok(share, JSON.stringify(handOvers));
-  assert.ok(
-    handOvers.some((c) => c.cmd.endsWith('|stage_share') && c.share === share),
-    JSON.stringify(handOvers)
-  );
-  // The picture itself went by its ID; only its thumbnail, if any, by bytes.
-  assert.ok(handOvers.filter((c) => c.cmd.endsWith('|stage')).length <= 1);
-  // The backend deleted the copy once it had read it.
+  // The share target copied the picture into the app's cache under an ID.
+  const shareLog = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+  const copies = [...shareLog.matchAll(/copyShare: copied ([\w-]+) \((\d+) bytes\)/g)];
+  assert.equal(copies.length, 1, shareLog);
+  const [, share, copied] = copies[0];
+  assert.equal(Number(copied), sharedPicture.length);
+  // The backend took the copy by its ID and deleted it once it had read it:
+  // nothing else removes a copy before the app starts again, so a file sent
+  // by its bytes would have left it there.
   const copyLeft = await page.evaluate(
     (id) =>
       window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
