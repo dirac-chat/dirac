@@ -9,14 +9,14 @@ use dirac_protocol::{
         NotificationsPage,
     },
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
     executor::spawn,
     ruma::{
-        OwnedUserId, RoomId,
+        OwnedRoomId, OwnedUserId, RoomId,
         api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
@@ -403,33 +403,55 @@ impl Active {
         }
         found.sort_by_key(|found| std::cmp::Reverse(found.1.ts));
         found.truncate(LOCAL_LISTED);
-        let mut listed = Vec::new();
-        for (room, counted, highlight) in found {
-            let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
-                continue;
-            };
-            let Some((sender, event)) = super::unread::as_it_reads(&cache, &counted).await else {
-                continue;
-            };
-            let member = match OwnedUserId::try_from(sender) {
-                Ok(sender) => room.get_member_no_sync(&sender).await.ok().flatten(),
-                Err(_) => None,
-            };
-            listed.push(ListedNotification {
-                room_id: room.room_id().to_string(),
-                read: false,
-                ts: counted.ts,
-                highlight,
-                event,
-                sender_name: member
-                    .as_ref()
-                    .and_then(|member| member.display_name().map(str::to_owned)),
-                sender_avatar_url: member
-                    .as_ref()
-                    .and_then(|member| member.avatar_url().map(|url| url.to_string())),
-            });
+        // Each room's messages are read in one pass, and each sender is
+        // looked up once.
+        let mut by_room: HashMap<OwnedRoomId, Vec<usize>> = HashMap::new();
+        for (index, (room, _, _)) in found.iter().enumerate() {
+            by_room
+                .entry(room.room_id().to_owned())
+                .or_default()
+                .push(index);
         }
-        listed
+        let mut listed: Vec<Option<ListedNotification>> = vec![None; found.len()];
+        for indices in by_room.into_values() {
+            let room = &found[indices[0]].0;
+            let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+                continue;
+            };
+            let counted: Vec<_> = indices.iter().map(|&index| &found[index].1).collect();
+            let read = super::unread::as_they_read(&cache, &counted).await;
+            let mut senders: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+            for (&index, read) in indices.iter().zip(read) {
+                let Some((sender, event)) = read else {
+                    continue;
+                };
+                if !senders.contains_key(&sender) {
+                    let member = match OwnedUserId::try_from(sender.as_str()) {
+                        Ok(user) => room.get_member_no_sync(&user).await.ok().flatten(),
+                        Err(_) => None,
+                    };
+                    let shown = member.map(|member| {
+                        (
+                            member.display_name().map(str::to_owned),
+                            member.avatar_url().map(|url| url.to_string()),
+                        )
+                    });
+                    senders.insert(sender.clone(), shown.unwrap_or_default());
+                }
+                let (sender_name, sender_avatar_url) = senders[&sender].clone();
+                let (_, counted, highlight) = &found[index];
+                listed[index] = Some(ListedNotification {
+                    room_id: room.room_id().to_string(),
+                    read: false,
+                    ts: counted.ts,
+                    highlight: *highlight,
+                    event,
+                    sender_name,
+                    sender_avatar_url,
+                });
+            }
+        }
+        listed.into_iter().flatten().collect()
     }
 
     /// A page of the homeserver's record of notifications.

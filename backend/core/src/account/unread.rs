@@ -1524,6 +1524,63 @@ pub(crate) async fn as_it_reads(
     Some((chain.original.sender, json))
 }
 
+/// The messages of `counted`, all of one room, as `as_it_reads` gives them,
+/// in the same order. They are looked for among the events the room holds
+/// in memory in one pass, with the revisions they were counted as; only the
+/// ones not found there are looked up one by one.
+pub(crate) async fn as_they_read(
+    cache: &RoomEventCache,
+    counted: &[&Counted],
+) -> Vec<Option<(String, serde_json::Value)>> {
+    let mut wanted: HashSet<&EventId> = counted
+        .iter()
+        .flat_map(|c| std::iter::once(c.id.as_ref()).chain(c.revision.as_deref()))
+        .collect();
+    let mut held: HashMap<OwnedEventId, TimelineEvent> = HashMap::new();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if let Some(id) = event.event_id()
+                && wanted.remove(id)
+            {
+                held.insert(id.to_owned(), event.clone());
+            }
+            wanted.is_empty().then_some(())
+        })
+        .await;
+    let mut read = Vec::with_capacity(counted.len());
+    for counted in counted {
+        let revision = counted.revision.as_ref().map(|id| held.get(id));
+        let found = match (held.get(&counted.id), revision) {
+            (Some(event), None) => Some(reads_as(event, None)),
+            (Some(event), Some(Some(revision))) => Some(reads_as(event, Some(revision))),
+            _ => None,
+        };
+        read.push(match found {
+            Some(found) => found,
+            None => as_it_reads(cache, counted).await,
+        });
+    }
+    read
+}
+
+/// A message held in memory as it reads with `revision`, as `as_it_reads`
+/// gives it.
+fn reads_as(
+    event: &TimelineEvent,
+    revision: Option<&TimelineEvent>,
+) -> Option<(String, serde_json::Value)> {
+    let original = peek(event)?;
+    if original.kind == "m.room.encrypted" {
+        return None;
+    }
+    let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
+    if let Some(revision) = revision {
+        let (_, revision) = Revision::of(revision, &peek(revision)?)?;
+        json["content"] = revision.content;
+    }
+    Some((original.sender, json))
+}
+
 /// The SDK's counts of the room's own timeline.
 fn sdk_counts(room: &Room) -> Counts {
     Counts {
