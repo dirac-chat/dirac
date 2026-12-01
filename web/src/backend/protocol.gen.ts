@@ -1047,7 +1047,12 @@ fallback: { [key in string]: string },
 /**
  * Where the link of `m.login.email.identity` went, once it was sent.
  */
-emailSentTo?: string, };
+emailSentTo?: string, 
+/**
+ * The homeserver's name for this round of questions, if it gave one.
+ * With `completed`, it tells a question asked again from a new one.
+ */
+session?: string, };
 
 export type UiaError = { errcode: string, message: string, };
 

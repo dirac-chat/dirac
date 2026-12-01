@@ -68,6 +68,11 @@ pub struct UiaAsk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub email_sent_to: Option<String>,
+    /// The homeserver's name for this round of questions, if it gave one.
+    /// With `completed`, it tells a question asked again from a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

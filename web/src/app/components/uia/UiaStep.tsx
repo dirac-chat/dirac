@@ -205,6 +205,24 @@ function TokenStep({ question }: { question: UiaQuestion }) {
   );
 }
 
+/**
+ * The stage with nothing to put in. The app answers it once by itself; when
+ * the homeserver asks again, the user decides whether to go on.
+ */
+function DummyStep({ question, action }: { question: UiaQuestion; action: string }) {
+  return (
+    <Box direction="Column" gap="400">
+      <Text size="T300">{`Your homeserver asks you to confirm before it ${action}.`}</Text>
+      <Failure text={failureOf(question)} />
+      <BusyButton
+        question={question}
+        label="Continue"
+        onClick={() => question.answer({ stage: 'm.login.dummy' })}
+      />
+    </Box>
+  );
+}
+
 function TermsStep({ question }: { question: UiaQuestion }) {
   const policies = termsPolicies(question.ask);
   return (
@@ -348,7 +366,11 @@ export function UiaStep({ question, action, submit = 'Continue', email }: UiaSte
     case 'm.login.terms':
       return <TermsStep question={question} />;
     case 'm.login.recaptcha':
-      return <RecaptchaStep question={question} />;
+      // A new widget for each question: one the homeserver refused cannot
+      // be ticked again.
+      return <RecaptchaStep key={question.round} question={question} />;
+    case 'm.login.dummy':
+      return <DummyStep question={question} action={action} />;
     case 'm.login.email.identity':
       return <EmailStep question={question} email={email} />;
     default:

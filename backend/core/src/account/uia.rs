@@ -77,6 +77,61 @@ struct EmailLink {
     attempts: u32,
 }
 
+/// The stage an answer is for, as the homeserver names it; none for the
+/// confirmation that a stage was done on its page, which names no stage.
+fn stage_of(answer: &UiaAnswer) -> Option<&'static str> {
+    Some(match answer {
+        UiaAnswer::Password { .. } => "m.login.password",
+        UiaAnswer::RegistrationToken { .. } => "m.login.registration_token",
+        UiaAnswer::Recaptcha { .. } => "m.login.recaptcha",
+        UiaAnswer::Terms => "m.login.terms",
+        UiaAnswer::Dummy => "m.login.dummy",
+        UiaAnswer::Email { .. } => "m.login.email.identity",
+        UiaAnswer::Fallback => return None,
+    })
+}
+
+/// Whether `stage` is one the homeserver is waiting for: a stage, not yet
+/// completed, of a flow that every completed stage belongs to.
+fn outstanding(info: &UiaaInfo, stage: &str) -> bool {
+    let completed: Vec<&str> = info.completed.iter().map(|s| s.as_str()).collect();
+    !completed.contains(&stage)
+        && info.flows.iter().any(|flow| {
+            let stages: Vec<&str> = flow.stages.iter().map(|s| s.as_str()).collect();
+            stages.contains(&stage) && completed.iter().all(|done| stages.contains(done))
+        })
+}
+
+/// One answer as it went to the homeserver, to tell whether the homeserver
+/// asks the same again.
+struct Sent {
+    session: Option<String>,
+    completed: Vec<String>,
+    stage: Option<&'static str>,
+}
+
+impl Sent {
+    fn of(info: &UiaaInfo, stage: Option<&'static str>) -> Self {
+        let mut completed: Vec<String> = info
+            .completed
+            .iter()
+            .map(|s| s.as_str().to_owned())
+            .collect();
+        completed.sort();
+        Self {
+            session: info.session.clone(),
+            completed,
+            stage,
+        }
+    }
+
+    /// Whether `info` asks again what this answered, with nothing new done.
+    fn asked_again(&self, info: &UiaaInfo) -> bool {
+        let again = Self::of(info, self.stage);
+        again.session == self.session && again.completed == self.completed
+    }
+}
+
 /// Answers a homeserver's questions on behalf of one command.
 pub(crate) struct Uia<'a> {
     asker: &'a Asker,
@@ -142,23 +197,36 @@ impl<'a> Uia<'a> {
 
     /// Like `run`, for a request the homeserver has already answered with
     /// `info`: the user is asked first.
+    ///
+    /// A stage the user has nothing to put in (`m.login.dummy`, accepting
+    /// the terms) that the homeserver asks for again, with nothing else
+    /// done since, ends the command with what the homeserver said: sending
+    /// the same again would go round without end. Any other stage asked
+    /// again goes back to the user, with the homeserver's complaint.
     pub async fn run_after<T, F, Fut>(mut self, mut info: UiaaInfo, mut request: F) -> Result<T>
     where
         F: FnMut(AuthData) -> Fut,
         Fut: Future<Output = std::result::Result<T, Refusal>>,
     {
         loop {
-            let auth = self.answer(&info).await?;
+            let (auth, stage) = self.answer(&info).await?;
+            let sent = Sent::of(&info, stage);
             info = match request(auth).await {
                 Ok(done) => return Ok(done),
                 Err(Refusal::Failed(error)) => return Err(error),
                 Err(Refusal::Questions(info)) => info,
             };
+            if matches!(sent.stage, Some("m.login.dummy" | "m.login.terms"))
+                && sent.asked_again(&info)
+            {
+                return Err(not_taken(&info, sent.stage.unwrap_or_default()));
+            }
         }
     }
 
-    /// Asks the user until there is an answer to send.
-    async fn answer(&mut self, info: &UiaaInfo) -> Result<AuthData> {
+    /// Asks the user until there is an answer to send, and says which stage
+    /// it is for.
+    async fn answer(&mut self, info: &UiaaInfo) -> Result<(AuthData, Option<&'static str>)> {
         let mut error = info.auth_error.as_ref().map(|error| UiaError {
             errcode: error.kind.errcode().to_string(),
             message: error.message.clone(),
@@ -179,10 +247,13 @@ impl<'a> Uia<'a> {
                         });
                     }
                 }
-                answer => match self.auth_data(answer, info.session.clone()) {
-                    Ok(auth) => return Ok(auth),
-                    Err(failure) => error = Some(failure),
-                },
+                answer => {
+                    let stage = stage_of(&answer);
+                    match self.auth_data(info, answer) {
+                        Ok(auth) => return Ok((auth, stage)),
+                        Err(failure) => error = Some(failure),
+                    }
+                }
             }
         }
     }
@@ -227,19 +298,30 @@ impl<'a> Uia<'a> {
                 .as_ref()
                 .and_then(|email| email.sent.as_ref())
                 .map(|(_, address)| address.clone()),
+            session: info.session.clone(),
         }
     }
 
-    /// The answer as the homeserver takes it, or why it cannot be sent.
+    /// The answer as the homeserver takes it, or why it cannot be sent:
+    /// among others, an answer for a stage the homeserver is not waiting
+    /// for.
     fn auth_data(
         &self,
+        info: &UiaaInfo,
         answer: UiaAnswer,
-        session: Option<String>,
     ) -> std::result::Result<AuthData, UiaError> {
         let unable = |message: &str| UiaError {
             errcode: "M_UNRECOGNIZED".to_owned(),
             message: message.to_owned(),
         };
+        if let Some(stage) = stage_of(&answer)
+            && !outstanding(info, stage)
+        {
+            return Err(unable(&format!(
+                "the homeserver is not asking for {stage} now"
+            )));
+        }
+        let session = info.session.clone();
         Ok(match answer {
             UiaAnswer::Password { password } => {
                 let identity = self
@@ -345,6 +427,27 @@ impl<'a> Uia<'a> {
     }
 }
 
+/// Why a command ends when the homeserver asks again for a stage the user
+/// had nothing to put in.
+fn not_taken(info: &UiaaInfo, stage: &str) -> BackendError {
+    match &info.auth_error {
+        Some(error) => BackendError {
+            matrix: Some(dirac_protocol::MatrixErrorInfo {
+                errcode: error.kind.errcode().to_string(),
+                status: 401,
+                retry_after_ms: None,
+            }),
+            ..BackendError::new(
+                dirac_protocol::ErrorCode::Matrix,
+                format!("the homeserver did not take {stage}: {}", error.message),
+            )
+        },
+        None => BackendError::internal(format!(
+            "the homeserver asked for {stage} again without saying why"
+        )),
+    }
+}
+
 impl super::Active {
     /// The homeserver's questions for a command of this account, answered by
     /// its user; the password stage names the account.
@@ -352,5 +455,210 @@ impl super::Active {
         Uia::new(asker, self.client.homeserver()).identity(UserIdentifier::Matrix(
             MatrixUserIdentifier::new(self.user_id.to_string()),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::ready, sync::Arc};
+
+    use dirac_protocol::{Down, ErrorCode};
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::Connection;
+
+    fn questions(
+        stages: &[&str],
+        completed: &[&str],
+        session: Option<&str>,
+        error: bool,
+    ) -> UiaaInfo {
+        let mut info =
+            json!({ "flows": [{ "stages": stages }], "completed": completed, "params": {} });
+        if let Some(session) = session {
+            info["session"] = json!(session);
+        }
+        if error {
+            info["errcode"] = json!("M_FORBIDDEN");
+            info["error"] = json!("Not this time");
+        }
+        serde_json::from_value(info).unwrap()
+    }
+
+    fn ui() -> (Arc<Connection>, mpsc::UnboundedReceiver<Down>) {
+        let (sent, received) = mpsc::unbounded_channel();
+        let conn = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        (conn, received)
+    }
+
+    async fn next_question(received: &mut mpsc::UnboundedReceiver<Down>) -> (u32, Value) {
+        match received.recv().await {
+            Some(Down::Ask { id, data, .. }) => (id, data),
+            other => panic!("expected a question, got {other:?}"),
+        }
+    }
+
+    fn homeserver() -> url::Url {
+        "https://example.org".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dummy_stage_asked_again_ends_the_command() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = 0;
+        let run = Uia::new(&asker, homeserver()).run_after(
+            questions(&["m.login.dummy"], &[], Some("s"), false),
+            |_| {
+                sent += 1;
+                ready(Err::<(), _>(Refusal::Questions(questions(
+                    &["m.login.dummy"],
+                    &[],
+                    Some("s"),
+                    true,
+                ))))
+            },
+        );
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(id, json!({ "stage": "m.login.dummy" }));
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(run, answering)
+        })
+        .await
+        .expect("the dummy stage was put to the user again");
+        let error = result.unwrap_err();
+        assert_eq!(sent, 1, "the same answer went again");
+        assert_eq!(error.code, ErrorCode::Matrix);
+        assert_eq!(error.matrix.unwrap().errcode, "M_FORBIDDEN");
+        // Nothing more was asked.
+        assert!(!matches!(received.try_recv(), Ok(Down::Ask { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_dummy_stage_that_moves_the_flow_on_is_answered_again_later() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = 0;
+        let run = Uia::new(&asker, homeserver()).run_after(
+            questions(&["m.login.dummy", "m.login.terms"], &[], Some("s"), false),
+            |_| {
+                sent += 1;
+                ready(match sent {
+                    1 => Err(Refusal::Questions(questions(
+                        &["m.login.dummy", "m.login.terms"],
+                        &["m.login.dummy"],
+                        Some("s"),
+                        false,
+                    ))),
+                    _ => Ok(()),
+                })
+            },
+        );
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(id, json!({ "stage": "m.login.dummy" }));
+            let (id, data) = next_question(&mut received).await;
+            assert_eq!(data["completed"], json!(["m.login.dummy"]));
+            assert_eq!(data["session"], json!("s"));
+            conn.answer(id, json!({ "stage": "m.login.terms" }));
+        };
+        let (result, ()) = tokio::join!(run, answering);
+        result.unwrap();
+        assert_eq!(sent, 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_for_a_stage_nobody_asked_for_is_not_sent() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = Vec::new();
+        let run = Uia::new(&asker, homeserver()).run_after(
+            questions(&["m.login.registration_token"], &[], Some("s"), false),
+            |auth| {
+                sent.push(serde_json::to_value(&auth).unwrap());
+                ready(Ok(()))
+            },
+        );
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(id, json!({ "stage": "m.login.dummy" }));
+            let (id, data) = next_question(&mut received).await;
+            assert_eq!(data["error"]["errcode"], "M_UNRECOGNIZED", "{data}");
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.registration_token", "token": "abc" }),
+            );
+        };
+        let (result, ()) = tokio::join!(run, answering);
+        result.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["type"], "m.login.registration_token");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_is_asked_for_again_with_the_reason() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = Vec::new();
+        let run = Uia::new(&asker, homeserver())
+            .identity(UserIdentifier::Matrix(MatrixUserIdentifier::new(
+                "@someone:example.org".to_owned(),
+            )))
+            .run_after(
+                questions(&["m.login.password"], &[], Some("s"), false),
+                |auth| {
+                    sent.push(serde_json::to_value(&auth).unwrap());
+                    ready(match sent.len() {
+                        1 => Err(Refusal::Questions(questions(
+                            &["m.login.password"],
+                            &[],
+                            Some("s"),
+                            true,
+                        ))),
+                        _ => Ok(()),
+                    })
+                },
+            );
+        let answering = async {
+            let (id, data) = next_question(&mut received).await;
+            assert!(data["error"].is_null());
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.password", "password": "first" }),
+            );
+            let (id, data) = next_question(&mut received).await;
+            assert_eq!(data["error"]["errcode"], "M_FORBIDDEN");
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.password", "password": "second" }),
+            );
+        };
+        let (result, ()) = tokio::join!(run, answering);
+        result.unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["password"], "second");
+        assert_eq!(sent[1]["session"], "s");
+    }
+
+    #[tokio::test]
+    async fn the_user_giving_up_ends_the_command() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let run = Uia::new(&asker, homeserver())
+            .run_after(questions(&["m.login.terms"], &[], Some("s"), false), |_| {
+                ready(Ok::<(), Refusal>(()))
+            });
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(id, Value::Null);
+        };
+        let (result, ()) = tokio::join!(run, answering);
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
     }
 }

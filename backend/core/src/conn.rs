@@ -25,8 +25,10 @@ pub type Sink = Arc<dyn Fn(Down)>;
 pub struct Connection {
     sink: Sink,
     subs: Mutex<HashMap<u32, JoinHandle<()>>>,
-    /// The questions put to this UI that wait for an answer, by ID.
-    asks: Mutex<HashMap<u32, oneshot::Sender<Value>>>,
+    /// The questions put to this UI that wait for an answer, by ID. None
+    /// once the connection is closed: nobody can answer any more, and a
+    /// question asked then fails at once.
+    asks: Mutex<Option<HashMap<u32, oneshot::Sender<Value>>>>,
     next_ask: AtomicU32,
 }
 
@@ -35,14 +37,20 @@ impl Connection {
         Arc::new(Self {
             sink,
             subs: Mutex::new(HashMap::new()),
-            asks: Mutex::new(HashMap::new()),
+            asks: Mutex::new(Some(HashMap::new())),
             next_ask: AtomicU32::new(1),
         })
     }
 
     /// Takes in the UI's answer to a question.
     pub fn answer(&self, id: u32, result: Value) {
-        if let Some(waiting) = self.asks.lock().unwrap().remove(&id) {
+        let waiting = self
+            .asks
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|asks| asks.remove(&id));
+        if let Some(waiting) = waiting {
             let _ = waiting.send(result);
         }
     }
@@ -74,12 +82,19 @@ impl Connection {
     }
 
     /// Closes every stream, when the UI went away. Questions still open are
-    /// given up.
+    /// given up, and so is any a command asks from now on: the commands
+    /// waiting on them fail `cancelled` and let go of what they hold.
     pub fn close(&self) {
         for (_, task) in self.subs.lock().unwrap().drain() {
             task.abort();
         }
-        self.asks.lock().unwrap().clear();
+        // Dropping the senders wakes every command waiting for an answer.
+        self.asks.lock().unwrap().take();
+    }
+
+    /// Whether the UI went away.
+    pub fn is_closed(&self) -> bool {
+        self.asks.lock().unwrap().is_none()
     }
 }
 
@@ -105,7 +120,14 @@ struct Asked<'a> {
 
 impl Drop for Asked<'_> {
     fn drop(&mut self) {
-        if self.conn.asks.lock().unwrap().remove(&self.id).is_some() {
+        let asked = self
+            .conn
+            .asks
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|asks| asks.remove(&self.id));
+        if asked.is_some() {
             self.conn.send(Down::Unask { id: self.id });
         }
     }
@@ -121,9 +143,16 @@ impl Asker {
     /// question.
     pub async fn ask<A: AskDef>(&self, data: &A::Data) -> Result<A::Answer, BackendError> {
         let data = to_json(data)?;
+        let given_up = || BackendError::new(ErrorCode::Cancelled, "the user gave up");
         let id = self.conn.next_ask.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
-        self.conn.asks.lock().unwrap().insert(id, answer);
+        // Checked and recorded under one lock with `close`, so a question is
+        // either open when the connection closes, and given up with it, or
+        // asked after, and refused here.
+        match self.conn.asks.lock().unwrap().as_mut() {
+            Some(asks) => asks.insert(id, answer),
+            None => return Err(given_up()),
+        };
         let asked = Asked {
             conn: &self.conn,
             id,
@@ -134,7 +163,6 @@ impl Asker {
             kind: A::KIND,
             data,
         });
-        let given_up = || BackendError::new(ErrorCode::Cancelled, "the user gave up");
         let result = answered.await.map_err(|_| given_up())?;
         drop(asked);
         if result.is_null() {
@@ -201,5 +229,76 @@ impl Emitter {
             sub: self.sub,
             error,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dirac_protocol::ask::{UiaAnswer, UiaAsk, UiaQuestion};
+
+    use super::*;
+
+    fn connection() -> (Arc<Connection>, tokio::sync::mpsc::UnboundedReceiver<Down>) {
+        let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        (conn, received)
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_after_the_ui_went_away_fails_at_once() {
+        let (conn, mut received) = connection();
+        conn.close();
+        let asker = Asker::new(conn.clone(), 7);
+        let question = UiaAsk::default();
+        let asked =
+            tokio::time::timeout(Duration::from_secs(5), asker.ask::<UiaQuestion>(&question))
+                .await
+                .expect("the question waits for a UI that is gone");
+        assert_eq!(asked.unwrap_err().code, ErrorCode::Cancelled);
+        // Nothing was put to a UI that is not there.
+        assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_question_open_when_the_ui_goes_away_is_given_up() {
+        let (conn, mut received) = connection();
+        let asker = Asker::new(conn.clone(), 7);
+        let question = UiaAsk::default();
+        let asking = asker.ask::<UiaQuestion>(&question);
+        let closing = async {
+            let Some(Down::Ask { .. }) = received.recv().await else {
+                panic!("expected a question");
+            };
+            conn.close();
+        };
+        let (asked, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(asking, closing)
+        })
+        .await
+        .expect("the question was not given up");
+        assert_eq!(asked.unwrap_err().code, ErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn an_answer_reaches_its_question_once() {
+        let (conn, mut received) = connection();
+        let asker = Asker::new(conn.clone(), 7);
+        let question = UiaAsk::default();
+        let asking = asker.ask::<UiaQuestion>(&question);
+        let answering = async {
+            let Some(Down::Ask { id, req, .. }) = received.recv().await else {
+                panic!("expected a question");
+            };
+            assert_eq!(req, 7);
+            conn.answer(id, serde_json::json!({ "stage": "m.login.dummy" }));
+            // A second answer finds nothing waiting.
+            conn.answer(id, serde_json::json!({ "stage": "m.login.terms" }));
+        };
+        let (asked, ()) = tokio::join!(asking, answering);
+        assert_eq!(asked.unwrap(), UiaAnswer::Dummy);
     }
 }
