@@ -63,9 +63,10 @@ pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
     (backend, host)
 }
 
-/// A host on a directory that holds back the reading of the first key with
-/// a given prefix until the test lets it go on, so that the test can act
-/// while the backend waits there.
+/// A host on a directory that holds back the answer to the first read of a
+/// key with a given prefix until the test lets it go on, so that the test
+/// can act while the backend waits there. The answer is what the key held
+/// when it was read, as a read that took its time would give.
 pub struct HeldHost {
     dir: DirHost,
     prefix: String,
@@ -121,12 +122,13 @@ impl Host for HeldHost {
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {
+        let value = self.dir.load(key).await;
         if key.starts_with(&self.prefix) && !*self.reached.borrow() {
             self.reached.send_replace(true);
             let mut released = self.released.subscribe();
             let _ = released.wait_for(|released| *released).await;
         }
-        self.dir.load(key).await
+        value
     }
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String> {

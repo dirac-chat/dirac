@@ -2718,10 +2718,10 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
 }
 
 /// A login on a slot that is still starting waits for the start to end. The
-/// start, held here where it reads the slot's stored session, finds none and
-/// marks the slot logged out; that once came after a login that had gone
-/// ahead, and left its account shown as logged out with its user given up,
-/// free to sign in a second time on this device.
+/// start, held here once it has read the slot's stored session, finds none
+/// and marks the slot logged out; that once came after a login that had gone
+/// ahead, and left its account logged out with its user given up, free to
+/// sign in a second time on this device.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_waits_for_its_slot_to_start() {
     let Some((homeserver, accounts)) = live() else {
@@ -2777,9 +2777,15 @@ async fn a_login_waits_for_its_slot_to_start() {
     // A while later it is still signed in, and still holds its user.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     ui.request::<p::AppGetState>(None, Empty {}).await;
-    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    // An account that gave its user up is listed as a blank login again.
+    let phase = ui
+        .replica(accounts_sub)
+        .keyed
+        .get(&mxid)
+        .map(|s| s["phase"].clone());
     assert_eq!(
-        summary["phase"], "ready",
+        phase,
+        Some(json!("ready")),
         "the account was marked logged out"
     );
     let again = ui
