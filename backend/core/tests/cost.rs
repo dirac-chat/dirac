@@ -129,7 +129,8 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     let writer_backend = start(&data_dir("cost-writer")).await;
     let mut there = Ui::connect(&writer_backend);
     let writer = login(&mut there, &homeserver, &accounts[0]).await;
-    let backend = start(&data_dir("cost-reader")).await;
+    let reader_dir = data_dir("cost-reader");
+    let backend = start(&reader_dir).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &homeserver, &accounts[1]).await;
     let mut rules = p::notifications::UnreadRules {
@@ -280,8 +281,12 @@ async fn the_counts_stay_cheap_in_a_large_account() {
         started.elapsed()
     );
 
-    // A thousand unread messages that name the keyword.
+    // A thousand unread messages that name the keyword, sent while the
+    // reader is away: it comes back to one gap, paged back once.
     let room_id = room_ids[1].clone();
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
     for index in 0..UNREAD {
         let body = format!("lantern {index}");
         send(
@@ -292,6 +297,14 @@ async fn the_counts_stay_cheap_in_a_large_account() {
         )
         .await;
     }
+    let backend = start(&reader_dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts, "the account restored", |r| {
+        (r.keyed.get(&me)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     ui.wait(rooms, "the messages to count", |r| {
         (unread(r, &room_id)?.2 as usize >= UNREAD).then_some(())
     })

@@ -59,7 +59,7 @@ use matrix_sdk::{
         },
     },
     sleep::sleep,
-    sync::RoomUpdates,
+    sync::{JoinedRoomUpdate, RoomUpdates},
 };
 use serde::Deserialize;
 use tokio::sync::{
@@ -1843,10 +1843,12 @@ impl Chases {
     fn take_in(
         &self,
         updates: &RoomUpdates,
+        own: &UserId,
         mut receipts: HashMap<OwnedRoomId, Receipts>,
         stored: impl Fn(&RoomId) -> Counts,
     ) -> Vec<OwnedRoomId> {
         let mut sent = self.sent.lock().unwrap();
+        let mut touched = Vec::new();
         for (room_id, update) in &updates.joined {
             let counts = update.unread_notifications;
             let notifications = clamp_u32(counts.notification_count);
@@ -1867,7 +1869,12 @@ impl Chases {
                 receipts: receipts.remove(room_id),
                 stored: stored(room_id),
             };
-            match Sent::update(sent.get(room_id), now) {
+            let before = sent.get(room_id).cloned();
+            let updated = Sent::update(before.as_ref(), now);
+            if updated != before || may_change_counts(update, own) {
+                touched.push(room_id.clone());
+            }
+            match updated {
                 Some(updated) => sent.insert(room_id.clone(), updated),
                 None => sent.remove(room_id),
             };
@@ -1875,7 +1882,7 @@ impl Chases {
         for room_id in updates.left.keys() {
             sent.remove(room_id);
         }
-        updates.joined.keys().cloned().collect()
+        touched
     }
 
     /// Forgets the homeserver's counts for a room this device has just marked
@@ -2081,6 +2088,25 @@ impl Chases {
 /// Takes in the homeserver's counts that each sync brings, for as long as
 /// the account runs. `updates` is subscribed to before the sync starts, so
 /// that no sync is missed.
+/// Whether what a sync brought for a room, besides the homeserver's counts,
+/// may change what the room counts: events, state, account data, or a
+/// receipt of the account. A typing notice or another user's receipt
+/// changes nothing, and a large account gets those all the time.
+fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool {
+    let state = match &update.state {
+        matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
+            events.is_empty()
+        }
+    };
+    !update.timeline.events.is_empty()
+        || !state
+        || !update.account_data.is_empty()
+        || update.ephemeral.iter().any(|event| {
+            event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.receipt")
+                && event.json().get().contains(own.as_str())
+        })
+}
+
 pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
     let chases = &active.chases;
     loop {
@@ -2098,7 +2124,7 @@ pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Recei
                     .await
                     .into_iter()
                     .collect();
-                let touched = chases.take_in(&updates, receipts, |room_id| {
+                let touched = chases.take_in(&updates, &active.user_id, receipts, |room_id| {
                     active
                         .client
                         .get_room(room_id)
@@ -2863,6 +2889,33 @@ mod tests {
             ),
             (counts(123, 0), None)
         );
+    }
+
+    #[test]
+    fn typing_and_others_receipts_count_nothing_again() {
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let ephemeral = |json: serde_json::Value| JoinedRoomUpdate {
+            ephemeral: vec![
+                matrix_sdk::ruma::serde::Raw::new(&json)
+                    .unwrap()
+                    .cast_unchecked(),
+            ],
+            ..Default::default()
+        };
+        let typing = ephemeral(serde_json::json!({
+            "type": "m.typing",
+            "content": { "user_ids": ["@me:example.org"] },
+        }));
+        assert!(!may_change_counts(&typing, me));
+        let receipt = |user: &str| {
+            ephemeral(serde_json::json!({
+                "type": "m.receipt",
+                "content": { "$read:example.org": { "m.read": { user: { "ts": 1 } } } },
+            }))
+        };
+        assert!(!may_change_counts(&receipt("@other:example.org"), me));
+        assert!(may_change_counts(&receipt("@me:example.org"), me));
+        assert!(!may_change_counts(&JoinedRoomUpdate::default(), me));
     }
 
     #[test]
