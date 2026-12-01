@@ -26,6 +26,8 @@ use std::{
 };
 
 pub use account::AccountBackend;
+#[cfg(not(target_family = "wasm"))]
+pub use account::MediaDownload;
 pub use app::AppBackend;
 pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
@@ -154,6 +156,19 @@ impl Backend {
     ) -> Result<Vec<u8>> {
         let account = self.inner.account(Some(account))?;
         account.media_content(request).await
+    }
+
+    /// Starts a download of a whole file of an account, named by its MXID, a
+    /// part at a time: what a native host writes to disk when the user saves
+    /// an attachment.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn download(
+        &self,
+        account: &str,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+    ) -> Result<MediaDownload> {
+        let account = self.inner.account(Some(account))?;
+        account.download(source).await
     }
 
     /// Stops every account's sync, before the process exits.

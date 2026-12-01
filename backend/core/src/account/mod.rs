@@ -5,6 +5,10 @@
 mod auth;
 mod crypto;
 mod devices;
+#[cfg(not(target_family = "wasm"))]
+mod download;
+#[cfg(not(target_family = "wasm"))]
+pub use download::MediaDownload;
 mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
@@ -260,6 +264,17 @@ impl AccountBackend {
         request: &matrix_sdk::media::MediaRequestParameters,
     ) -> Result<Vec<u8>> {
         self.inner.active().await?.media_content(request).await
+    }
+
+    /// Starts a download of a whole file, a part at a time, for a native host
+    /// that writes it to disk. Waits for a session that is still being
+    /// restored.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn download(
+        &self,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+    ) -> Result<download::MediaDownload> {
+        self.inner.active().await?.download(source).await
     }
 
     /// Stops syncing. The stores stay.

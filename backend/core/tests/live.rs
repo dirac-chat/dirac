@@ -812,6 +812,88 @@ async fn spaces_list_their_children() {
         .expect("the media route decrypts");
     assert_eq!(opened, secret);
 
+    // A file saved to disk comes a part at a time, decrypted, straight from
+    // the homeserver, and only once its hash matched.
+    let large: Vec<u8> = (0..3 * 1024 * 1024 + 17)
+        .map(|i: u32| (i % 251) as u8)
+        .collect();
+    let mut reader = std::io::Cursor::new(large.clone());
+    let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut reader);
+    let mut ciphertext = Vec::new();
+    std::io::Read::read_to_end(&mut encryptor, &mut ciphertext).unwrap();
+    let info = encryptor.finish();
+    host.put_file("large", ciphertext);
+    let sealed = ui
+        .request::<p::MediaUpload>(
+            Some(&carol),
+            UploadParams {
+                file: FileRef {
+                    id: "large".to_owned(),
+                },
+                mime_type: "application/octet-stream".to_owned(),
+            },
+        )
+        .await;
+    let mut file = serde_json::to_value(&info).unwrap();
+    file["url"] = sealed.url.clone().into();
+    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
+    let mut streamed = backend
+        .download(&carol, &source)
+        .await
+        .expect("a download starts");
+    // Tuwunel and Continuwuity stream media without stating its length.
+    assert!(
+        streamed.total().is_none_or(|n| n == large.len() as u64),
+        "{:?}",
+        streamed.total()
+    );
+    let (mut saved, mut parts) = (Vec::new(), 0);
+    while let Some(part) = streamed.next_part().await.expect("a part") {
+        assert!(!part.is_empty());
+        saved.extend_from_slice(&part);
+        parts += 1;
+    }
+    assert!(saved == large, "the download is the file");
+    assert!(parts > 1, "the file came in parts");
+    // The same file under another hash is refused at its end.
+    let mut tampered = file;
+    tampered["hashes"]["sha256"] = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into();
+    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(tampered).unwrap()));
+    let mut streamed = backend.download(&carol, &source).await.unwrap();
+    let mut failed = None;
+    loop {
+        match streamed.next_part().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    assert!(failed.is_some(), "a file that does not match its hash");
+    // A plain file, from the homeserver or the media cache.
+    let mut streamed = backend
+        .download(&carol, &MediaSource::Plain(notes.url.as_str().into()))
+        .await
+        .unwrap();
+    let mut saved = Vec::new();
+    while let Some(part) = streamed.next_part().await.unwrap() {
+        saved.extend_from_slice(&part);
+    }
+    assert_eq!(saved, b"notes as they were sent");
+    let gone = backend
+        .download(&carol, &missing.source)
+        .await
+        .err()
+        .expect("media that was never uploaded");
+    assert!(
+        gone.matrix
+            .as_ref()
+            .is_some_and(|m| (400..500).contains(&m.status)),
+        "{gone:?}"
+    );
+
     // Media that does not exist is refused by the homeserver itself: 404 on
     // Synapse and Tuwunel, 400 M_UNKNOWN on Continuwuity. The media route
     // answers 404 for any such refusal.

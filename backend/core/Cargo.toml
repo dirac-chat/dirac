@@ -28,6 +28,11 @@ matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs
 tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time"] }
 getrandom = "0.4"
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
+# Downloads decrypted a part at a time (`account/download.rs`): the versions
+# the SDK's own attachment decryption uses.
+aes = { version = "0.9.4", default-features = false }
+ctr = { version = "0.10.1", default-features = false }
+sha2 = "0.11.1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
