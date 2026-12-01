@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Unread counts are worked out once for all open tabs. A muted room shows nothing, every message in a direct chat counts as a mention, a mention in a room where mentions are turned off is not counted, and replies in a thread count toward their room. After time offline, or when many messages arrive at once, a room counts everything you have not read, not only the latest messages; on some homeservers the count climbs to the full number over a few seconds, but it never goes back down on the way.
 - Settings changed in one tab now take effect in Dirac's other open tabs at once, so an older tab can no longer undo them.
 - Mark as Read in a room's menu also marks the replies in its threads as read, and the room stays read on your other devices and after signing in again.
+- In the message composer, Ctrl+Backspace deletes Chinese, Japanese and Thai text one word at a time, instead of the whole run of text since the last space.
 
 ### Fixed
 
