@@ -149,9 +149,22 @@ test('the SDK levels change only in their declarations, never in a comment', (t)
   assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
 });
 
+test('a declaration inside a block comment is neither counted nor changed', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  const comment = '    /*\n    targetSdk = 37\n    compileSdk = 37\n    */\n';
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('android {\n', `android {\n${comment}`));
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(updated.includes(comment), updated);
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+});
+
 for (const [label, change] of [
   ['a second', (text) => text.replace('    targetSdk = 36', '    targetSdk = 36\n    targetSdk = 37')],
   ['no', (text) => text.replace('    targetSdk = 36', '    // targetSdk = 36')],
+  ['only a block-commented', (text) => text.replace('    targetSdk = 36', '    /*\n    targetSdk = 36\n    */')],
 ]) {
   test(`${label} targetSdk declaration fails before changing any tooling files`, (t) => {
     const f = fixture(t);

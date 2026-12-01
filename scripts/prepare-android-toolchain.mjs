@@ -33,11 +33,37 @@ export function prepareAndroidToolchain(genDir) {
   }
   // Replaces the one active `key = <number>` line, never a mention in a
   // comment, and fails unless there is exactly one.
+  // Where the comments are (line and block), skipping over string literals
+  // so that a `//` inside a URL starts none.
+  function commentRanges(text) {
+    const ranges = [];
+    let i = 0;
+    while (i < text.length) {
+      const pair = text.slice(i, i + 2);
+      if (text[i] === '"' || text[i] === "'") {
+        const quote = text[i];
+        i += 1;
+        while (i < text.length && text[i] !== quote && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1;
+        i += 1;
+      } else if (pair === '//' || pair === '/*') {
+        const close = pair === '//' ? text.indexOf('\n', i) : text.indexOf('*/', i + 2);
+        const end = close < 0 ? text.length : close + (pair === '//' ? 0 : 2);
+        ranges.push([i, end]);
+        i = end;
+      } else {
+        i += 1;
+      }
+    }
+    return ranges;
+  }
   function replaceDeclaration(text, key, value) {
     const pattern = new RegExp(`^([ \\t]*)${key}[ \\t]*=[ \\t]*\\d+[ \\t]*(\\r?)$`, 'gm');
-    const count = text.match(pattern)?.length ?? 0;
-    if (count !== 1) throw new Error(`Cannot update Android tooling: expected one ${key} declaration, found ${count}`);
-    return text.replace(pattern, (_, indent, cr) => `${indent}${key} = ${value}${cr}`);
+    const comments = commentRanges(text);
+    const found = [...text.matchAll(pattern)].filter(({ index }) => !comments.some(([from, to]) => index >= from && index < to));
+    if (found.length !== 1) throw new Error(`Cannot update Android tooling: expected one ${key} declaration, found ${found.length}`);
+    const [match] = found;
+    const [, indent, cr] = match;
+    return `${text.slice(0, match.index)}${indent}${key} = ${value}${cr}${text.slice(match.index + match[0].length)}`;
   }
   function property(text, key, value) {
     const pattern = new RegExp(`^${key.replaceAll('.', '\\.')}=[^\\r\\n]*`, 'm');
