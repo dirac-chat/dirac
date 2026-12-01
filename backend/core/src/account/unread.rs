@@ -1064,17 +1064,23 @@ impl Receipts {
 
     async fn of(room: &Room) -> Self {
         let user = room.own_user_id();
-        let mut ids = Vec::new();
-        for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-            for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
-                if let Ok(Some((event_id, _))) = room
-                    .load_user_receipt(receipt_type.clone(), &thread, user)
-                    .await
-                {
-                    ids.push(event_id);
-                }
-            }
-        }
+        let kinds = [ReceiptType::Read, ReceiptType::ReadPrivate]
+            .into_iter()
+            .flat_map(|kind| {
+                [
+                    (kind.clone(), ReceiptThread::Unthreaded),
+                    (kind, ReceiptThread::Main),
+                ]
+            });
+        // Looked up at once: each is a read of the store.
+        let found = futures_util::future::join_all(kinds.map(|(kind, thread)| async move {
+            room.load_user_receipt(kind, &thread, user).await
+        }))
+        .await;
+        let mut ids: Vec<OwnedEventId> = found
+            .into_iter()
+            .filter_map(|found| found.ok().flatten().map(|(event_id, _)| event_id))
+            .collect();
         if let Some(active) = room.read_receipts().latest_active {
             ids.push(active.event_id);
         }
@@ -1656,28 +1662,33 @@ impl Sent {
     /// SDK reports counts of zero). It still tells that the events the
     /// counts were about have arrived, unless the room was not in it at
     /// all. A moved receipt takes the counts the room has now.
+    /// Counts of zero are no floor: a room the homeserver counts nothing in
+    /// is not followed, and its receipts are not looked up.
     fn update(sent: Option<&Sent>, now: SentNow) -> Option<Sent> {
-        if let Some(newest) = now.newest {
-            return Some(Sent {
+        let updated = match now.newest {
+            Some(newest) => Sent {
                 counts: now.counts,
                 at: Some(newest),
                 receipts: now.receipts.unwrap_or_default(),
                 settled: false,
-            });
-        }
-        let sent = sent?;
-        match now.receipts {
-            Some(receipts) if receipts != sent.receipts => Some(Sent {
-                counts: now.stored,
-                at: sent.at.clone(),
-                receipts,
-                settled: true,
-            }),
-            _ => Some(Sent {
-                settled: sent.settled || now.counts == now.stored,
-                ..sent.clone()
-            }),
-        }
+            },
+            None => {
+                let sent = sent?;
+                match now.receipts {
+                    Some(receipts) if receipts != sent.receipts => Sent {
+                        counts: now.stored,
+                        at: sent.at.clone(),
+                        receipts,
+                        settled: true,
+                    },
+                    _ => Sent {
+                        settled: sent.settled || now.counts == now.stored,
+                        ..sent.clone()
+                    },
+                }
+            }
+        };
+        (updated.counts != Counts::default()).then_some(updated)
     }
 }
 
@@ -2076,12 +2087,15 @@ pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Recei
             Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
             Ok(updates) => {
                 forget_renamed(&active, &updates);
-                let mut receipts = HashMap::new();
-                for room_id in chases.want_receipts(&updates) {
-                    if let Some(room) = active.client.get_room(&room_id) {
-                        receipts.insert(room_id, Receipts::of(&room).await);
-                    }
-                }
+                let wanted = chases.want_receipts(&updates);
+                let receipts: HashMap<OwnedRoomId, Receipts> =
+                    futures_util::future::join_all(wanted.into_iter().filter_map(|room_id| {
+                        let room = active.client.get_room(&room_id)?;
+                        Some(async move { (room_id, Receipts::of(&room).await) })
+                    }))
+                    .await
+                    .into_iter()
+                    .collect();
                 let touched = chases.take_in(&updates, receipts, |room_id| {
                     active
                         .client
@@ -2983,19 +2997,32 @@ mod tests {
         .unwrap();
         // Read on another device: the receipt moves with no new events, and
         // the counts the room took in are those after it.
-        let read_elsewhere = Sent::update(Some(&sent), now(none(), None, moved, none())).unwrap();
-        assert_eq!(read_elsewhere.receipts, *moved);
-        assert_eq!(read_elsewhere.counts, none());
+        // Nothing is counted then, and the room is followed no more.
+        assert_eq!(
+            Sent::update(Some(&sent), now(none(), None, moved, none())),
+            None
+        );
+        let partly = Sent::update(Some(&sent), now(none(), None, moved, counts(2, 0))).unwrap();
+        assert_eq!(partly.receipts, *moved);
+        assert_eq!(partly.counts, counts(2, 0));
         assert_eq!(
             held_counts(
-                none(),
+                counts(2, 0),
                 moved,
-                Some(&read_elsewhere),
+                Some(&partly),
                 none(),
                 Some(&id("$at:example.org")),
                 false
             ),
-            (none(), None)
+            (counts(2, 0), None)
+        );
+        // A sync that brings events and counts of zero ends it too.
+        assert_eq!(
+            Sent::update(
+                Some(&sent),
+                now(none(), Some("$next:example.org"), read, none())
+            ),
+            None
         );
         // Without counts taken in before, a sync without events adds none.
         assert_eq!(Sent::update(None, now(none(), None, read, none())), None);
