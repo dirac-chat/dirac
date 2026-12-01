@@ -42,3 +42,14 @@ test('only the local matches that ping are highlights', () => {
     ['$b']
   );
 });
+
+test('the homeserver naming one message twice gives one row, its newest', () => {
+  const original = row('$a', 10);
+  const edit = row('$edit', 40, false, {
+    body: '* hi',
+    'm.relates_to': { rel_type: 'm.replace', event_id: '$a' },
+  });
+  const merged = mergeNotifications([edit, original], [original], false);
+  assert.deepEqual(merged, [edit]);
+  assert.equal(mergeNotifications([original, original], [], false).length, 1);
+});

@@ -54,6 +54,10 @@ const KEY_WAIT_STEP: Duration = Duration::from_secs(1);
 
 const ENCRYPTED: &str = "m.room.encrypted";
 
+/// How many messages the list of those this device counts holds at most,
+/// the newest.
+const LOCAL_LISTED: usize = 500;
+
 /// The fields of an event a notification needs.
 #[derive(serde::Deserialize)]
 struct Event {
@@ -365,13 +369,21 @@ impl Active {
     }
 
     /// The messages this device's rules count as unread notifications,
-    /// among the events held here (`notifications.local`).
+    /// among the events held here (`notifications.local`): those that show
+    /// in their room's count by this device's rules for the event and for
+    /// the room, the newest `LOCAL_LISTED` of them.
     pub(super) async fn local_notifications(&self) -> Vec<ListedNotification> {
         let rules = self.rules();
-        let mut listed = Vec::new();
+        let shown = self.chases.shown.lock().unwrap().clone();
+        let mut found = Vec::new();
         for room in self.client.joined_rooms() {
             let room_id = room.room_id();
             if room.is_space() || rules.room(room_id.as_str()).is_some_and(|rule| rule.muted) {
+                continue;
+            }
+            // A room whose count shows nothing has nothing to list; one not
+            // counted yet is looked at.
+            if shown.get(room_id) == Some(&0) {
                 continue;
             }
             let kind = RoomKind {
@@ -381,43 +393,41 @@ impl Active {
             let mut counted = Vec::new();
             super::unread::counts_into(&room, &self.chases, &rules, kind, false, &mut counted)
                 .await;
-            counted.retain(|c| c.counts.notifications > 0);
-            if counted.is_empty() {
-                continue;
+            for counted in counted {
+                let shows =
+                    super::unread::apply(&rules, room_id.as_str(), kind, counted.counts, false);
+                if shows.notifications > 0 {
+                    found.push((room.clone(), counted, shows.mentions > 0));
+                }
             }
+        }
+        found.sort_by_key(|found| std::cmp::Reverse(found.1.ts));
+        found.truncate(LOCAL_LISTED);
+        let mut listed = Vec::new();
+        for (room, counted, highlight) in found {
             let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
                 continue;
             };
-            // Where every message that counts pings: a direct chat, or a room
-            // that notifies with a sound.
-            let ordinary = matching::Traits {
-                message: true,
-                ..matching::Traits::default()
+            let Some((sender, event)) = super::unread::as_it_reads(&cache, &counted).await else {
+                continue;
             };
-            let every_one_pings = matching::effect(&rules, room_id, kind, &ordinary).ping;
-            for counted in counted {
-                let Some((sender, event)) = super::unread::as_it_reads(&cache, &counted).await
-                else {
-                    continue;
-                };
-                let member = match OwnedUserId::try_from(sender) {
-                    Ok(sender) => room.get_member_no_sync(&sender).await.ok().flatten(),
-                    Err(_) => None,
-                };
-                listed.push(ListedNotification {
-                    room_id: room_id.to_string(),
-                    read: false,
-                    ts: counted.ts,
-                    highlight: counted.counts.mentions > 0 || every_one_pings,
-                    event,
-                    sender_name: member
-                        .as_ref()
-                        .and_then(|member| member.display_name().map(str::to_owned)),
-                    sender_avatar_url: member
-                        .as_ref()
-                        .and_then(|member| member.avatar_url().map(|url| url.to_string())),
-                });
-            }
+            let member = match OwnedUserId::try_from(sender) {
+                Ok(sender) => room.get_member_no_sync(&sender).await.ok().flatten(),
+                Err(_) => None,
+            };
+            listed.push(ListedNotification {
+                room_id: room.room_id().to_string(),
+                read: false,
+                ts: counted.ts,
+                highlight,
+                event,
+                sender_name: member
+                    .as_ref()
+                    .and_then(|member| member.display_name().map(str::to_owned)),
+                sender_avatar_url: member
+                    .as_ref()
+                    .and_then(|member| member.avatar_url().map(|url| url.to_string())),
+            });
         }
         listed
     }
@@ -427,12 +437,11 @@ impl Active {
         &self,
         params: ListNotificationsParams,
     ) -> Result<NotificationsPage> {
+        // All of them: whether one pings is for this device's rules to say,
+        // which see keywords in encrypted rooms and the device's own settings.
         let mut query = vec![("limit".to_owned(), params.limit.clamp(1, 100).to_string())];
         if let Some(from) = params.from {
             query.push(("from".to_owned(), from));
-        }
-        if params.only_highlights {
-            query.push(("only".to_owned(), "highlight".to_owned()));
         }
         let response = self
             .raw_request(RawRequestParams {
@@ -457,6 +466,7 @@ impl Active {
                 }
             })?;
 
+        let rules = self.rules();
         let mut notifications = Vec::new();
         for item in response["notifications"].as_array().into_iter().flatten() {
             let Some(room_id) = item["room_id"].as_str() else {
@@ -480,6 +490,44 @@ impl Active {
                     event = read;
                 }
             }
+            let kind = RoomKind {
+                direct: room.is_direct().await.unwrap_or(false),
+                encrypted: room.encryption_state().is_encrypted(),
+            };
+            let ts = item["ts"].as_u64().unwrap_or(0);
+            let counts = if event["type"] == ENCRYPTED {
+                // Sealed: only the homeserver's push rules know what it is.
+                let highlight = item["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|action| action["set_tweak"] == "highlight" && action["value"] != false);
+                super::unread::Counts {
+                    messages: 1,
+                    notifications: 1,
+                    mentions: u32::from(highlight),
+                }
+            } else {
+                // The message as it reads now; an edit stands for the
+                // message it edits, as one row.
+                event = self.as_it_reads(&room, event, ts).await;
+                super::unread::message_counts(
+                    &room,
+                    &self.chases,
+                    &rules,
+                    kind,
+                    event["type"].as_str().unwrap_or_default(),
+                    event["sender"].as_str().unwrap_or_default(),
+                    &event["content"],
+                )
+                .await
+            };
+            // Listed as this device's rules show it, for the event and for
+            // the room, as the room's own count does.
+            let shows = super::unread::apply(&rules, room.room_id().as_str(), kind, counts, false);
+            if shows.notifications == 0 || (params.only_highlights && shows.mentions == 0) {
+                continue;
+            }
             let sender = event["sender"]
                 .as_str()
                 .and_then(|sender| OwnedUserId::try_from(sender).ok());
@@ -490,12 +538,8 @@ impl Active {
             notifications.push(ListedNotification {
                 room_id: room_id.to_owned(),
                 read: item["read"].as_bool().unwrap_or(false),
-                ts: item["ts"].as_u64().unwrap_or(0),
-                highlight: item["actions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|action| action["set_tweak"] == "highlight" && action["value"] != false),
+                ts,
+                highlight: shows.mentions > 0,
                 event,
                 sender_name: member
                     .as_ref()
@@ -509,6 +553,47 @@ impl Active {
             notifications,
             next_token: response["next_token"].as_str().map(str::to_owned),
         })
+    }
+
+    /// An event of the homeserver's list as its message reads now: the
+    /// message with its latest revision, under its own ID, also when the
+    /// event is an edit of it. As it came when the message is not held.
+    async fn as_it_reads(
+        &self,
+        room: &Room,
+        event: serde_json::Value,
+        ts: u64,
+    ) -> serde_json::Value {
+        let target = super::unread::edited(&event["content"]);
+        let id = match &target {
+            Some(target) => target.clone(),
+            None => match event["event_id"]
+                .as_str()
+                .and_then(|id| matrix_sdk::ruma::OwnedEventId::try_from(id).ok())
+            {
+                Some(id) => id,
+                None => return event,
+            },
+        };
+        let counted = super::unread::Counted {
+            id,
+            ts,
+            counts: super::unread::Counts::default(),
+            revision: None,
+            edit: target.map(|_| {
+                (
+                    event["sender"].as_str().unwrap_or_default().to_owned(),
+                    event["content"].clone(),
+                )
+            }),
+        };
+        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            return event;
+        };
+        match super::unread::as_it_reads(&cache, &counted).await {
+            Some((_, read)) => read,
+            None => event,
+        }
     }
 
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {

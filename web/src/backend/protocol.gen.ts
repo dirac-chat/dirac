@@ -978,7 +978,12 @@ server: ServerUnread,
 /**
  * The user marked the room as unread.
  */
-markedUnread: boolean, };
+markedUnread: boolean, 
+/**
+ * Changes whenever the messages this device counts as unread in the
+ * room change, or how they read: a list of them is fetched again then.
+ */
+listed: number, };
 
 /**
  * This device's notification settings: what an event does, by what it is

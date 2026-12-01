@@ -112,6 +112,9 @@ pub struct Unread {
     pub server: ServerUnread,
     /// The user marked the room as unread.
     pub marked_unread: bool,
+    /// Changes whenever the messages this device counts as unread in the
+    /// room change, or how they read: a list of them is fetched again then.
+    pub listed: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

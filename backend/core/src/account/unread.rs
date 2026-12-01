@@ -524,6 +524,7 @@ impl<'a> Tally<'a> {
                     id: target,
                     ts: edit.ts,
                     counts: these,
+                    revision: Some(edit.id.clone()),
                     edit: Some((edit.sender.clone(), edit.content.clone())),
                 });
             }
@@ -1037,6 +1038,7 @@ async fn thread_counts(
                         id,
                         ts: reply.ts,
                         counts: reply.counts,
+                        revision: reply.revision.as_ref().map(|(_, id)| id.clone()),
                         edit: None,
                     });
                 }
@@ -1149,7 +1151,7 @@ impl Snapshot {
             id,
             tallied,
             redacted: was_message,
-            ..
+            revision,
         } in std::mem::take(&mut self.main)
         {
             if let Some(read) = after
@@ -1166,6 +1168,7 @@ impl Snapshot {
                             id,
                             ts: ts.unwrap_or_default(),
                             counts: more,
+                            revision: revision.map(|(_, id)| id),
                             edit: None,
                         });
                     }
@@ -1375,6 +1378,8 @@ pub(crate) struct Counted {
     pub id: OwnedEventId,
     pub ts: u64,
     pub counts: Counts,
+    /// The revision it reads as, if it was edited.
+    pub revision: Option<OwnedEventId>,
     /// For edits of a message read before, the sender and the content of
     /// the latest.
     pub edit: Option<(String, serde_json::Value)>,
@@ -1448,6 +1453,34 @@ pub(crate) async fn counts_into(
     chases.floor(room_id, &receipts, own, false)
 }
 
+/// What a message as it reads now (`content`: its latest revision) adds to
+/// the counts of its room, by the rules of each event.
+pub(crate) async fn message_counts(
+    room: &Room,
+    chases: &Chases,
+    rules: &Rules,
+    kind: RoomKind,
+    event_type: &str,
+    sender: &str,
+    content: &serde_json::Value,
+) -> Counts {
+    let name = chases.matcher.name(room).await;
+    let me = Me {
+        user_id: room.own_user_id(),
+        display_name: name.as_deref(),
+    };
+    let room_id = room.room_id();
+    let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
+    let power = chases.matcher.power(room).await;
+    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted, power);
+    if muted || !matching::unread_type(event_type) {
+        return Counts::default();
+    }
+    let traits = matching::traits(event_type, content, None, &tally.me, rules)
+        .map(|traits| matching::from_sender(traits, sender, tally.power.as_deref()));
+    tally.counts(traits.as_ref(), true)
+}
+
 /// A message as it reads now, for a list of what is unread: the event with
 /// the content of its latest edit by its sender, if it has one. `None` when
 /// it cannot be read here (it was not decrypted).
@@ -1511,10 +1544,28 @@ pub(crate) async fn unread(room: &Room, rules: &Rules, chases: &Chases, kind: Ro
         .rooms
         .get(room.room_id().as_str())
         .is_some_and(|rule| rule.muted);
-    let counts = counts(room, chases, rules, kind, !muted).await;
+    let mut counted = Vec::new();
+    let counts = counts_into(room, chases, rules, kind, !muted, &mut counted).await;
     let marked_unread = room.is_marked_unread();
     let shown = apply(rules, room.room_id().as_str(), kind, counts, marked_unread);
+    chases
+        .shown
+        .lock()
+        .unwrap()
+        .insert(room.room_id().to_owned(), shown.notifications);
+    // Which messages count, and how they read: what the list of them shows.
+    let mut hasher = DefaultHasher::new();
+    for counted in &counted {
+        (
+            &counted.id,
+            &counted.revision,
+            counted.counts.notifications,
+            counted.counts.mentions,
+        )
+            .hash(&mut hasher);
+    }
     Unread {
+        listed: hasher.finish() as u32,
         messages: counts.messages,
         notifications: shown.notifications,
         mentions: shown.mentions,
@@ -1733,6 +1784,9 @@ pub(crate) struct Chases {
     running: Arc<Semaphore>,
     /// A room whose paging back has ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
+    /// Per room: how many messages its count showed when it was last
+    /// counted, so that a list of them looks only where there are some.
+    pub shown: Mutex<HashMap<OwnedRoomId, u32>>,
 }
 
 impl Default for Chases {
@@ -1746,6 +1800,7 @@ impl Default for Chases {
             matcher: Matcher::default(),
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
             ended: broadcast::channel(64).0,
+            shown: Mutex::default(),
         }
     }
 }

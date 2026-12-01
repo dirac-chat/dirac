@@ -18,21 +18,27 @@ export const notifiedMessage = (notification: ListedNotification): string => {
  * The homeserver's unread notifications, with the messages this device's own
  * rules count that the homeserver's list does not have (a keyword, a name in
  * an encrypted room, a setting of this device): each message once, newest
- * first. `onlyHighlights` keeps only the local ones that ping; the
- * homeserver's list is asked for highlights already.
+ * first. The homeserver's list can name a message more than once (the
+ * message and an edit of it, or the same entry twice); its newest row
+ * stands for it. `onlyHighlights` keeps only the local ones that ping; the
+ * backend lists only the homeserver's rows that ping by this device's rules
+ * then.
  */
 export const mergeNotifications = (
   server: ListedNotification[],
   local: ListedNotification[],
   onlyHighlights: boolean
 ): ListedNotification[] => {
-  const seen = new Set(server.map(notifiedMessage));
-  const added = local.filter((notification) => {
-    if (onlyHighlights && !notification.highlight) return false;
+  const rows = new Map<string, ListedNotification>();
+  server.forEach((notification) => {
     const message = notifiedMessage(notification);
-    if (seen.has(message)) return false;
-    seen.add(message);
-    return true;
+    const kept = rows.get(message);
+    if (!kept || kept.ts < notification.ts) rows.set(message, notification);
   });
-  return [...server, ...added].sort((a, b) => b.ts - a.ts);
+  local.forEach((notification) => {
+    if (onlyHighlights && !notification.highlight) return;
+    const message = notifiedMessage(notification);
+    if (!rows.has(message)) rows.set(message, notification);
+  });
+  return [...rows.values()].sort((a, b) => b.ts - a.ts);
 };

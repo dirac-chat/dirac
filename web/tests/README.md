@@ -120,7 +120,6 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 
 ## Other files
 
-- `notification-inbox.test.ts` is a unit test for the notification inbox. It lives outside `src/`, so `npm test` does not include it. Run it with `npx tsx --test tests/notification-inbox.test.ts`.
 - `notification-badges.bench.ts` is a timing benchmark for unread badge classification, run with `npx tsx tests/notification-badges.bench.ts`. It needs updating before it runs again: its mock room has no `getMember`, which the notification code calls.
 - `emoji-preview.html` is a manual harness for the emoji preview and the Emojis drawer. Open it on the dev server; it has no runner script.
 - `fixtures/pack-media/` holds generated test images. None of them is user or third-party media.

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Box,
   Button,
@@ -120,20 +120,28 @@ export function Notifications() {
       getNextPageParam: (lastPage) => lastPage.nextToken,
     });
 
-  // Counted again whenever a room's counts change.
-  const counts = useMemo(
+  // Fetched again whenever the messages a room counts change, or how they
+  // read, under one key: earlier lists are not kept.
+  const listed = useMemo(
     () =>
       rooms
         .all()
-        .map((room) => `${room.roomId}:${room.unread.notifications}:${room.unread.mentions}`)
+        .filter((room) => room.unread.notifications > 0)
+        .map((room) => `${room.roomId}:${room.unread.listed}`)
         .join(' '),
     [rooms]
   );
   const local = useQuery({
-    queryKey: ['inbox-local-notifications', account, counts],
+    queryKey: ['inbox-local-notifications', account],
     queryFn: () => command('notifications.local', {}),
-    placeholderData: (previous) => previous,
   });
+  const { refetch: refetchLocal } = local;
+  const firstListed = useRef(listed);
+  useEffect(() => {
+    if (firstListed.current === listed) return;
+    firstListed.current = listed;
+    refetchLocal();
+  }, [listed, refetchLocal]);
 
   const groups = useMemo(() => {
     const server = (data?.pages ?? [])
