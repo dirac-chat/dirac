@@ -79,6 +79,12 @@ const webPackageVersion = JSON.parse(fs.readFileSync(webPackageJsonPath, 'utf8')
 // the web CI deploy injects "<package version>+<short sha>". Falls back to the
 // package.json version for plain local builds.
 const appVersion = process.env.DIRAC_APP_VERSION || webPackageVersion;
+// When this build was made. Tabs of different builds can be open at once;
+// the backend workers of the older one stop for the newer (see
+// `src/backend/worker.ts`).
+// Read as `import.meta.env.VITE_BUILD_TIME`, which the dev server also
+// fills in for workers; a `define` reaches only pages there.
+process.env.VITE_BUILD_TIME = String(Date.now());
 
 function resolveMatrixSdkCryptoWasmPath() {
   const projectRoot = path.resolve();

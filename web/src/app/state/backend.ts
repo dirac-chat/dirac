@@ -5,6 +5,26 @@ import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
 import type { Transport } from '../../backend/client';
 
+/**
+ * `otherTab`: this browser cannot share the backend between tabs, and
+ * another tab already runs it. `updated`: a newer version of the app took
+ * over, in another tab, or the backend speaks another version of the
+ * protocol; reloading brings this tab up to date. `blocked`: an older
+ * version of the app, open in another tab, keeps the backend.
+ */
+export type BackendStartReason = 'otherTab' | 'failed' | 'updated' | 'blocked';
+
+/** Why the backend could not start, or stopped. */
+export class BackendStartError extends Error {
+  readonly reason: BackendStartReason;
+
+  constructor(reason: BackendStartReason, message: string) {
+    super(message);
+    this.name = 'BackendStartError';
+    this.reason = reason;
+  }
+}
+
 /** The running backend, as the app holds it. */
 export type AppBackend = {
   client: BackendClient;
@@ -15,22 +35,12 @@ export type AppBackend = {
   lastActive: string | undefined;
   /** What this host can do beyond the protocol's basics. */
   capabilities: readonly Capability[];
-};
-
-/** Why the backend could not start. */
-export class BackendStartError extends Error {
   /**
-   * `otherTab`: this browser cannot share the backend between tabs, and
-   * another tab already runs it.
+   * Hears when the backend stops after it started: it broke, or a newer
+   * version of the app took over. The returned function stops listening.
    */
-  readonly reason: 'otherTab' | 'failed';
-
-  constructor(reason: 'otherTab' | 'failed', message: string) {
-    super(message);
-    this.name = 'BackendStartError';
-    this.reason = reason;
-  }
-}
+  onLost: (listener: (error: BackendStartError) => void) => () => void;
+};
 
 /** An account that has a session, as opposed to a login in progress. */
 export const isLoggedIn = (account: AccountSummary): boolean => account.phase !== 'pending';
@@ -70,22 +80,50 @@ const start = async (): Promise<AppBackend> => {
   if (!native && !(await claimBackend())) {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');
   }
-  let fatal: ((error: Error) => void) | undefined;
+  let fatal: ((error: BackendStartError) => void) | undefined;
   const failed = new Promise<never>((_, reject) => {
     fatal = reject;
   });
+  // Before the start ends, what stops the backend fails the start; after,
+  // it goes to whoever listens.
+  const lostListeners = new Set<(error: BackendStartError) => void>();
+  let lost: BackendStartError | undefined;
+  const stop = (error: BackendStartError) => {
+    if (lost && lost.reason !== 'blocked') return;
+    lost = error;
+    fatal?.(error);
+    lostListeners.forEach((listener) => listener(error));
+  };
+  const updated = () => stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
   const transport: Transport = native
     ? new TauriTransport({
-        onFatal: (error) => fatal?.(new BackendStartError('failed', error)),
+        onFatal: (error) => stop(new BackendStartError('failed', error)),
       })
     : new WebTransport({
-        onFatal: (worker, error) => fatal?.(new BackendStartError('failed', `${worker}: ${error}`)),
+        onFatal: (worker, error) => stop(new BackendStartError('failed', `${worker}: ${error}`)),
+        onUpdated: updated,
+        onBlocked: () =>
+          stop(
+            new BackendStartError(
+              'blocked',
+              'An older version of Dirac is open in another tab and keeps this one from starting.'
+            )
+          ),
       });
   const client = new BackendClient(transport);
   const replica = new Replica(client);
 
   const hello = await Promise.race([
-    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }),
+    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
+      // A backend of another version of the app.
+      if (error?.code === 'unsupported') {
+        throw new BackendStartError(
+          'updated',
+          `This tab and the backend are different versions of Dirac: ${error.message}`
+        );
+      }
+      throw error;
+    }),
     failed,
   ]);
   const accounts = replica.store('accounts', {}, undefined);
@@ -100,6 +138,12 @@ const start = async (): Promise<AppBackend> => {
     accounts,
     lastActive: state.lastActive,
     capabilities: hello.capabilities,
+    onLost: (listener) => {
+      lostListeners.add(listener);
+      return () => {
+        lostListeners.delete(listener);
+      };
+    },
   };
 };
 

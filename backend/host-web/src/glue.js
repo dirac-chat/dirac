@@ -131,3 +131,14 @@ export function openBus(name, onMessage) {
 export function postBus(channel, message) {
   channel.postMessage(message);
 }
+
+export function closeBus(channel) {
+  channel.onmessage = null;
+  channel.close();
+}
+
+// A newer version of the app upgraded a database this worker had open. The
+// worker script (`web/src/backend/worker.ts`) listens for this and stops.
+export function storeUpgraded(name) {
+  globalThis.dispatchEvent(new CustomEvent('dirac-store-upgraded', { detail: name }));
+}

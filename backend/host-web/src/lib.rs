@@ -59,9 +59,18 @@ extern "C" {
     fn open_bus(name: &str, on_message: &js_sys::Function) -> JsValue;
     #[wasm_bindgen(js_name = postBus)]
     fn post_bus(channel: &JsValue, message: JsValue);
+    #[wasm_bindgen(js_name = closeBus)]
+    fn close_bus(channel: &JsValue);
+    #[wasm_bindgen(js_name = storeUpgraded)]
+    fn store_upgraded(name: &str);
 }
 
-const BUS: &str = "dirac-backend";
+/// The bus of one build of the app. Workers of another build, which tabs
+/// of another version start, never hear this one: their messages may not
+/// mean the same.
+fn bus_name(build: &str) -> String {
+    format!("dirac-backend:{build}")
+}
 /// The name of the hub worker. Account workers are named by `ACCOUNT_PREFIX`
 /// and their slot.
 const HUB: &str = "dirac-hub";
@@ -280,14 +289,21 @@ struct Channel {
     _on_message: Closure<dyn FnMut(JsValue)>,
 }
 
+impl Drop for Channel {
+    fn drop(&mut self) {
+        // The callback goes with this; nothing may call it after.
+        close_bus(&self.channel);
+    }
+}
+
 impl Channel {
-    fn open(mut on_message: impl FnMut(Bus) + 'static) -> Self {
+    fn open(build: &str, mut on_message: impl FnMut(Bus) + 'static) -> Self {
         let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
             if let Ok(message) = serde_wasm_bindgen::from_value::<Bus>(data) {
                 on_message(message);
             }
         });
-        let channel = open_bus(BUS, callback.as_ref().unchecked_ref());
+        let channel = open_bus(&bus_name(build), callback.as_ref().unchecked_ref());
         Self {
             channel,
             _on_message: callback,
@@ -317,7 +333,8 @@ enum Role {
     Hub(Rc<Hub>),
     Account {
         account: AccountBackend,
-        _channel: Rc<Channel>,
+        /// None once the worker has stopped.
+        channel: RefCell<Option<Rc<Channel>>>,
     },
 }
 
@@ -336,19 +353,23 @@ fn reply<C: Command>(result: C::Result) -> Result<Value, BackendError> {
 
 #[wasm_bindgen]
 impl Worker {
-    /// Starts the backend this worker is for, decided by its name.
-    pub async fn start(name: String) -> Result<Worker, JsValue> {
+    /// Starts the backend this worker is for, decided by its name. `build`
+    /// names the build of the app the worker belongs to.
+    pub async fn start(name: String, build: String) -> Result<Worker, JsValue> {
         console_error_panic_hook::set_once();
+        // A newer version of the app, in another tab, upgraded the stores
+        // this worker has open: they closed, and the worker stops.
+        matrix_sdk_indexeddb::set_upgrade_listener(store_upgraded);
         let web_host = Arc::new(WebHost::default());
         let host: Arc<dyn Host> = web_host.clone();
         let role = if name == HUB {
             Role::Hub(
-                Hub::start(host)
+                Hub::start(host, &build)
                     .await
                     .map_err(|e| JsValue::from_str(&e.to_string()))?,
             )
         } else if let Some(slot) = name.strip_prefix(ACCOUNT_PREFIX) {
-            start_account(host, slot)
+            start_account(host, slot, &build)
         } else {
             return Err(JsValue::from_str("not a backend worker name"));
         };
@@ -357,6 +378,24 @@ impl Worker {
             host: web_host,
             connections: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Stops the backend, for a newer version of the app to take over: an
+    /// account stops syncing and lets go of its stores, the hub stops
+    /// answering. Every tab's streams end.
+    pub async fn shutdown(&self) {
+        for (_, connection) in self.connections.borrow_mut().drain() {
+            connection.close();
+        }
+        match &self.role {
+            Role::Hub(hub) => {
+                hub.channel.borrow_mut().take();
+            }
+            Role::Account { account, channel } => {
+                channel.borrow_mut().take();
+                account.shutdown().await;
+            }
+        }
     }
 
     /// Takes in a file from a tab, for a command that follows to name.
@@ -445,7 +484,7 @@ impl Worker {
     }
 }
 
-fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
+fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
     let claims = Arc::new(BusClaims {
         channel: RefCell::new(std::rc::Weak::new()),
         next: std::cell::Cell::new(0),
@@ -457,7 +496,7 @@ fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
         let channel = channel.clone();
         let account = account.clone();
         let claims = claims.clone();
-        Channel::open(move |message| match message {
+        Channel::open(build, move |message| match message {
             Bus::Hello => {
                 if let Some(channel) = channel.upgrade() {
                     channel.post(&Bus::Summary {
@@ -500,20 +539,24 @@ fn start_account(host: Arc<dyn Host>, slot: &str) -> Role {
     announce.post(&Bus::Summary {
         summary: account.current_summary(),
     });
+    let announce = Rc::downgrade(&announce);
     spawn(async move {
         while let Some(summary) = summaries.next().await {
+            let Some(announce) = announce.upgrade() else {
+                break;
+            };
             announce.post(&Bus::Summary { summary });
         }
     });
 
     Role::Account {
         account,
-        _channel: channel,
+        channel: RefCell::new(Some(channel)),
     }
 }
 
 impl Hub {
-    async fn start(host: Arc<dyn Host>) -> Result<Rc<Self>, BackendError> {
+    async fn start(host: Arc<dyn Host>, build: &str) -> Result<Rc<Self>, BackendError> {
         let (app, _slots, abandoned) = AppBackend::load(host.clone()).await?;
         app.end_unended_later();
         for slot in abandoned {
@@ -529,7 +572,7 @@ impl Hub {
         });
 
         let listener = Rc::downgrade(&hub);
-        let channel = Channel::open(move |message| {
+        let channel = Channel::open(build, move |message| {
             let Some(hub) = listener.upgrade() else {
                 return;
             };

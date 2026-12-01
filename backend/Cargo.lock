@@ -1248,6 +1248,7 @@ dependencies = [
  "futures-util",
  "js-sys",
  "matrix-sdk",
+ "matrix-sdk-indexeddb",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",

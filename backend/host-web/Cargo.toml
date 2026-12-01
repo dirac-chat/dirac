@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 dirac-core = { path = "../core" }
 dirac-protocol.workspace = true
 matrix-sdk.workspace = true
+# Only to hear when a newer version of the app upgrades the stores.
+matrix-sdk-indexeddb = { path = "../sdk/crates/matrix-sdk-indexeddb", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true

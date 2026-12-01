@@ -44,6 +44,14 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
 
   useEffect(load, [load]);
 
+  // A backend that stops after it started (it broke, or a newer version of
+  // the app took over in another tab) takes the app down with it.
+  const running = state.status === 'ready' ? state.backend : undefined;
+  useEffect(
+    () => running?.onLost((stopped) => setState({ status: 'error', error: stopped })),
+    [running]
+  );
+
   if (state.status === 'loading') return fallback();
   if (state.status === 'error') return error(state.error, load);
   return (

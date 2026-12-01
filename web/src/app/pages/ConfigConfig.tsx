@@ -18,28 +18,55 @@ type BackendLoadErrorProps = {
   error: Error;
   retry: () => void;
 };
+const startProblem = (error: Error): { text: string; detail?: string; reload: boolean } => {
+  const reason = error instanceof BackendStartError ? error.reason : 'failed';
+  switch (reason) {
+    case 'otherTab':
+      return {
+        text: 'The app is already open in another tab. This browser can run it in one tab at a time.',
+        reload: false,
+      };
+    case 'updated':
+      return {
+        text: 'Dirac was updated in another tab. Reload this tab to use the new version.',
+        reload: true,
+      };
+    case 'blocked':
+      return {
+        text: 'An older version of Dirac is open in another tab. Close or reload the other Dirac tabs, then reload this one.',
+        reload: true,
+      };
+    default:
+      return { text: 'Failed to start the app.', detail: error.message, reload: false };
+  }
+};
+
 export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
-  const otherTab = error instanceof BackendStartError && error.reason === 'otherTab';
+  const problem = startProblem(error);
   return (
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
         <Dialog>
-          <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+          <Box
+            style={{ padding: config.space.S400 }}
+            direction="Column"
+            gap="400"
+            data-testid="backend-load-error"
+          >
             <Box direction="Column" gap="100">
-              <Text>
-                {otherTab
-                  ? 'The app is already open in another tab. This browser can run it in one tab at a time.'
-                  : 'Failed to start the app.'}
-              </Text>
-              {!otherTab && (
+              <Text>{problem.text}</Text>
+              {problem.detail && (
                 <Text size="T300" style={{ color: color.Critical.Main }}>
-                  {error.message}
+                  {problem.detail}
                 </Text>
               )}
             </Box>
-            <Button variant="Critical" onClick={retry}>
+            <Button
+              variant={problem.reload ? 'Primary' : 'Critical'}
+              onClick={problem.reload ? () => window.location.reload() : retry}
+            >
               <Text as="span" size="B400">
-                Retry
+                {problem.reload ? 'Reload' : 'Retry'}
               </Text>
             </Button>
           </Box>

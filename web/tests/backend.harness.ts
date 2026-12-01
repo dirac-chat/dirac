@@ -7,8 +7,18 @@ import { KeyedStore, ListStore, Replica, StreamStore, ValueStore } from '../src/
 import { WebTransport, sharedWorkersAvailable } from '../src/backend/webTransport';
 
 const fatal: string[] = [];
+/** What the workers said about other versions of the app. */
+const versions = { updated: false, blocked: false };
 const client = new BackendClient(
-  new WebTransport({ onFatal: (worker, error) => fatal.push(`${worker}: ${error}`) })
+  new WebTransport({
+    onFatal: (worker, error) => fatal.push(`${worker}: ${error}`),
+    onUpdated: () => {
+      versions.updated = true;
+    },
+    onBlocked: () => {
+      versions.blocked = true;
+    },
+  })
 );
 const replica = new Replica(client, { linger: 0 });
 const open = new Map<number, StreamStore>();
@@ -25,6 +35,7 @@ const read = (store: StreamStore) => {
 const api = {
   sharedWorkers: sharedWorkersAvailable(),
   fatal,
+  versions,
   request: <M extends keyof Commands>(method: M, params: Commands[M]['params'], account?: string) =>
     client.request(method, params, account),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {

@@ -1,7 +1,15 @@
 // The script of every backend worker. The worker's name says what it runs:
 // the hub, or one account. See `webTransport.ts` for the tab's side.
+//
+// Tabs of two builds of the app can be open at once: one loaded before a
+// deployment, one after. Each build's workers are workers of their own
+// (their script differs), so a worker takes a Web Lock named after what it
+// runs before it starts, and only one worker of each name runs across
+// builds. The older build yields: its workers stop, let go of their stores
+// and their locks, and tell their tabs, which offer to reload.
 
 import init, { Worker as Backend } from 'dirac-host-web';
+import { BUILD, isNewer, versionMessage, type WorkerControl } from './workerControl';
 
 type TabPort = {
   postMessage(message: unknown): void;
@@ -12,23 +20,55 @@ type WorkerScope = {
   name: string;
   onconnect?: ((event: MessageEvent) => void) | null;
   navigator: Navigator;
+  addEventListener(type: string, listener: (event: Event) => void): void;
 };
 
 const scope = globalThis as unknown as WorkerScope & TabPort;
 
+/** How long a worker waits for its lock before it tells its tabs why. */
+const LOCK_PATIENCE_MS = 10_000;
+
 let backend: Backend | undefined;
-let failure: string | undefined;
+/** Why the backend is not there, once that is settled. */
+let failure: WorkerControl | undefined;
 let nextId = 1;
 /** Tabs that connected before the backend was ready. */
 const early: Array<() => void> = [];
+/** Every tab, to tell them when the worker stops. */
+const ports = new Set<TabPort>();
+
+const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
+
+/** Gives the lock up, once the backend has let go of its stores. */
+let releaseLock: (() => void) | undefined;
+/** Stops waiting for the lock. */
+const giveUpLock = new AbortController();
+
+/**
+ * A newer build of the app runs, or is about to: this worker stops for it,
+ * and its tabs are told to reload.
+ */
+function supersede() {
+  if (failure?.t === 'updated') return;
+  failure = { t: 'updated' };
+  tellTabs(failure);
+  giveUpLock.abort();
+  const stopping = backend;
+  backend = undefined;
+  (stopping ? stopping.shutdown() : Promise.resolve())
+    .catch(() => undefined)
+    .finally(() => releaseLock?.());
+  early.splice(0).forEach((start) => start());
+}
 
 const attach = (port: TabPort) => {
   const id = nextId;
   nextId += 1;
+  ports.add(port);
   let connected = false;
   const connect = () => {
     if (failure !== undefined) {
-      port.postMessage({ t: 'fatal', error: failure });
+      port.postMessage(failure);
       return;
     }
     backend?.connect(id, (down: unknown) => port.postMessage(down));
@@ -38,12 +78,20 @@ const attach = (port: TabPort) => {
   // A file the tab hands over is kept for the command that names it; every
   // other message is the protocol's.
   const handle = (message: unknown) => {
+    if (failure !== undefined) return;
     const file = message as { t?: string; id?: string; data?: ArrayBuffer };
-    if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
-      backend?.putFile(file.id, new Uint8Array(file.data));
-      return;
+    try {
+      if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
+        backend?.putFile(file.id, new Uint8Array(file.data));
+        return;
+      }
+      backend?.receive(id, message);
+    } catch (error) {
+      // The backend broke (a panic leaves it unusable): every tab hears of
+      // it, and settles what it was waiting for.
+      failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
+      tellTabs(failure);
     }
-    backend?.receive(id, message);
   };
 
   // eslint-disable-next-line no-param-reassign
@@ -52,7 +100,13 @@ const attach = (port: TabPort) => {
     if (message?.t === 'attach') {
       // The tab holds this lock for as long as it lives. Getting it means
       // the tab is gone.
-      scope.navigator.locks?.request(message.lock, () => backend?.disconnect(id));
+      scope.navigator.locks?.request(message.lock, () => {
+        ports.delete(port);
+        backend?.disconnect(id);
+      });
+      // A tab of a newer build than this worker: only in development, where
+      // a worker outlives a restart of the server with the same script.
+      if (typeof message.build === 'number' && isNewer(message.build)) supersede();
       return;
     }
     if (connected) handle(message);
@@ -75,14 +129,70 @@ if ('onconnect' in scope) {
   attach(scope);
 }
 
-init()
-  .then(() => Backend.start(scope.name))
-  .then(
-    (started) => {
-      backend = started;
-    },
-    (error) => {
-      failure = String(error?.message ?? error);
-    }
-  )
-  .then(() => early.splice(0).forEach((start) => start()));
+// The builds of every worker that runs this name meet here.
+const versions =
+  typeof BroadcastChannel === 'undefined'
+    ? undefined
+    : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
+if (versions) {
+  versions.onmessage = (event) => {
+    const { build } = event.data ?? {};
+    if (typeof build !== 'number') return;
+    if (isNewer(build)) supersede();
+    // An older one that started after this: it learns of this one.
+    else if (build < BUILD) versions.postMessage(versionMessage());
+  };
+  versions.postMessage(versionMessage());
+}
+// The stores this worker had open were upgraded by a newer build.
+scope.addEventListener('dirac-store-upgraded', () => supersede());
+
+const run = async () => {
+  await init();
+  if (failure !== undefined) return;
+  const ready = await Backend.start(scope.name, String(BUILD));
+  if (failure !== undefined) {
+    // Superseded while it started: it lets go of its stores before the
+    // lock goes to the newer build.
+    await ready.shutdown().catch(() => undefined);
+    return;
+  }
+  backend = ready;
+};
+
+const started = () => early.splice(0).forEach((start) => start());
+const failed = (error: unknown) => {
+  if (failure === undefined) {
+    failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
+  }
+};
+
+const { locks } = scope.navigator;
+if (!locks) {
+  // Without Web Locks nothing tells two builds apart; the old way.
+  run().then(started, failed).finally(started);
+} else {
+  const blocked = setTimeout(() => {
+    // Another worker of this name still runs, of a build that does not
+    // yield: an older version of the app, open in another tab.
+    if (failure === undefined && !backend) tellTabs({ t: 'blocked' });
+  }, LOCK_PATIENCE_MS);
+  locks
+    .request(`dirac-worker:${scope.name}`, { signal: giveUpLock.signal }, async () => {
+      clearTimeout(blocked);
+      await run().then(started, (error) => {
+        failed(error);
+        started();
+      });
+      // Held for as long as the backend runs.
+      await new Promise<void>((resolve) => {
+        releaseLock = resolve;
+        if (failure !== undefined) resolve();
+      });
+    })
+    .catch(() => {
+      // Given up: a newer build took over before this one started.
+      clearTimeout(blocked);
+      started();
+    });
+}

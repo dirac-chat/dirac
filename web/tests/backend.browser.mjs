@@ -102,15 +102,16 @@ const login = async (page, account) => {
 /** Waits for the IndexedDB databases of an account's slot to be deleted. */
 const storesGone = async (page, slot) => {
   const prefix = `dirac-${slot}::`;
-  try {
-    await page.waitForFunction(
-      async (p) => (await indexedDB.databases()).every((d) => !d.name.startsWith(p)),
-      prefix,
-      { timeout: 5_000, polling: 100 }
-    );
-  } catch {
+  // Polled from here: a predicate that returns a promise counts as met at
+  // once for `waitForFunction`.
+  const deadline = Date.now() + 5_000;
+  for (;;) {
     const left = await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
-    throw new Error(`the stores of ${slot} are still there: ${JSON.stringify(left)}`);
+    if (left.every((name) => !name.startsWith(prefix))) return;
+    if (Date.now() > deadline) {
+      throw new Error(`the stores of ${slot} are still there: ${JSON.stringify(left)}`);
+    }
+    await page.waitForTimeout(100);
   }
 };
 
@@ -304,6 +305,36 @@ try {
   );
   await storesGone(second, carolSlot);
 
+  // A removal whose stores cannot be deleted, because something else holds
+  // them open and does not let go, fails instead of reporting success. The
+  // account stays listed, shown unfinished, and removing it again once the
+  // stores are free finishes it.
+  await second.evaluate(async (prefix) => {
+    const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith(prefix));
+    window.heldDatabase = await new Promise((resolve, reject) => {
+      const opening = indexedDB.open(name);
+      opening.onsuccess = () => resolve(opening.result);
+      opening.onerror = () => reject(opening.error);
+    });
+  }, `dirac-${aliceSlot}::`);
+  const refusedRemoval = await request(second, 'accounts.remove', { account: alice }).then(
+    () => undefined,
+    (error) => error.message
+  );
+  assert.match(refusedRemoval ?? 'it reported success', /still open/);
+  const unfinished = await until(second, reloaded, 'the removal shown unfinished', (s) =>
+    s.items.some((a) => a.attention === 'teardownUnfinished')
+  );
+  assert.deepEqual(
+    unfinished.items.map((a) => [a.account, a.attention]),
+    [[alice, 'teardownUnfinished']]
+  );
+  await second.evaluate(() => window.heldDatabase.close());
+  const finished = await request(second, 'accounts.remove', { account: alice });
+  assert.equal(finished.sessionEnded, true);
+  await until(second, reloaded, 'no account left', (s) => s.items.length === 0);
+  await storesGone(second, aliceSlot);
+
   const fatal = await second.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
   assert.deepEqual(errors, []);
@@ -318,6 +349,7 @@ try {
       loginAgainMs,
       carolAgainMs,
       removeMs,
+      unfinishedRemoval: true,
     })
   );
   await context.close();

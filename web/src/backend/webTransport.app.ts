@@ -10,6 +10,8 @@ import type { Down, FileRef } from './protocol.gen';
 
 export type WebTransportOptions = {
   onFatal?: (worker: string, error: string) => void;
+  onUpdated?: () => void;
+  onBlocked?: () => void;
 };
 
 const UNAVAILABLE = 'this build of Dirac runs only in the desktop and mobile apps';

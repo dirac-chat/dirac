@@ -46,6 +46,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Registering with single sign-on tells your homeserver that you came to create an account, so it can show its sign-up page instead of its login page.
 - Logging out or removing an account that could not delete everything it stored on this device says so and offers to try again, instead of reporting success. Until then the account cannot be signed in to again on that slot.
 - When your homeserver cannot be told that a removed account's session ended, Dirac says the session may still be listed among your devices and tries again each time it starts.
+- With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere says to close or reload the other tabs.
 
 ## [v1.9.3] - 2026-10-02
 

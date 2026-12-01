@@ -1,5 +1,6 @@
 import type { Transport } from './client';
 import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
+import { BUILD, WorkerControl, isWorkerControl } from './workerControl';
 
 /**
  * The transport of the web app. The backend runs in workers that every tab
@@ -17,14 +18,16 @@ type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
 };
 
-/** Messages of the transport itself, outside the protocol. */
-type Control = { t: 'fatal'; error: string };
-
-const isControl = (message: Down | Control): message is Control => message.t === 'fatal';
-
 export type WebTransportOptions = {
-  /** Called when a worker could not start its backend. */
+  /** Called when a worker could not start its backend, or it broke. */
   onFatal?: (worker: string, error: string) => void;
+  /** Called when a newer version of the app, in another tab, took over. */
+  onUpdated?: () => void;
+  /**
+   * Called when a worker cannot start because an older version of the app,
+   * in another tab, still runs it.
+   */
+  onBlocked?: () => void;
 };
 
 /** Whether this browser can run the backend in workers shared by every tab. */
@@ -60,6 +63,12 @@ export class WebTransport implements Transport {
   private readonly asks = new Map<number, { worker: string; id: number }>();
 
   private nextAsk = 1;
+
+  /** The worker each request in flight went to, by request ID. */
+  private readonly requests = new Map<number, string>();
+
+  /** Workers that broke or stopped, with why: nothing reaches them any more. */
+  private readonly lost = new Map<string, string>();
 
   /** Logins in flight, by request ID: their result names a new account. */
   private readonly logins = new Map<number, string>();
@@ -153,7 +162,13 @@ export class WebTransport implements Transport {
   }
 
   private deliver(worker: string, up: Up) {
+    const lost = this.lost.get(worker);
+    if (lost !== undefined) {
+      this.fail(up, lost, 'internal');
+      return;
+    }
     if (up.t === 'sub') this.subWorkers.set(up.id, worker);
+    if (up.t === 'req') this.requests.set(up.id, worker);
     if (
       up.t === 'req' &&
       (up.method === 'auth.loginPassword' ||
@@ -165,8 +180,8 @@ export class WebTransport implements Transport {
     this.port(worker).postMessage(up);
   }
 
-  private fail(up: Up, message: string) {
-    const error = { code: 'not_found' as const, message };
+  private fail(up: Up, message: string, code: 'not_found' | 'internal' = 'not_found') {
+    const error = { code, message };
     if (up.t === 'req') this.onMessage({ t: 'res', id: up.id, ok: false, error });
     else if (up.t === 'sub') this.onMessage({ t: 'end', sub: up.id, error });
   }
@@ -175,7 +190,10 @@ export class WebTransport implements Transport {
     const existing = this.ports.get(worker);
     if (existing) return existing;
 
-    const onMessage = (event: MessageEvent<Down | Control>) => this.receive(worker, event.data);
+    const onMessage = (event: MessageEvent<Down | WorkerControl>) =>
+      this.receive(worker, event.data);
+    // The worker's script could not load or run.
+    const onError = () => this.receive(worker, { t: 'fatal', error: 'the worker failed' });
     let port: Port;
     if (sharedWorkersAvailable()) {
       // The name differs per worker, which Vite cannot analyze; the worker
@@ -185,6 +203,7 @@ export class WebTransport implements Transport {
         /* @vite-ignore */ { type: 'module', name: worker }
       );
       shared.port.onmessage = onMessage;
+      shared.onerror = onError;
       port = shared.port;
     } else {
       // Without shared workers this tab runs the backend alone; the caller
@@ -194,20 +213,22 @@ export class WebTransport implements Transport {
         /* @vite-ignore */ { type: 'module', name: worker }
       );
       dedicated.onmessage = onMessage;
+      dedicated.onerror = onError;
       port = dedicated;
     }
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
-    this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock }));
+    this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD }));
     this.ports.set(worker, port);
     return port;
   }
 
-  private receive(worker: string, message: Down | Control) {
-    if (isControl(message)) {
-      this.options.onFatal?.(worker, message.error);
+  private receive(worker: string, message: Down | WorkerControl) {
+    if (isWorkerControl(message)) {
+      this.control(worker, message);
       return;
     }
+    if (this.lost.has(worker)) return;
     if (worker === HUB && (message.t === 'snap' || message.t === 'diff')) {
       if (message.sub === ACCOUNTS_SUB) {
         this.trackAccounts(message);
@@ -215,6 +236,7 @@ export class WebTransport implements Transport {
       }
     }
     if (message.t === 'res') {
+      this.requests.delete(message.id);
       const slot = this.logins.get(message.id);
       if (slot !== undefined) {
         this.logins.delete(message.id);
@@ -234,6 +256,55 @@ export class WebTransport implements Transport {
       return;
     }
     this.onMessage(message);
+  }
+
+  private control(worker: string, control: WorkerControl) {
+    switch (control.t) {
+      case 'fatal':
+        this.lose(worker, `the backend stopped: ${control.error}`);
+        this.options.onFatal?.(worker, control.error);
+        break;
+      case 'updated':
+        // Every worker of this build stops for the newer one.
+        [HUB, ...this.ports.keys()].forEach((each) =>
+          this.lose(each, 'Dirac was updated in another tab')
+        );
+        this.options.onUpdated?.();
+        break;
+      case 'blocked':
+        this.options.onBlocked?.();
+        break;
+      default:
+    }
+  }
+
+  /**
+   * A worker broke or stopped: whatever this tab waits for from it is
+   * settled at once, and nothing is sent to it any more.
+   */
+  private lose(worker: string, message: string) {
+    if (this.lost.has(worker)) return;
+    this.lost.set(worker, message);
+    const error = { code: 'internal' as const, message };
+    Array.from(this.requests)
+      .filter(([, to]) => to === worker)
+      .forEach(([id]) => {
+        this.requests.delete(id);
+        this.logins.delete(id);
+        this.onMessage({ t: 'res', id, ok: false, error });
+      });
+    Array.from(this.subWorkers)
+      .filter(([, to]) => to === worker)
+      .forEach(([sub]) => {
+        this.subWorkers.delete(sub);
+        this.onMessage({ t: 'end', sub, error });
+      });
+    Array.from(this.asks)
+      .filter(([, ask]) => ask.worker === worker)
+      .forEach(([id]) => {
+        this.asks.delete(id);
+        this.onMessage({ t: 'unask', id });
+      });
   }
 
   private relayAsk(worker: string, message: Extract<Down, { t: 'ask' | 'unask' }>) {
