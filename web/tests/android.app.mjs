@@ -93,6 +93,39 @@ const [phone] = await android.devices();
 if (!phone) throw new Error('no Android device');
 const webview = await phone.webView({ pkg });
 const page = await webview.page();
+// Presses a system UI button by its label through adb alone, as a person
+// would: the system pickers are outside the webview. A slow emulator may
+// cover the picker with a "System UI isn't responding" dialog; that one is
+// answered with "Wait" and the search goes on.
+const pressSystemButton = async (label, { timeout }) => {
+  const deadline = Date.now() + timeout;
+  const tapNode = async (node) => {
+    const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+    if (!bounds) return false;
+    const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+    await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
+    return true;
+  };
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
+    // eslint-disable-next-line no-await-in-loop
+    const nodes = (await phone.shell('cat /sdcard/dirac-ui.xml')).toString().split('<node ');
+    const wait = nodes.find((n) => n.includes('resource-id="android:id/aerr_wait"'));
+    const node = nodes.find(
+      (n) => label.test(/ text="([^"]*)"/.exec(n)?.[1] ?? '') && / clickable="true"/.test(n)
+    );
+    // eslint-disable-next-line no-await-in-loop
+    if (wait) await tapNode(wait);
+    // eslint-disable-next-line no-await-in-loop
+    else if (node && (await tapNode(node))) return;
+    if (Date.now() > deadline) throw new Error(`no ${label} button on screen`);
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+  }
+};
 const shot = async (name) => {
   if (shots) writeFileSync(join(shots, `${name}.png`), await page.screenshot());
 };
@@ -183,7 +216,7 @@ const run = async () => {
         (e) => ({ error: String(e) })
       );
   });
-  await phone.tap({ text: /^save$/i }, PATIENCE);
+  await pressSystemButton(/^save$/i, PATIENCE);
   const saved = await page.evaluate(async () => {
     const { invoke } = window.__TAURI_INTERNALS__;
     const { path, error } = await window.saveProbe;
@@ -437,7 +470,11 @@ const run = async () => {
     );
     assert.equal(head.status, 206, JSON.stringify(head));
     assert.equal(head.range, `bytes 5000000-5000099/${len}`);
-    assert.equal(head.size, 0);
+    // The backend keeps a ranged HEAD's body on Android, where wry skips to
+    // the range's start, and this webview hands that body to the page: it
+    // is the requested bytes, never others.
+    assert.equal(head.size, 100, JSON.stringify(head));
+    assert.deepEqual({ head: head.head, tail: head.tail }, slice(5000000, 5000100));
     assert.ok(head.length === null || head.length === '100', JSON.stringify(head));
     assert.equal(wholeHead.status, 200, JSON.stringify(wholeHead));
     assert.equal(wholeHead.size, 0);
