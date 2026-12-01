@@ -872,23 +872,18 @@ async fn spaces_list_their_children() {
         }
     }
     assert!(failed.is_some(), "a file that does not match its hash");
-    // A file longer than its event says is refused, at once where the
-    // homeserver states the length, at its end otherwise.
+    // The size an event gives is the sending client's word and often wrong:
+    // a file of another size downloads all the same.
     let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
-    let refused = match backend
+    let mut streamed = backend
         .download(&carol, &source, Some(large.len() as u64 - 1))
         .await
-    {
-        Err(error) => Some(error),
-        Ok(mut streamed) => loop {
-            match streamed.next_part().await {
-                Ok(Some(_)) => {}
-                Ok(None) => break None,
-                Err(error) => break Some(error),
-            }
-        },
-    };
-    assert!(refused.is_some(), "a file longer than its event says");
+        .expect("a download starts");
+    let mut saved = Vec::new();
+    while let Some(part) = streamed.next_part().await.expect("a part") {
+        saved.extend_from_slice(&part);
+    }
+    assert!(saved == large, "a file of another size than its event says");
     // Nothing comes from the media cache, which knows a file by its address
     // alone: the plain file at the encrypted one's address is the ciphertext
     // the homeserver has, not the plaintext the cache holds for it.

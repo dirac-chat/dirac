@@ -155,25 +155,27 @@ fn damaged(what: &str) -> BackendError {
 }
 
 impl MediaDownload {
-    /// The size of the file, when the homeserver or the event says.
+    /// The size of the file, for progress: what the homeserver says, else
+    /// what the event says, which is only a hint.
     pub fn total(&self) -> Option<u64> {
         self.length.or(self.declared)
     }
 
     /// The next part of the file, or `None` once it is complete: as long as
-    /// the homeserver and the event said, and, for an encrypted file, with
-    /// its hash matched. A part is never empty.
+    /// the homeserver said, and, for an encrypted file, with its hash
+    /// matched. The event's size is never held against the file: the sending
+    /// client writes it, and it is often wrong. A part is never empty.
     pub async fn next_part(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             let part = next_chunk(&mut self.response, self.idle).await?;
             let Some(part) = part else {
-                for expected in [self.length, self.declared].into_iter().flatten() {
-                    if self.received != expected {
-                        return Err(damaged(&format!(
-                            "the file ended after {} of {expected} bytes",
-                            self.received
-                        )));
-                    }
+                if let Some(expected) = self.length
+                    && self.received != expected
+                {
+                    return Err(damaged(&format!(
+                        "the file ended after {} of {expected} bytes",
+                        self.received
+                    )));
                 }
                 if let Some(decrypt) = &mut self.decrypt {
                     decrypt.finish()?;
@@ -184,7 +186,7 @@ impl MediaDownload {
                 continue;
             }
             self.received += part.len() as u64;
-            if let Some(limit) = self.length.or(self.declared)
+            if let Some(limit) = self.length
                 && self.received > limit
             {
                 return Err(damaged(&format!("the file is longer than {limit} bytes")));
@@ -235,8 +237,8 @@ async fn send(
 
 impl Active {
     /// Starts downloading a file whole from the homeserver, decrypted when
-    /// the source is encrypted. `declared` is the size the event gives, which
-    /// the file must have. Unlike [`Active::media_content`], the file comes a
+    /// the source is encrypted. `declared` is the size the event gives, used
+    /// only to show progress when the homeserver sends no length. Unlike [`Active::media_content`], the file comes a
     /// part at a time, and the media cache is neither read nor written.
     pub(super) async fn download(
         &self,
@@ -252,13 +254,6 @@ impl Active {
         };
         let response = self.download_response(mxc).await?;
         let length = response.content_length();
-        if let (Some(length), Some(declared)) = (length, declared)
-            && length != declared
-        {
-            return Err(damaged(&format!(
-                "the homeserver has {length} bytes for a file of {declared}"
-            )));
-        }
         Ok(MediaDownload {
             response,
             length,
@@ -394,16 +389,25 @@ impl Active {
     }
 }
 
-/// The error of a homeserver that refused a download, from at most
-/// [`ERROR_BODY`] bytes of its answer.
-async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
+/// At most [`ERROR_BODY`] bytes of an answer's body.
+async fn error_body(response: &mut Response) -> Vec<u8> {
     let mut bytes = Vec::new();
     while bytes.len() < ERROR_BODY {
-        match next_chunk(&mut response, Duration::from_secs(10)).await {
-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+        match next_chunk(response, Duration::from_secs(10)).await {
+            Ok(Some(chunk)) => {
+                let room = ERROR_BODY - bytes.len();
+                bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
             _ => break,
         }
     }
+    bytes
+}
+
+/// The error of a homeserver that refused a download, from at most
+/// [`ERROR_BODY`] bytes of its answer.
+async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
+    let bytes = error_body(&mut response).await;
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     BackendError {
@@ -516,6 +520,41 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(read_all(&url, IDLE_WAIT).await.unwrap(), 18 * 1024);
         assert!(started.elapsed() > Duration::from_secs(30));
+    }
+
+    async fn answer(url: &str) -> Response {
+        let client = sdk_like_client();
+        let request = client.get(url).build().unwrap();
+        send(&client, request, ANSWER_WAIT).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_event_s_size_never_refuses_a_file() {
+        for declared in [Some(1), Some(10 * 1024), None] {
+            let url = trickle(3, 1024, Duration::from_millis(10)).await;
+            let mut download = MediaDownload {
+                response: answer(&url).await,
+                length: Some(3 * 1024),
+                declared,
+                received: 0,
+                idle: IDLE_WAIT,
+                decrypt: None,
+            };
+            assert_eq!(download.total(), Some(3 * 1024));
+            let mut received = 0;
+            while let Some(part) = download.next_part().await.unwrap() {
+                received += part.len();
+            }
+            assert_eq!(received, 3 * 1024, "{declared:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_body_is_read_only_so_far() {
+        // One chunk far past the bound, then more.
+        let url = trickle(2, 3 * ERROR_BODY, Duration::from_millis(10)).await;
+        let mut response = answer(&url).await;
+        assert_eq!(error_body(&mut response).await.len(), ERROR_BODY);
     }
 
     #[tokio::test]
