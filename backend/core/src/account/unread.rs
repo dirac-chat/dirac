@@ -38,6 +38,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     executor::spawn,
+    latest_events::LatestEventValue,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
         events::receipt::{ReceiptThread, ReceiptType},
@@ -267,22 +268,6 @@ fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
     OwnedEventId::try_from(relation.event_id.as_deref()?).ok()
 }
 
-/// The newest event of the room's own timeline held in memory, thread
-/// replies left out.
-async fn newest_in_room_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
-    cache
-        .rfind_map_event_in_memory_by(|event| {
-            let peek = peek(event)?;
-            if thread_root(&peek).is_some() {
-                return None;
-            }
-            event.event_id().map(ToOwned::to_owned)
-        })
-        .await
-        .ok()
-        .flatten()
-}
-
 /// Where marking a room as read puts its marks, from the room's events newest
 /// first: the read receipt on the newest event, thread replies included (a
 /// receipt for the room as a whole marks everything before it read, its
@@ -291,43 +276,123 @@ async fn newest_in_room_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
 /// part of.
 pub(crate) fn read_marks<'a>(
     newest_first: impl IntoIterator<Item = &'a TimelineEvent>,
-) -> (Option<OwnedEventId>, Option<OwnedEventId>) {
-    let mut receipt = None;
+) -> ReadMarks {
+    let mut marks = ReadMarks::default();
     for event in newest_first {
         let Some(event_id) = event.event_id() else {
             continue;
         };
-        receipt.get_or_insert_with(|| event_id.to_owned());
+        marks.receipt.get_or_insert_with(|| event_id.to_owned());
         if peek(event).is_some_and(|peek| thread_root(&peek).is_none()) {
-            return (receipt, Some(event_id.to_owned()));
+            marks.fully_read = Some(event_id.to_owned());
+            break;
         }
     }
-    (receipt, None)
+    marks
 }
 
-/// How many pages of history marking a room as read fetches at most to find
-/// a message of the room's own timeline, and how many events each holds.
-const MAIN_PAGES: usize = 3;
-const MAIN_PAGE: u16 = 20;
+/// Where marking a room as read puts its read receipt and its fully-read
+/// marker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadMarks {
+    pub receipt: Option<OwnedEventId>,
+    pub fully_read: Option<OwnedEventId>,
+}
 
-/// The newest event of the room's own timeline, paging back a little when
-/// only thread replies are held: a room that was never opened holds only
-/// what the room list synced, which can be one thread reply.
-pub(crate) async fn newest_in_room(cache: &RoomEventCache) -> Option<OwnedEventId> {
-    for _ in 0..MAIN_PAGES {
-        if let Some(event_id) = newest_in_room_held(cache).await {
-            return Some(event_id);
+/// What marking a room as read is to do.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MarkRead {
+    /// Nothing is unread: no marks are sent.
+    Nothing,
+    /// Send these marks.
+    Marks(ReadMarks),
+    /// The room is unread, but none of its events can carry a receipt.
+    NoTarget,
+}
+
+/// A room's events, as marking it read finds its marks among them.
+pub(crate) trait ReadSource {
+    /// The marks the events held now give.
+    async fn held(&self) -> ReadMarks;
+    /// Brings older events in (a request to the homeserver, unless they are
+    /// stored); false once there are none.
+    async fn page_back(&self) -> bool;
+}
+
+/// How many pages of history marking a room as read fetches at most, and
+/// how many events each asks for. Pages can come back empty and still lead
+/// further (a homeserver leaves out what it filters, as the events of
+/// ignored users), so this bounds the pages, not the events.
+const READ_PAGES: usize = 5;
+const READ_PAGE: u16 = 20;
+
+/// Finds where marking a room as read puts its marks: on what is held, the
+/// newest the sync and the event cache have; only when that is not enough,
+/// on what paging back brings in. Paged events go before the held ones, so a
+/// mark never lands on an event older than what the sync delivered. A room
+/// with nothing unread makes no request at all.
+pub(crate) async fn mark_read(unread: bool, source: &impl ReadSource) -> MarkRead {
+    if !unread {
+        return MarkRead::Nothing;
+    }
+    let mut marks = source.held().await;
+    for _ in 0..READ_PAGES {
+        // The receipt alone could do, but a room that holds only thread
+        // replies also wants its own timeline's marker.
+        if marks.receipt.is_some() && marks.fully_read.is_some() {
+            break;
         }
-        match cache.pagination().run_backwards_once(MAIN_PAGE).await {
-            Ok(outcome) if !outcome.reached_start => {}
-            Ok(_) => break,
+        if !source.page_back().await {
+            marks = source.held().await;
+            break;
+        }
+        marks = source.held().await;
+    }
+    if marks.receipt.is_none() {
+        return MarkRead::NoTarget;
+    }
+    MarkRead::Marks(marks)
+}
+
+/// A room's events as the event cache holds them.
+pub(crate) struct HeldEvents<'a> {
+    pub room: &'a Room,
+    pub cache: &'a RoomEventCache,
+}
+
+impl ReadSource for HeldEvents<'_> {
+    async fn held(&self) -> ReadMarks {
+        let mut newest_first = Vec::new();
+        let _ = self
+            .cache
+            .rfind_map_event_in_memory_by(|event| {
+                newest_first.push(event.clone());
+                // Older events don't change the marks.
+                peek(event)
+                    .filter(|peek| thread_root(peek).is_none() && event.event_id().is_some())
+                    .map(|_| ())
+            })
+            .await;
+        let mut marks = read_marks(&newest_first);
+        // A message this device sent, before the event cache has the
+        // homeserver's copy of it.
+        if let LatestEventValue::LocalHasBeenSent { event_id, .. } = self.room.latest_event()
+            && !holds(self.cache, &event_id).await
+        {
+            marks.receipt = Some(event_id);
+        }
+        marks
+    }
+
+    async fn page_back(&self) -> bool {
+        match self.cache.pagination().run_backwards_once(READ_PAGE).await {
+            Ok(outcome) => !outcome.reached_start,
             Err(error) => {
                 tracing::debug!(%error, "could not fetch history to mark the room as read");
-                return None;
+                false
             }
         }
     }
-    newest_in_room_held(cache).await
 }
 
 /// Up to where the account has read, as the time of the last event read: the
@@ -1002,21 +1067,124 @@ mod tests {
         assert!(!settled(false, full, full));
     }
 
+    fn marks(receipt: Option<&str>, fully_read: Option<&str>) -> ReadMarks {
+        let id = |id: &str| OwnedEventId::try_from(id).unwrap();
+        ReadMarks {
+            receipt: receipt.map(id),
+            fully_read: fully_read.map(id),
+        }
+    }
+
     #[test]
     fn marking_read_puts_the_receipt_on_the_newest_event_and_the_marker_on_the_room() {
-        let id = |id: &str| Some(OwnedEventId::try_from(id).unwrap());
         // Newest first: a thread reply after the room's own last message.
         let events = [
             message("$reply", Some("$root")),
             message("$last", None),
             message("$root", None),
         ];
-        assert_eq!(read_marks(&events), (id("$reply"), id("$last")));
+        assert_eq!(read_marks(&events), marks(Some("$reply"), Some("$last")));
         // Only thread replies: the marker is to be looked for further back.
         let events = [message("$reply", Some("$root"))];
-        assert_eq!(read_marks(&events), (id("$reply"), None));
+        assert_eq!(read_marks(&events), marks(Some("$reply"), None));
         // Nothing at all to mark.
-        assert_eq!(read_marks(&[]), (None, None));
+        assert_eq!(read_marks(&[]), ReadMarks::default());
+    }
+
+    /// A room's events as a script: what is held, newest first, and the
+    /// pages paging back brings in, each with whether more follow.
+    #[derive(Default)]
+    struct Scripted {
+        held: std::cell::RefCell<Vec<TimelineEvent>>,
+        pages: std::cell::RefCell<std::collections::VecDeque<(Vec<TimelineEvent>, bool)>>,
+        requests: std::cell::Cell<usize>,
+    }
+
+    impl ReadSource for Scripted {
+        async fn held(&self) -> ReadMarks {
+            read_marks(self.held.borrow().iter())
+        }
+
+        async fn page_back(&self) -> bool {
+            self.requests.set(self.requests.get() + 1);
+            let Some((page, more)) = self.pages.borrow_mut().pop_front() else {
+                return false;
+            };
+            // Paged events are older than everything held.
+            self.held.borrow_mut().extend(page);
+            more
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_room_is_marked_without_a_request() {
+        let room = Scripted::default();
+        room.pages
+            .borrow_mut()
+            .push_back((vec![message("$a", None)], true));
+        assert_eq!(mark_read(false, &room).await, MarkRead::Nothing);
+        assert_eq!(room.requests.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_held_events_are_marked_without_a_request() {
+        let room = Scripted::default();
+        room.held
+            .borrow_mut()
+            .extend([message("$new", None), message("$old", None)]);
+        assert_eq!(
+            mark_read(true, &room).await,
+            MarkRead::Marks(marks(Some("$new"), Some("$new")))
+        );
+        assert_eq!(room.requests.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_empty_page_that_leads_further_is_paged_past() {
+        // Nothing held yet, and the homeserver's newest page is empty (it
+        // left out what it filters) but leads further.
+        let room = Scripted::default();
+        room.pages.borrow_mut().extend([
+            (vec![], true),
+            (vec![message("$b", None), message("$a", None)], true),
+        ]);
+        assert_eq!(
+            mark_read(true, &room).await,
+            MarkRead::Marks(marks(Some("$b"), Some("$b")))
+        );
+        assert_eq!(room.requests.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_held_event_newer_than_the_paged_ones_keeps_the_receipt() {
+        // Held: the thread reply the sync delivered last. Paging back for
+        // the room's own marker brings older events in.
+        let room = Scripted::default();
+        room.held
+            .borrow_mut()
+            .push(message("$reply", Some("$root")));
+        room.pages
+            .borrow_mut()
+            .push_back((vec![message("$older", None), message("$root", None)], true));
+        assert_eq!(
+            mark_read(true, &room).await,
+            MarkRead::Marks(marks(Some("$reply"), Some("$older")))
+        );
+        assert_eq!(room.requests.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unread_room_without_events_is_not_reported_marked() {
+        let room = Scripted::default();
+        room.pages.borrow_mut().push_back((vec![], false));
+        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        // Empty pages that keep leading further stop after a few.
+        let room = Scripted::default();
+        room.pages
+            .borrow_mut()
+            .extend(std::iter::repeat_with(|| (vec![], true)).take(20));
+        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        assert_eq!(room.requests.get(), READ_PAGES);
     }
 
     #[test]

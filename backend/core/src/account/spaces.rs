@@ -10,7 +10,7 @@ use dirac_protocol::{
 use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
-    room::{MessagesOptions, Receipts},
+    room::Receipts,
     ruma::{OwnedRoomId, events::StateEventType},
 };
 use serde_json::Value;
@@ -22,9 +22,6 @@ use crate::{
     error::{Context, Result},
     util::{KeyedDiffer, raw_value},
 };
-
-/// How many of a room's newest events marking it as read fetches.
-const NEWEST_PAGE: u16 = 20;
 
 /// One `m.space.child` event as a child, or nothing when the event does not
 /// list one: a child without servers to reach it through has been removed.
@@ -161,51 +158,51 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        // The marks go on the homeserver's newest events, not on the newest
-        // held: the event cache can still be taking in the sync that made the
-        // room unread, and on a device that never opened the room it can hold
-        // nothing yet. A threaded receipt for each thread is not sent:
-        // Continuwuity keeps one receipt per user and would let the last of
-        // them replace this one.
-        let mut options = MessagesOptions::backward();
-        options.limit = NEWEST_PAGE.into();
-        let newest = room
-            .messages(options)
-            .await
-            .context("fetching the room's newest events")?;
-        let (receipt, mut fully_read) = unread::read_marks(&newest.chunk);
-        if fully_read.is_none()
-            && let Some((cache, _)) = crate::util::room_event_cache(&room).await
-        {
-            // Only thread replies lately: the room's own last message is
-            // further back.
-            fully_read = unread::newest_in_room(&cache).await;
-        }
-        match receipt {
-            Some(receipt) => {
+        // "Mark all as read" sends this for every room in scope, read ones
+        // too: those cost nothing.
+        let unread = unread::counts(&room, &self.chases, false).await != Default::default()
+            || room.unread_notification_counts().notification_count > 0;
+        let marks = match crate::util::room_event_cache(&room).await {
+            Some((cache, _handles)) => {
+                let events = unread::HeldEvents {
+                    room: &room,
+                    cache: &cache,
+                };
+                unread::mark_read(unread, &events).await
+            }
+            None if unread => unread::MarkRead::NoTarget,
+            None => unread::MarkRead::Nothing,
+        };
+        match marks {
+            unread::MarkRead::Nothing => {}
+            // A threaded receipt for each thread is not sent: Continuwuity
+            // keeps one receipt per user and would let the last of them
+            // replace this one.
+            unread::MarkRead::Marks(unread::ReadMarks {
+                receipt,
+                fully_read,
+            }) => {
                 let receipts = match fully_read {
                     Some(event_id) => Receipts::new().fully_read_marker(event_id),
                     None => Receipts::new(),
                 };
-                let receipts = if params.private {
-                    receipts.private_read_receipt(receipt)
-                } else {
-                    receipts.public_read_receipt(receipt)
+                // `mark_read` hands out marks with a receipt only.
+                let receipts = match (receipt, params.private) {
+                    (Some(receipt), true) => receipts.private_read_receipt(receipt),
+                    (Some(receipt), false) => receipts.public_read_receipt(receipt),
+                    (None, _) => receipts,
                 };
                 room.send_multiple_receipts(receipts)
                     .await
                     .context("marking the room as read")?;
             }
             // Never reported as done while the room still counts as unread.
-            None if room.num_unread_messages() > 0
-                || room.unread_notification_counts().notification_count > 0 =>
-            {
+            unread::MarkRead::NoTarget => {
                 return Err(BackendError::new(
                     ErrorCode::NotFound,
-                    "the homeserver has no event of the room to mark as read",
+                    "no event of the room was found to mark as read",
                 ));
             }
-            None => {}
         }
         if room.is_marked_unread() {
             room.set_unread_flag(false)
