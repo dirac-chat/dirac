@@ -50,7 +50,7 @@ fn sync_state(state: &State, ended: bool) -> (SyncState, Option<String>) {
 /// was meant to reach: `SettingUp` while no response has come yet, a later
 /// state after one has. (`RoomListLoadingState` cannot tell: it starts a run
 /// at `Loaded` when the previous run stored the number of rooms.)
-fn has_synced(state: &RoomListState) -> bool {
+pub(super) fn has_synced(state: &RoomListState) -> bool {
     match state {
         RoomListState::Init => false,
         RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running => true,
@@ -61,11 +61,6 @@ fn has_synced(state: &RoomListState) -> bool {
 }
 
 impl Active {
-    /// Whether the first sync response of this run has been applied.
-    pub(super) fn has_synced(&self) -> bool {
-        has_synced(&self.sync.room_list_service().state().get())
-    }
-
     /// Waits until the first sync response of this run has been applied,
     /// and with it everything the homeserver has that the store had not.
     /// Never returns while the homeserver cannot be reached.

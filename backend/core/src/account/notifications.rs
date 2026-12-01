@@ -386,10 +386,11 @@ impl Active {
 
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {
         emitter.snap(&None::<Notification>);
-        // Nothing of the first sync is announced (see `unread::sync_task`).
-        // The room list says it is loaded before that, from the store.
-        self.first_sync().await;
+        // Nothing of the first sync is announced (see `unread::sync_task`),
+        // and nothing after it is missed: the feed is listened to before the
+        // wait, and keeps what comes meanwhile.
         let mut feed = self.notifications.subscribe();
+        self.first_sync().await;
         loop {
             match feed.recv().await {
                 Ok(notification) => emitter.snap(&Some(notification)),

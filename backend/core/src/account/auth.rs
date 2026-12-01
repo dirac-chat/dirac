@@ -536,6 +536,7 @@ impl Inner {
         active.keep(spawn(super::unread::sync_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
+            active.sync.room_list_service().state(),
         )));
         active.sync.start().await;
 

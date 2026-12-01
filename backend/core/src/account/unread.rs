@@ -1688,18 +1688,35 @@ impl Chases {
 /// Takes in the homeserver's counts that each sync brings, for as long as
 /// the account runs. `updates` is subscribed to before the sync starts, so
 /// that no sync is missed.
-pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
+///
+/// The first sync of a run brings what happened while the app was closed:
+/// the counts tell about that, and announcing every event of it would not.
+/// `states`, subscribed to before the sync starts too, tells when it has
+/// been applied: the SDK sends a sync's rooms before it moves the room list
+/// on from its first state, so the rooms waiting here when the move shows
+/// are the first sync's, and everything after it is news.
+pub(super) async fn sync_task(
+    active: Arc<Active>,
+    mut updates: broadcast::Receiver<RoomUpdates>,
+    mut states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
+) {
     let chases = &active.chases;
+    let mut live = super::session::has_synced(&states.get());
     loop {
-        match updates.recv().await {
+        let received = tokio::select! {
+            // The rooms already sent go first.
+            biased;
+            received = updates.recv() => received,
+            state = states.next(), if !live => {
+                // A room list that is gone has nothing more to wait for.
+                live = state.is_none_or(|state| super::session::has_synced(&state));
+                continue;
+            }
+        };
+        match received {
             // Syncs of the encryption, which carry no rooms, do not count.
             Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
             Ok(updates) => {
-                // The first sync of a run brings what happened while the app
-                // was closed: the counts tell about that, and announcing every
-                // event of it would not. Its rooms reach this before the room
-                // list says the sync has been applied.
-                let live = active.has_synced();
                 forget_renamed(&active, &updates);
                 let mut receipts = HashMap::new();
                 for room_id in chases.want_receipts(&updates) {
