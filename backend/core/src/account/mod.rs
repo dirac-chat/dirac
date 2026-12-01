@@ -193,6 +193,9 @@ pub(crate) struct Inner {
     pub slot: String,
     claims: Arc<dyn Claims>,
     phase: watch::Sender<Phase>,
+    /// Set once the account is shut down: an activation still under way, a
+    /// restore of the stored session above all, does not start it again.
+    closing: Mutex<bool>,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
     /// finish in any order, so a login names the server it is for.
@@ -231,6 +234,7 @@ impl AccountBackend {
             slot: slot.to_owned(),
             claims,
             phase: watch::channel(Phase::Starting).0,
+            closing: Mutex::new(false),
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
@@ -333,8 +337,11 @@ impl AccountBackend {
         )
     }
 
-    /// Stops syncing. The stores stay.
+    /// Stops syncing. The stores stay. A restore of the stored session that
+    /// is still under way ends first, without starting the account.
     pub async fn shutdown(&self) {
+        *self.inner.closing.lock().unwrap() = true;
+        self.inner.until_restored().await;
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
             stop_sync(&active.sync).await;
@@ -373,6 +380,18 @@ impl Inner {
                 return Err(BackendError::internal("account closed"));
             }
         }
+    }
+
+    /// Waits for the restore of the stored session to end, however it ends.
+    async fn until_restored(&self) {
+        let mut phase = self.phase.subscribe();
+        let _ = phase
+            .wait_for(|phase| !matches!(phase, Phase::Starting))
+            .await;
+    }
+
+    fn closing(&self) -> bool {
+        *self.closing.lock().unwrap()
     }
 
     pub(crate) fn update_summary(&self, f: impl FnOnce(&mut AccountSummary)) {

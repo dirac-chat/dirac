@@ -44,7 +44,9 @@ use matrix_sdk::{
     ruma::events::room::MediaSource,
 };
 use serde_json::{Value, json};
-use support::{Proxy, TestAccount, Ui, Verdict, data_dir, live, start, start_with_host};
+use support::{
+    HeldHost, PATIENCE, Proxy, TestAccount, Ui, Verdict, data_dir, live, start, start_with_host,
+};
 
 /// Logs an account in on a fresh slot and returns its MXID.
 async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
@@ -2621,6 +2623,89 @@ async fn an_account_stopped_right_after_it_starts_stops() {
         .expect("the shutdown ends");
     let took = started.elapsed();
     assert!(took < quick, "the shutdown took {took:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account shut down while its stored session is being restored stays
+/// down: the restore, held here inside the account's start after its stores
+/// opened, does not start the sync behind the shutdown's back. An account
+/// removed in that moment is removed once its restore is done: its session
+/// ends on the homeserver and its sync stops, where the removal once
+/// deleted the stores under the restore, which then carried on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_stopped_while_it_restores_stays_stopped() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let syncs = || proxy.count("msc3575/sync");
+    let logouts = || proxy.count("POST /_matrix/client/v3/logout");
+    let settle = std::time::Duration::from_secs(3);
+    let hold = std::time::Duration::from_millis(300);
+    let dir = data_dir("stop-while-restoring");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let mxid = login(&mut ui, &proxy.url, &accounts[0]).await;
+    drop(ui);
+    backend.shutdown().await;
+
+    // Shut down while the restore is held.
+    let host = HeldHost::new(&dir, "unread-rules/");
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    tokio::time::timeout(PATIENCE, host.reached())
+        .await
+        .expect("the restore reaches the hold");
+    let shutdown = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.shutdown().await }
+    });
+    tokio::time::sleep(hold).await;
+    let before = syncs();
+    host.release();
+    tokio::time::timeout(PATIENCE, shutdown)
+        .await
+        .expect("the shutdown ends")
+        .expect("the shutdown does not panic");
+    tokio::time::sleep(settle).await;
+    assert_eq!(syncs(), before, "the account synced after its shutdown");
+    drop(backend);
+
+    // Removed while the restore is held.
+    let host = HeldHost::new(&dir, "unread-rules/");
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    tokio::time::timeout(PATIENCE, host.reached())
+        .await
+        .expect("the restore reaches the hold");
+    let mut ui = Ui::connect(&backend);
+    let logged_out = logouts();
+    let release = async {
+        tokio::time::sleep(hold).await;
+        host.release();
+    };
+    let ((), ()) = tokio::join!(
+        ui.request::<p::AccountsRemove>(
+            None,
+            AccountParams {
+                account: mxid.clone(),
+            },
+        ),
+        release,
+    );
+    assert_eq!(
+        logouts(),
+        logged_out + 1,
+        "the removal ended the session on the homeserver"
+    );
+    let stores = std::fs::read_dir(dir.join("stores"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(stores, 0, "the account's stores are gone");
+    let after = syncs();
+    tokio::time::sleep(settle).await;
+    assert_eq!(syncs(), after, "the removed account still syncs");
+    drop(ui);
+    backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

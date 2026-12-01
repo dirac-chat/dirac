@@ -7,8 +7,11 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use dirac_core::{
     Backend, Connection,
-    host::native::DirHost,
-    protocol::{AskKind, BackendError, Command, Down, KeyedOp, ListOp, Shape, StreamDef, Up},
+    host::{Host, MediaSession, native::DirHost},
+    protocol::{
+        AskKind, BackendError, Capability, Command, Down, HostKind, KeyedOp, ListOp, Shape,
+        StreamDef, Up,
+    },
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -58,6 +61,101 @@ pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
     let host = Arc::new(DirHost::new(dir, "Dirac test"));
     let backend = Backend::start(host.clone()).await.expect("backend starts");
     (backend, host)
+}
+
+/// A host on a directory that holds back the reading of the first key with
+/// a given prefix until the test lets it go on, so that the test can act
+/// while the backend waits there.
+pub struct HeldHost {
+    dir: DirHost,
+    prefix: String,
+    reached: tokio::sync::watch::Sender<bool>,
+    released: tokio::sync::watch::Sender<bool>,
+}
+
+impl HeldHost {
+    pub fn new(dir: &PathBuf, prefix: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            dir: DirHost::new(dir, "Dirac test"),
+            prefix: prefix.into(),
+            reached: tokio::sync::watch::channel(false).0,
+            released: tokio::sync::watch::channel(false).0,
+        })
+    }
+
+    /// Waits until the backend is held.
+    pub async fn reached(&self) {
+        let mut reached = self.reached.subscribe();
+        reached
+            .wait_for(|reached| *reached)
+            .await
+            .expect("the host is there");
+    }
+
+    /// Lets the backend go on.
+    pub fn release(&self) {
+        self.released.send_replace(true);
+    }
+}
+
+#[matrix_sdk::async_trait]
+impl Host for HeldHost {
+    fn kind(&self) -> HostKind {
+        self.dir.kind()
+    }
+
+    fn capabilities(&self) -> Vec<Capability> {
+        self.dir.capabilities()
+    }
+
+    fn device_name(&self) -> String {
+        self.dir.device_name()
+    }
+
+    fn store_location(&self, slot: &str) -> String {
+        self.dir.store_location(slot)
+    }
+
+    async fn delete_stores(&self, slot: &str) -> Result<(), String> {
+        self.dir.delete_stores(slot).await
+    }
+
+    async fn load(&self, key: &str) -> Result<Option<String>, String> {
+        if key.starts_with(&self.prefix) && !*self.reached.borrow() {
+            self.reached.send_replace(true);
+            let mut released = self.released.subscribe();
+            let _ = released.wait_for(|released| *released).await;
+        }
+        self.dir.load(key).await
+    }
+
+    async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+        self.dir.save(key, value).await
+    }
+
+    async fn remove(&self, key: &str) -> Result<(), String> {
+        self.dir.remove(key).await
+    }
+
+    async fn set_media_session(
+        &self,
+        slot: &str,
+        session: Option<MediaSession>,
+    ) -> Result<(), String> {
+        self.dir.set_media_session(slot, session).await
+    }
+
+    async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
+        self.dir.take_file(id).await
+    }
+
+    fn open_url(&self, url: &str) -> Result<(), String> {
+        self.dir.open_url(url)
+    }
+
+    fn proxy(&self) -> Option<String> {
+        self.dir.proxy()
+    }
 }
 
 /// The state of one open stream.

@@ -120,6 +120,11 @@ fn at_once() -> RequestConfig {
     RequestConfig::default().disable_retry()
 }
 
+/// The account was shut down before it could start.
+fn shut_down() -> BackendError {
+    BackendError::new(ErrorCode::Cancelled, "the account was shut down")
+}
+
 impl Discovered {
     /// Refuses a homeserver the backend cannot sync with, before an account
     /// is made or logged in there.
@@ -200,6 +205,12 @@ impl Inner {
                 "reading the stored session: {error}"
             ))),
         };
+        if result.is_err() && self.closing() {
+            // Shut down while it was being restored: it stays down, and the
+            // stored session stays for the next run.
+            self.phase.send_replace(Phase::NoSession);
+            return;
+        }
         if let Err(error) = result {
             tracing::error!(slot = %self.slot, %error, "could not restore the session");
             self.update_summary(|s| {
@@ -659,6 +670,11 @@ impl Inner {
         }
         .await;
         if let Err(error) = started {
+            if error.code == ErrorCode::Cancelled && self.closing() {
+                // Shut down as the login ended, after its session was
+                // stored: the next run picks it up.
+                return Err(error);
+            }
             let _ = self.host.remove(&self.session_key()).await;
             if let Err(error) = self.claims.release(&self.slot).await {
                 tracing::warn!(%error, "could not give the account's user up");
@@ -769,6 +785,12 @@ impl Inner {
             tasks: Default::default(),
         });
 
+        // An account shut down while it got here is not started. Nothing
+        // has run yet, and the client goes with `active`.
+        if self.closing() {
+            return Err(shut_down());
+        }
+
         self.update_summary(|s| {
             s.account = user_id.to_string();
             s.user_id = Some(user_id.to_string());
@@ -844,7 +866,21 @@ impl Inner {
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
 
-        self.phase.send_replace(Phase::Active(active.clone()));
+        // Published under the lock shutdown takes to say it is closing, so
+        // that either it sees this account active and stops it, or this
+        // sees it closing and stops itself.
+        let closed = {
+            let closing = self.closing.lock().unwrap();
+            if !*closing {
+                self.phase.send_replace(Phase::Active(active.clone()));
+            }
+            *closing
+        };
+        if closed {
+            super::stop_sync(&active.sync).await;
+            active.stop_tasks();
+            return Err(shut_down());
+        }
         Ok(active)
     }
 
@@ -853,6 +889,9 @@ impl Inner {
     /// MXID is free for another login, and a login on it starts on new
     /// stores, not on the ones of a device that no longer exists.
     pub(super) async fn logout(&self) -> Result<()> {
+        // A session still being restored is ended once it is, so that the
+        // restore does not carry on on stores this deleted.
+        self.until_restored().await;
         let phase = self.phase.borrow().clone();
         let Phase::Active(active) = phase else {
             return Ok(());
