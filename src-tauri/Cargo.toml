@@ -56,7 +56,9 @@ dirs = "7"
 # safe today: the 10.13 deployment target emits lazy binding, so macOS 13
 # still launches and the symbols are never invoked there (proxy_url is None
 # below 14). Re-verify if minimumSystemVersion is ever raised to 11.0+,
-# which switches the binary to eagerly-bound chained fixups.
+# which switches the binary to eagerly-bound chained fixups. The Tauri CLI
+# takes the deployment target from that setting, so the macOS version the app
+# asks for (13.3) is declared in Info.plist instead, which leaves it alone.
 tauri = { version = "~2.12.7", features = ["macos-proxy"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

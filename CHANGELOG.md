@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Dirac talks to Matrix through a new engine built on the Matrix Rust SDK. On the web it runs once for all open tabs, so a second tab opens at once and stays in step with the first.
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.
+- The macOS app requires macOS 13.3 or later.
 - With Dirac open in several tabs, a message is announced once, by the tab in front, instead of once per tab.
 - The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port.
 - Single sign-on in the desktop and Android apps happens in your web browser, which hands you back to the app once you are signed in.

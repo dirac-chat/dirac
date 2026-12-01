@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  The oldest macOS the app runs on. The web client needs the WebKit of
+	  Safari 16.4 (regular expression lookbehind, and the build's browser
+	  target), which WKWebView gets with macOS 13.3. Tauri merges this file
+	  over the Info.plist it generates, so this key replaces the one it derives
+	  from bundle.macOS.minimumSystemVersion in tauri.conf.json. That setting
+	  stays at 10.13 on purpose: it is also the deployment target the app is
+	  linked for (see the macos-proxy note in Cargo.toml).
+	-->
+	<key>LSMinimumSystemVersion</key>
+	<string>13.3</string>
+</dict>
+</plist>
