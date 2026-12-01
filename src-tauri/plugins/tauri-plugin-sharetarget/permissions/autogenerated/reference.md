@@ -7,6 +7,7 @@ Default permissions for the plugin
 - `allow-ping`
 - `allow-registerListener`
 - `allow-pop-share-queue`
+- `allow-copy-share`
 
 ## Permission Table
 
@@ -16,6 +17,32 @@ Default permissions for the plugin
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`sharetarget:allow-copy-share`
+
+</td>
+<td>
+
+Enables the copy_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`sharetarget:deny-copy-share`
+
+</td>
+<td>
+
+Denies the copy_share command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
