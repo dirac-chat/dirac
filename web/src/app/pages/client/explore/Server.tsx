@@ -452,7 +452,9 @@ export function PublicRooms() {
       if (sParams[key] === undefined) delete sParams[key];
     });
     const path = withSearchParam(getExploreServerPath(server), sParams);
-    navigate(path);
+    // The router applies navigations in a transition, which would leave the
+    // previous results on screen for a moment after a search or a page change.
+    navigate(path, { flushSync: true });
   };
 
   const paginateBack = () => {
