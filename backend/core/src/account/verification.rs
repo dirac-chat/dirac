@@ -9,7 +9,9 @@
 
 use std::{
     collections::HashSet,
+    pin::pin,
     sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
 };
 
 use dirac_protocol::{
@@ -22,7 +24,7 @@ use dirac_protocol::{
         UserVerification, Verification, VerificationEmoji, VerificationParams, VerificationPhase,
     },
 };
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Client, Room,
     encryption::verification::{
@@ -42,6 +44,7 @@ use matrix_sdk::{
             },
         },
     },
+    sleep::sleep,
 };
 use tokio::sync::watch;
 
@@ -65,6 +68,8 @@ macro_rules! other_device {
 /// for a request to the account. A request is answered within minutes, so
 /// it is among the last few.
 const LOOK_BACK: u16 = 20;
+/// How long a request found that way waits at most for the next sync.
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// Whether the event is a request to verify the account, sent by another
 /// user.
@@ -268,15 +273,7 @@ impl Verifications {
         // A request the sync brings again, long after it was answered or gave
         // up, is not asked anew.
         if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
-            let followed = self
-                .flow
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|flow| flow.request.flow_id() == request.flow_id());
-            if !followed {
-                self.follow(request, true, false);
-            }
+            self.follow(request, true, false);
         }
     }
 
@@ -304,14 +301,23 @@ impl Verifications {
             if !is_request_to(client, message) {
                 continue;
             }
+            let mut synced = client.subscribe_to_all_room_updates();
             let taken = client
                 .encryption()
                 .receive_room_verification_event(room.room_id(), &event)
                 .await;
-            match taken {
-                Ok(()) => self.take_room_request(client, message).await,
-                Err(error) => tracing::debug!(%error, "could not take in a request"),
+            if let Err(error) = taken {
+                tracing::debug!(%error, "could not take in a request");
+                continue;
             }
+            // Answered before the sync that brought the join is through, the
+            // replies wait for the account's own keys to be fetched again,
+            // five seconds each. Where the sync brings the request too, it
+            // is followed from there.
+            let next_sync = pin!(synced.recv());
+            let at_most = pin!(sleep(SETTLE));
+            future::select(next_sync, at_most).await;
+            self.take_room_request(client, message).await;
         }
     }
 
@@ -323,6 +329,15 @@ impl Verifications {
             // A verification the user is in the middle of is not pushed
             // aside by another device, or another user, asking.
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
+                return;
+            }
+            // The sync and the look through a joined room's latest events
+            // can both bring the same request; it is followed once.
+            if incoming
+                && flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.request.flow_id() == request.flow_id())
+            {
                 return;
             }
             *flow = Some(Flow {
