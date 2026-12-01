@@ -23,6 +23,8 @@ Every account has a *slot*, a random name that is fixed before login. It names t
 
 Run them in this directory. The app shell (`src-tauri`) builds `host-tauri` with the toolchain of the repository root, which must stay the same version as this one's. On Linux, `host-tauri` needs the GTK and WebKitGTK development packages that Tauri needs (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`).
 
+The web package's module ships without the names of its functions, which would be nearly half of it. A panic in the browser still logs its message and where in the source it happened, but the stack trace shows `wasm-function[N]` in place of each name. A `--fast` build keeps the names. The function numbers are the same in a build of the same commit with names, so such a build can read a trace from the shipped module. The build fails when the shipped module is over 24 MiB, a little under the 25 MiB that Cloudflare Workers, where the web client is deployed, accepts for one file.
+
 ## Live tests
 
 `core/tests/live.rs` drives the backend against a real homeserver the way the UI would. The tests do nothing unless both variables are set:

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cliVersion, lockedVersion } from './build-backend-web.mjs';
+import { cliVersion, lockedVersion, SHIPPED_LIMIT, sizeProblem } from './build-backend-web.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -33,4 +33,15 @@ test('reads the version the command reports', () => {
 test('the backend lock file names a wasm-bindgen version', () => {
   const lock = readFileSync(join(repoRoot, 'backend/Cargo.lock'), 'utf8');
   assert.match(lockedVersion(lock, 'wasm-bindgen'), /^\d+\.\d+\.\d+$/);
+});
+
+test('the shipped module stays under what the web deployment accepts', () => {
+  const cloudflare = 25 * 1024 * 1024;
+  assert.ok(SHIPPED_LIMIT < cloudflare);
+  assert.equal(sizeProblem(SHIPPED_LIMIT), undefined);
+  assert.equal(sizeProblem(15_503_440), undefined);
+  const problem = sizeProblem(29_252_992);
+  assert.match(problem, /27\.90 MiB \(29252992 bytes\), over the 24\.00 MiB/);
+  assert.match(problem, /Cloudflare Workers, which refuses any file over 25 MiB/);
+  assert.match(sizeProblem(SHIPPED_LIMIT + 1), /over the 24\.00 MiB/);
 });
