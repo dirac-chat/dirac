@@ -1506,7 +1506,12 @@ cancelReason?: string,
 /**
  * Whether it was this device that cancelled.
  */
-cancelledHere: boolean, };
+cancelledHere: boolean, 
+/**
+ * Whether it was cancelled because the keys compared did not match what
+ * the devices know: someone may stand between the two sides.
+ */
+keysMismatched: boolean, };
 
 /**
  * One of the seven emoji both devices show.

@@ -37,7 +37,10 @@ use matrix_sdk::{
         OwnedEventId, OwnedUserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
-            key::verification::{VerificationMethod, request::ToDeviceKeyVerificationRequestEvent},
+            key::verification::{
+                VerificationMethod, cancel::CancelCode,
+                request::ToDeviceKeyVerificationRequestEvent,
+            },
             room::{
                 member::{MembershipChange, OriginalSyncRoomMemberEvent},
                 message::{MessageType, OriginalSyncRoomMessageEvent},
@@ -366,6 +369,7 @@ impl Verifications {
             decimals: None,
             cancel_reason: None,
             cancelled_here: false,
+            keys_mismatched: false,
         }));
 
         let this = self.clone();
@@ -637,9 +641,24 @@ impl Verifications {
         }
     }
 
-    /// Reports a verification done, once: both the request and the QR code
-    /// say so.
+    /// Reports a verification done, once, and only when a method it went by
+    /// says so: the request, the comparison and the QR code each call this
+    /// when they end, but only a method knows that what it verified is
+    /// stored, so a method's word alone decides.
     fn finish(&self, request: &VerificationRequest) {
+        let verified = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|flow| flow.request.flow_id() == request.flow_id())
+            .is_some_and(|flow| {
+                flow.sas.as_ref().is_some_and(|sas| sas.is_done())
+                    || flow.qr.as_ref().is_some_and(|(_, qr)| qr.is_done())
+            });
+        if !verified {
+            return;
+        }
         let finished = self.update(request, |v| {
             v.phase = VerificationPhase::Done;
             v.qr_code = None;
@@ -712,6 +731,7 @@ fn cancelled(verification: &mut Verification, info: &CancelInfo) {
     verification.phase = VerificationPhase::Cancelled;
     verification.cancel_reason = Some(info.reason().to_owned());
     verification.cancelled_here = info.cancelled_by_us();
+    verification.keys_mismatched = *info.cancel_code() == CancelCode::KeyMismatch;
 }
 
 impl Active {

@@ -1923,6 +1923,10 @@ async fn a_new_device_is_verified_by_another() {
     third_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&third_dir);
 
+    // A code of this verification that names other keys ends it on both
+    // devices, which say why, rather than waiting for another code.
+    refuse_a_forged_qr_code((&mut first, first_flow), (&mut second, second_flow), &ivan).await;
+
     // A request that is turned down says so on both devices.
     first
         .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
@@ -2000,6 +2004,85 @@ fn scan(code: &serde_json::Value) -> Vec<u8> {
     let mut data = Vec::new();
     grids[0].decode_to(&mut data).expect("a readable code");
     data
+}
+
+/// The scanner asks, and scans the shower's code with one byte of its first
+/// key changed, as a device standing between the two would show it.
+async fn refuse_a_forged_qr_code(
+    (shower, shower_flow): (&mut Ui, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    scanner
+        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .await;
+    let flow_id = scanner
+        .wait(scanner_flow, "the forged request to be out", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == false)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    shower
+        .wait(shower_flow, "the forged request to arrive", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["incoming"] == true).then_some(())
+        })
+        .await;
+    shower
+        .request::<p::VerificationAccept>(
+            Some(ivan),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    let code = shower
+        .wait(shower_flow, "the code to forge", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "ready")
+                .then(|| r.value.get("qrCode").cloned())
+                .flatten()
+        })
+        .await;
+    scanner
+        .wait(scanner_flow, "the scanner to offer scanning", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["canScan"] == true).then_some(())
+        })
+        .await;
+
+    // "MATRIX", the version, the mode, the flow's length and the flow come
+    // before the first key.
+    let mut data = scan(&code);
+    let flow_length = u16::from_be_bytes([data[8], data[9]]) as usize;
+    data[10 + flow_length] ^= 1;
+    let refused = scanner
+        .try_request::<p::VerificationScan>(
+            Some(ivan),
+            ScanVerificationParams {
+                flow_id: flow_id.clone(),
+                data,
+            },
+        )
+        .await
+        .expect_err("a code with other keys");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+
+    let mismatched = |here: bool| {
+        let flow_id = flow_id.clone();
+        move |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "cancelled"
+                && r.value["cancelledHere"] == here
+                && r.value["keysMismatched"] == true)
+                .then_some(())
+        }
+    };
+    scanner
+        .wait(scanner_flow, "the scanner to stop", mismatched(true))
+        .await;
+    shower
+        .wait(shower_flow, "the shower to be told", mismatched(false))
+        .await;
 }
 
 /// Two devices of the account that can both scan verify each other, and the

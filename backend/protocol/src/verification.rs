@@ -106,6 +106,10 @@ pub struct Verification {
     /// Whether it was this device that cancelled.
     #[serde(default)]
     pub cancelled_here: bool,
+    /// Whether it was cancelled because the keys compared did not match what
+    /// the devices know: someone may stand between the two sides.
+    #[serde(default)]
+    pub keys_mismatched: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

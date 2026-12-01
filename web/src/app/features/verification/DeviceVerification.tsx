@@ -134,8 +134,14 @@ export function DeviceVerification() {
 
   if (!verification || !flowId || dismissed === flowId) return null;
   if (!live && seen !== flowId) return null;
-  // Turned down or given up here: there is nothing to tell the user.
-  if (verification.phase === 'cancelled' && verification.cancelledHere) return null;
+  // Turned down or given up here: there is nothing to tell the user. Keys
+  // that did not match are told, whichever side noticed.
+  if (
+    verification.phase === 'cancelled' &&
+    verification.cancelledHere &&
+    !verification.keysMismatched
+  )
+    return null;
 
   const { phase, incoming, qrCode, scanned } = verification;
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
@@ -380,7 +386,23 @@ export function DeviceVerification() {
           </Button>
         </>
       )}
-      {phase === 'cancelled' && (
+      {phase === 'cancelled' && verification.keysMismatched && (
+        <>
+          <Text size="T300">
+            {otherUser
+              ? `The keys of ${other} did not match the ones in the code, so the verification was stopped.`
+              : 'The keys of the other device did not match the ones in the code, so the verification was stopped.'}
+          </Text>
+          <Text size="T300">
+            Someone may be standing between you. Do not trust{' '}
+            {otherUser ? 'this user' : 'that device'} until you know why, and try again in person.
+          </Text>
+          <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+            <Text size="B400">Close</Text>
+          </Button>
+        </>
+      )}
+      {phase === 'cancelled' && !verification.keysMismatched && (
         <>
           <Text size="T300">
             {otherUser
