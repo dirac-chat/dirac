@@ -341,11 +341,16 @@ const run = async () => {
       return invoke(cmd, args, options);
     };
   });
-  await phone.shell(
+  const shareStarted = await phone.shell(
     `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
   );
+  console.log(`share intent: ${shareStarted.toString().trim()}`);
   const picker = page.getByText('Share', { exact: true }).first();
-  await picker.waitFor(PATIENCE);
+  await picker.waitFor(PATIENCE).catch(async (error) => {
+    const log = await phone.shell('logcat -d -s ShareTarget:* chromium:*');
+    console.log(`share log: ${log.toString().split('\n').slice(-30).join(' | ')}`);
+    throw error;
+  });
   await page.getByText('Talk', { exact: true }).last().click();
   await page.getByText(sharedName).first().waitFor(PATIENCE);
   await page.locator('[data-editable-name="RoomInput"]').click();
