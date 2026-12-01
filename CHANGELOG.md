@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Cancelling a file while it is being prepared no longer lets it be sent anyway. If a message was already on its way when you pressed Cancel, Dirac says so, and the message shows as sent with its usual Delete.
 - With two accounts on the same homeserver, the preview of a file that is not uploaded yet shows in each account.
 - The desktop and Android apps no longer keep a copy of a file that is waiting to be uploaded in their media cache.
+- If Dirac closes or loses its connection while it resets device verification, it finishes the reset as soon as your homeserver has taken it, also after a restart. Before, none of your devices could verify others after that.
 
 ## [v1.9.3] - 2026-10-02
 

@@ -186,8 +186,11 @@ impl Active {
             Some(handle) => match self.confirm_reset(&handle, asker).await {
                 Ok(()) => None,
                 Err(error) => {
-                    // The SDK stores the new identity only once the
-                    // homeserver has taken it; this device keeps the old one.
+                    // Our SDK fork keeps the new identity aside until the
+                    // homeserver takes it. Canceling forgets it, unless an
+                    // upload failed in a way the homeserver may still take
+                    // it; the SDK then commits it once the homeserver serves
+                    // it, after a restart too.
                     handle.cancel().await;
                     Some(error)
                 }
