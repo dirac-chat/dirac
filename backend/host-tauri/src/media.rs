@@ -47,8 +47,11 @@ const CACHED_BYTES: usize = 256 * 1024 * 1024;
 /// homeserver again, and a video that plays asks for it over and over.
 const LARGE_BODY: usize = 20 * 1024 * 1024;
 /// How long an answer may take where the webview gives up on it. Android's
-/// webview waits for a custom scheme's answer on a thread of its own, and
-/// wry aborts the whole app when none has come after 10 s.
+/// webview waits for a custom scheme's answer on a thread of its own; when
+/// none has come after 30 s, wry hands it no answer at all and the webview
+/// asks the network for the address instead, which fails with no retry.
+/// Answering well before that keeps the webview's thread free and lets the
+/// page ask again for a file that is still being fetched.
 pub(crate) const ANSWER_WITHIN: Option<Duration> = if cfg!(target_os = "android") {
     Some(Duration::from_secs(8))
 } else {

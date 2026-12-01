@@ -76,10 +76,10 @@ export const isNativeMediaSrc = (src: string): boolean => {
 const NATIVE_PATIENCE_MS = 10 * 60_000;
 
 /**
- * `fetch` for the apps' backend. On Android the backend has to answer within
- * a few seconds (the webview aborts the app otherwise), so a file it is still
- * fetching gets a 503 that says when to ask again; this asks again until the
- * file is there. Anything else is answered as it is.
+ * `fetch` for the apps' backend. On Android the backend answers within a few
+ * seconds (the webview gives up on a slow answer and the request fails), so a
+ * file it is still fetching gets a 503 that says when to ask again; this asks
+ * again until the file is there. Anything else is answered as it is.
  */
 export const fetchNative = async (
   src: string,
