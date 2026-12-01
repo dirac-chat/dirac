@@ -73,6 +73,73 @@ struct Event {
 /// event is tried again for a while, off the sync's own path, and passed on
 /// once it can be read. One that cannot be read tells the rules nothing, and
 /// nobody is told.
+/// Takes each sync's rooms from the SDK in order with the sync itself, and
+/// hands on those of every sync after the first of the run: the first brings
+/// what happened while the app was closed, which the counts tell about, and
+/// announcing every event of it would not.
+///
+/// The SDK sends a sync's rooms on, then calls the handlers of the sync's
+/// events, and only then moves the room list on from its state before the
+/// sync, all in the task that syncs. A handler of timeline events sees the
+/// state from before its own sync, so the rooms it takes in at that moment
+/// (its own sync's, and those of earlier syncs without timeline events, which
+/// have nothing to announce) belong to the first sync exactly when the room
+/// list had not synced yet. Rooms waiting in a channel and a state watched
+/// apart could be taken in either order.
+pub(super) fn live_updates(
+    client: &matrix_sdk::Client,
+    states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
+    matrix_sdk::event_handler::EventHandlerHandle,
+) {
+    let updates = Arc::new(std::sync::Mutex::new(
+        client.subscribe_to_all_room_updates(),
+    ));
+    let states = Arc::new(states);
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
+        let live = super::session::has_synced(&states.get());
+        take_sent(&mut updates.lock().unwrap(), live, &sender);
+        std::future::ready(())
+    });
+    (receiver, handle)
+}
+
+/// Takes the rooms sent so far, and hands on those with timeline events when
+/// `live`.
+fn take_sent(
+    updates: &mut broadcast::Receiver<RoomUpdates>,
+    live: bool,
+    sender: &tokio::sync::mpsc::UnboundedSender<RoomUpdates>,
+) {
+    loop {
+        match updates.try_recv() {
+            Ok(rooms) if live && rooms.joined.values().any(|u| !u.timeline.events.is_empty()) => {
+                let _ = sender.send(rooms);
+            }
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// Announces what the syncs after the first bring (`live_updates`), for as
+/// long as the account runs.
+pub(super) async fn announce_task(
+    active: Arc<Active>,
+    mut live: tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
+    handle: matrix_sdk::event_handler::EventHandlerHandle,
+) {
+    let _guard = active.client.event_handler_drop_guard(handle);
+    while let Some(updates) = live.recv().await {
+        // The names the rules read may have changed with these rooms: the
+        // sync task forgets them too, but this may come first.
+        super::unread::forget_renamed(&active, &updates);
+        announce(&active, &updates).await;
+    }
+}
+
 pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
     for (room_id, update) in &updates.joined {
         if update.timeline.events.is_empty() {
@@ -446,7 +513,7 @@ impl Active {
 
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {
         emitter.snap(&None::<Notification>);
-        // Nothing of the first sync is announced (see `unread::sync_task`),
+        // Nothing of the first sync is announced (see `live_updates`),
         // and nothing after it is missed: the feed is listened to before the
         // wait, and keeps what comes meanwhile.
         let mut feed = self.notifications.subscribe();
@@ -463,9 +530,53 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::{
+        deserialized_responses::TimelineEvent,
+        ruma::{owned_room_id, serde::Raw},
+        sync::{JoinedRoomUpdate, RoomUpdates},
+    };
     use serde_json::json;
 
-    use super::is_mute;
+    use super::{is_mute, take_sent};
+
+    fn rooms(body: &str) -> RoomUpdates {
+        let event = json!({
+            "type": "m.room.message", "event_id": format!("${body}:example.org"),
+            "sender": "@writer:example.org", "origin_server_ts": 1,
+            "content": { "msgtype": "m.text", "body": body },
+        });
+        let mut update = JoinedRoomUpdate::default();
+        update.timeline.events = vec![TimelineEvent::from_plaintext(
+            Raw::from_json_string(event.to_string()).unwrap(),
+        )];
+        let mut rooms = RoomUpdates::default();
+        rooms
+            .joined
+            .insert(owned_room_id!("!room:example.org"), update);
+        rooms
+    }
+
+    #[test]
+    fn only_the_syncs_after_the_first_are_handed_on() {
+        let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        // The first sync's rooms, then its handlers, while the room list has
+        // not synced: nothing is handed on, however late the rest comes.
+        updates.send(rooms("while away")).unwrap();
+        updates.send(RoomUpdates::default()).unwrap();
+        take_sent(&mut receiver, false, &sender);
+        // The second sync's handlers see the room list synced.
+        updates.send(rooms("news")).unwrap();
+        take_sent(&mut receiver, true, &sender);
+        let handed = live.try_recv().unwrap();
+        let event = &handed.joined.values().next().unwrap().timeline.events[0];
+        assert_eq!(event.event_id().unwrap().as_str(), "$news:example.org");
+        assert!(live.try_recv().is_err());
+        // Rooms without timeline events have nothing to announce.
+        updates.send(RoomUpdates::default()).unwrap();
+        take_sent(&mut receiver, true, &sender);
+        assert!(live.try_recv().is_err());
+    }
 
     #[test]
     fn only_the_standard_mute_of_the_room_is_a_mute() {

@@ -490,10 +490,8 @@ impl Inner {
             .await
             .context("setting up the room list")?;
 
-        // What the push rules make of each synced event is handed to the
-        // UIs that listen for notifications.
         // The events of each sync that notify by the rules are handed to
-        // the UIs that listen (`unread::sync_task`).
+        // the UIs that listen (`notifications::announce_task`).
         let notifications = notifications::feed();
 
         let devices_changed = tokio::sync::broadcast::channel(8).0;
@@ -532,11 +530,18 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
-        // The homeserver's counts are taken in from the first sync on.
+        // The homeserver's counts are taken in from the first sync on, and
+        // what comes after it is announced.
         active.keep(spawn(super::unread::sync_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
-            active.sync.room_list_service().state(),
+        )));
+        let (live, handle) =
+            notifications::live_updates(&client, active.sync.room_list_service().state());
+        active.keep(spawn(notifications::announce_task(
+            active.clone(),
+            live,
+            handle,
         )));
         active.sync.start().await;
 

@@ -1837,32 +1837,10 @@ impl Chases {
 /// Takes in the homeserver's counts that each sync brings, for as long as
 /// the account runs. `updates` is subscribed to before the sync starts, so
 /// that no sync is missed.
-///
-/// The first sync of a run brings what happened while the app was closed:
-/// the counts tell about that, and announcing every event of it would not.
-/// `states`, subscribed to before the sync starts too, tells when it has
-/// been applied: the SDK sends a sync's rooms before it moves the room list
-/// on from its first state, so the rooms waiting here when the move shows
-/// are the first sync's, and everything after it is news.
-pub(super) async fn sync_task(
-    active: Arc<Active>,
-    mut updates: broadcast::Receiver<RoomUpdates>,
-    mut states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
-) {
+pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
     let chases = &active.chases;
-    let mut live = super::session::has_synced(&states.get());
     loop {
-        let received = tokio::select! {
-            // The rooms already sent go first.
-            biased;
-            received = updates.recv() => received,
-            state = states.next(), if !live => {
-                // A room list that is gone has nothing more to wait for.
-                live = state.is_none_or(|state| super::session::has_synced(&state));
-                continue;
-            }
-        };
-        match received {
+        match updates.recv().await {
             // Syncs of the encryption, which carry no rooms, do not count.
             Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
             Ok(updates) => {
@@ -1881,9 +1859,6 @@ pub(super) async fn sync_task(
                         .unwrap_or_default()
                 });
                 let _ = chases.synced.send(Some(touched));
-                if live {
-                    super::notifications::announce(&active, &updates).await;
-                }
             }
             Err(RecvError::Lagged(_)) => {
                 // What the missed syncs said is not known: the counts taken
@@ -1900,7 +1875,7 @@ pub(super) async fn sync_task(
 
 /// Forgets the account's display name in the rooms where a sync brought a
 /// member event of the account, so that the rules read the new one.
-fn forget_renamed(active: &Active, updates: &RoomUpdates) {
+pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
     let own = active.user_id.as_str();
     for (room_id, update) in &updates.joined {
         let state = match &update.state {
