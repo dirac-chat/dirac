@@ -46,7 +46,7 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-window-state = "2.5.0"
 # Resolves the desktop-settings path before the Tauri app exists (the webview
 # proxy must be in the window config prior to build). Same version tauri uses.
-dirs = "6"
+dirs = "7"
 
 # This section must stay macOS-only additions to `tauri` features; any plugin
 # placed here silently drops out of the Windows/Linux dependency graph.
