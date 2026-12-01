@@ -274,6 +274,14 @@ const answerSaveDialog = async (path) => {
     },
     { ...PATIENCE, what: 'the Save dialog' }
   );
+  // The dialog closes on the key press, and xdotool can stop at the vanished
+  // window before it lets the key go: the display then repeats the key, and
+  // a stuck Escape closes every dialog the suite opens later.
+  try {
+    execFileSync(xdotool, ['keyup', 'Escape', 'Return', 'ctrl', 'a'], { stdio: 'ignore' });
+  } catch {
+    // Nothing was held.
+  }
 };
 
 /** The files in the download folder. */
@@ -416,7 +424,8 @@ const run = async () => {
   );
 
   // A picture loads through the backend's media scheme.
-  const picture = await friend.upload(png(64, [200, 80, 40]));
+  const sunsetPng = png(64, [200, 80, 40]);
+  const picture = await friend.upload(sunsetPng);
   await friend.sendEvent(talk, 'm.room.message', {
     msgtype: 'm.image',
     body: 'sunset.png',
@@ -565,8 +574,12 @@ const run = async () => {
   // name is one file name in the download folder, the download command
   // takes only the app's media addresses, and only a finished download is
   // saved.
+  const [, pictureServer] = picture.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+  const pictureSrc = `${mediaBase}${encodeURIComponent(
+    me.userId
+  )}/download/${pictureServer}/${pictureId}`;
   const commands = await session.executeAsync(
-    `const done = arguments[0];
+    `const [pictureSrc, done] = arguments;
      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
      const outcome = (p) => p.then((v) => 'allowed: ' + JSON.stringify(v), (e) => 'refused: ' + String(e));
      (async () => {
@@ -575,27 +588,48 @@ const run = async () => {
          saved: await outcome(invoke('plugin:dirac-host-tauri|save', {
            staged: staged.id, name: '../../../escaped/recovery-key.txt', destination: 'downloads',
          })),
-         download: await outcome(invoke('plugin:dirac-host-tauri|download', {
-           id: 'probe-1', src: 'file:///etc/hostname',
-           progress: '__CHANNEL__:' + transformCallback(() => {}),
+         begin: await outcome(invoke('plugin:dirac-host-tauri|begin_download', {
+           src: 'file:///etc/hostname',
+         })),
+         thumbnail: await outcome(invoke('plugin:dirac-host-tauri|begin_download', {
+           src: pictureSrc.replace('/download/', '/thumbnail/') + '?width=8&height=8',
+         })),
+         handle: await invoke('plugin:dirac-host-tauri|begin_download', { src: pictureSrc }),
+         guessed: await outcome(invoke('plugin:dirac-host-tauri|download', {
+           id: 'probe-1', progress: '__CHANNEL__:' + transformCallback(() => {}),
          })),
          unknown: await outcome(invoke('plugin:dirac-host-tauri|save', {
            id: 'probe-2', name: 'x.txt', destination: 'downloads',
          })),
        };
-     })().then(done, (e) => done({ error: String(e) }));`
+     })().then(done, (e) => done({ error: String(e) }));`,
+    pictureSrc
   );
   console.log(`save commands: ${JSON.stringify(commands)}`);
   assert.equal(commands.saved, 'allowed: "saved"');
   assert.deepEqual(downloaded(), ['recovery-key.txt']);
   assert.equal(readFileSync(join(downloads, 'recovery-key.txt'), 'utf8'), 'a recovery key');
-  assert.match(commands.download, /^refused: only the app's own media addresses/);
+  assert.match(commands.begin, /^refused: only the app's own media addresses/);
+  assert.match(commands.thumbnail, /^refused: only whole files/);
+  assert.match(commands.handle, /^[A-Za-z0-9]{32}$/);
+  assert.match(commands.guessed, /^refused: no download probe-1/);
   assert.match(commands.unknown, /^refused: no download probe-2/);
 
   // In the "default" mode the file goes into the download folder without a
   // dialog, under a name no other file there has.
   await setSaveMode('default');
   await waitFor(`[data-room-id="${talk}"]`);
+  // A handle is good for the page that made it alone: after the reload it
+  // downloads nothing.
+  const stale = await session.executeAsync(
+    `const [handle, done] = arguments;
+     const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+     invoke('plugin:dirac-host-tauri|download', {
+       id: handle, progress: '__CHANNEL__:' + transformCallback(() => {}),
+     }).then((v) => done('allowed: ' + JSON.stringify(v)), (e) => done('refused: ' + String(e)));`,
+    commands.handle
+  );
+  assert.match(stale, /^refused: no download/);
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
   await eventually(() => timelineHas('field-notes.txt'), { what: 'the sent file' });
   await clickDownload('field-notes.txt');
@@ -607,6 +641,48 @@ const run = async () => {
   ['field-notes.txt', 'field-notes (2).txt'].forEach((name) => {
     assert.equal(sha256(readFileSync(join(downloads, name))), sha256(content), name);
   });
+
+  // The picture viewer saves the whole picture it shows. Its Download control
+  // is an icon on narrow windows and a chip beside the gallery toggle on wide
+  // ones; the toggle exists only in the viewer. The click is repeated until
+  // the viewer is open, since the picture may still be loading.
+  const viewerDownload = await eventually(
+    () =>
+      js(
+        `const icon = document.querySelector('button[aria-label="Download image"]');
+         if (icon) return icon;
+         const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
+           /^(Hide|Show) Gallery$/.test(b.innerText.trim())
+         );
+         for (let box = toggle?.parentElement; box; box = box.parentElement) {
+           const chip = Array.from(box.querySelectorAll('button')).find(
+             (b) => b.innerText.trim() === 'Download'
+           );
+           if (chip) return chip;
+         }
+         const img = Array.from(document.querySelectorAll('[data-testid="timeline"] img[alt="sunset.png"]')).pop();
+         if (img) {
+           img.scrollIntoView({ block: 'center' });
+           img.click();
+         }
+         return null;`
+      ),
+    { ...PATIENCE, what: "the viewer's Download control" }
+  );
+  await session.click(elementId(viewerDownload));
+  const sunsetSaved = await eventually(
+    () => downloaded().find((name) => name.startsWith('sunset')),
+    { ...PATIENCE, what: 'the picture saved from the viewer' }
+  );
+  assert.equal(
+    sha256(readFileSync(join(downloads, sunsetSaved))),
+    sha256(sunsetPng),
+    'the picture saved from the viewer'
+  );
+  await js('location.reload()');
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  await eventually(() => timelineHas('field-notes.txt'), { what: 'the room again' });
 
   // An empty file is sent too; Synapse refuses an upload without a length.
   const blank = join(files, 'empty-note.txt');
@@ -693,6 +769,52 @@ const run = async () => {
     }
   }
   await shot('5-encrypted');
+
+  // Recovery is set up, and its key saved with the dialog's Download
+  // button.
+  await click('[data-testid="recovery-tab"][data-need="setup"]');
+  await clickText('[data-testid="recovery-dialog"] button', 'Continue');
+  await waitFor('[data-testid="recovery-key"]');
+  await clickText('[data-testid="recovery-dialog"] *', 'Show');
+  const recoveryKey = await eventually(
+    () =>
+      js(
+        `const key = document.querySelector('[data-testid="recovery-key"]').innerText.trim();
+         return /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/.test(key) ? key : null`
+      ),
+    { what: 'the recovery key shown' }
+  );
+  const keysBefore = downloaded();
+  await clickText('[data-testid="recovery-dialog"] button', 'Download');
+  const recoverySaved = await eventually(
+    () => downloaded().find((name) => !keysBefore.includes(name)),
+    { ...PATIENCE, what: 'the recovery key saved' }
+  );
+  assert.match(recoverySaved, /^recovery-key \(\d+\)\.txt$/);
+  assert.equal(readFileSync(join(downloads, recoverySaved), 'utf8'), recoveryKey);
+  await clickText('[data-testid="recovery-dialog"] button', 'I Have Saved It');
+  await eventually(
+    () => js(`return document.querySelector('[data-testid="recovery-dialog"]') ? null : true`),
+    { ...PATIENCE, what: 'the recovery dialog to close' }
+  );
+
+  // The room keys are exported to a file with a passphrase.
+  await click('[data-testid="account-tab"]');
+  await clickText('button', 'Devices');
+  await waitFor('[data-testid="local-backup"]');
+  await clickText('[data-testid="local-backup"] button', 'Expand');
+  await waitFor('input[name="passwordInput"]');
+  await typeInto('input[name="passwordInput"]', 'a passphrase for the file');
+  await typeInto('input[name="confirmPasswordInput"]', 'a passphrase for the file');
+  await clickText('[data-testid="local-backup"] button', 'Export');
+  const exported = await eventually(
+    () => (downloaded().includes('dirac-keys.txt') ? 'dirac-keys.txt' : undefined),
+    { ...PATIENCE, what: 'the exported keys' }
+  );
+  assert.match(
+    readFileSync(join(downloads, exported), 'utf8'),
+    /^-----BEGIN MEGOLM SESSION DATA-----/
+  );
 
   // A reload attaches the page again; the session and the lists are there.
   await js('location.reload()');

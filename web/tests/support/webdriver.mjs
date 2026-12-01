@@ -12,6 +12,11 @@ export const webdriver = (origin) => {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      // A page that stops answering fails the step instead of the whole run
+      // waiting forever.
+      signal: AbortSignal.timeout(180_000),
+    }).catch((error) => {
+      throw new Error(`${method} ${path}: ${error.message}`);
     });
     const json = await response.json();
     if (!response.ok || json.value?.error) {
