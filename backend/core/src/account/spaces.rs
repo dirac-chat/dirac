@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use dirac_protocol::rooms::{MarkRoomReadParams, SpaceChild, SpaceNode};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    rooms::{MarkRoomReadParams, SpaceChild, SpaceNode},
+};
 use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
-    latest_events::LatestEventValue,
-    room::Receipts,
+    room::{MessagesOptions, Receipts},
     ruma::{OwnedRoomId, events::StateEventType},
 };
 use serde_json::Value;
@@ -20,6 +22,9 @@ use crate::{
     error::{Context, Result},
     util::{KeyedDiffer, raw_value},
 };
+
+/// How many of a room's newest events marking it as read fetches.
+const NEWEST_PAGE: u16 = 20;
 
 /// One `m.space.child` event as a child, or nothing when the event does not
 /// list one: a child without servers to reach it through has been removed.
@@ -156,41 +161,51 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let cache = crate::util::room_event_cache(&room).await;
-        // The receipt goes on the newest event held, thread replies included:
-        // a receipt for the room as a whole marks everything before it read,
-        // its threads too, as other clients mark a room read. A threaded
-        // receipt for each thread is not sent: Continuwuity keeps one
-        // receipt per user and would let the last of them replace this one.
-        // The room's latest event is worked out after a sync has been taken
-        // in and can still be the one before; it is the fallback only.
-        let (newest, newest_in_room) = match &cache {
-            Some((cache, _)) => (
-                unread::newest_held(cache).await,
-                unread::newest_in_room(cache).await,
-            ),
-            None => (None, None),
-        };
-        let latest = newest.or_else(|| match room.latest_event() {
-            LatestEventValue::Remote(event) => event.event_id().map(ToOwned::to_owned),
-            LatestEventValue::LocalHasBeenSent { event_id, .. } => Some(event_id),
-            _ => None,
-        });
-        if let Some(latest) = latest {
-            // The fully-read marker is where the room's own timeline was read
-            // to, which a thread reply is not part of.
-            let receipts = match newest_in_room {
-                Some(event_id) => Receipts::new().fully_read_marker(event_id),
-                None => Receipts::new(),
-            };
-            let receipts = if params.private {
-                receipts.private_read_receipt(latest)
-            } else {
-                receipts.public_read_receipt(latest)
-            };
-            room.send_multiple_receipts(receipts)
-                .await
-                .context("marking the room as read")?;
+        // The marks go on the homeserver's newest events, not on the newest
+        // held: the event cache can still be taking in the sync that made the
+        // room unread, and on a device that never opened the room it can hold
+        // nothing yet. A threaded receipt for each thread is not sent:
+        // Continuwuity keeps one receipt per user and would let the last of
+        // them replace this one.
+        let mut options = MessagesOptions::backward();
+        options.limit = NEWEST_PAGE.into();
+        let newest = room
+            .messages(options)
+            .await
+            .context("fetching the room's newest events")?;
+        let (receipt, mut fully_read) = unread::read_marks(&newest.chunk);
+        if fully_read.is_none()
+            && let Some((cache, _)) = crate::util::room_event_cache(&room).await
+        {
+            // Only thread replies lately: the room's own last message is
+            // further back.
+            fully_read = unread::newest_in_room(&cache).await;
+        }
+        match receipt {
+            Some(receipt) => {
+                let receipts = match fully_read {
+                    Some(event_id) => Receipts::new().fully_read_marker(event_id),
+                    None => Receipts::new(),
+                };
+                let receipts = if params.private {
+                    receipts.private_read_receipt(receipt)
+                } else {
+                    receipts.public_read_receipt(receipt)
+                };
+                room.send_multiple_receipts(receipts)
+                    .await
+                    .context("marking the room as read")?;
+            }
+            // Never reported as done while the room still counts as unread.
+            None if room.num_unread_messages() > 0
+                || room.unread_notification_counts().notification_count > 0 =>
+            {
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    "the homeserver has no event of the room to mark as read",
+                ));
+            }
+            None => {}
         }
         if room.is_marked_unread() {
             room.set_unread_flag(false)

@@ -267,15 +267,6 @@ fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
     OwnedEventId::try_from(relation.event_id.as_deref()?).ok()
 }
 
-/// The newest event held in memory, thread replies included.
-pub(crate) async fn newest_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
-    cache
-        .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
-        .await
-        .ok()
-        .flatten()
-}
-
 /// The newest event of the room's own timeline held in memory, thread
 /// replies left out.
 async fn newest_in_room_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
@@ -290,6 +281,28 @@ async fn newest_in_room_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
         .await
         .ok()
         .flatten()
+}
+
+/// Where marking a room as read puts its marks, from the room's events newest
+/// first: the read receipt on the newest event, thread replies included (a
+/// receipt for the room as a whole marks everything before it read, its
+/// threads too, as other clients mark a room read), and the fully-read marker
+/// on the newest event of the room's own timeline, which a thread reply is not
+/// part of.
+pub(crate) fn read_marks<'a>(
+    newest_first: impl IntoIterator<Item = &'a TimelineEvent>,
+) -> (Option<OwnedEventId>, Option<OwnedEventId>) {
+    let mut receipt = None;
+    for event in newest_first {
+        let Some(event_id) = event.event_id() else {
+            continue;
+        };
+        receipt.get_or_insert_with(|| event_id.to_owned());
+        if peek(event).is_some_and(|peek| thread_root(&peek).is_none()) {
+            return (receipt, Some(event_id.to_owned()));
+        }
+    }
+    (receipt, None)
 }
 
 /// How many pages of history marking a room as read fetches at most to find
@@ -939,6 +952,46 @@ mod tests {
             pings,
             muted,
         }
+    }
+
+    fn event(json: serde_json::Value) -> TimelineEvent {
+        TimelineEvent::from_plaintext(
+            matrix_sdk::ruma::serde::Raw::new(&json)
+                .unwrap()
+                .cast_unchecked(),
+        )
+    }
+
+    fn message(event_id: &str, thread: Option<&str>) -> TimelineEvent {
+        let mut content = serde_json::json!({ "msgtype": "m.text", "body": "hi" });
+        if let Some(root) = thread {
+            content["m.relates_to"] =
+                serde_json::json!({ "rel_type": "m.thread", "event_id": root });
+        }
+        event(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": event_id,
+            "sender": "@friend:example.org",
+            "origin_server_ts": 1,
+            "content": content,
+        }))
+    }
+
+    #[test]
+    fn marking_read_puts_the_receipt_on_the_newest_event_and_the_marker_on_the_room() {
+        let id = |id: &str| Some(OwnedEventId::try_from(id).unwrap());
+        // Newest first: a thread reply after the room's own last message.
+        let events = [
+            message("$reply", Some("$root")),
+            message("$last", None),
+            message("$root", None),
+        ];
+        assert_eq!(read_marks(&events), (id("$reply"), id("$last")));
+        // Only thread replies: the marker is to be looked for further back.
+        let events = [message("$reply", Some("$root"))];
+        assert_eq!(read_marks(&events), (id("$reply"), None));
+        // Nothing at all to mark.
+        assert_eq!(read_marks(&[]), (None, None));
     }
 
     #[test]
