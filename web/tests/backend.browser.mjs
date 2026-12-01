@@ -99,6 +99,27 @@ const login = async (page, account) => {
   return loggedIn.account;
 };
 
+/**
+ * Waits for the IndexedDB databases of an account's slot to be deleted. The
+ * deletion waits for every connection to them to close, so this also checks
+ * that the account's worker let go of them: one it kept would hold the
+ * deletion until the browser collected it, or for as long as a sync request
+ * that was under way when the account went still ran, up to half a minute.
+ */
+const storesGone = async (page, slot) => {
+  const prefix = `dirac-${slot}::`;
+  try {
+    await page.waitForFunction(
+      async (p) => (await indexedDB.databases()).every((d) => !d.name.startsWith(p)),
+      prefix,
+      { timeout: 2_000, polling: 100 }
+    );
+  } catch {
+    const left = await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
+    throw new Error(`the stores of ${slot} are still there: ${JSON.stringify(left)}`);
+  }
+};
+
 const messages = (state) =>
   state.items
     .filter((item) => item.kind === 'event' && item.body.t === 'message')
@@ -209,9 +230,48 @@ try {
     'after the first tab closed',
   ]);
 
-  // Removing an account takes it out of every tab's list.
+  // Removing an account takes it out of every tab's list, and its stores
+  // with it.
+  const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
+  const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);
   await request(second, 'accounts.remove', { account: bob });
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
+  await storesGone(second, bobSlot);
+
+  // A logout deletes the account's stores as well, and the same account
+  // signs in again on the slot it leaves, on new stores.
+  const aliceSlot = slotOf(await until(second, reloaded, 'the slots', () => true), alice);
+  await request(second, 'auth.logout', {}, alice);
+  await storesGone(second, aliceSlot);
+  // Only this slot is left, so the checks, which run in the page, need no
+  // names from here.
+  const blank = `pending:${aliceSlot}`;
+  const loggedOut = await until(
+    second,
+    reloaded,
+    'the blank slot',
+    (s) => s.items.length === 1 && s.items[0].phase === 'pending'
+  );
+  assert.equal(loggedOut.items[0].account, blank);
+  await request(second, 'auth.discover', { server: homeserver }, blank);
+  const startedAgain = Date.now();
+  const signedInAgain = await request(
+    second,
+    'auth.loginPassword',
+    { server: homeserver, user: accounts[0].user, password: accounts[0].password },
+    blank
+  );
+  assert.equal(signedInAgain.account, alice);
+  // Its new stores open at once, not behind the deletion of the old ones.
+  const loginAgainMs = Date.now() - startedAgain;
+  assert.ok(loginAgainMs < 3_000, `signing in again took ${loginAgainMs} ms`);
+  const syncing = await until(
+    second,
+    reloaded,
+    'the account syncing again',
+    (s) => s.items.length === 1 && s.items[0].phase === 'ready' && s.items[0].sync === 'running'
+  );
+  assert.equal(syncing.items[0].account, alice);
 
   const fatal = await second.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
@@ -224,6 +284,7 @@ try {
       twoTabs: true,
       reload: true,
       remove: true,
+      loginAgainMs,
     })
   );
   await context.close();
