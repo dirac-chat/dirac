@@ -41,6 +41,10 @@ pub struct RoomSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub inviter: Option<UserRef>,
+    /// The reason the inviter gave, for invites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub invite_reason: Option<String>,
     pub heroes: Vec<UserRef>,
     pub joined_count: u32,
     pub invited_count: u32,

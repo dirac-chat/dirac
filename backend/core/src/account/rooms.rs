@@ -182,19 +182,23 @@ pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> Ro
         None => room.name().unwrap_or_default(),
     };
     let state = room.state();
-    let inviter = if state == RoomState::Invited {
-        room.invite_details()
-            .await
-            .ok()
-            .and_then(|invite| invite.inviter)
-            .map(|member| UserRef {
-                user_id: member.user_id().to_string(),
-                display_name: member.display_name().map(str::to_owned),
-                avatar_url: member.avatar_url().map(|u| u.to_string()),
-            })
+    let invite = if state == RoomState::Invited {
+        room.invite_details().await.ok()
     } else {
         None
     };
+    let invite_reason = invite
+        .as_ref()
+        .and_then(|invite| invite.invitee.event().reason())
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned);
+    let inviter = invite
+        .and_then(|invite| invite.inviter)
+        .map(|member| UserRef {
+            user_id: member.user_id().to_string(),
+            display_name: member.display_name().map(str::to_owned),
+            avatar_url: member.avatar_url().map(|u| u.to_string()),
+        });
     let notification_mode = room
         .cached_user_defined_notification_mode()
         .map(|mode| match mode {
@@ -223,6 +227,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> Ro
         is_space: room.is_space(),
         room_type: room.room_type().map(|t| t.to_string()),
         inviter,
+        invite_reason,
         heroes: info
             .heroes()
             .iter()

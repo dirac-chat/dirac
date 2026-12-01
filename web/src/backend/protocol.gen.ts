@@ -736,7 +736,11 @@ roomType?: string,
 /**
  * Who invited the account, for invites.
  */
-inviter?: UserRef, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean, 
+inviter?: UserRef, 
+/**
+ * The reason the inviter gave, for invites.
+ */
+inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean, 
 /**
  * The room that replaces this one, when it has been upgraded.
  */

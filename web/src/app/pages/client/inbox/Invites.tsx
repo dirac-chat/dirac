@@ -61,6 +61,7 @@ type InviteData = {
   senderId: string;
   senderName: string;
   inviteTs?: number;
+  reason?: string;
 
   isSpace: boolean;
   isDirect: boolean;
@@ -87,6 +88,7 @@ const makeInviteData = (
     senderId: senderId ?? 'Unknown',
     senderName: senderId ? memberName(room.inviter, senderId) : 'Unknown',
     inviteTs: room.latest?.ts,
+    reason: room.inviteReason,
 
     isSpace: room.isSpace,
     isDirect: room.isDirect,
@@ -98,7 +100,8 @@ const hasBadWords = (invite: InviteData): boolean =>
   testBadWords(invite.roomName) ||
   testBadWords(invite.roomTopic ?? '') ||
   testBadWords(invite.senderName) ||
-  testBadWords(invite.senderId);
+  testBadWords(invite.senderId) ||
+  testBadWords(invite.reason ?? '');
 
 type NavigateHandler = (roomId: string, space: boolean) => void;
 
@@ -278,6 +281,11 @@ function InviteCard({
             </Box>
           )}
         </Box>
+        {invite.reason && (
+          <Text size="T200" priority="300">
+            Reason: {invite.reason}
+          </Text>
+        )}
       </Box>
     </SequenceCard>
   );

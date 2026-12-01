@@ -269,11 +269,14 @@ async fn two_accounts_talk_and_survive_a_restart() {
         .await;
     assert_eq!(invitation["membership"], "invite", "{invitation}");
     assert_eq!(invitation["reason"], "please come", "{invitation}");
+    // Bob's room list shows the reason with the invite.
     ui.wait(bob_rooms, "Bob's invite", |r| {
         r.keyed
             .get(&room_id)
             .filter(|room| {
-                room["membership"] == "invited" && room["inviter"]["userId"] == alice.as_str()
+                room["membership"] == "invited"
+                    && room["inviter"]["userId"] == alice.as_str()
+                    && room["inviteReason"] == "please come"
             })
             .map(|_| ())
     })
