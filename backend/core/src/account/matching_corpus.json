@@ -2174,5 +2174,603 @@
    "ping": false,
    "highlight": true
   }
+ },
+ {
+  "name": "Room name containing only BOM falls back to global",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Case Name"
+  },
+  "keywords": [
+   "red engine"
+  ],
+  "mode": "whole_word",
+  "display": "\ufeff",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "globalDisplay": "Case Name",
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Room name containing only NEL takes precedence over global",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Case Name"
+  },
+  "keywords": [
+   "red engine"
+  ],
+  "mode": "whole_word",
+  "display": "\u0085",
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "globalDisplay": "Case Name",
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "NEL-separated phrase",
+  "content": {
+   "msgtype": "m.text",
+   "body": "red\u0085engine"
+  },
+  "keywords": [
+   "red engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Whole word at second overlap",
+  "content": {
+   "msgtype": "m.text",
+   "body": "xa+a+a!"
+  },
+  "keywords": [
+   "a+a"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Whole word at overlap beside combining mark",
+  "content": {
+   "msgtype": "m.text",
+   "body": "a+a+a\u20dd"
+  },
+  "keywords": [
+   "a+a"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "CRLF reply with second quoted line",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> <@author:test> words\r\n> engine\r\n\r\nack"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Reply quote without blank line",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> <@author:test> engine\nack"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Blank line with bare carriage return",
+  "content": {
+   "msgtype": "m.text",
+   "body": "> <@author:test> engine\n\r\nack"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Linked image without alt counts visible URL",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<img src=\"https://example.test/engine\">"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Image turned into a Matrix pill by sanitizer",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<img src=\"https://matrix.to/#/@reader:test\" alt=\"somebody\">"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Anchor parsed out of a discarded select",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<select><a href=\"https://matrix.to/#/@reader:test\">somebody</a></select>"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "XMP text flattened by sanitizer",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<xmp><b>engine</b></xmp>"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Sanitizer nesting limit with deep Matrix pill",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><a href=\"https://matrix.to/#/@reader:test\">somebody</a></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "Plain Matrix link with encoded leading space",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"&#32;https://matrix.to/#/@reader:test\">somebody</a>"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": true,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": false
+  }
+ },
+ {
+  "name": "HTTP legacy pill with slash",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"http://matrix.to/#/@reader:test/\">somebody</a>"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Null mention metadata with legacy pill",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"https://matrix.to/#/@reader:test\">somebody</a>",
+   "m.mentions": null
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Scalar mention metadata with legacy pill",
+  "content": {
+   "msgtype": "m.text",
+   "body": "",
+   "format": "org.matrix.custom.html",
+   "formatted_body": "<a href=\"https://matrix.to/#/@reader:test\">somebody</a>",
+   "m.mentions": "present"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Mute mixed explicit mention and keyword",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": true,
+  "disabled": false,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [],
+   "unread": false,
+   "notify": false,
+   "sound": false,
+   "ping": false,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Disable user mention but retain keyword mark",
+  "content": {
+   "msgtype": "m.text",
+   "body": "engine",
+   "m.mentions": {
+    "user_ids": [
+     "@reader:test"
+    ]
+   }
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": true,
+  "late": false,
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "keyword",
+    "userMention"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": false,
+   "ping": true,
+   "highlight": true
+  }
+ },
+ {
+  "name": "Global fallback with room name absent",
+  "content": {
+   "msgtype": "m.text",
+   "body": "Case Name"
+  },
+  "keywords": [
+   "engine"
+  ],
+  "mode": "whole_word",
+  "display": null,
+  "previous": null,
+  "kind": "m.room.message",
+  "suppress": false,
+  "muted": false,
+  "disabled": false,
+  "late": false,
+  "globalDisplay": "Case Name",
+  "expected": {
+   "eligible": true,
+   "kinds": [
+    "displayName"
+   ],
+   "unread": true,
+   "notify": true,
+   "sound": true,
+   "ping": true,
+   "highlight": true
+  }
  }
 ]

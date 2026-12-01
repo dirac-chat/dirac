@@ -455,7 +455,7 @@ pub(crate) fn mentions_user(content: &Value, user_id: &UserId) -> bool {
         return false;
     }
     let html = Html::parse(html);
-    links_to(html.children(), user_id)
+    links_to(html.children(), user_id, 0)
 }
 
 /// Whether `m.mentions` lists the user; `None` when the event has none.
@@ -484,7 +484,12 @@ fn mentions_room(content: &Value) -> bool {
 fn links_to(
     nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>,
     user_id: &UserId,
+    depth: usize,
 ) -> bool {
+    if depth >= MAX_TAG_NESTING {
+        // The web client drops links this deep, and everything below.
+        return false;
+    }
     for node in nodes {
         let Some(element) = node.as_element() else {
             continue;
@@ -504,7 +509,7 @@ fn links_to(
         {
             return true;
         }
-        if links_to(node.children(), user_id) {
+        if links_to(node.children(), user_id, depth + 1) {
             return true;
         }
     }
@@ -543,7 +548,7 @@ pub(crate) fn text_of(content: &Value) -> String {
     if let Some(html) = formatted_body(content) {
         let html = Html::parse(html);
         let mut text = String::new();
-        shown_text(html.children(), &mut text);
+        shown_text(html.children(), &mut text, 0);
         return normalize(&text);
     }
     let body = content.get("body").and_then(Value::as_str).unwrap_or("");
@@ -576,7 +581,15 @@ const BLOCKS: &[&str] = &[
     "ul",
 ];
 
-fn shown_text(nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, out: &mut String) {
+/// How deeply the web client's sanitizer lets elements nest: deeper ones
+/// are dropped, though the text in them stays.
+const MAX_TAG_NESTING: usize = 100;
+
+fn shown_text(
+    nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>,
+    out: &mut String,
+    depth: usize,
+) {
     for node in nodes {
         if let Some(text) = node.as_text() {
             out.push_str(&text.borrow());
@@ -586,22 +599,40 @@ fn shown_text(nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, out:
             continue;
         };
         let name = &*element.name.local;
+        // What the web client leaves out when it shows a message; other
+        // elements it does not show (`title`, `head`) keep their text.
+        if matches!(
+            name,
+            "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript"
+        ) {
+            continue;
+        }
+        if depth >= MAX_TAG_NESTING {
+            // Dropped by the sanitizer, its text kept.
+            shown_text(node.children(), out, depth + 1);
+            continue;
+        }
         match name {
-            // What the web client leaves out when it shows a message; other
-            // elements it does not show (`title`, `head`) keep their text.
-            "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript" => continue,
             "br" => {
                 out.push('\n');
                 continue;
             }
             "img" => {
-                if let Some(alt) = element
-                    .attrs
-                    .borrow()
-                    .iter()
-                    .find(|attr| &*attr.name.local == "alt")
-                {
-                    out.push_str(&alt.value);
+                let attrs = element.attrs.borrow();
+                let attr = |key: &str| {
+                    attrs
+                        .iter()
+                        .find(|attr| &*attr.name.local == key)
+                        .map(|attr| attr.value.to_string())
+                };
+                let alt = attr("alt").unwrap_or_default();
+                match attr("src") {
+                    // An image from elsewhere is shown as a link to it, by
+                    // its alternative text or else its address.
+                    Some(src) if !src.starts_with("mxc://") && alt.is_empty() => {
+                        out.push_str(&src);
+                    }
+                    _ => out.push_str(&alt),
                 }
                 continue;
             }
@@ -611,7 +642,7 @@ fn shown_text(nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, out:
         if block {
             out.push('\n');
         }
-        shown_text(node.children(), out);
+        shown_text(node.children(), out, depth + 1);
         if block {
             out.push('\n');
         }
@@ -680,9 +711,20 @@ pub(crate) struct Matcher {
 /// none there (or only its user ID), and then its own display name.
 fn chosen_name(in_room: Option<&str>, user_id: &UserId, global: &Option<String>) -> Option<String> {
     in_room
-        .filter(|name| !name.trim().is_empty() && *name != user_id.as_str())
+        .filter(|name| !blank(name) && *name != user_id.as_str())
         .map(str::to_owned)
         .or_else(|| global.clone())
+}
+
+/// Whether a name is only white space as the web client tells it.
+fn blank(name: &str) -> bool {
+    js_trim(name).is_empty()
+}
+
+/// A string without white space at either end, as the web client's `trim`
+/// has it: U+FEFF is white space there and U+0085 is not, unlike in Rust.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 impl Default for Matcher {
@@ -768,7 +810,7 @@ impl Matcher {
 
     /// Takes in the account's own display name.
     pub fn set_global_name(&self, name: Option<String>) {
-        let name = name.filter(|name| !name.trim().is_empty());
+        let name = name.filter(|name| !blank(name));
         let mut global = self.global.lock().unwrap();
         if *global != name {
             *global = name;
@@ -1105,7 +1147,7 @@ mod tests {
     #[test]
     fn the_corpus_reads_as_the_web_client_read_it() {
         let cases: Vec<Value> = serde_json::from_str(include_str!("matching_corpus.json")).unwrap();
-        assert_eq!(cases.len(), 73);
+        assert_eq!(cases.len(), 93);
         let room_id = room_id!("!corpus:example.org");
         let mut wrong = Vec::new();
         for case in &cases {
@@ -1131,10 +1173,11 @@ mod tests {
             }
             let rules = Rules::new(raw);
             // Without a name in the room, the account's own one.
-            let name = case["display"].as_str().or(case["globalDisplay"].as_str());
+            let global = case["globalDisplay"].as_str().map(str::to_owned);
+            let name = chosen_name(case["display"].as_str(), user_id!("@reader:test"), &global);
             let me = Me {
                 user_id: user_id!("@reader:test"),
-                display_name: name,
+                display_name: name.as_deref(),
             };
             let event_type = case["kind"].as_str().unwrap();
             let content = &case["content"];
