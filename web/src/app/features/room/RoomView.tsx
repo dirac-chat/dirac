@@ -112,8 +112,10 @@ export function RoomView({
       setEditItem(undefined);
       setAroundEventId(targetId);
       // Back at the newest messages, the address stops naming an event, or
-      // the timeline would go looking for it again.
-      if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true });
+      // the timeline would go looking for it again. The router applies
+      // navigations in a transition; flushing keeps the address and the
+      // timeline's focus changing in the same render.
+      if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true, flushSync: true });
     },
     [threadRootId, eventId, navigateRoom, roomId]
   );

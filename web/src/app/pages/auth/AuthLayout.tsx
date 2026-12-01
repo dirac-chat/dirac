@@ -88,7 +88,7 @@ export function AuthLayout() {
     if (!urlEncodedServer || tryDecodeURIComponent(urlEncodedServer) !== server) {
       navigate(
         generatePath(currentAuthPath(location.pathname), {
-          server: encodeURIComponent(server),
+          server,
         }),
         { replace: true }
       );
@@ -101,9 +101,7 @@ export function AuthLayout() {
         setAttempt((n) => n + 1);
         return;
       }
-      navigate(
-        generatePath(currentAuthPath(location.pathname), { server: encodeURIComponent(newServer) })
-      );
+      navigate(generatePath(currentAuthPath(location.pathname), { server: newServer }));
     },
     [navigate, location, server]
   );
