@@ -15,18 +15,15 @@ use matrix_sdk::{
         CrossSigningResetAuthType, CrossSigningResetHandle, KeyExportError, RoomKeyImportError,
         recovery::RecoveryError, secret_storage::SecretStorageError,
     },
-    ruma::{
-        api::client::uiaa::{
-            AuthData, AuthType, MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier,
-        },
-        events::GlobalAccountDataEventType,
-        serde::Raw,
-    },
+    ruma::{events::GlobalAccountDataEventType, serde::Raw},
 };
 use serde_json::{Value, json};
 
-use super::Active;
-use crate::error::{Context, IntoBackendError, Result, unauthorized};
+use super::{Active, uia::Refusal};
+use crate::{
+    conn::Asker,
+    error::{Context, IntoBackendError, Result},
+};
 
 fn recovery_error(error: RecoveryError) -> BackendError {
     match error {
@@ -60,13 +57,6 @@ fn import_error(error: RoomKeyImportError) -> BackendError {
 /// (Matrix 1.19), or the unstable event before it, which the SDK reads.
 const KEY_BACKUP: &str = "m.key_backup";
 const BACKUP_DISABLED: &str = "m.org.matrix.custom.backup_disabled";
-
-/// Whether the password alone gets through the homeserver's questions.
-fn password_is_enough(info: &UiaaInfo) -> bool {
-    info.flows
-        .iter()
-        .any(|flow| flow.stages.iter().all(|stage| *stage == AuthType::Password))
-}
 
 impl Active {
     pub(super) async fn recover(&self, params: RecoverParams) -> Result<()> {
@@ -107,7 +97,11 @@ impl Active {
     /// A call that waited for another one to reset the identity fails
     /// `cancelled`: the identity it was asked for is there, and a second
     /// reset would make the recovery key the first one returned useless.
-    pub(super) async fn reset_identity(&self, params: ResetIdentityParams) -> Result<RecoveryKey> {
+    pub(super) async fn reset_identity(
+        &self,
+        params: ResetIdentityParams,
+        asker: &Asker,
+    ) -> Result<RecoveryKey> {
         let done_before = self.resets_done.load(Ordering::SeqCst);
         let mut new_identity_in_place = self.resetting.lock().await;
         if self.resets_done.load(Ordering::SeqCst) != done_before {
@@ -117,7 +111,7 @@ impl Active {
             ));
         }
         if !*new_identity_in_place {
-            self.replace_identity(params.password).await?;
+            self.replace_identity(asker).await?;
             *new_identity_in_place = true;
         }
         let recovery_key = async {
@@ -155,7 +149,7 @@ impl Active {
     }
 
     /// Has the homeserver take a new identity, whose keys this device holds.
-    async fn replace_identity(&self, password: Option<String>) -> Result<()> {
+    async fn replace_identity(&self, asker: &Asker) -> Result<()> {
         let encryption = self.client.encryption();
         // A device that has just started may still be setting its encryption
         // up, which would race with the reset.
@@ -167,7 +161,7 @@ impl Active {
             .await
             .context("making the new identity")?;
         let failed = match handle {
-            Some(handle) => match self.confirm_reset(&handle, password).await {
+            Some(handle) => match self.confirm_reset(&handle, asker).await {
                 Ok(()) => None,
                 Err(error) => {
                     // The SDK stores the new identity only once the
@@ -335,14 +329,11 @@ impl Active {
         }
     }
 
-    /// Answers the homeserver's question before it takes the new identity.
-    async fn confirm_reset(
-        &self,
-        handle: &CrossSigningResetHandle,
-        password: Option<String>,
-    ) -> Result<()> {
+    /// Has the user answer the homeserver's questions before it takes the
+    /// new identity.
+    async fn confirm_reset(&self, handle: &CrossSigningResetHandle, asker: &Asker) -> Result<()> {
         let info = match handle.auth_type() {
-            CrossSigningResetAuthType::Uiaa(info) => info,
+            CrossSigningResetAuthType::Uiaa(info) => info.auth_info().clone(),
             CrossSigningResetAuthType::OAuth(_) => {
                 return Err(BackendError::new(
                     ErrorCode::Unsupported,
@@ -350,33 +341,20 @@ impl Active {
                 ));
             }
         };
-        if !password_is_enough(info.auth_info()) {
-            return Err(BackendError::new(
-                ErrorCode::Unsupported,
-                "the homeserver asks for more than the password",
-            ));
-        }
-        let Some(password) = password else {
-            return Err(unauthorized("the homeserver asks for the password"));
-        };
-        let mut auth = Password::new(
-            UserIdentifier::Matrix(MatrixUserIdentifier::new(self.user_id.to_string())),
-            password,
-        );
-        auth.session = Some(info.session().to_owned());
-        match handle.auth(AuthData::Password(auth)).await {
-            Ok(true) => Ok(()),
-            // Only this call uses the handle, so nothing else canceled the
-            // reset or completed it.
-            Ok(false) => Err(BackendError::new(
-                ErrorCode::Cancelled,
-                "the reset was canceled",
-            )),
-            Err(error) if error.as_uiaa_response().is_some() => {
-                Err(unauthorized("the homeserver did not accept the password"))
-            }
-            Err(error) => Err(error.into_backend_error()),
-        }
+        self.uia(asker)
+            .run_after(info, |auth| async move {
+                match handle.auth(auth).await {
+                    Ok(true) => Ok(()),
+                    // Only this call uses the handle, so nothing else
+                    // canceled the reset or completed it.
+                    Ok(false) => Err(Refusal::Failed(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the reset was canceled",
+                    ))),
+                    Err(error) => Err(Refusal::from_sdk(error)),
+                }
+            })
+            .await
     }
 
     pub(super) async fn export_keys(&self, params: ExportKeysParams) -> Result<ExportedKeys> {

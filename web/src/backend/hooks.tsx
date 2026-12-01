@@ -8,7 +8,7 @@ import React, {
   useRef,
   useSyncExternalStore,
 } from 'react';
-import { BackendClient, StreamName } from './client';
+import { BackendClient, RequestOptions, StreamName } from './client';
 import { Commands, Streams } from './protocol.gen';
 import {
   ItemOf,
@@ -64,8 +64,9 @@ export const useCommand = () => {
   return useCallback(
     <M extends keyof Commands>(
       method: M,
-      params: Commands[M]['params']
-    ): Promise<Commands[M]['result']> => backend.request(method, params, account),
+      params: Commands[M]['params'],
+      options?: RequestOptions
+    ): Promise<Commands[M]['result']> => backend.request(method, params, account, options),
     [backend, account]
   );
 };

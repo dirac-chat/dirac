@@ -1,5 +1,7 @@
 /* eslint-disable max-classes-per-file */
 import type {
+  Asks,
+  AskKind,
   BackendError as BackendErrorData,
   Commands,
   Down,
@@ -67,6 +69,30 @@ type OpenStream = {
 
 export type BackendEvent = { account?: string; kind: string; data: unknown };
 
+/** A question the backend puts to the user in the middle of a command. */
+export type Ask = { [K in AskKind]: { kind: K; data: Asks[K]['data'] } }[AskKind];
+
+/** What answers an ask of this kind. */
+export type AskAnswer<K extends AskKind = AskKind> = Asks[K]['answer'];
+
+/**
+ * Answers the questions of one command. Resolving to null gives up, which
+ * fails the command `cancelled`. `signal` aborts when the backend no longer
+ * needs the answer; whatever the handler resolves to after that is dropped.
+ */
+export type AskHandler = (ask: Ask, signal: AbortSignal) => Promise<AskAnswer | null>;
+
+export type RequestOptions = {
+  /** Answers the command's questions. Without it, each is given up on. */
+  onAsk?: AskHandler;
+};
+
+type Pending = {
+  resolve: (result: unknown) => void;
+  reject: (error: BackendError) => void;
+  onAsk?: AskHandler;
+};
+
 /**
  * Speaks the protocol: numbers requests and subscriptions, matches answers
  * to them, and opens a stream again when a message of it went missing.
@@ -74,10 +100,10 @@ export type BackendEvent = { account?: string; kind: string; data: unknown };
 export class BackendClient {
   private nextId = 1;
 
-  private readonly pending = new Map<
-    number,
-    { resolve: (result: unknown) => void; reject: (error: BackendError) => void }
-  >();
+  private readonly pending = new Map<number, Pending>();
+
+  /** Questions waiting for an answer, by ID, with the request they are of. */
+  private readonly asks = new Map<number, { req: number; abort: AbortController }>();
 
   private readonly streams = new Map<number, OpenStream>();
 
@@ -94,12 +120,17 @@ export class BackendClient {
   request<M extends CommandName>(
     method: M,
     params: Commands[M]['params'],
-    account?: string
+    account?: string,
+    options: RequestOptions = {}
   ): Promise<Commands[M]['result']> {
     const id = this.nextId;
     this.nextId += 1;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
+      this.pending.set(id, {
+        resolve: resolve as (result: unknown) => void,
+        reject,
+        onAsk: options.onAsk,
+      });
       this.transport.send({ t: 'req', id, account, method, params });
     });
   }
@@ -162,6 +193,10 @@ export class BackendClient {
         const pending = this.pending.get(down.id);
         if (!pending) break;
         this.pending.delete(down.id);
+        // Whatever the command asked no longer matters once it is over.
+        this.asks.forEach((ask, id) => {
+          if (ask.req === down.id) this.dropAsk(id);
+        });
         if (down.ok) pending.resolve(down.result);
         else pending.reject(new BackendError(down.error));
         break;
@@ -195,8 +230,36 @@ export class BackendClient {
           listener({ account: down.account, kind: down.kind, data: down.data })
         );
         break;
+      case 'ask':
+        this.ask(down.id, down.req, { kind: down.kind, data: down.data } as Ask);
+        break;
+      case 'unask':
+        this.dropAsk(down.id);
+        break;
       default:
-      // No command asks yet, so an `ask` has nobody to go to.
     }
+  }
+
+  private ask(id: number, req: number, ask: Ask) {
+    const onAsk = this.pending.get(req)?.onAsk;
+    if (!onAsk) {
+      this.transport.send({ t: 'answer', id, result: null });
+      return;
+    }
+    const abort = new AbortController();
+    this.asks.set(id, { req, abort });
+    const answer = (result: AskAnswer | null) => {
+      if (abort.signal.aborted) return;
+      this.asks.delete(id);
+      this.transport.send({ t: 'answer', id, result });
+    };
+    onAsk(ask, abort.signal).then(answer, () => answer(null));
+  }
+
+  private dropAsk(id: number) {
+    const ask = this.asks.get(id);
+    if (!ask) return;
+    this.asks.delete(id);
+    ask.abort.abort();
   }
 }

@@ -417,7 +417,7 @@ impl Worker {
                 }
             }
             Up::Unsub { id } => conn.remove_sub(id),
-            Up::Answer { .. } => {}
+            Up::Answer { id, result } => conn.answer(id, result),
         }
     }
 }

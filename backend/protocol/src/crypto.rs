@@ -36,10 +36,6 @@ pub struct ResetIdentityParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub passphrase: Option<String>,
-    /// The account's password, when the homeserver asks who is there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub password: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

@@ -30,7 +30,7 @@ pub enum Up {
     },
     /// Close a stream.
     Unsub { id: u32 },
-    /// The reply to an `ask`.
+    /// The reply to an `ask`: its answer, or `null` when the user gave up.
     Answer {
         id: u32,
         #[serde(default)]
@@ -57,8 +57,16 @@ pub enum Down {
     Diff { sub: u32, seq: u32, ops: Vec<Value> },
     /// A stream ended because of an error. The UI may subscribe again.
     End { sub: u32, error: BackendError },
-    /// The backend needs input from the user to finish a command.
-    Ask { id: u32, kind: AskKind, data: Value },
+    /// The backend needs input from the user to finish the command `req`
+    /// (see `ask.rs`).
+    Ask {
+        id: u32,
+        req: u32,
+        kind: AskKind,
+        data: Value,
+    },
+    /// The backend no longer needs the answer to an `ask`.
+    Unask { id: u32 },
     /// A one-off signal.
     Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,9 +100,7 @@ impl Down {
 #[serde(rename_all = "snake_case")]
 pub enum AskKind {
     Uia,
-    OauthRedirect,
-    SsoRedirect,
-    ConfirmIdentityReset,
+    Approve,
 }
 
 /// The envelope as TypeScript. Written by hand because the command and stream
@@ -111,8 +117,9 @@ export type Down =
   | { t: 'snap'; sub: number; seq: number; data: unknown }
   | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
   | { t: 'end'; sub: number; error: BackendError }
-  | { t: 'ask'; id: number; kind: AskKind; data: unknown }
+  | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }
+  | { t: 'unask'; id: number }
   | { t: 'event'; account?: string; kind: string; data: unknown };
 
-export type AskKind = 'uia' | 'oauth_redirect' | 'sso_redirect' | 'confirm_identity_reset';
+export type AskKind = keyof Asks;
 "#;

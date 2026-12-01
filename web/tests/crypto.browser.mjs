@@ -247,16 +247,17 @@ const run = async () => {
   await Promise.race([phase('password').waitFor(PATIENCE), phase('key').waitFor(PATIENCE)]);
   asked = (await phase('password').count()) > 0;
   if (asked) {
-    // A second window of the same browser, and so of the same backend, gets
-    // as far as the password too.
+    // A second window of the same browser, and so of the same backend,
+    // starts a reset too. It waits while this window is at the password:
+    // one reset at a time.
     const twin = await second.context().newPage();
     twin.on('pageerror', (error) => errors.push(error.message));
     pages.push(twin);
     await twin.goto(second.url());
     await openDevices(twin);
     const { dialog: twinReset, phase: twinPhase } = await startReset(twin);
-    await twinPhase('password').waitFor(PATIENCE);
-    await twinReset.locator('input[name="passwordInput"]').fill(accounts[0].password);
+    await twin.waitForTimeout(2_000);
+    assert.equal(await twinPhase('password').count(), 0, 'the second reset waits');
 
     const passwordInput = reset.locator('input[name="passwordInput"]');
     await passwordInput.fill('not the password');
@@ -264,10 +265,9 @@ const run = async () => {
     await reset.getByText('That is not your password.').waitFor(PATIENCE);
     await passwordInput.fill(accounts[0].password);
 
-    // Both windows go on at once. The first is closed while the reset runs,
-    // and comes back with the key once it is done; the other is told.
+    // The first window goes on, and is closed while the reset runs; it
+    // comes back with the key once it is done. The other is told.
     await reset.getByRole('button', { name: 'Reset', exact: true }).click();
-    await twinReset.getByRole('button', { name: 'Reset', exact: true }).click();
     closedWhileRunning = await reset
       .getByRole('button', { name: 'Close' })
       .click({ timeout: 2_000 })

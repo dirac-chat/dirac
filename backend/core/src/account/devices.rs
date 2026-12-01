@@ -5,16 +5,13 @@ use futures_util::{
     StreamExt,
     stream::{self, select_all},
 };
-use matrix_sdk::ruma::{
-    OwnedDeviceId,
-    api::client::uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
-};
+use matrix_sdk::ruma::OwnedDeviceId;
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use super::Active;
+use super::{Active, uia::Refusal};
 use crate::{
-    conn::Emitter,
-    error::{Context, Result, unauthorized},
+    conn::{Asker, Emitter},
+    error::{Context, Result},
     util::{KeyedDiffer, boxed},
 };
 
@@ -102,7 +99,13 @@ impl Active {
         Ok(())
     }
 
-    pub(super) async fn delete_devices(&self, params: DeleteDevicesParams) -> Result<()> {
+    /// Signs devices out. The homeserver usually wants to know who is
+    /// asking first; the user answers through the UI.
+    pub(super) async fn delete_devices(
+        &self,
+        params: DeleteDevicesParams,
+        asker: &Asker,
+    ) -> Result<()> {
         let device_ids: Vec<OwnedDeviceId> = params
             .device_ids
             .into_iter()
@@ -112,33 +115,23 @@ impl Active {
             return Ok(());
         }
 
-        let outcome = match self.client.delete_devices(&device_ids, None).await {
-            Ok(_) => Ok(()),
-            Err(error) => match (error.as_uiaa_response(), params.password) {
-                // The homeserver wants to know who is asking.
-                (Some(info), Some(password)) => {
-                    let mut auth = Password::new(
-                        UserIdentifier::Matrix(MatrixUserIdentifier::new(self.user_id.to_string())),
-                        password,
-                    );
-                    auth.session = info.session.clone();
-                    match self
-                        .client
-                        .delete_devices(&device_ids, Some(AuthData::Password(auth)))
+        let outcome = self
+            .uia(asker)
+            .run(|auth| {
+                let device_ids = &device_ids;
+                async move {
+                    self.client
+                        .delete_devices(device_ids, auth)
                         .await
-                    {
-                        Ok(_) => Ok(()),
-                        // Asked again: the password was not the right one.
-                        Err(error) if error.as_uiaa_response().is_some() => {
-                            Err(unauthorized("the homeserver did not accept the password"))
-                        }
-                        Err(error) => Err(error).context("signing the devices out"),
-                    }
+                        .map(|_| ())
+                        .map_err(Refusal::from_http)
                 }
-                (Some(_), None) => Err(unauthorized("the homeserver asks for the password")),
-                (None, _) => Err(error).context("signing the devices out"),
-            },
-        };
+            })
+            .await
+            .map_err(|mut error| {
+                error.message = format!("signing the devices out: {}", error.message);
+                error
+            });
         let _ = self.devices_changed.send(());
         outcome
     }

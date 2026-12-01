@@ -122,19 +122,3 @@ impl IntoBackendError for &str {
         BackendError::internal(self)
     }
 }
-
-/// What a command fails with while the homeserver wants the account's
-/// password before it goes on: `M_FORBIDDEN` with status 401, as the
-/// homeserver itself says it. The UI asks for the password and sends the
-/// command again with it.
-pub fn unauthorized(message: &str) -> BackendError {
-    BackendError {
-        code: ErrorCode::Matrix,
-        message: message.to_owned(),
-        matrix: Some(MatrixErrorInfo {
-            errcode: "M_FORBIDDEN".to_owned(),
-            status: 401,
-            retry_after_ms: None,
-        }),
-    }
-}

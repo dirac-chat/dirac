@@ -16,10 +16,11 @@ export type Down =
   | { t: 'snap'; sub: number; seq: number; data: unknown }
   | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
   | { t: 'end'; sub: number; error: BackendError }
-  | { t: 'ask'; id: number; kind: AskKind; data: unknown }
+  | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }
+  | { t: 'unask'; id: number }
   | { t: 'event'; account?: string; kind: string; data: unknown };
 
-export type AskKind = 'uia' | 'oauth_redirect' | 'sso_redirect' | 'confirm_identity_reset';
+export type AskKind = keyof Asks;
 
 /** Raw JSON, passed through untouched. */
 export type JsonValue = any;
@@ -82,6 +83,10 @@ export type AppState = {
  */
 lastActive?: string, };
 
+export type ApproveAsk = { url: string, };
+
+export type Approved = Record<symbol, never>;
+
 /**
  * Why an account wants the user's attention.
  */
@@ -117,11 +122,7 @@ export type CreateRoomParams = {
  */
 request: JsonValue, };
 
-export type DeleteDevicesParams = { deviceIds: Array<string>, 
-/**
- * The account's password, when the homeserver asks who is there.
- */
-password?: string, };
+export type DeleteDevicesParams = { deviceIds: Array<string>, };
 
 /**
  * One device of the account. The `devices` stream is keyed by `deviceId`.
@@ -665,11 +666,7 @@ export type ResetIdentityParams = {
 /**
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
-passphrase?: string, 
-/**
- * The account's password, when the homeserver asks who is there.
- */
-password?: string, };
+passphrase?: string, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.
@@ -940,6 +937,45 @@ showHidden: boolean, };
 export type TypingParams = { roomId: string, typing: boolean, };
 
 /**
+ * One step through the homeserver's questions.
+ */
+export type UiaAnswer = { "stage": "m.login.password", password: string, } | { "stage": "m.login.registration_token", token: string, } | { "stage": "m.login.recaptcha", response: string, } | { "stage": "m.login.terms" } | { "stage": "m.login.dummy" } | { "stage": "m.login.email.identity", sendTo?: string, } | { "stage": "fallback" };
+
+export type UiaAsk = { 
+/**
+ * The ways through, each a list of stages to complete in order. Any one
+ * flow will do.
+ */
+flows: Array<Array<string>>, 
+/**
+ * The stages the user has completed so far.
+ */
+completed: Array<string>, 
+/**
+ * What the homeserver says about each stage, by stage: the public key
+ * of `m.login.recaptcha`, the policies of `m.login.terms`.
+ */
+params: { [key in string]: JsonValue }, 
+/**
+ * Why the homeserver did not accept the last answer, or why sending
+ * the email for `m.login.email.identity` failed.
+ */
+error?: UiaError, 
+/**
+ * The page on the homeserver where the user can complete each stage
+ * themselves, by stage: the way through for single sign-on and for any
+ * stage the UI cannot do itself. Answer `fallback` once it is done.
+ * Empty when the homeserver gave no session to name on such a page.
+ */
+fallback: { [key in string]: string }, 
+/**
+ * Where the link of `m.login.email.identity` went, once it was sent.
+ */
+emailSentTo?: string, };
+
+export type UiaError = { errcode: string, message: string, };
+
+/**
  * What is unread in a room. The backend counts from the events it holds,
  * thread replies included, and applies this device's rules
  * (`notifications.setRules`) on top.
@@ -1171,6 +1207,12 @@ export interface Commands {
   'user.unignore': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'raw.request': { params: RawRequestParams; result: JsonValue };
+}
+
+/** Every question the backend may put to the user: what it sends, and the answer. */
+export interface Asks {
+  uia: { data: UiaAsk; answer: UiaAnswer };
+  approve: { data: ApproveAsk; answer: Approved };
 }
 
 /** Every stream: its parameters and what it carries. */

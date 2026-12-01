@@ -25,6 +25,7 @@ import {
   config,
 } from 'folds';
 import { PasswordInput } from '../../components/password-input';
+import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyToClipboard } from '../../utils/dom';
@@ -330,10 +331,6 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
   );
 }
 
-/** The homeserver wants the account's password before it goes on. */
-const needsPassword = (error: unknown): boolean =>
-  error instanceof BackendError && error.matrix?.status === 401;
-
 type ResetIdentityProps = {
   onClose: () => void;
 };
@@ -344,32 +341,20 @@ type ResetIdentityProps = {
 export function ResetIdentity({ onClose }: ResetIdentityProps) {
   const command = useCommand();
   const [confirmed, setConfirmed] = useState(false);
-  const [passphrase, setPassphrase] = useState<string>();
-  const [askPassword, setAskPassword] = useState(false);
-  // Resolves to the new recovery key, or to nothing while the homeserver
-  // waits for the password.
-  const [state, reset] = useAsyncCallback<
-    string | undefined,
-    unknown,
-    [string | undefined, string | undefined]
-  >(
+  const { question, run } = useUia();
+  // Resolves to the new recovery key, or to nothing when the user gave up
+  // on what the homeserver asked.
+  const [state, reset] = useAsyncCallback<string | undefined, unknown, [string | undefined]>(
     useCallback(
-      async (newPassphrase, password) => {
-        try {
-          const { recoveryKey } = await command('crypto.resetIdentity', {
-            passphrase: newPassphrase,
-            password,
-          });
-          return recoveryKey;
-        } catch (error) {
-          if (!password && needsPassword(error)) {
-            setAskPassword(true);
-            return undefined;
-          }
-          throw error;
-        }
+      async (passphrase) => {
+        const result = await run((onAsk) =>
+          command('crypto.resetIdentity', { passphrase }, { onAsk })
+        );
+        // Giving up leaves the account as it was, and closes the dialog.
+        if (!result) onClose();
+        return result?.recoveryKey;
       },
-      [command]
+      [command, run, onClose]
     )
   );
   const loading = state.status === AsyncStatus.Loading;
@@ -382,7 +367,20 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
     if (state.status === AsyncStatus.Error) setDismissed(false);
     else if (state.status !== AsyncStatus.Success || !state.data) onClose();
   }, [dismissed, state, onClose]);
-  const close = () => (loading ? setDismissed(true) : onClose());
+  // Asked again while out of sight, after a wrong answer: give up.
+  useEffect(() => {
+    if (dismissed && question && !question.busy) question.answer(null);
+  }, [dismissed, question]);
+  const close = () => {
+    // Closing while the homeserver asks gives up, and the account stays
+    // as it was.
+    if (question && !question.busy) {
+      question.answer(null);
+      return;
+    }
+    if (loading) setDismissed(true);
+    else onClose();
+  };
 
   if (state.status === AsyncStatus.Success && state.data) {
     // The key is gone once the dialog closes, so only the button closes it.
@@ -398,13 +396,12 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   let failure: string | undefined;
   if (state.status === AsyncStatus.Error) {
     const { error } = state;
-    if (needsPassword(error)) failure = 'That is not your password.';
-    else if (error instanceof BackendError && error.code === 'cancelled')
+    if (error instanceof BackendError && error.code === 'cancelled')
       failure =
         'Device verification was reset a moment ago, in another window. Save the Recovery Key shown there.';
     else if (error instanceof BackendError && error.code === 'unsupported')
       failure =
-        'Your homeserver wants the reset confirmed in a way Dirac does not support yet, such as single sign-on or your account settings. Your account was not changed.';
+        'Your homeserver wants the reset confirmed in your account settings, which Dirac cannot open yet. Your account was not changed.';
     else failure = (error instanceof Error && error.message) || 'Unexpected Error!';
   }
   const failureText = failure && (
@@ -432,38 +429,15 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
     );
   }
 
-  if (askPassword) {
-    const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
-      evt.preventDefault();
-      if (loading) return;
-      const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
-      if (input?.value) reset(passphrase, input.value).catch(() => undefined);
-    };
+  if (question && !dismissed) {
     return (
       <RecoveryDialog
         title="Confirm It Is You"
         onClose={close}
         testId="reset-dialog"
-        phase="password"
+        phase={question.stage?.fallback ? 'confirm' : 'password'}
       >
-        <Box as="form" onSubmit={handlePassword} direction="Column" gap="400">
-          <Text size="T300">
-            Your homeserver asks for your password before it accepts the new identity.
-          </Text>
-          <Box direction="Column" gap="100">
-            <Text size="L400">Password</Text>
-            <PasswordInput name="passwordInput" size="400" autoFocus required readOnly={loading} />
-            {failureText}
-          </Box>
-          <Button
-            type="submit"
-            variant="Critical"
-            disabled={loading}
-            before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-          >
-            <Text size="B400">Reset</Text>
-          </Button>
-        </Box>
+        <UiaStep question={question} action="accepts the new identity" submit="Reset" />
       </RecoveryDialog>
     );
   }
@@ -472,9 +446,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
     evt.preventDefault();
     if (loading) return;
     const input = (evt.target as HTMLFormElement).passphraseInput as HTMLInputElement | undefined;
-    const newPassphrase = input?.value || undefined;
-    setPassphrase(newPassphrase);
-    reset(newPassphrase, undefined).catch(() => undefined);
+    reset(input?.value || undefined).catch(() => undefined);
   };
   return (
     <RecoveryDialog title={title} onClose={close} testId="reset-dialog" phase="setup">

@@ -1369,30 +1369,31 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
 
     // The other device is signed out. A homeserver that asks who is there
-    // is told the password; without it the command says what is missing.
-    let sign_out = |password: Option<String>| DeleteDevicesParams {
+    // asks the user, through the UI: a user who gives up changes nothing, a
+    // wrong password is asked for again with the homeserver's complaint,
+    // and the right one signs the device out.
+    let sign_out = || DeleteDevicesParams {
         device_ids: vec![other_device.clone()],
-        password,
     };
-    if let Err(refused) = second
-        .try_request::<p::DevicesDelete>(Some(&erin), sign_out(None))
+    let mut asked = Vec::new();
+    let gave_up = second
+        .try_request_answering::<p::DevicesDelete>(Some(&erin), sign_out(), |_, data| {
+            asked.push(data.clone());
+            Value::Null
+        })
+        .await;
+    if let Err(gave_up) = gave_up {
+        assert_eq!(gave_up.code, ErrorCode::Cancelled, "{gave_up:?}");
+        assert_password_asked(&asked);
+        let (_, asked) = answer_passwords::<p::DevicesDelete>(
+            &mut second,
+            &erin,
+            sign_out(),
+            &["not it", &account.password],
+        )
         .await
-    {
-        let errcode = refused.matrix.as_ref().map(|m| m.errcode.as_str());
-        assert_eq!(errcode, Some("M_FORBIDDEN"), "{refused:?}");
-        let wrong = second
-            .try_request::<p::DevicesDelete>(Some(&erin), sign_out(Some("not it".to_owned())))
-            .await
-            .expect_err("a wrong password is refused");
-        assert_eq!(
-            wrong.matrix.map(|m| m.status),
-            Some(401),
-            "{}",
-            wrong.message
-        );
-        second
-            .request::<p::DevicesDelete>(Some(&erin), sign_out(Some(account.password.clone())))
-            .await;
+        .expect("the devices are signed out");
+        assert_password_asked_again(&asked);
     }
     second
         .wait(devices, "one device left", |r| {
@@ -2602,6 +2603,102 @@ async fn an_account_stopped_right_after_it_starts_stops() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A homeserver that asks for single sign-on before it signs a device out
+/// gets it through its own page: the question names the page, with the
+/// homeserver's session, and the request goes again with the session once
+/// the user says they are done there. The test servers ask for passwords,
+/// so a proxy plays the homeserver's part.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_sign_on_goes_through_the_homeserver_page() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const SESSION: &str = "sso-session-for-the-test";
+    let sent_auth = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let proxy = {
+        let sent_auth = sent_auth.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if !(seen.method == "POST" && seen.path.ends_with("/delete_devices")) {
+                return Verdict::Forward;
+            }
+            sent_auth.lock().unwrap().push(seen.body["auth"].clone());
+            if seen.body["auth"] == json!({ "session": SESSION }) {
+                Verdict::Answer(200, json!({}))
+            } else {
+                Verdict::Answer(
+                    401,
+                    json!({
+                        "flows": [{ "stages": ["m.login.sso"] }],
+                        "params": {},
+                        "session": SESSION,
+                    }),
+                )
+            }
+        })
+        .await
+    };
+    let dir = data_dir("sso-step");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.request::<p::AuthDiscover>(
+        Some(&pending),
+        DiscoverParams {
+            server: proxy.url.clone(),
+        },
+    )
+    .await;
+    let mxid = ui
+        .request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: proxy.url.clone(),
+                user: accounts[0].user.clone(),
+                password: accounts[0].password.clone(),
+                device_name: None,
+            },
+        )
+        .await
+        .account;
+
+    let mut asked = Vec::new();
+    ui.try_request_answering::<p::DevicesDelete>(
+        Some(&mxid),
+        DeleteDevicesParams {
+            device_ids: vec!["NOSUCHDEVICE".to_owned()],
+        },
+        |kind, data| {
+            assert_eq!(kind, p::AskKind::Uia);
+            asked.push(data.clone());
+            json!({ "stage": "fallback" })
+        },
+    )
+    .await
+    .expect("signed out after single sign-on");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["flows"], json!([["m.login.sso"]]));
+    assert_eq!(
+        asked[0]["fallback"]["m.login.sso"],
+        format!(
+            "{}/_matrix/client/v3/auth/m.login.sso/fallback/web?session={SESSION}",
+            proxy.url.trim_end_matches('/')
+        ),
+    );
+    assert_eq!(
+        *sent_auth.lock().unwrap(),
+        vec![Value::Null, json!({ "session": SESSION })],
+    );
+
+    ui.request::<p::AuthLogout>(Some(&mxid), Empty {}).await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A login the homeserver limits fails at once, with the time to wait that
 /// the homeserver gave, instead of waiting that time out (over five minutes
 /// on common servers) while the login screen spins. The test servers run
@@ -3406,7 +3503,6 @@ async fn unread_counts_follow_the_rules() {
     }
 }
 
-/// A GET of the client-server API, as the homeserver answers it.
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_that_name_the_user_follow_the_device_settings() {
     let Some((homeserver, accounts)) = live() else {
@@ -3861,6 +3957,58 @@ async fn a_restart_announces_only_what_comes_after_it() {
     );
 }
 
+/// Runs a command whose homeserver asks who is there, answering with these
+/// passwords in turn and giving up once they run out. Returns the result or
+/// the error, each with every question asked.
+async fn answer_passwords<C: p::Command>(
+    ui: &mut Ui,
+    account: &str,
+    params: C::Params,
+    passwords: &[&str],
+) -> Result<(C::Result, Vec<Value>), (p::BackendError, Vec<Value>)> {
+    let mut asked = Vec::new();
+    let mut left = passwords.iter();
+    let result = ui
+        .try_request_answering::<C>(Some(account), params, |kind, data| {
+            assert_eq!(kind, p::AskKind::Uia);
+            asked.push(data.clone());
+            left.next().map_or(
+                Value::Null,
+                |password| json!({ "stage": "m.login.password", "password": password }),
+            )
+        })
+        .await;
+    match result {
+        Ok(result) => Ok((result, asked)),
+        Err(error) => Err((error, asked)),
+    }
+}
+
+/// The homeserver asked once, offering the password, with no complaint.
+fn assert_password_asked(asked: &[Value]) {
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let offers_password = asked[0]["flows"]
+        .as_array()
+        .expect("the flows")
+        .iter()
+        .any(|flow| {
+            flow.as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "m.login.password")
+        });
+    assert!(offers_password, "{asked:?}");
+    assert!(asked[0]["error"].is_null(), "{asked:?}");
+}
+
+/// The homeserver asked again after a wrong password, saying what was wrong.
+fn assert_password_asked_again(asked: &[Value]) {
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0]["error"].is_null(), "{asked:?}");
+    assert!(asked[1]["error"]["errcode"].is_string(), "{asked:?}");
+}
+
+/// A GET of the client-server API, as the homeserver answers it.
 async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
     ui.try_request::<p::RawRequest>(
         Some(account),
@@ -3997,29 +4145,25 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     // A reset that stops at the password, or gets a wrong one, changes
     // nothing: not the account, and not the device, which keeps the keys of
     // the identity it is verified by.
-    let reset = |password: Option<&str>| ResetIdentityParams {
+    let reset = || ResetIdentityParams {
         passphrase: Some("a new tune for the kettle".to_owned()),
-        password: password.map(str::to_owned),
     };
-    let asked = first
-        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(None))
+    let mut asked = Vec::new();
+    let gave_up = first
+        .try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), |_, data| {
+            asked.push(data.clone());
+            Value::Null
+        })
         .await
         .expect_err("the test homeservers ask for the password");
-    let matrix = asked
-        .matrix
-        .as_ref()
-        .map(|m| (m.errcode.as_str(), m.status));
-    assert_eq!(matrix, Some(("M_FORBIDDEN", 401)), "{asked:?}");
-    let wrong = first
-        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some("not it")))
-        .await
-        .expect_err("a wrong password is refused");
-    assert_eq!(
-        wrong.matrix.map(|m| m.status),
-        Some(401),
-        "{}",
-        wrong.message
-    );
+    assert_eq!(gave_up.code, ErrorCode::Cancelled, "{gave_up:?}");
+    assert_password_asked(&asked);
+    let wrong =
+        answer_passwords::<p::CryptoResetIdentity>(&mut first, &heidi, reset(), &["not it"])
+            .await
+            .expect_err("a wrong password is asked for again, and the user gives up");
+    assert_eq!(wrong.0.code, ErrorCode::Cancelled, "{:?}", wrong.0);
+    assert_password_asked_again(&wrong.1);
     assert_eq!(master_key(&mut first, &heidi).await, old_master);
     assert_eq!(backup_and_recovery(&mut first, &heidi).await, before);
     first
@@ -4159,27 +4303,12 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         .await;
 
     // The second device, which cannot open recovery, resets the account's
-    // identity. The homeserver asks who is there, and is told the password.
-    let asked = second
-        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(None))
+    // identity. The homeserver asks who is there, and the user gives up.
+    let gave_up = second
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset())
         .await
         .expect_err("the test homeservers ask for the password");
-    assert_eq!(
-        asked.matrix.map(|m| m.status),
-        Some(401),
-        "{}",
-        asked.message
-    );
-    let wrong = second
-        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some("not it")))
-        .await
-        .expect_err("a wrong password is refused");
-    assert_eq!(
-        wrong.matrix.map(|m| m.status),
-        Some(401),
-        "{}",
-        wrong.message
-    );
+    assert_eq!(gave_up.code, ErrorCode::Cancelled, "{gave_up:?}");
     assert_eq!(master_key(&mut second, &heidi).await, old_master);
     // This device held none of the identity's keys, and still takes the
     // account's identity for the one the first device is verified by.
@@ -4196,10 +4325,16 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             },
         )
         .await;
-    let recovery_key = second
-        .request::<p::CryptoResetIdentity>(Some(&heidi), reset(Some(&account.password)))
-        .await
-        .recovery_key;
+    let recovery_key = answer_passwords::<p::CryptoResetIdentity>(
+        &mut second,
+        &heidi,
+        reset(),
+        &[&account.password],
+    )
+    .await
+    .expect("the reset with the password")
+    .0
+    .recovery_key;
     let new_master = master_key(&mut second, &heidi).await;
     assert!(new_master.is_object(), "{new_master}");
     assert_ne!(old_master, new_master, "the identity is a new one");
@@ -4661,18 +4796,18 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let settled = |r: &support::Replica| {
         (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
     };
-    let reset = || ResetIdentityParams {
-        passphrase: None,
-        password: Some(account.password.clone()),
-    };
+    let reset = || ResetIdentityParams { passphrase: None };
+    let password = json!({ "stage": "m.login.password", "password": account.password });
+    let with_password = |_: p::AskKind, _: &Value| password.clone();
 
     // The homeserver takes the new identity, and the signature of this
     // device that comes after is refused. The reset has happened all the
     // same: the device signs itself again and sets recovery up.
     let before = master_key(&mut ui, &heidi).await;
     proxy.refuse_next_signatures();
-    ui.request::<p::CryptoResetIdentity>(Some(&heidi), reset())
-        .await;
+    ui.try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), with_password)
+        .await
+        .expect("the reset");
     assert!(
         proxy.refused_signatures(),
         "the proxy refused the signatures"
@@ -4716,8 +4851,12 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     // other is told, so that the recovery key the first shows stays good.
     let mut other_window = Ui::connect(&backend);
     let (one, two) = tokio::join!(
-        ui.try_request::<p::CryptoResetIdentity>(Some(&heidi), reset()),
-        other_window.try_request::<p::CryptoResetIdentity>(Some(&heidi), reset()),
+        ui.try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), with_password),
+        other_window.try_request_answering::<p::CryptoResetIdentity>(
+            Some(&heidi),
+            reset(),
+            with_password
+        ),
     );
     let refused = match (one, two) {
         (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,

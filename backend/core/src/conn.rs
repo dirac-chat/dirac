@@ -10,10 +10,11 @@ use std::{
     },
 };
 
-use dirac_protocol::{BackendError, Down};
+use dirac_protocol::{BackendError, Down, ErrorCode, ask::AskDef};
 use matrix_sdk::executor::JoinHandle;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 /// Delivers a message to the UI. Must not block.
 #[cfg(not(target_family = "wasm"))]
@@ -24,6 +25,9 @@ pub type Sink = Arc<dyn Fn(Down)>;
 pub struct Connection {
     sink: Sink,
     subs: Mutex<HashMap<u32, JoinHandle<()>>>,
+    /// The questions put to this UI that wait for an answer, by ID.
+    asks: Mutex<HashMap<u32, oneshot::Sender<Value>>>,
+    next_ask: AtomicU32,
 }
 
 impl Connection {
@@ -31,7 +35,16 @@ impl Connection {
         Arc::new(Self {
             sink,
             subs: Mutex::new(HashMap::new()),
+            asks: Mutex::new(HashMap::new()),
+            next_ask: AtomicU32::new(1),
         })
+    }
+
+    /// Takes in the UI's answer to a question.
+    pub fn answer(&self, id: u32, result: Value) {
+        if let Some(waiting) = self.asks.lock().unwrap().remove(&id) {
+            let _ = waiting.send(result);
+        }
     }
 
     pub fn send(&self, down: Down) {
@@ -60,17 +73,75 @@ impl Connection {
         }
     }
 
-    /// Closes every stream, when the UI went away.
+    /// Closes every stream, when the UI went away. Questions still open are
+    /// given up.
     pub fn close(&self) {
         for (_, task) in self.subs.lock().unwrap().drain() {
             task.abort();
         }
+        self.asks.lock().unwrap().clear();
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Puts questions to the user on behalf of one command, through the UI that
+/// sent it (see `dirac_protocol::ask`).
+#[derive(Clone)]
+pub struct Asker {
+    conn: Arc<Connection>,
+    req: u32,
+}
+
+/// Withdraws a question whose answer is no longer awaited.
+struct Asked<'a> {
+    conn: &'a Connection,
+    id: u32,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        if self.conn.asks.lock().unwrap().remove(&self.id).is_some() {
+            self.conn.send(Down::Unask { id: self.id });
+        }
+    }
+}
+
+impl Asker {
+    pub fn new(conn: Arc<Connection>, req: u32) -> Self {
+        Self { conn, req }
+    }
+
+    /// Asks the user and waits for the answer. Fails `cancelled` when the
+    /// user gave up, or the UI went away. Dropping the future withdraws the
+    /// question.
+    pub async fn ask<A: AskDef>(&self, data: &A::Data) -> Result<A::Answer, BackendError> {
+        let data = to_json(data)?;
+        let id = self.conn.next_ask.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = oneshot::channel();
+        self.conn.asks.lock().unwrap().insert(id, answer);
+        let asked = Asked {
+            conn: &self.conn,
+            id,
+        };
+        self.conn.send(Down::Ask {
+            id,
+            req: self.req,
+            kind: A::KIND,
+            data,
+        });
+        let given_up = || BackendError::new(ErrorCode::Cancelled, "the user gave up");
+        let result = answered.await.map_err(|_| given_up())?;
+        drop(asked);
+        if result.is_null() {
+            return Err(given_up());
+        }
+        serde_json::from_value(result)
+            .map_err(|e| BackendError::bad_request(format!("an answer that does not fit: {e}")))
     }
 }
 

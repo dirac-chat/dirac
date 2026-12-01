@@ -40,8 +40,4 @@ pub struct RenameDeviceParams {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteDevicesParams {
     pub device_ids: Vec<String>,
-    /// The account's password, when the homeserver asks who is there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub password: Option<String>,
 }

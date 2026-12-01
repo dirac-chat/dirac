@@ -7,6 +7,7 @@
 //! --bin gen-ts`).
 
 pub mod accounts;
+pub mod ask;
 pub mod auth;
 pub mod common;
 pub mod crypto;

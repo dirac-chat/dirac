@@ -23,6 +23,7 @@ mod rooms;
 mod session;
 mod spaces;
 mod timeline;
+mod uia;
 mod unread;
 mod verification;
 mod warm;
@@ -58,7 +59,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::{
-    conn::{Connection, Emitter, to_json},
+    conn::{Asker, Connection, Emitter, to_json},
     error::Result,
     host::Host,
 };
@@ -256,7 +257,8 @@ impl AccountBackend {
         let inner = self.inner.clone();
         let conn = conn.clone();
         spawn(async move {
-            let result = inner.dispatch(request).await;
+            let asker = Asker::new(conn.clone(), id);
+            let result = inner.dispatch(request, &asker).await;
             conn.respond(id, result);
         });
     }
@@ -380,7 +382,7 @@ impl Inner {
         }
     }
 
-    async fn dispatch(self: &Arc<Self>, request: Request) -> Result<Value> {
+    async fn dispatch(self: &Arc<Self>, request: Request, asker: &Asker) -> Result<Value> {
         match request {
             Request::AuthDiscover(p) => reply::<AuthDiscover>(self.discover(p).await?),
             Request::AuthLoginPassword(p) => {
@@ -458,7 +460,7 @@ impl Inner {
                 reply::<CryptoEnableRecovery>(self.active().await?.enable_recovery(p).await?)
             }
             Request::CryptoResetIdentity(p) => {
-                reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p).await?)
+                reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p, asker).await?)
             }
             Request::CryptoExportKeys(p) => {
                 reply::<CryptoExportKeys>(self.active().await?.export_keys(p).await?)
@@ -488,7 +490,7 @@ impl Inner {
                 reply::<DevicesRename>(self.active().await?.rename_device(p).await?)
             }
             Request::DevicesDelete(p) => {
-                reply::<DevicesDelete>(self.active().await?.delete_devices(p).await?)
+                reply::<DevicesDelete>(self.active().await?.delete_devices(p, asker).await?)
             }
             Request::MediaUpload(p) => {
                 let data =

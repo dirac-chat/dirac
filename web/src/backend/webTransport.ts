@@ -52,6 +52,15 @@ export class WebTransport implements Transport {
   /** Which worker each open subscription went to. */
   private readonly subWorkers = new Map<number, string>();
 
+  /**
+   * Questions waiting for an answer, by the ID this tab gave them, with the
+   * worker that asked and its ID for them there: each worker numbers its
+   * own.
+   */
+  private readonly asks = new Map<number, { worker: string; id: number }>();
+
+  private nextAsk = 1;
+
   /** Logins in flight, by request ID: their result names a new account. */
   private readonly logins = new Map<number, string>();
 
@@ -94,8 +103,10 @@ export class WebTransport implements Transport {
       return;
     }
     if (up.t === 'answer') {
-      // Asks are not in use yet; when they are, the worker that asked is
-      // recorded the way subscriptions are.
+      const ask = this.asks.get(up.id);
+      if (!ask) return;
+      this.asks.delete(up.id);
+      this.port(ask.worker).postMessage({ ...up, id: ask.id } satisfies Up);
       return;
     }
 
@@ -209,7 +220,27 @@ export class WebTransport implements Transport {
       }
     }
     if (message.t === 'end') this.subWorkers.delete(message.sub);
+    if (message.t === 'ask' || message.t === 'unask') {
+      this.relayAsk(worker, message);
+      return;
+    }
     this.onMessage(message);
+  }
+
+  private relayAsk(worker: string, message: Extract<Down, { t: 'ask' | 'unask' }>) {
+    if (message.t === 'ask') {
+      const id = this.nextAsk;
+      this.nextAsk += 1;
+      this.asks.set(id, { worker, id: message.id });
+      this.onMessage({ ...message, id });
+      return;
+    }
+    const entry = Array.from(this.asks).find(
+      ([, ask]) => ask.worker === worker && ask.id === message.id
+    );
+    if (!entry) return;
+    this.asks.delete(entry[0]);
+    this.onMessage({ t: 'unask', id: entry[0] });
   }
 
   private trackAccounts(message: Extract<Down, { t: 'snap' | 'diff' }>) {

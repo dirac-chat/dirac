@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use dirac_core::{
     Backend, Connection,
     host::native::DirHost,
-    protocol::{BackendError, Command, Down, KeyedOp, ListOp, Shape, StreamDef, Up},
+    protocol::{AskKind, BackendError, Command, Down, KeyedOp, ListOp, Shape, StreamDef, Up},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -82,6 +82,10 @@ pub struct Ui {
     subs: HashMap<u32, (Shape, Replica)>,
     results: HashMap<u32, Result<Value, BackendError>>,
     pub events: Vec<(Option<String>, String, Value)>,
+    /// Questions not answered yet: (ask ID, request ID, kind, data).
+    asks: Vec<(u32, u32, AskKind, Value)>,
+    /// Questions the backend withdrew.
+    pub unasked: Vec<u32>,
 }
 
 impl Ui {
@@ -98,6 +102,8 @@ impl Ui {
             subs: HashMap::new(),
             results: HashMap::new(),
             events: Vec::new(),
+            asks: Vec::new(),
+            unasked: Vec::new(),
         }
     }
 
@@ -180,7 +186,16 @@ impl Ui {
                 kind,
                 data,
             } => self.events.push((account, kind, data)),
-            Down::Ask { .. } => {}
+            Down::Ask {
+                id,
+                req,
+                kind,
+                data,
+            } => self.asks.push((id, req, kind, data)),
+            Down::Unask { id } => {
+                self.asks.retain(|ask| ask.0 != id);
+                self.unasked.push(id);
+            }
         }
     }
 
@@ -203,11 +218,29 @@ impl Ui {
         }
     }
 
+    /// Sends a command and waits for its result. A question it asks is
+    /// answered `null`: the user gives up.
     pub async fn try_request<C: Command>(
         &mut self,
         account: Option<&str>,
         params: C::Params,
     ) -> Result<C::Result, BackendError> {
+        self.try_request_answering::<C>(account, params, |_, _| Value::Null)
+            .await
+    }
+
+    /// Sends a command and waits for its result, answering each question
+    /// it asks with what `answer` makes of it.
+    pub async fn try_request_answering<C: Command>(
+        &mut self,
+        account: Option<&str>,
+        params: C::Params,
+        mut answer: impl FnMut(AskKind, &Value) -> Value,
+    ) -> Result<C::Result, BackendError> {
+        enum Next {
+            Done(Result<Value, BackendError>),
+            Asked(u32, AskKind, Value),
+        }
         let id = self.id();
         self.backend.handle(
             &self.conn,
@@ -218,8 +251,30 @@ impl Ui {
                 params: serde_json::to_value(params).unwrap(),
             },
         );
-        let result = self.until(C::NAME, |ui| ui.results.remove(&id)).await;
-        result.map(|value| serde_json::from_value(value).expect("the result has the declared type"))
+        loop {
+            let next = self
+                .until(C::NAME, |ui| {
+                    if let Some(result) = ui.results.remove(&id) {
+                        return Some(Next::Done(result));
+                    }
+                    let asked = ui.asks.iter().position(|ask| ask.1 == id)?;
+                    let (ask, _, kind, data) = ui.asks.remove(asked);
+                    Some(Next::Asked(ask, kind, data))
+                })
+                .await;
+            match next {
+                Next::Done(result) => {
+                    return result.map(|value| {
+                        serde_json::from_value(value).expect("the result has the declared type")
+                    });
+                }
+                Next::Asked(ask, kind, data) => {
+                    let result = answer(kind, &data);
+                    self.backend
+                        .handle(&self.conn, Up::Answer { id: ask, result });
+                }
+            }
+        }
     }
 
     pub async fn request<C: Command>(

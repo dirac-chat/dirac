@@ -72,6 +72,7 @@ pub fn generate() -> String {
     for stream in &streams {
         (stream.collect)(&mut collector);
     }
+    let asks = crate::ask::collect(&mut collector);
     collector.visit::<crate::BackendError>();
     collector.visit::<crate::ListOp<()>>();
     collector.visit::<crate::KeyedOp<()>>();
@@ -105,6 +106,10 @@ pub fn generate() -> String {
             (c.result_ts)(cfg)
         )
         .unwrap();
+    }
+    out.push_str("}\n\n/** Every question the backend may put to the user: what it sends, and the answer. */\nexport interface Asks {\n");
+    for (kind, data, answer) in &asks {
+        writeln!(out, "  {kind}: {{ data: {data}; answer: {answer} }};").unwrap();
     }
     out.push_str("}\n\n/** Every stream: its parameters and what it carries. */\nexport interface Streams {\n");
     for s in &streams {

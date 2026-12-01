@@ -142,8 +142,7 @@ impl Backend {
                 }
             }
             Up::Unsub { id } => conn.remove_sub(id),
-            // Nothing asks yet.
-            Up::Answer { .. } => {}
+            Up::Answer { id, result } => conn.answer(id, result),
         }
     }
 

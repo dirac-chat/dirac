@@ -303,11 +303,11 @@ commands! {
     /// identity, its backup of room keys and its recovery are gone, devices
     /// and people that trusted the old identity have to verify again. Sets
     /// up recovery for the new identity and returns its key. A homeserver
-    /// that asks who is there is answered with the password. Without one, or
-    /// with a wrong one, the command fails with `M_FORBIDDEN` (status 401)
-    /// and the account and the device are as they were; the same command
-    /// with the password starts over. A homeserver that wants more than the
-    /// password (single sign-on, approval in the account's settings) gets
+    /// that asks who is there is answered by the user through `ask` (`uia`:
+    /// the password, single sign-on on the homeserver's page, or whatever
+    /// else it names); a user who gives up fails the command `cancelled`,
+    /// and the account and the device are as they were. A homeserver that
+    /// wants the reset approved in the account's settings (OAuth 2.0) gets
     /// `unsupported`, and nothing changes either. Recovery gets a new key
     /// backup, unless the user turned the backup off (`m.key_backup`, or
     /// the unstable `m.org.matrix.custom.backup_disabled`). If recovery cannot
@@ -324,8 +324,8 @@ commands! {
     /// Changes the name a device shows in the list of the account's devices.
     "devices.rename" => DevicesRename(RenameDeviceParams) -> (), Account;
     /// Signs devices of the account out. A homeserver that asks who is there
-    /// is answered with the password; without one, or with a wrong one, the
-    /// command fails with `M_FORBIDDEN`, and the UI asks for it.
+    /// is answered by the user through `ask` (`uia`); a user who gives up
+    /// fails the command `cancelled`.
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
     /// Asks the account's other devices to verify this one. The
     /// `verification` stream reports how it goes; asking again gives up on

@@ -32,7 +32,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { PopOut } from '../../../components/popout';
-import { PasswordInput } from '../../../components/password-input';
+import { UiaStep, useUia } from '../../../components/uia';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
@@ -46,7 +46,6 @@ import {
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
-import { BackendError } from '../../../../backend/client';
 import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
@@ -251,50 +250,31 @@ function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
   );
 }
 
-const needsPassword = (error: unknown): boolean =>
-  error instanceof BackendError && error.matrix?.status === 401;
-
 type SignOutBarProps = {
   deviceIds: string[];
   onDone: () => void;
   onCancel: () => void;
 };
-/** Signs the picked devices out, asking for the password when the homeserver does. */
+/** Signs the picked devices out, asking what the homeserver asks first. */
 function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   const command = useCommand();
-  const [askPassword, setAskPassword] = useState(false);
-  const [signOutState, signOut] = useAsyncCallback<void, unknown, [string | undefined]>(
-    useCallback(
-      async (password) => {
-        try {
-          await command('devices.delete', { deviceIds, password });
-        } catch (error) {
-          // The homeserver wants the password before it lets devices go.
-          if (!password && needsPassword(error)) {
-            setAskPassword(true);
-            return;
-          }
-          throw error;
-        }
-        setAskPassword(false);
-        onDone();
-      },
-      [command, deviceIds, onDone]
-    )
+  const { question, run } = useUia();
+  const [signOutState, signOut] = useAsyncCallback<void, unknown, []>(
+    useCallback(async () => {
+      const done = await run((onAsk) =>
+        command('devices.delete', { deviceIds }, { onAsk }).then(() => true)
+      );
+      if (done) onDone();
+    }, [command, run, deviceIds, onDone])
   );
   const busy = signOutState.status === AsyncStatus.Loading;
   let failure: string | undefined;
   if (signOutState.status === AsyncStatus.Error) {
     const { error } = signOutState;
-    if (needsPassword(error)) failure = 'That is not your password.';
-    else failure = (error instanceof Error && error.message) || 'Unexpected Error!';
+    failure = (error instanceof Error && error.message) || 'Unexpected Error!';
   }
-
-  const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
-    evt.preventDefault();
-    if (busy) return;
-    const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
-    if (input?.value) signOut(input.value).catch(() => undefined);
+  const giveUp = () => {
+    if (question && !question.busy) question.answer(null);
   };
 
   return (
@@ -313,7 +293,7 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
                 ? 'Sign 1 device out?'
                 : `Sign ${deviceIds.length} devices out?`}
             </Text>
-            {failure && !askPassword && (
+            {failure && (
               <Text size="T200" style={{ color: color.Critical.Main }}>
                 {failure}
               </Text>
@@ -333,21 +313,21 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
             size="300"
             variant="Critical"
             radii="300"
-            onClick={() => signOut(undefined).catch(() => undefined)}
+            onClick={() => signOut().catch(() => undefined)}
             disabled={busy}
-            before={busy && !askPassword && <Spinner size="100" variant="Critical" fill="Solid" />}
+            before={busy && !question && <Spinner size="100" variant="Critical" fill="Solid" />}
           >
             <Text size="B300">Sign Out</Text>
           </Button>
         </Box>
       </SequenceCard>
       <DrawerOrModal
-        open={askPassword}
+        open={!!question}
         desktopContent
         scope="devices-password"
-        requestClose={() => !busy && setAskPassword(false)}
+        requestClose={giveUp}
         focusTrapOptions={{
-          onDeactivate: () => !busy && setAskPassword(false),
+          onDeactivate: giveUp,
           clickOutsideDeactivates: true,
           escapeDeactivates: stopPropagation,
         }}
@@ -362,33 +342,10 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
               <Text size="H4">Confirm It Is You</Text>
             </Box>
           </Header>
-          <Box
-            as="form"
-            onSubmit={handlePassword}
-            style={{ padding: config.space.S400, paddingTop: 0 }}
-            direction="Column"
-            gap="400"
-          >
-            <Text size="T300">
-              Your homeserver asks for your password before it signs devices out.
-            </Text>
-            <Box direction="Column" gap="100">
-              <Text size="L400">Password</Text>
-              <PasswordInput name="passwordInput" size="400" autoFocus required readOnly={busy} />
-              {failure && (
-                <Text size="T200" style={{ color: color.Critical.Main }}>
-                  <b>{failure}</b>
-                </Text>
-              )}
-            </Box>
-            <Button
-              type="submit"
-              variant="Critical"
-              disabled={busy}
-              before={busy && <Spinner size="200" variant="Critical" fill="Solid" />}
-            >
-              <Text size="B400">Sign Out</Text>
-            </Button>
+          <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column">
+            {question && (
+              <UiaStep question={question} action="signs devices out" submit="Sign Out" />
+            )}
           </Box>
         </Dialog>
       </DrawerOrModal>
