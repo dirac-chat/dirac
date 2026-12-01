@@ -194,6 +194,10 @@ pub struct HelloParams {
 pub struct HomeserverFeatures {
     /// Rooms can be reported to the homeserver's admins (Matrix 1.13).
     pub report_room: bool,
+    /// Only at the unstable endpoint of MSC4151, the proposal before 1.13:
+    /// `/_matrix/client/unstable/org.matrix.msc4151/rooms/{roomId}/report`
+    /// instead of `/_matrix/client/v3/rooms/{roomId}/report`.
+    pub report_room_unstable: bool,
 }
 
 /// `raw.request`: any client-server API request, for the rare features that

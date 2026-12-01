@@ -3351,15 +3351,21 @@ async fn the_homeserver_features_follow_its_versions() {
             .as_array()
             .is_some_and(|all| all.iter().any(|v| v == version))
     };
-    let report_room = ["v1.13", "v1.14", "v1.15", "v1.16", "v1.17", "v1.18"]
+    let stable = ["v1.13", "v1.14", "v1.15", "v1.16", "v1.17", "v1.18"]
         .iter()
-        .any(|version| listed(version))
-        || versions["unstable_features"]["org.matrix.msc4151"] == true;
+        .any(|version| listed(version));
+    let proposed = versions["unstable_features"]["org.matrix.msc4151"] == true;
+    let report_room = stable || proposed;
     eprintln!(
         "room reports: {report_room}; versions {}",
         versions["versions"]
     );
     assert_eq!(features.report_room, report_room, "{versions}");
+    assert_eq!(
+        features.report_room_unstable,
+        !stable && proposed,
+        "{versions}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

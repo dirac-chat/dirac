@@ -343,7 +343,13 @@ export type HomeserverFeatures = {
 /**
  * Rooms can be reported to the homeserver's admins (Matrix 1.13).
  */
-reportRoom: boolean, };
+reportRoom: boolean, 
+/**
+ * Only at the unstable endpoint of MSC4151, the proposal before 1.13:
+ * `/_matrix/client/unstable/org.matrix.msc4151/rooms/{roomId}/report`
+ * instead of `/_matrix/client/v3/rooms/{roomId}/report`.
+ */
+reportRoomUnstable: boolean, };
 
 /**
  * What kind of process the backend runs in.

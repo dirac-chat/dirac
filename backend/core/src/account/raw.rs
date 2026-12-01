@@ -18,8 +18,11 @@ use crate::error::{Context, Result};
 fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
     let since = |version: MatrixVersion| supported.versions.iter().any(|v| *v >= version);
     let unstable = |flag: &str| supported.features.iter().any(|f| f.as_str() == flag);
+    let stable = since(MatrixVersion::V1_13);
+    let proposed = unstable("org.matrix.msc4151");
     HomeserverFeatures {
-        report_room: since(MatrixVersion::V1_13) || unstable("org.matrix.msc4151"),
+        report_room: stable || proposed,
+        report_room_unstable: !stable && proposed,
     }
 }
 
@@ -163,5 +166,12 @@ mod tests {
         assert!(report(&[MatrixVersion::V1_14], &[]));
         assert!(report(&[MatrixVersion::V1_12], &["org.matrix.msc4151"]));
         assert!(!report(&[MatrixVersion::V1_12], &["org.matrix.msc4150"]));
+        // Before 1.13 only the proposal's own endpoint is there.
+        let unstable = |versions: &[MatrixVersion], features: &[&str]| {
+            features_of(&supported(versions, features)).report_room_unstable
+        };
+        assert!(unstable(&[MatrixVersion::V1_12], &["org.matrix.msc4151"]));
+        assert!(!unstable(&[MatrixVersion::V1_13], &["org.matrix.msc4151"]));
+        assert!(!unstable(&[MatrixVersion::V1_12], &[]));
     }
 }

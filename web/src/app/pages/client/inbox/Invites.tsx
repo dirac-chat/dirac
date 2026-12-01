@@ -504,7 +504,7 @@ function SpamInvites({
 }: SpamInvitesProps) {
   const command = useCommand();
   const [showInvites, setShowInvites] = useState(false);
-  const reportRoomSupported = useReportRoomSupported();
+  const reportRoomPathOf = useReportRoomSupported();
 
   const [declineAllStatus, declineAll] = useAsyncCallback(
     useCallback(async () => {
@@ -516,16 +516,17 @@ function SpamInvites({
 
   const [reportAllStatus, reportAll] = useAsyncCallback(
     useCallback(async () => {
+      if (!reportRoomPathOf) return;
       const roomIds = invites.map((invite) => invite.roomId);
 
       await rateLimited(roomIds, (roomId) =>
         command('raw.request', {
           method: 'POST',
-          path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/report`,
+          path: reportRoomPathOf(roomId),
           body: { reason: 'Spam Invite' },
         })
       );
-    }, [command, invites])
+    }, [command, invites, reportRoomPathOf])
   );
 
   const ignored = useAccountDataContent<{ ignored_users?: Record<string, unknown> }>(
@@ -579,7 +580,7 @@ function SpamInvites({
                       Decline All
                     </Text>
                   </Button>
-                  {reportRoomSupported && reportAllStatus.status !== AsyncStatus.Success && (
+                  {reportRoomPathOf && reportAllStatus.status !== AsyncStatus.Success && (
                     <Button
                       size="300"
                       variant="Secondary"
