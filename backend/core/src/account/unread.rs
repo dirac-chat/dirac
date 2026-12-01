@@ -529,14 +529,19 @@ pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts 
     // gap: too few. The history back to the receipt is fetched; until it is
     // there, the room is behind.
     let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+    // The SDK counts again whenever its cache changes: a page brings the
+    // receipt in, or a gap in the sync unloads it and what is left is
+    // counted. The check and the counts cannot be read in one go, so the
+    // counts are read on both sides of the check; only counts that did not
+    // change across it are the ones the check saw.
+    let before = sdk();
     let held = match &receipt {
         Some(receipt) => holds(&cache, receipt).await,
         None => false,
     };
-    // Read after the check: the SDK counts again under the same lock when
-    // a page brings the receipt in, so counts read now are not older than
-    // what the check saw.
-    let counts = sdk().plus(threads.unwrap_or_default());
+    let after = sdk();
+    let held = settled(held, before, after);
+    let counts = after.plus(threads.unwrap_or_default());
     let Some(receipt) = receipt else {
         // No receipt at all: everything held counts, and more may come.
         return counts.at_least(server_counts(room));
@@ -549,6 +554,14 @@ pub(crate) async fn counts(room: &Room, chases: &Chases, chase: bool) -> Counts 
     }
     let counts = counts.at_least(server_counts(room));
     chases.floor(room.room_id(), &receipt, counts, false)
+}
+
+/// Whether counts read on both sides of finding the receipt held are
+/// complete: the receipt was held, and the SDK did not count again meanwhile.
+/// Otherwise the room is taken as behind, and its counts never go down
+/// before it is counted again.
+fn settled(held: bool, before: Counts, after: Counts) -> bool {
+    held && before == after
 }
 
 /// The homeserver's counts, where it gives them. Synapse's sliding sync does
@@ -975,6 +988,18 @@ mod tests {
             "origin_server_ts": 1,
             "content": content,
         }))
+    }
+
+    #[test]
+    fn counts_that_changed_across_the_check_are_not_complete() {
+        let full = counts(122, 0);
+        // A gap unloaded the history after the receipt was found held, and
+        // the SDK counted only what is left.
+        assert!(!settled(true, full, counts(1, 0)));
+        // A page brought the receipt in after the counts were read.
+        assert!(!settled(true, counts(1, 0), full));
+        assert!(settled(true, full, full));
+        assert!(!settled(false, full, full));
     }
 
     #[test]
