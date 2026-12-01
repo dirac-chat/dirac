@@ -2066,6 +2066,7 @@ async fn refuse_a_forged_qr_code(
         .await
         .expect_err("a code with other keys");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    eprintln!("the forged code was refused: {}", refused.message);
 
     let mismatched = |here: bool| {
         let flow_id = flow_id.clone();
@@ -2077,9 +2078,16 @@ async fn refuse_a_forged_qr_code(
                 .then_some(())
         }
     };
-    scanner
-        .wait(scanner_flow, "the scanner to stop", mismatched(true))
-        .await;
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        scanner.wait(scanner_flow, "the scanner to stop", mismatched(true)),
+    )
+    .await;
+    assert!(
+        stopped.is_ok(),
+        "the scanner did not stop: {}",
+        scanner.replica(scanner_flow).value
+    );
     shower
         .wait(shower_flow, "the shower to be told", mismatched(false))
         .await;

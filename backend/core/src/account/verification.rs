@@ -517,47 +517,53 @@ impl Verifications {
                 if !this.current_qr(&request, &key) {
                     return;
                 }
-                match qr.state() {
+                // Each change is shown only while the code is still the one
+                // the verification goes by, checked under the lock that
+                // turning to emoji takes, so a comparison that starts
+                // meanwhile is not overwritten with a stale code.
+                let change: Box<dyn FnOnce(&mut Verification) + '_> = match qr.state() {
                     QrVerificationState::Started => {
                         let code = qr_code(&qr);
-                        this.update(&request, |v| {
+                        Box::new(|v| {
                             other_device!(v, qr.other_device());
                             v.phase = VerificationPhase::Ready;
                             v.qr_code = code;
-                        });
+                        })
                     }
-                    QrVerificationState::Scanned => {
-                        this.update(&request, |v| {
-                            v.phase = VerificationPhase::Compare;
-                            v.scanned = Some(QrScanned::Ours);
-                            v.qr_code = None;
-                            v.can_scan = false;
-                        });
-                    }
-                    QrVerificationState::Confirmed => {
-                        this.update(&request, |v| {
-                            v.phase = VerificationPhase::Confirmed;
-                            v.scanned = Some(QrScanned::Ours);
-                        });
-                    }
-                    QrVerificationState::Reciprocated => {
-                        this.update(&request, |v| {
-                            other_device!(v, qr.other_device());
-                            v.phase = VerificationPhase::Confirmed;
-                            v.scanned = Some(QrScanned::Theirs);
-                            v.qr_code = None;
-                            v.can_scan = false;
-                        });
-                    }
+                    QrVerificationState::Scanned => Box::new(|v| {
+                        v.phase = VerificationPhase::Compare;
+                        v.scanned = Some(QrScanned::Ours);
+                        v.qr_code = None;
+                        v.can_scan = false;
+                    }),
+                    QrVerificationState::Confirmed => Box::new(|v| {
+                        v.phase = VerificationPhase::Confirmed;
+                        v.scanned = Some(QrScanned::Ours);
+                    }),
+                    QrVerificationState::Reciprocated => Box::new(|v| {
+                        other_device!(v, qr.other_device());
+                        v.phase = VerificationPhase::Confirmed;
+                        v.scanned = Some(QrScanned::Theirs);
+                        v.qr_code = None;
+                        v.can_scan = false;
+                    }),
                     QrVerificationState::Done { .. } => {
                         this.finish(&request);
                         return;
                     }
                     QrVerificationState::Cancelled(info) => {
-                        this.update(&request, |v| cancelled(v, &info));
-                        this.release_room(&request);
+                        if this.while_current_qr(&request, &key, || {
+                            this.update(&request, |v| cancelled(v, &info));
+                        }) {
+                            this.release_room(&request);
+                        }
                         return;
                     }
+                };
+                if !this.while_current_qr(&request, &key, || {
+                    this.update(&request, change);
+                }) {
+                    return;
                 }
                 if changes.next().await.is_none() {
                     return;
@@ -568,27 +574,48 @@ impl Verifications {
 
     /// Whether a QR code is still the one the verification goes by.
     fn current_qr(&self, request: &VerificationRequest, key: &[u8]) -> bool {
-        self.flow.lock().unwrap().as_ref().is_some_and(|flow| {
+        self.while_current_qr(request, key, || {})
+    }
+
+    /// Runs `then` if a QR code is still the one the verification goes by,
+    /// holding the lock that a change of method takes, and says whether it
+    /// was.
+    fn while_current_qr(
+        &self,
+        request: &VerificationRequest,
+        key: &[u8],
+        then: impl FnOnce(),
+    ) -> bool {
+        let flow = self.flow.lock().unwrap();
+        let current = flow.as_ref().is_some_and(|flow| {
             flow.request.flow_id() == request.flow_id()
                 && flow.sas.is_none()
                 && flow.qr.as_ref().is_some_and(|(known, _)| known == key)
-        })
+        });
+        if current {
+            then();
+        }
+        current
     }
 
     async fn follow_sas(self: &Arc<Self>, request: &VerificationRequest, sas: SasVerification) {
-        if let Some(flow) = self.flow.lock().unwrap().as_mut()
-            && flow.request.flow_id() == request.flow_id()
         {
-            flow.sas = Some(sas.clone());
-            flow.qr = None;
+            // The code goes under the lock that showing it takes.
+            let mut flow = self.flow.lock().unwrap();
+            if let Some(flow) = flow.as_mut()
+                && flow.request.flow_id() == request.flow_id()
+            {
+                flow.sas = Some(sas.clone());
+                flow.qr = None;
+            }
+            self.update(request, |v| {
+                other_device!(v, sas.other_device());
+                v.phase = VerificationPhase::Ready;
+                v.qr_code = None;
+                v.can_scan = false;
+                v.scanned = None;
+            });
         }
-        self.update(request, |v| {
-            other_device!(v, sas.other_device());
-            v.phase = VerificationPhase::Ready;
-            v.qr_code = None;
-            v.can_scan = false;
-            v.scanned = None;
-        });
 
         let mut changes = sas.changes();
         let mut state = sas.state();
