@@ -112,6 +112,19 @@ const inPhase = (page, phase) =>
   page.locator(`[data-testid="verification-dialog"][data-phase="${phase}"]`);
 
 /**
+ * Waits for the emoji of a verification that was accepted. Where both
+ * devices could scan a code (headless WebKit reports a camera on every page),
+ * the dialog first asks how to verify, and the page picks emoji.
+ */
+const toEmoji = async (page) => {
+  const compare = inPhase(page, 'compare');
+  const choice = inPhase(page, 'ready').getByTestId('verification-emoji');
+  await compare.or(choice).first().waitFor(PATIENCE);
+  if (await choice.isVisible()) await choice.click();
+  await compare.waitFor(PATIENCE);
+};
+
+/**
  * Asks from a new device until a verified one shows the request. A device
  * that has only just logged in can ask before the others have heard of it,
  * and such a request is dropped: the user asks again, and so does this.
@@ -187,7 +200,7 @@ const run = async () => {
   // emoji.
   await dialogOf(first).getByText('asks to be verified').waitFor(PATIENCE);
   await dialogOf(first).getByRole('button', { name: 'Accept' }).click();
-  await inPhase(first, 'compare').waitFor(PATIENCE);
+  await toEmoji(first);
   await inPhase(second, 'compare').waitFor(PATIENCE);
   const shown = (page) => page.getByTestId('verification-emojis').innerText();
   const emojis = await shown(first);

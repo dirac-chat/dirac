@@ -464,11 +464,12 @@ impl Verifications {
             match state {
                 SasState::Created { .. } | SasState::Accepted { .. } => {}
                 SasState::Started { .. } => {
-                    // The other device started it: the user agreed to the
-                    // verification already, by asking or by accepting.
-                    if !sas.we_started()
-                        && let Err(error) = sas.accept().await
-                    {
+                    // The other device started it (a comparison this device
+                    // starts is `Created`): the user agreed to the
+                    // verification already, by asking or by accepting. Which
+                    // side asked doesn't matter: either may pick emoji over a
+                    // QR code. (`we_started` says who asked.)
+                    if let Err(error) = sas.accept().await {
                         tracing::warn!(%error, "could not accept the comparison");
                     }
                 }

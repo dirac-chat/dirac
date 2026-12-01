@@ -1836,6 +1836,10 @@ async fn a_new_device_is_verified_by_another() {
     )
     .await;
 
+    // Both can scan, and the device that was asked picks emoji over the
+    // codes: the one that asked compares too.
+    verify_by_emoji_instead((&mut second, second_flow), (&mut first, first_flow), &ivan).await;
+
     // A third device is verified by QR code: it asks and shows a code, which
     // the first scans. It is given the account's secrets, as by emoji.
     let third_dir = data_dir("verify-third");
@@ -1952,6 +1956,99 @@ fn scan(code: &serde_json::Value) -> Vec<u8> {
     let mut data = Vec::new();
     grids[0].decode_to(&mut data).expect("a readable code");
     data
+}
+
+/// Two devices of the account that can both scan verify each other, and the
+/// one that was asked picks emoji over the QR codes.
+async fn verify_by_emoji_instead(
+    (asker, asker_flow): (&mut Ui, u32),
+    (asked, asked_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    asker
+        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .await;
+    let flow_id = asker
+        .wait(asker_flow, "the request to be out", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == false)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    asked
+        .wait(asked_flow, "the request to arrive", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
+        })
+        .await;
+    asked
+        .request::<p::VerificationAccept>(
+            Some(ivan),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: true,
+            },
+        )
+        .await;
+
+    // Both show a code and offer to scan; neither starts comparing emoji.
+    let choosing = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str()
+            && r.value["phase"] == "ready"
+            && r.value["canScan"] == true
+            && r.value.get("qrCode").is_some_and(|code| !code.is_null()))
+        .then_some(())
+    };
+    asked
+        .wait(asked_flow, "the asked device to offer both", choosing)
+        .await;
+    asker
+        .wait(asker_flow, "the asking device to offer both", choosing)
+        .await;
+
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    asked
+        .request::<p::VerificationStartSas>(Some(ivan), flow())
+        .await;
+    let emojis = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+            .then(|| r.value["emojis"].clone())
+    };
+    let on_asked = asked
+        .wait(asked_flow, "emoji on the asked device", emojis)
+        .await;
+    let on_asker = asker
+        .wait(asker_flow, "emoji on the asking device", emojis)
+        .await;
+    assert_eq!(on_asked.as_array().map(Vec::len), Some(7), "{on_asked}");
+    assert_eq!(on_asked, on_asker);
+    assert!(
+        asker
+            .replica(asker_flow)
+            .value
+            .get("qrCode")
+            .is_none_or(|c| c.is_null())
+    );
+
+    asker
+        .request::<p::VerificationConfirm>(Some(ivan), flow())
+        .await;
+    asked
+        .request::<p::VerificationConfirm>(Some(ivan), flow())
+        .await;
+    let done = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "done").then_some(())
+    };
+    asked
+        .wait(asked_flow, "the asked device to be done", done)
+        .await;
+    asker
+        .wait(asker_flow, "the asking device to be done", done)
+        .await;
 }
 
 /// Two devices of the account verify each other by QR code: the scanner
