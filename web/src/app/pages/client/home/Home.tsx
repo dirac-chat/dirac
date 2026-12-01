@@ -1,17 +1,5 @@
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  Button,
-  Icon,
-  IconButton,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Text,
-  config,
-  toRem,
-} from 'folds';
+import { Box, Button, Icon, IconButton, Icons, Menu, RectCords, Text, config, toRem } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
@@ -34,7 +22,7 @@ import {
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useHomeRooms } from './useHomeRooms';
 import { useRooms } from '../../../hooks/useRooms';
-import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
@@ -68,28 +56,17 @@ type HomeMenuProps = {
 const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose }, ref) => {
   const orphanRooms = useHomeRooms();
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
-  const markAsRead = useMarkAsRead();
-
-  const handleMarkAsRead = () => {
-    if (!unread) return;
-    markAsRead(orphanRooms);
-    requestClose();
-  };
 
   return (
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        <MenuItem
-          onClick={handleMarkAsRead}
+        <MarkAsReadMenuItem
+          roomIds={orphanRooms}
+          requestClose={requestClose}
           size="300"
-          after={<Icon size="100" src={Icons.CheckTwice} />}
           radii="300"
           aria-disabled={!unread}
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Mark as Read
-          </Text>
-        </MenuItem>
+        />
       </Box>
     </Menu>
   );

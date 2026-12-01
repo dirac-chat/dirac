@@ -1,6 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Box, Icon, Icons, Menu, MenuItem, RectCords, Text, config, toRem } from 'folds';
+import { Box, Icon, Icons, Menu, RectCords, config, toRem } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { useAtomValue } from 'jotai';
 import {
@@ -21,7 +21,7 @@ import { UnreadBadge } from '../../../components/unread-badge';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useDirectRooms } from '../direct/useDirectRooms';
-import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { stopPropagation } from '../../../utils/keyboard';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
@@ -35,13 +35,6 @@ type DirectMenuProps = {
 const DirectMenu = forwardRef<HTMLDivElement, DirectMenuProps>(({ requestClose, mobile }, ref) => {
   const orphanRooms = useDirectRooms();
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
-  const markAsRead = useMarkAsRead();
-
-  const handleMarkAsRead = () => {
-    if (!unread) return;
-    markAsRead(orphanRooms);
-    requestClose();
-  };
 
   return (
     <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
@@ -50,17 +43,13 @@ const DirectMenu = forwardRef<HTMLDivElement, DirectMenuProps>(({ requestClose, 
         gap="100"
         style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
       >
-        <MenuItem
-          onClick={handleMarkAsRead}
+        <MarkAsReadMenuItem
+          roomIds={orphanRooms}
+          requestClose={requestClose}
           size={mobile ? '400' : '300'}
-          after={<Icon size="100" src={Icons.CheckTwice} />}
           radii="300"
           aria-disabled={!unread}
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Mark as Read
-          </Text>
-        </MenuItem>
+        />
       </Box>
     </Menu>
   );

@@ -81,7 +81,7 @@ import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
-import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
 
@@ -92,7 +92,6 @@ type SpaceMenuProps = {
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, requestClose }, ref) => {
   const rooms = useRooms();
   const command = useCommand();
-  const markAsRead = useMarkAsRead();
   const roomToParents = useAtomValue(roomToParentsAtom);
 
   const allChild = useSpaceChildren(
@@ -101,11 +100,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
     useRecursiveChildScope(rooms, roomToParents)
   );
   const unread = useRoomsUnread(allChild, roomToUnreadAtom);
-
-  const handleMarkAsRead = () => {
-    markAsRead(allChild);
-    requestClose();
-  };
 
   const openSettings = useOpenSpaceSettings();
   const handleOpenSettings = () => {
@@ -126,17 +120,13 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
   return (
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        <MenuItem
-          onClick={handleMarkAsRead}
+        <MarkAsReadMenuItem
+          roomIds={allChild}
+          requestClose={requestClose}
           size="300"
-          after={<Icon size="100" src={Icons.CheckTwice} />}
           radii="300"
           disabled={!unread}
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Mark as Read
-          </Text>
-        </MenuItem>
+        />
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>

@@ -49,7 +49,7 @@ import {
 import { useCommand } from '../../../../backend/hooks';
 import { RoomSummary } from '../../../../backend/protocol.gen';
 import { useAccountDataContent, useRoomSummary, useRooms } from '../../../hooks/useRooms';
-import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId } from '../../../state/rooms';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
@@ -103,7 +103,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
   ({ room, requestClose, onUnpin, mobile }, ref) => {
     const rooms = useRooms();
     const command = useCommand();
-    const markAsRead = useMarkAsRead();
     const roomToParents = useAtomValue(roomToParentsAtom);
 
     const stopMenuPropagation = (evt: React.SyntheticEvent) => {
@@ -118,11 +117,6 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
       useRecursiveChildScope(rooms, roomToParents)
     );
     const unread = useRoomsUnread(allChild, roomToUnreadAtom);
-
-    const handleMarkAsRead = () => {
-      markAsRead(allChild);
-      requestClose();
-    };
 
     const handleUnpin = () => {
       onUnpin?.(room.roomId);
@@ -152,17 +146,13 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           gap="100"
           style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
         >
-          <MenuItem
-            onClick={handleMarkAsRead}
+          <MarkAsReadMenuItem
+            roomIds={allChild}
+            requestClose={requestClose}
             size={mobile ? '400' : '300'}
-            after={<Icon size="100" src={Icons.CheckTwice} />}
             radii="300"
             disabled={!unread}
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Mark as Read
-            </Text>
-          </MenuItem>
+          />
           {onUnpin && (
             <MenuItem
               size={mobile ? '400' : '300'}

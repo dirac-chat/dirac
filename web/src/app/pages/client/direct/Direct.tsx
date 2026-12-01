@@ -1,18 +1,6 @@
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
-import {
-  Box,
-  Button,
-  Icon,
-  IconButton,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Text,
-  config,
-  toRem,
-} from 'folds';
+import { Box, Button, Icon, IconButton, Icons, Menu, RectCords, Text, config, toRem } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { FocusTrap } from 'focus-trap-react';
@@ -21,7 +9,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { useRooms } from '../../../hooks/useRooms';
-import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity } from '../../../state/rooms';
 import {
   NavCategory,
@@ -61,30 +49,19 @@ type DirectMenuProps = {
   requestClose: () => void;
 };
 const DirectMenu = forwardRef<HTMLDivElement, DirectMenuProps>(({ requestClose }, ref) => {
-  const markAsRead = useMarkAsRead();
   const orphanRooms = useDirectRooms();
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
-
-  const handleMarkAsRead = () => {
-    if (!unread) return;
-    markAsRead(orphanRooms);
-    requestClose();
-  };
 
   return (
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        <MenuItem
-          onClick={handleMarkAsRead}
+        <MarkAsReadMenuItem
+          roomIds={orphanRooms}
+          requestClose={requestClose}
           size="300"
-          after={<Icon size="100" src={Icons.CheckTwice} />}
           radii="300"
           aria-disabled={!unread}
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Mark as Read
-          </Text>
-        </MenuItem>
+        />
       </Box>
     </Menu>
   );

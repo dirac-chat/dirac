@@ -129,6 +129,19 @@ const run = async (context, page) => {
   await row(second, lounge).waitFor(PATIENCE);
   await second.close();
 
+  // A message in a room of a space makes the room unread; the space's menu
+  // marks every room in it as read, and closes once they all are.
+  await me.invite(bench, friend.userId);
+  await friend.join(bench);
+  await friend.send(bench, 'the bench is free');
+  await spaceTab.click();
+  await page.locator(`[data-room-id="${bench}"][data-highlight="true"]`).waitFor(PATIENCE);
+  await spaceTab.click({ button: 'right' });
+  const markSpaceRead = page.getByRole('button', { name: 'Mark as Read' });
+  await markSpaceRead.click();
+  await markSpaceRead.waitFor({ state: 'detached', ...PATIENCE });
+  await page.locator(`[data-room-id="${bench}"][data-highlight="false"]`).waitFor(PATIENCE);
+
   // Logging out returns to the login page, and the session is gone for good.
   await page.getByTestId('account-tab').click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
