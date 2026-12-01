@@ -8,6 +8,7 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { IgnoredUserAlert, MutualRoomsChip, OptionsChip, ServerChip, ShareChip } from './UserChips';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { PowerChip } from './PowerChip';
+import { VerifyChip } from './VerifyChip';
 import { UserInviteAlert, UserBanAlert, UserModeration, UserKickAlert } from './UserModeration';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
@@ -151,6 +152,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
             {server && <ServerChip server={server} />}
             <ShareChip userId={userId} />
             {creator ? <CreatorChip /> : <PowerChip userId={userId} />}
+            {userId !== myUserId && <VerifyChip userId={userId} />}
             {userId !== myUserId && <MutualRoomsChip userId={userId} />}
             {userId !== myUserId && <OptionsChip userId={userId} />}
           </Box>

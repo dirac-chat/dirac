@@ -1,5 +1,5 @@
-//! Verifying this device with another device of the account, by comparing
-//! what both show.
+//! Verifying this device with another device of the account, or the account
+//! with another user, by comparing what both sides show.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -29,15 +29,24 @@ pub struct VerificationEmoji {
     pub description: String,
 }
 
-/// A verification between this device and another device of the account.
-/// The `verification` stream carries the one under way, or the last one.
+/// A verification between this device and another device of the account,
+/// or between the account and another user. The `verification` stream
+/// carries the one under way, or the last one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Verification {
     /// Names the verification in commands.
     pub flow_id: String,
-    /// Whether the other device asked, and not this one.
+    /// Whether the other side asked, and not this one.
     pub incoming: bool,
+    /// Who is on the other side: the account itself when another of its
+    /// devices is.
+    pub other_user_id: String,
+    /// The room the verification goes through, when it is not sent from
+    /// device to device: a direct chat with the other user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub room_id: Option<String>,
     /// The device on the other side, once it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -77,4 +86,16 @@ pub struct CancelVerificationParams {
     /// The two devices show different things: somebody may be listening in.
     #[serde(default)]
     pub mismatch: bool,
+}
+
+/// Whether the account vouches for a user's identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UserVerification {
+    /// Whether the user has set encryption up; one without an identity
+    /// cannot be verified.
+    pub has_identity: bool,
+    /// Whether the account verified the user's identity (for the account
+    /// itself: whether this device trusts it).
+    pub verified: bool,
 }

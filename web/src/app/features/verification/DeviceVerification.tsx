@@ -61,9 +61,10 @@ function Emojis({ verification }: { verification: Verification }) {
 }
 
 /**
- * The verification of this device with another device of the account, from
- * the request to the end. It shows up wherever the user is, on both devices:
- * on the one that asked, and on the one that is asked.
+ * The verification of this device with another device of the account, or of
+ * the account with another user, from the request to the end. It shows up
+ * wherever the user is, on both sides: on the one that asked, and on the one
+ * that is asked.
  */
 export function DeviceVerification() {
   const account = useAccount();
@@ -75,6 +76,9 @@ export function DeviceVerification() {
   const [seen, setSeen] = useState<string>();
   const [dismissed, setDismissed] = useState<string>();
   const flowId = verification?.flowId;
+  // Another user, rather than another device of the account.
+  const otherUser =
+    verification && verification.otherUserId !== account ? verification.otherUserId : undefined;
   const live = !!verification && isLive(verification);
   useEffect(() => {
     if (flowId && live) setSeen(flowId);
@@ -84,7 +88,8 @@ export function DeviceVerification() {
     useCallback(
       async (action) => {
         if (action === 'again') {
-          await command('verification.request', {});
+          if (otherUser) await command('verification.requestUser', { userId: otherUser });
+          else await command('verification.request', {});
           return;
         }
         if (!flowId) return;
@@ -94,7 +99,7 @@ export function DeviceVerification() {
           await command('verification.cancel', { flowId, mismatch: action === 'mismatch' });
         }
       },
-      [command, flowId]
+      [command, flowId, otherUser]
     )
   );
   const busy = state.status === AsyncStatus.Loading;
@@ -107,7 +112,7 @@ export function DeviceVerification() {
   if (verification.phase === 'cancelled' && verification.cancelledHere) return null;
 
   const { phase, incoming } = verification;
-  const other = otherDeviceLabel(verification);
+  const other = otherUser ?? otherDeviceLabel(verification);
   const dismiss = () => setDismissed(flowId);
   const close = () => {
     if (live) {
@@ -131,7 +136,14 @@ export function DeviceVerification() {
 
   return (
     <RecoveryDialog
-      title={incoming && phase === 'requested' ? 'Verification Request' : 'Verify Device'}
+      title={
+        // eslint-disable-next-line no-nested-ternary
+        incoming && phase === 'requested'
+          ? 'Verification Request'
+          : otherUser
+          ? 'Verify User'
+          : 'Verify Device'
+      }
       onClose={busy ? undefined : close}
       testId="verification-dialog"
       phase={phase}
@@ -139,8 +151,17 @@ export function DeviceVerification() {
       {phase === 'requested' && incoming && (
         <>
           <Text size="T300">
-            <b>{other}</b> asks to be verified. Accept only if it is you who is logging in there
-            right now.
+            {otherUser ? (
+              <>
+                <b>{other}</b> asks to verify you. Accept if you know who they are, then compare
+                what you both see with them in person or over a call you trust.
+              </>
+            ) : (
+              <>
+                <b>{other}</b> asks to be verified. Accept only if it is you who is logging in there
+                right now.
+              </>
+            )}
           </Text>
           <Box direction="Column" gap="200">
             <Button variant="Primary" disabled={busy} onClick={() => run('accept')}>
@@ -155,10 +176,16 @@ export function DeviceVerification() {
       {phase === 'requested' && !incoming && (
         <>
           <Text size="T300">
-            Open Dirac, or another Matrix app, on a device of yours that is verified, and accept the
-            request there.
+            {otherUser ? (
+              <>
+                <b>{other}</b> is asked in your direct chat with them, and can accept in Dirac or
+                another Matrix app.
+              </>
+            ) : (
+              'Open Dirac, or another Matrix app, on a device of yours that is verified, and accept the request there.'
+            )}
           </Text>
-          {waiting('Waiting for your other device...')}
+          {waiting(otherUser ? `Waiting for ${other}...` : 'Waiting for your other device...')}
           <Box direction="Column" gap="200">
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={() => run('again')}>
               <Text size="B400">Ask Again</Text>
@@ -194,14 +221,23 @@ export function DeviceVerification() {
               </Button>
             </Box>
           ) : (
-            waiting('Waiting for your other device to confirm...')
+            waiting(
+              otherUser
+                ? `Waiting for ${other} to confirm...`
+                : 'Waiting for your other device to confirm...'
+            )
           )}
         </>
       )}
       {phase === 'done' && (
         <>
           <Text size="T300">
-            {incoming ? (
+            {/* eslint-disable-next-line no-nested-ternary */}
+            {otherUser ? (
+              <>
+                <b>{other}</b> is verified.
+              </>
+            ) : incoming ? (
               <>
                 <b>{other}</b> is verified. It can read your encrypted messages now.
               </>
@@ -217,7 +253,9 @@ export function DeviceVerification() {
       {phase === 'cancelled' && (
         <>
           <Text size="T300">
-            The verification was cancelled on the other device, or took too long.
+            {otherUser
+              ? `The verification was cancelled by ${other}, or took too long.`
+              : 'The verification was cancelled on the other device, or took too long.'}
           </Text>
           {verification.cancelReason && (
             <Text size="T200" priority="300">

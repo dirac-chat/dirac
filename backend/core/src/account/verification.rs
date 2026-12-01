@@ -1,16 +1,20 @@
-//! Verifying this device with another device of the account.
+//! Verifying this device with another device of the account, or the account
+//! with another user.
 //!
-//! One device asks, the other accepts, both show the same seven emoji, and
-//! the user says on both that they match. Only the account's own devices
-//! are verified this way: a request from another user is left unanswered.
+//! One side asks, the other accepts, both show the same seven emoji, and the
+//! user says on both that they match. The account's own devices ask each
+//! other from device to device; another user is asked in a direct chat, and
+//! may ask either way.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use dirac_protocol::{
     BackendError,
+    rooms::UserParams,
+    timeline::Focus,
     verification::{
-        CancelVerificationParams, Verification, VerificationEmoji, VerificationParams,
-        VerificationPhase,
+        CancelVerificationParams, UserVerification, Verification, VerificationEmoji,
+        VerificationParams, VerificationPhase,
     },
 };
 use futures_util::StreamExt;
@@ -20,7 +24,13 @@ use matrix_sdk::{
         CancelInfo, SasState, SasVerification, VerificationRequest, VerificationRequestState,
     },
     executor::spawn,
-    ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent,
+    ruma::{
+        OwnedUserId,
+        events::{
+            key::verification::request::ToDeviceKeyVerificationRequestEvent,
+            room::message::{MessageType, OriginalSyncRoomMessageEvent},
+        },
+    },
 };
 use tokio::sync::watch;
 
@@ -44,6 +54,10 @@ macro_rules! other_device {
 struct Flow {
     request: VerificationRequest,
     sas: Option<SasVerification>,
+    /// The live timeline of the room a verification goes through, held while
+    /// it runs: a built timeline is a subscribed room, whose events all come
+    /// down with the sync instead of the newest one only.
+    room: Option<Arc<matrix_sdk_ui::Timeline>>,
 }
 
 impl Flow {
@@ -70,6 +84,9 @@ pub(crate) struct Verifications {
     flow: Mutex<Option<Flow>>,
     /// Told when a verification went through: the device list changed.
     done: tokio::sync::broadcast::Sender<()>,
+    /// The account, once it is running, for the rooms verifications go
+    /// through.
+    active: OnceLock<Weak<Active>>,
 }
 
 impl Verifications {
@@ -78,11 +95,41 @@ impl Verifications {
             state: watch::channel(None).0,
             flow: Mutex::new(None),
             done,
+            active: OnceLock::new(),
         })
     }
 
-    /// Takes in the requests the account's other devices send.
+    pub fn attach(&self, active: &Arc<Active>) {
+        let _ = self.active.set(Arc::downgrade(active));
+    }
+
+    /// Takes in the requests the account's other devices and other users
+    /// send.
     pub fn listen(self: &Arc<Self>, client: &Client) {
+        // Another user asks in a room, addressed to the account.
+        let this = self.clone();
+        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
+            let this = this.clone();
+            async move {
+                let MessageType::VerificationRequest(content) = &event.content.msgtype else {
+                    return;
+                };
+                let own = client.user_id();
+                if own == Some(&*event.sender) || own != Some(&*content.to) {
+                    return;
+                }
+                let request = client
+                    .encryption()
+                    .get_verification_request(&event.sender, &event.event_id)
+                    .await;
+                // A request the sync brings again, long after it was
+                // answered or gave up, is not asked anew.
+                if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
+                    this.follow(request, true);
+                }
+            }
+        });
+
         let this = self.clone();
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
@@ -119,24 +166,27 @@ impl Verifications {
     /// Makes a request the account's verification and reports on it until
     /// it is over.
     fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool) {
-        if !request.is_self_verification() {
-            return;
-        }
         {
             let mut flow = self.flow.lock().unwrap();
             // A verification the user is in the middle of is not pushed
-            // aside by another device asking.
+            // aside by another device, or another user, asking.
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
                 return;
             }
             *flow = Some(Flow {
                 request: request.clone(),
                 sas: None,
+                room: None,
             });
+        }
+        if let Some(room_id) = request.room_id() {
+            self.hold_room(&request, room_id.to_string());
         }
         self.state.send_replace(Some(Verification {
             flow_id: request.flow_id().to_owned(),
             incoming,
+            other_user_id: request.other_user_id().to_string(),
+            room_id: request.room_id().map(ToString::to_string),
             other_device_id: None,
             other_device_name: None,
             phase: VerificationPhase::Requested,
@@ -194,12 +244,38 @@ impl Verifications {
                     }
                     VerificationRequestState::Cancelled(info) => {
                         this.update(&request, |v| cancelled(v, &info));
+                        this.release_room(&request);
                         return;
                     }
                 }
                 match changes.next().await {
                     Some(next) => state = next,
                     None => return,
+                }
+            }
+        });
+    }
+
+    /// Builds the live timeline of the room a verification goes through and
+    /// keeps it while the verification is the account's.
+    fn hold_room(self: &Arc<Self>, request: &VerificationRequest, room_id: String) {
+        let Some(active) = self.active.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let this = self.clone();
+        let flow_id = request.flow_id().to_owned();
+        spawn(async move {
+            match active.timeline(&room_id, &Focus::Live, None).await {
+                Ok(timeline) => {
+                    if let Some(flow) = this.flow.lock().unwrap().as_mut()
+                        && flow.request.flow_id() == flow_id
+                        && !flow.over()
+                    {
+                        flow.room = Some(timeline);
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error.message, "could not subscribe to the verification's room");
                 }
             }
         });
@@ -255,6 +331,7 @@ impl Verifications {
                 }
                 SasState::Cancelled(info) => {
                     self.update(request, |v| cancelled(v, &info));
+                    self.release_room(request);
                     return;
                 }
             }
@@ -267,7 +344,17 @@ impl Verifications {
 
     fn finish(&self, request: &VerificationRequest) {
         self.update(request, |v| v.phase = VerificationPhase::Done);
+        self.release_room(request);
         let _ = self.done.send(());
+    }
+
+    /// Lets the room a verification went through go, once it is over.
+    fn release_room(&self, request: &VerificationRequest) {
+        if let Some(flow) = self.flow.lock().unwrap().as_mut()
+            && flow.request.flow_id() == request.flow_id()
+        {
+            flow.room = None;
+        }
     }
 
     /// Changes what the UIs are told, as long as it is still about this
@@ -324,7 +411,16 @@ impl Active {
             })?
             .ok_or_else(|| BackendError::not_found("the account has no identity to verify with"))?;
 
-        // Asking again gives up on what was asked before.
+        self.give_up_verification().await;
+        let request = identity.request_verification().await.map_err(|error| {
+            BackendError::internal(format!("asking the other devices: {error}"))
+        })?;
+        self.verifications.follow(request, false);
+        Ok(())
+    }
+
+    /// Asking again gives up on what was asked before.
+    async fn give_up_verification(&self) {
         let previous = self
             .verifications
             .flow
@@ -336,12 +432,58 @@ impl Active {
         if let Some(previous) = previous {
             let _ = previous.cancel().await;
         }
+    }
 
-        let request = identity.request_verification().await.map_err(|error| {
-            BackendError::internal(format!("asking the other devices: {error}"))
-        })?;
+    fn other_user(&self, params: &UserParams) -> Result<OwnedUserId> {
+        OwnedUserId::try_from(params.user_id.as_str())
+            .map_err(|error| BackendError::bad_request(format!("user ID: {error}")))
+    }
+
+    /// Asks another user to verify the account with theirs.
+    pub(super) async fn request_user_verification(&self, params: UserParams) -> Result<()> {
+        let user_id = self.other_user(&params)?;
+        if user_id == self.user_id {
+            return self.request_verification().await;
+        }
+        let identity = self
+            .client
+            .encryption()
+            .request_user_identity(&user_id)
+            .await
+            .context("fetching the user's keys")?
+            .ok_or_else(|| BackendError::not_found("the user has no identity to verify"))?;
+        self.give_up_verification().await;
+        let request = identity
+            .request_verification()
+            .await
+            .map_err(|error| BackendError::internal(format!("asking the user: {error}")))?;
         self.verifications.follow(request, false);
         Ok(())
+    }
+
+    /// Whether the account vouches for a user's identity.
+    pub(super) async fn user_verification(&self, params: UserParams) -> Result<UserVerification> {
+        let user_id = self.other_user(&params)?;
+        let encryption = self.client.encryption();
+        let known = encryption
+            .get_user_identity(&user_id)
+            .await
+            .map_err(|error| {
+                BackendError::internal(format!("reading the user's identity: {error}"))
+            })?;
+        // The signature a verification puts on the user's identity is read
+        // back from the homeserver: until then the identity looks unverified.
+        let identity = match known {
+            Some(identity) if identity.is_verified() => Some(identity),
+            _ => encryption
+                .request_user_identity(&user_id)
+                .await
+                .context("fetching the user's keys")?,
+        };
+        Ok(UserVerification {
+            has_identity: identity.is_some(),
+            verified: identity.is_some_and(|identity| identity.is_verified()),
+        })
     }
 
     pub(super) async fn accept_verification(&self, params: VerificationParams) -> Result<()> {

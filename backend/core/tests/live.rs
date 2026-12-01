@@ -30,7 +30,7 @@ use dirac_core::protocol::{
     rooms::{
         AccountDataParams, CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams,
         MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams,
-        WarmParams,
+        UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -538,6 +538,8 @@ async fn two_accounts_talk_and_survive_a_restart() {
     })
     .await;
 
+    users_verify_each_other(&mut ui, &alice, &bob).await;
+
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
         .as_str()
@@ -580,6 +582,104 @@ async fn two_accounts_talk_and_survive_a_restart() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two users verify each other: one asks in a direct chat made for it, the
+/// other joins it and accepts, both see the same emoji and say so, and each
+/// account vouches for the other's identity after.
+async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
+    let of = |user: &str| UserParams {
+        user_id: user.to_owned(),
+    };
+    let before = ui
+        .request::<p::UserVerificationOf>(Some(alice), of(bob))
+        .await;
+    assert!(before.has_identity && !before.verified, "{before:?}");
+
+    let alice_flow = ui
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    ui.request::<p::VerificationRequestUser>(Some(alice), of(bob))
+        .await;
+    let (flow_id, room_id) = ui
+        .wait(alice_flow, "the request to be out", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == false
+                && r.value["otherUserId"] == bob)
+                .then(|| {
+                    Some((
+                        r.value["flowId"].as_str()?.to_owned(),
+                        r.value["roomId"].as_str()?.to_owned(),
+                    ))
+                })
+                .flatten()
+        })
+        .await;
+
+    // The request waits in the direct chat Bob is invited to.
+    ui.request::<p::RoomJoin>(
+        Some(bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_flow, "the request to reach Bob", |r| {
+        (r.value["flowId"] == flow_id.as_str()
+            && r.value["phase"] == "requested"
+            && r.value["incoming"] == true
+            && r.value["otherUserId"] == alice
+            && r.value["roomId"] == room_id.as_str())
+        .then_some(())
+    })
+    .await;
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    // The replies the SDK sends by itself in the room go out at once, not
+    // after the next long poll of the encryption sync (30 seconds each).
+    let accepted = std::time::Instant::now();
+    ui.request::<p::VerificationAccept>(Some(bob), flow()).await;
+    let emojis =
+        |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
+    let on_alice = ui.wait(alice_flow, "emoji for Alice", emojis).await;
+    let on_bob = ui.wait(bob_flow, "emoji for Bob", emojis).await;
+    assert_eq!(on_alice.as_array().map(Vec::len), Some(7), "{on_alice}");
+    assert_eq!(on_alice, on_bob);
+
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
+    ui.wait(alice_flow, "Alice to be done", done).await;
+    ui.wait(bob_flow, "Bob to be done", done).await;
+    let took = accepted.elapsed();
+    eprintln!("users verified each other {took:?} after the accept");
+    assert!(
+        took < std::time::Duration::from_secs(20),
+        "the verification took {took:?}"
+    );
+
+    // Each side signs the other's identity once it is done.
+    for (me, other) in [(alice, bob), (bob, alice)] {
+        let mut tries = 0;
+        loop {
+            let after = ui
+                .request::<p::UserVerificationOf>(Some(me), of(other))
+                .await;
+            if after.has_identity && after.verified {
+                break;
+            }
+            tries += 1;
+            assert!(tries < 60, "{me} does not vouch for {other}: {after:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

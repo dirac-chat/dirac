@@ -375,7 +375,14 @@ commands! {
     /// `verification` stream reports how it goes; asking again gives up on
     /// what was asked before.
     "verification.request" => VerificationRequest(Empty) -> (), Account;
-    /// Agrees to a verification another device asked for.
+    /// Asks another user to verify the account with theirs, in a direct
+    /// chat with them, made for it if there is none. The `verification`
+    /// stream reports how it goes; asking again gives up on what was asked
+    /// before.
+    "verification.requestUser" => VerificationRequestUser(UserParams) -> (), Account;
+    /// Whether the account vouches for a user's identity.
+    "user.verification" => UserVerificationOf(UserParams) -> UserVerification, Account;
+    /// Agrees to a verification another device, or another user, asked for.
     "verification.accept" => VerificationAccept(VerificationParams) -> (), Account;
     /// Says that both devices show the same. The verification is done once
     /// both have said so.
@@ -423,8 +430,9 @@ streams! {
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
-    /// The verification with another device of the account that is under
-    /// way, or the last one; `null` when there has been none.
+    /// The verification with another device of the account, or with another
+    /// user, that is under way, or the last one; `null` when there has been
+    /// none.
     "verification" => VerificationStream(Empty) -> Shape::Value, Option<Verification>, Account;
     /// What the latest sync brought for an encrypted room, decrypted; `null`
     /// before the first. Not a state to look at: each snapshot is a delivery.

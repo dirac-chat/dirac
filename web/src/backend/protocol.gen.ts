@@ -1376,11 +1376,27 @@ shared: Array<string>,
  */
 bannedIn: Array<string>, };
 
+/**
+ * Whether the account vouches for a user's identity.
+ */
+export type UserVerification = { 
+/**
+ * Whether the user has set encryption up; one without an identity
+ * cannot be verified.
+ */
+hasIdentity: boolean, 
+/**
+ * Whether the account verified the user's identity (for the account
+ * itself: whether this device trusts it).
+ */
+verified: boolean, };
+
 export type UsersParams = { userIds: Array<string>, };
 
 /**
- * A verification between this device and another device of the account.
- * The `verification` stream carries the one under way, or the last one.
+ * A verification between this device and another device of the account,
+ * or between the account and another user. The `verification` stream
+ * carries the one under way, or the last one.
  */
 export type Verification = { 
 /**
@@ -1388,9 +1404,19 @@ export type Verification = {
  */
 flowId: string, 
 /**
- * Whether the other device asked, and not this one.
+ * Whether the other side asked, and not this one.
  */
 incoming: boolean, 
+/**
+ * Who is on the other side: the account itself when another of its
+ * devices is.
+ */
+otherUserId: string, 
+/**
+ * The room the verification goes through, when it is not sent from
+ * device to device: a direct chat with the other user.
+ */
+roomId?: string, 
 /**
  * The device on the other side, once it is known.
  */
@@ -1497,6 +1523,8 @@ export interface Commands {
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'verification.request': { params: Empty; result: null };
+  'verification.requestUser': { params: UserParams; result: null };
+  'user.verification': { params: UserParams; result: UserVerification };
   'verification.accept': { params: VerificationParams; result: null };
   'verification.confirm': { params: VerificationParams; result: null };
   'verification.cancel': { params: CancelVerificationParams; result: null };
@@ -1596,6 +1624,8 @@ export const COMMANDS = {
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
   'verification.request': { scope: 'account' },
+  'verification.requestUser': { scope: 'account' },
+  'user.verification': { scope: 'account' },
   'verification.accept': { scope: 'account' },
   'verification.confirm': { scope: 'account' },
   'verification.cancel': { scope: 'account' },

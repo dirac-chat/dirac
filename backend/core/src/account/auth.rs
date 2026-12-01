@@ -1288,6 +1288,7 @@ impl Inner {
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so
         // that either it sees this account active and stops it, or this

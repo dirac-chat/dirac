@@ -46,7 +46,8 @@ use dirac_protocol::{
     RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
     TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -782,6 +783,12 @@ impl Inner {
             }
             Request::VerificationRequest(_) => {
                 reply::<VerificationRequest>(self.active().await?.request_verification().await?)
+            }
+            Request::VerificationRequestUser(p) => reply::<VerificationRequestUser>(
+                self.active().await?.request_user_verification(p).await?,
+            ),
+            Request::UserVerificationOf(p) => {
+                reply::<UserVerificationOf>(self.active().await?.user_verification(p).await?)
             }
             Request::VerificationAccept(p) => {
                 reply::<VerificationAccept>(self.active().await?.accept_verification(p).await?)
