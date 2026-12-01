@@ -246,8 +246,9 @@ const run = async () => {
           length: (await response.arrayBuffer()).byteLength,
           waited,
         };
-        // A range from the middle: Android's webview skips to its first byte
-        // in the answer by itself.
+        // A range from the middle comes back as exactly those bytes. Android's
+        // webview skips to a range's first byte in the answer it is given;
+        // wry keeps that skip off the body.
         const middle = await fetch(
           `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
           { headers: { Range: 'bytes=5000000-5000099' } }
