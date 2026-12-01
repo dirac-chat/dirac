@@ -18,7 +18,7 @@ const copyFiles = {
       rename: { stripBase: 4 },
     },
     {
-      src: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+      src: 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs',
       dest: '',
       rename: { stripBase: true, name: 'pdf.worker.min.js' },
     },

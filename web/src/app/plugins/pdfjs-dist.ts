@@ -7,7 +7,9 @@ import { trimTrailingSlash } from '../utils/common';
 export const usePdfJSLoader = () =>
   useAsyncCallback(
     useCallback(async () => {
-      const pdf = await import('pdfjs-dist');
+      // The legacy build keeps working in browsers that lack the newest
+      // JavaScript built-ins, which the modern build calls unguarded.
+      const pdf = await import('pdfjs-dist/legacy/build/pdf.mjs');
       pdf.GlobalWorkerOptions.workerSrc = `${trimTrailingSlash(
         import.meta.env.BASE_URL
       )}/pdf.worker.min.js`;
@@ -21,7 +23,7 @@ export const usePdfDocumentLoader = (pdfJS: typeof PdfJsDist | undefined, src: s
       if (!pdfJS) {
         throw new Error('PdfJS is not loaded');
       }
-      const doc = await pdfJS.getDocument(src).promise;
+      const doc = await pdfJS.getDocument({ url: src }).promise;
       return doc;
     }, [pdfJS, src])
   );
@@ -42,6 +44,7 @@ export const createPage = async (
   canvas.height = pageViewport.height;
 
   page.render({
+    canvas,
     canvasContext: context,
     viewport: pageViewport,
   });
