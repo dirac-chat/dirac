@@ -1612,7 +1612,13 @@ async fn state_the_sync_leaves_out_is_fetched() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["state_key"], "cats");
 
-    // A change made now reaches the stream.
+    // A change made now reaches the stream. Frank's device knows of the
+    // room he made once his own sync brings it, as for any room.
+    let franks = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(franks, "the room to reach its maker's device", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
     ui.request::<p::RoomSetState>(
         Some(&frank),
         SetStateParams {
