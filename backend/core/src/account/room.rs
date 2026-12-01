@@ -187,6 +187,75 @@ fn merge_state(stored: Vec<Value>, fetched: &[Value]) -> Vec<Value> {
     merged
 }
 
+fn state_key_of(event: &Value) -> Option<&str> {
+    event.get("state_key").and_then(Value::as_str)
+}
+
+fn event_id_of(event: &Value) -> Option<&str> {
+    event.get("event_id").and_then(Value::as_str)
+}
+
+/// Takes a redaction that went by in a timeline into what is known: the
+/// state event it names keeps its keys and loses its content.
+fn redact_state(known: &mut [Value], redaction: &Value) {
+    let Some(redacts) = redaction
+        .get("redacts")
+        .or_else(|| redaction.pointer("/content/redacts"))
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    for event in known.iter_mut() {
+        if event_id_of(event) == Some(redacts) {
+            event["content"] = Value::Object(Default::default());
+        }
+    }
+}
+
+/// The state this device set itself, by state key, each with the event ID
+/// the homeserver's state had under that key when it was set. An echo is
+/// shown in place of the homeserver's state until that state is no longer
+/// the one it replaced: the sync brought the echo's own event (which may
+/// be redacted later) or someone else's. Clocks are not compared: this
+/// device's own may run ahead of the homeserver's.
+#[derive(Default)]
+struct Echoes(std::collections::HashMap<String, (Value, Option<String>)>);
+
+impl Echoes {
+    fn add(&mut self, event: Value, current: &[Value]) {
+        let Some(key) = state_key_of(&event).map(str::to_owned) else {
+            return;
+        };
+        let base = Self::event_id_under(current, &key);
+        if base.is_some() && base.as_deref() == event_id_of(&event) {
+            // The homeserver's state already has it.
+            self.0.remove(&key);
+            return;
+        }
+        self.0.insert(key, (event, base));
+    }
+
+    fn event_id_under(events: &[Value], key: &str) -> Option<String> {
+        events
+            .iter()
+            .find(|e| state_key_of(e) == Some(key))
+            .and_then(event_id_of)
+            .map(str::to_owned)
+    }
+
+    /// The homeserver's state with the echoes that still stand put over it;
+    /// the others are forgotten.
+    fn over(&mut self, mut events: Vec<Value>) -> Vec<Value> {
+        self.0
+            .retain(|key, (_, base)| Self::event_id_under(&events, key) == *base);
+        for (key, (echo, _)) in &self.0 {
+            events.retain(|e| state_key_of(e) != Some(key.as_str()));
+            events.push(echo.clone());
+        }
+        events
+    }
+}
+
 fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     Some(RoomStateEvent {
         state_key: event.get("state_key")?.as_str()?.to_owned(),
@@ -372,6 +441,9 @@ impl Active {
         emitter.snap(&events.into_iter().map(|(_, e)| e).collect::<Vec<_>>());
         let mut known = self.fetch_state(&room, &params.event_type).await;
         let mut fetched_at = MilliSecondsSinceUnixEpoch::now();
+        // What this device set itself, by state key, shown until the
+        // homeserver's state for that key is no longer what it was then.
+        let mut echoes = Echoes::default();
         if !known.is_empty() {
             let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
             emitter.diff(&differ.update(keyed(merged)));
@@ -381,12 +453,16 @@ impl Active {
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) if unsynced => {
-                        // A change goes by in the timeline like any event.
+                        // A change goes by in the timeline like any event,
+                        // and so does a redaction of one.
                         for event in &updates.timeline.events {
-                            if let Some(event) = raw_value(event.raw())
-                                && event["type"] == params.event_type.as_str()
-                            {
+                            let Some(event) = raw_value(event.raw()) else {
+                                continue;
+                            };
+                            if event["type"] == params.event_type.as_str() {
                                 upsert_state(&mut known, event);
+                            } else if event["type"] == "m.room.redaction" {
+                                redact_state(&mut known, &event);
                             }
                         }
                         // After a gap one may have gone by unseen: the
@@ -412,7 +488,9 @@ impl Active {
                         if room_id == room.room_id()
                             && event["type"] == params.event_type.as_str() =>
                     {
-                        upsert_state(&mut known, event);
+                        let current =
+                            merge_state(stored(room.clone(), event_type.clone()).await?, &known);
+                        echoes.add(event, &current);
                     }
                     Ok(_) | Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return Ok(()),
@@ -422,7 +500,7 @@ impl Active {
                 self.remember_state(room.room_id(), &params.event_type, &known);
             }
             let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
-            let ops = differ.update(keyed(merged));
+            let ops = differ.update(keyed(echoes.over(merged)));
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
@@ -756,8 +834,7 @@ impl Active {
             )
             .await
             .context("sending the state event")?;
-        // Streams of state the sync does not carry learn of it here, and so
-        // does the cache for the ones opened later.
+        // Open streams show it until the homeserver's state has it.
         let sent = serde_json::json!({
             "type": params.event_type,
             "state_key": params.state_key,
@@ -766,14 +843,11 @@ impl Active {
             "event_id": response.event_id,
             "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
         });
-        if let Some((_, cached)) = self
-            .state_cache
+        // What a stream opened from now on fetches already has it.
+        self.state_cache
             .lock()
             .unwrap()
-            .get_mut(&(room.room_id().to_owned(), params.event_type.clone()))
-        {
-            upsert_state(cached, sent.clone());
-        }
+            .remove(&(room.room_id().to_owned(), params.event_type.clone()));
         let _ = self.state_sent.send((room.room_id().to_owned(), sent));
         Ok(EventIdResult {
             event_id: response.event_id.to_string(),
@@ -913,5 +987,61 @@ impl Active {
             .typing_notice(params.typing)
             .await
             .context("sending the typing notice")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{Echoes, redact_state};
+
+    fn state(id: &str, ts: u64, name: &str) -> Value {
+        json!({
+            "type": "in.cinny.room.power_level_tags",
+            "state_key": "",
+            "event_id": id,
+            "origin_server_ts": ts,
+            "content": { "100": { "name": name } },
+        })
+    }
+
+    fn name(events: &[Value]) -> Value {
+        events[0]["content"]["100"]["name"].clone()
+    }
+
+    #[test]
+    fn an_echo_stands_until_the_homeservers_state_changes() {
+        let mut echoes = Echoes::default();
+        let before = vec![state("$old", 10, "Keeper")];
+        // This device's clock runs behind: the echo still stands.
+        echoes.add(state("$mine", 5, "Warden"), &before);
+        assert_eq!(name(&echoes.over(before.clone())), "Warden");
+        // The sync brings it.
+        let mine = vec![state("$mine", 20, "Warden")];
+        assert_eq!(name(&echoes.over(mine.clone())), "Warden");
+        // A redaction keeps the event's ID and time; the echo is gone.
+        let mut redacted = mine;
+        redact_state(&mut redacted, &json!({ "redacts": "$mine" }));
+        assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
+    }
+
+    #[test]
+    fn someone_elses_change_replaces_an_echo_from_a_clock_ahead() {
+        let mut echoes = Echoes::default();
+        let before = vec![state("$old", 10, "Keeper")];
+        echoes.add(state("$mine", 9_999, "Warden"), &before);
+        let theirs = vec![state("$theirs", 30, "Steward")];
+        assert_eq!(name(&echoes.over(theirs)), "Steward");
+    }
+
+    #[test]
+    fn an_echo_the_store_already_has_is_not_kept() {
+        let mut echoes = Echoes::default();
+        let stored = vec![state("$mine", 20, "Warden")];
+        echoes.add(state("$mine", 99, "Warden"), &stored);
+        let mut redacted = stored;
+        redact_state(&mut redacted, &json!({ "content": { "redacts": "$mine" } }));
+        assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
     }
 }

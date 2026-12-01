@@ -1664,6 +1664,8 @@ async fn power_level_tags_come_with_the_sync() {
                 request: json!({
                     "name": "Guild",
                     "preset": "public_chat",
+                    // Any member may name the levels.
+                    "power_level_content_override": { "state_default": 0 },
                     "initial_state": [{
                         "type": TAGS,
                         "state_key": "",
@@ -1732,6 +1734,57 @@ async fn power_level_tags_come_with_the_sync() {
     .await;
     ui.wait(tags, "the new name", |r| {
         (r.keyed.get("")?["content"]["100"]["name"] == "Warden").then_some(())
+    })
+    .await;
+
+    // This device names the levels itself, and another member replaces the
+    // names: the stream follows each, whatever this device's clock says.
+    let set_names = async |ui: &mut Ui, account: &str, name: &str| {
+        ui.request::<p::RoomSetState>(
+            Some(account),
+            SetStateParams {
+                room_id: room_id.clone(),
+                event_type: TAGS.to_owned(),
+                state_key: String::new(),
+                content: json!({ "100": { "name": name } }),
+            },
+        )
+        .await
+        .event_id
+    };
+    set_names(&mut ui, &grace, "Marshal").await;
+    ui.wait(tags, "this device's own names", |r| {
+        (r.keyed.get("")?["content"]["100"]["name"] == "Marshal").then_some(())
+    })
+    .await;
+    set_names(&mut ui, &frank, "Steward").await;
+    ui.wait(tags, "the names another member gave", |r| {
+        (r.keyed.get("")?["content"]["100"]["name"] == "Steward").then_some(())
+    })
+    .await;
+
+    // Names this device set and another member redacts are gone.
+    let mine = set_names(&mut ui, &grace, "Sheriff").await;
+    ui.wait(tags, "this device's names again", |r| {
+        (r.keyed.get("")?["content"]["100"]["name"] == "Sheriff").then_some(())
+    })
+    .await;
+    ui.request::<p::RawRequest>(
+        Some(&frank),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{room_id}/redact/{mine}/tags-{}",
+                std::process::id()
+            ),
+            query: None,
+            body: Some(json!({ "reason": "wrong names" })),
+        },
+    )
+    .await;
+    ui.wait(tags, "the names to be redacted", |r| {
+        let event = r.keyed.get("")?;
+        (event["eventId"] == mine.as_str() && event["content"].get("100").is_none()).then_some(())
     })
     .await;
     assert_eq!(
