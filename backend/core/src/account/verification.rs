@@ -7,7 +7,10 @@
 //! scan worked. The account's own devices ask each other from device to
 //! device; another user is asked in a direct chat, and may ask either way.
 
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use dirac_protocol::{
     BackendError,
@@ -21,17 +24,22 @@ use dirac_protocol::{
 };
 use futures_util::{StreamExt, stream};
 use matrix_sdk::{
-    Client,
+    Client, Room,
     encryption::verification::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
         SasVerification, VerificationRequest, VerificationRequestState,
     },
     executor::spawn,
+    room::MessagesOptions,
     ruma::{
-        OwnedUserId,
+        OwnedEventId, OwnedUserId,
         events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{VerificationMethod, request::ToDeviceKeyVerificationRequestEvent},
-            room::message::{MessageType, OriginalSyncRoomMessageEvent},
+            room::{
+                member::{MembershipChange, OriginalSyncRoomMemberEvent},
+                message::{MessageType, OriginalSyncRoomMessageEvent},
+            },
         },
     },
 };
@@ -51,6 +59,21 @@ macro_rules! other_device {
         $verification.other_device_id = Some(device.device_id().to_string());
         $verification.other_device_name = device.display_name().map(str::to_owned);
     }};
+}
+
+/// How many of the latest events of a room just joined are looked through
+/// for a request to the account. A request is answered within minutes, so
+/// it is among the last few.
+const LOOK_BACK: u16 = 20;
+
+/// Whether the event is a request to verify the account, sent by another
+/// user.
+fn is_request_to(client: &Client, event: &OriginalSyncRoomMessageEvent) -> bool {
+    let MessageType::VerificationRequest(content) = &event.content.msgtype else {
+        return false;
+    };
+    let own = client.user_id();
+    own != Some(&*event.sender) && own == Some(&*content.to)
 }
 
 /// The ways to verify this device offers: comparing emoji, showing a QR
@@ -126,6 +149,9 @@ pub(crate) struct Verifications {
     /// The account, once it is running, for the rooms verifications go
     /// through.
     active: OnceLock<Weak<Active>>,
+    /// The joins of the account whose room was looked through already: the
+    /// sync can bring the same join event more than once.
+    joins_looked_at: Mutex<HashSet<OwnedEventId>>,
 }
 
 impl Verifications {
@@ -135,6 +161,7 @@ impl Verifications {
             flow: Mutex::new(None),
             done,
             active: OnceLock::new(),
+            joins_looked_at: Mutex::new(HashSet::new()),
         })
     }
 
@@ -150,35 +177,39 @@ impl Verifications {
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
             let this = this.clone();
             async move {
-                let MessageType::VerificationRequest(content) = &event.content.msgtype else {
-                    return;
-                };
-                let own = client.user_id();
-                if own == Some(&*event.sender) || own != Some(&*content.to) {
-                    return;
-                }
-                let encryption = client.encryption();
-                let mut request = encryption
-                    .get_verification_request(&event.sender, &event.event_id)
-                    .await;
-                if request.is_none() {
-                    // In a room just joined, the request can come before the
-                    // keys of the device that sent it. Our SDK fork sets it
-                    // aside and takes it in once they are fetched.
-                    if let Err(error) = encryption.request_user_identity(&event.sender).await {
-                        tracing::debug!(%error, "could not fetch the keys of the user who asks");
-                    }
-                    request = encryption
-                        .get_verification_request(&event.sender, &event.event_id)
-                        .await;
-                }
-                // A request the sync brings again, long after it was
-                // answered or gave up, is not asked anew.
-                if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
-                    this.follow(request, true, false);
+                if is_request_to(&client, &event) {
+                    this.take_room_request(&client, &event).await;
                 }
             }
         });
+
+        // The sync gives a room that was just joined only its latest event,
+        // the join, so a request sent to the room before it never comes that
+        // way. It is looked for among the room's latest events.
+        let this = self.clone();
+        client.add_event_handler(
+            move |event: OriginalSyncRoomMemberEvent, room: Room, client: Client| {
+                let this = this.clone();
+                async move {
+                    let joined = client.user_id() == Some(&*event.state_key)
+                        && matches!(
+                            event.membership_change(),
+                            MembershipChange::Joined
+                                | MembershipChange::InvitationAccepted
+                                | MembershipChange::KnockAccepted
+                        );
+                    let new = joined
+                        && this
+                            .joins_looked_at
+                            .lock()
+                            .unwrap()
+                            .insert(event.event_id.clone());
+                    if new {
+                        spawn(async move { this.look_back_for_requests(&client, &room).await });
+                    }
+                }
+            },
+        );
 
         let this = self.clone();
         client.add_event_handler(
@@ -211,6 +242,77 @@ impl Verifications {
                 }
             },
         );
+    }
+
+    /// Follows a request another user sent in a room.
+    async fn take_room_request(
+        self: &Arc<Self>,
+        client: &Client,
+        event: &OriginalSyncRoomMessageEvent,
+    ) {
+        let encryption = client.encryption();
+        let mut request = encryption
+            .get_verification_request(&event.sender, &event.event_id)
+            .await;
+        if request.is_none() {
+            // In a room just joined, the request can come before the keys of
+            // the device that sent it. Our SDK fork sets it aside and takes
+            // it in once they are fetched.
+            if let Err(error) = encryption.request_user_identity(&event.sender).await {
+                tracing::debug!(%error, "could not fetch the keys of the user who asks");
+            }
+            request = encryption
+                .get_verification_request(&event.sender, &event.event_id)
+                .await;
+        }
+        // A request the sync brings again, long after it was answered or gave
+        // up, is not asked anew.
+        if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
+            let followed = self
+                .flow
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|flow| flow.request.flow_id() == request.flow_id());
+            if !followed {
+                self.follow(request, true, false);
+            }
+        }
+    }
+
+    /// Takes in the requests to the account among the latest events of a
+    /// room that was just joined.
+    async fn look_back_for_requests(self: &Arc<Self>, client: &Client, room: &Room) {
+        let mut options = MessagesOptions::backward();
+        options.limit = LOOK_BACK.into();
+        let messages = match room.messages(options).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                tracing::debug!(%error, "could not read the latest events of a joined room");
+                return;
+            }
+        };
+        for event in messages.chunk {
+            let Ok(AnySyncTimelineEvent::MessageLike(event)) = event.raw().deserialize() else {
+                continue;
+            };
+            let AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(message)) =
+                &event
+            else {
+                continue;
+            };
+            if !is_request_to(client, message) {
+                continue;
+            }
+            let taken = client
+                .encryption()
+                .receive_room_verification_event(room.room_id(), &event)
+                .await;
+            match taken {
+                Ok(()) => self.take_room_request(client, message).await,
+                Err(error) => tracing::debug!(%error, "could not take in a request"),
+            }
+        }
     }
 
     /// Makes a request the account's verification and reports on it until
