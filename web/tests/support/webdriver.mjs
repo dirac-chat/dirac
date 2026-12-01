@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+
 // A small W3C WebDriver client: enough to drive the desktop app's webview
 // through tauri-driver, without a dependency.
 
@@ -8,6 +10,17 @@ export const elementId = (reference) => reference?.[ELEMENT] ?? reference?.ELEME
 
 export const webdriver = (origin) => {
   const call = async (method, path, body) => {
+    if (process.env.DIRAC_TRACE) {
+      const what = JSON.stringify(body ?? '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 140);
+      console.log(
+        `trace ${new Date().toISOString()} ${method} ${path.replace(
+          /^\/session\/[^/]+/,
+          ''
+        )} ${what}`
+      );
+    }
     const response = await fetch(`${origin}${path}`, {
       method,
       headers: { 'Content-Type': 'application/json' },
@@ -16,6 +29,13 @@ export const webdriver = (origin) => {
       // waiting forever.
       signal: AbortSignal.timeout(180_000),
     }).catch((error) => {
+      if (process.env.DIRAC_HANG_DIAG) {
+        try {
+          execFileSync(process.env.DIRAC_HANG_DIAG, [method, path], { stdio: 'inherit' });
+        } catch {
+          // Only a look.
+        }
+      }
       throw new Error(`${method} ${path}: ${error.message}`);
     });
     const json = await response.json();
