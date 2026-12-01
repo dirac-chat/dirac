@@ -25,7 +25,7 @@ unicode-normalization = "0.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
-tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time"] }
+tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt"] }
 getrandom = "0.4"
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 # Downloads decrypted a part at a time (`account/download.rs`): the versions

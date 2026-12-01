@@ -125,6 +125,7 @@ impl fmt::Debug for ExportKeysParams {
         f.debug_struct("ExportKeysParams")
             .field("passphrase", &HIDDEN)
             .field("path", &self.path)
+            .field("save_as", &self.save_as)
             .finish()
     }
 }
@@ -133,6 +134,7 @@ impl fmt::Debug for ExportedKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExportedKeys")
             .field("data", &hidden(&self.data))
+            .field("saved", &self.saved)
             .finish()
     }
 }
@@ -345,12 +347,14 @@ mod tests {
                 ExportKeysParams {
                     passphrase: secret.into(),
                     path: None,
+                    save_as: None,
                 }
             ),
             format!(
                 "{:?}",
                 ExportedKeys {
-                    data: Some(secret.into())
+                    data: Some(secret.into()),
+                    saved: None,
                 }
             ),
             format!(

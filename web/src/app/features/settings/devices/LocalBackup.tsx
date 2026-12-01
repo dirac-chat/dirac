@@ -10,6 +10,7 @@ import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
 import { saveFile } from '../../../utils/desktop';
 import { useAccount, useBackend, useCommand } from '../../../../backend/hooks';
+import { useAppBackend } from '../../../components/BackendLoader';
 import { BackendError } from '../../../../backend/client';
 import { ImportedKeys } from '../../../../backend/protocol.gen';
 
@@ -23,22 +24,35 @@ const failure = (error: unknown): string => {
   return error instanceof Error ? error.message : 'Unexpected Error!';
 };
 
+const EXPORT_NAME = 'dirac-keys.txt';
+
 function ExportKeys() {
   const command = useCommand();
+  const { capabilities } = useAppBackend();
   const alive = useAlive();
+  // The desktop and Android apps write the export themselves, where the user
+  // picks in the Save dialog; the page never holds it.
+  const nativeSave = capabilities.includes('saveDialog');
 
-  const [exportState, exportKeys] = useAsyncCallback<void, unknown, [string]>(
+  const [exportState, exportKeys] = useAsyncCallback<boolean, unknown, [string]>(
     useCallback(
       async (passphrase) => {
+        if (nativeSave) {
+          const { saved } = await command('crypto.exportKeys', {
+            passphrase,
+            saveAs: EXPORT_NAME,
+          });
+          return saved === true;
+        }
         const { data } = await command('crypto.exportKeys', { passphrase });
         if (data === undefined) throw new Error('Unexpected Error! The export is missing.');
 
         const blob = new Blob([data], {
           type: 'text/plain;charset=us-ascii',
         });
-        await saveFile(blob, 'dirac-keys.txt', { secret: true });
+        return saveFile(blob, EXPORT_NAME, { secret: true });
       },
-      [command]
+      [command, nativeSave]
     )
   );
 
@@ -59,8 +73,9 @@ function ExportKeys() {
     if (password !== confirmPassword) return;
 
     exportKeys(password).then(
-      () => {
-        if (alive()) {
+      (saved) => {
+        // Closing the Save dialog keeps the password, to try again.
+        if (saved && alive()) {
           passwordInput.value = '';
           confirmPasswordInput.value = '';
         }
@@ -122,6 +137,11 @@ function ExportKeys() {
             </Text>
           </Button>
         </Box>
+        {nativeSave && exportState.status === AsyncStatus.Success && exportState.data && (
+          <Text size="T200" data-testid="keys-exported">
+            Saved.
+          </Text>
+        )}
         {exportState.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{failure(exportState.error)}</b>

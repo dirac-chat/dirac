@@ -49,6 +49,12 @@ pub struct ExportKeysParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
+    /// Save the export where the user picks in the system's Save dialog,
+    /// suggesting this file name, on hosts that offer `saveDialog`. The
+    /// export never reaches the UI then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub save_as: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]
@@ -59,6 +65,11 @@ pub struct ExportedKeys {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub data: Option<String>,
+    /// With `saveAs`: whether the export was saved, or the user closed the
+    /// Save dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saved: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]

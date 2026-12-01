@@ -27,6 +27,7 @@
 
 mod media;
 mod save;
+mod saver;
 
 use std::{
     collections::HashMap,
@@ -585,7 +586,13 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                         .opener()
                         .open_url(url, None::<&str>)
                         .map_err(|error| error.to_string())
-                }));
+                }))
+                .with_saver({
+                    // A key export goes where the user picks in the Save
+                    // dialog, which the backend opens itself.
+                    let app = app.clone();
+                    Arc::new(move |name: String, data: Vec<u8>| saver::save(&app, &name, &data))
+                });
             // Downloads wait in the cache until they are saved.
             let downloads = app.path().app_cache_dir()?.join("downloads");
             // Android's share target copies what is shared to the app here

@@ -53,6 +53,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Err("this host cannot open a browser".to_owned())
     }
 
+    /// Saves a file where the user picks in the system's Save dialog,
+    /// suggesting `name`. `Ok(false)` when the user closed the dialog. Only
+    /// hosts that offer `saveDialog` can.
+    async fn save_file(&self, _name: &str, _data: Vec<u8>) -> Result<bool, String> {
+        Err("this host has no Save dialog".to_owned())
+    }
+
     /// Whether the host runs the key derivation of room key exports, the
     /// 500,000 rounds of PBKDF2 a passphrase takes, outside the backend's
     /// own thread (`pbkdf2_sha512`). The web host must: there the backend
@@ -116,11 +123,17 @@ pub mod native {
     /// Opens an address in the system's browser.
     pub type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+    /// Saves a file where the user picks in the system's Save dialog, given
+    /// the name to suggest and the content: `Ok(false)` when the user closed
+    /// the dialog. It may block until the user has picked.
+    pub type Saver = Arc<dyn Fn(String, Vec<u8>) -> Result<bool, String> + Send + Sync>;
+
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
         proxy: Option<String>,
         opener: Option<Opener>,
+        saver: Option<Saver>,
         files: Mutex<HashMap<String, Staged>>,
     }
 
@@ -131,6 +144,7 @@ pub mod native {
                 device_name: device_name.into(),
                 proxy: None,
                 opener: None,
+                saver: None,
                 files: Mutex::new(HashMap::new()),
             }
         }
@@ -139,6 +153,13 @@ pub mod native {
         /// single sign-on through a loopback address available.
         pub fn with_opener(mut self, opener: Opener) -> Self {
             self.opener = Some(opener);
+            self
+        }
+
+        /// Saves files where the user picks this way, which makes the
+        /// `saveDialog` capability available.
+        pub fn with_saver(mut self, saver: Saver) -> Self {
+            self.saver = Some(saver);
             self
         }
 
@@ -203,6 +224,9 @@ pub mod native {
             let mut capabilities = vec![Capability::MediaCache];
             if self.opener.is_some() {
                 capabilities.push(Capability::SsoLoopback);
+            }
+            if self.saver.is_some() {
+                capabilities.push(Capability::SaveDialog);
             }
             capabilities
         }
@@ -283,6 +307,17 @@ pub mod native {
 
         fn proxy(&self) -> Option<String> {
             self.proxy.clone()
+        }
+
+        async fn save_file(&self, name: &str, data: Vec<u8>) -> Result<bool, String> {
+            let Some(save) = self.saver.clone() else {
+                return Err("this host has no Save dialog".to_owned());
+            };
+            let name = name.to_owned();
+            // The dialog waits for the user, off the async runtime.
+            tokio::task::spawn_blocking(move || save(name, data))
+                .await
+                .map_err(|error| error.to_string())?
         }
 
         fn open_url(&self, url: &str) -> Result<(), String> {

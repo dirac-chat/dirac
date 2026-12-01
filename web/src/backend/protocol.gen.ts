@@ -127,7 +127,7 @@ cancelled: boolean, };
 /**
  * What this host can do. The UI branches on these, never on the platform.
  */
-export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver" | "ssoLoopback";
+export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver" | "ssoLoopback" | "saveDialog";
 
 /**
  * A value before and after a profile change.
@@ -285,14 +285,25 @@ passphrase: string,
  * Where to write the export, on hosts with a file system. Without it the
  * export comes back in the reply.
  */
-path?: string, };
+path?: string, 
+/**
+ * Save the export where the user picks in the system's Save dialog,
+ * suggesting this file name, on hosts that offer `saveDialog`. The
+ * export never reaches the UI then.
+ */
+saveAs?: string, };
 
 export type ExportedKeys = { 
 /**
  * The export, when no path was given: the text of a key export file,
  * in the format every Matrix client reads.
  */
-data?: string, };
+data?: string, 
+/**
+ * With `saveAs`: whether the export was saved, or the user closed the
+ * Save dialog.
+ */
+saved?: boolean, };
 
 /**
  * A file the UI handed to the host. The bytes do not travel in the

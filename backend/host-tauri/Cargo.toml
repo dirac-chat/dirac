@@ -19,7 +19,8 @@ serde_json.workspace = true
 tracing.workspace = true
 tauri = { version = "~2.12", default-features = false }
 tauri-plugin-opener = "2.7"
-# The Save dialog, opened natively when a file is saved (`save.rs`).
+# The Save dialog, opened natively when a file is saved (`save.rs`), and for
+# a key export (`saver.rs`).
 tauri-plugin-dialog = "2.8.4"
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
 percent-encoding = "2"

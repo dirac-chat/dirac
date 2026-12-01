@@ -388,6 +388,26 @@ impl Active {
             return Err(BackendError::bad_request("an export needs a passphrase"));
         }
         let encryption = self.client.encryption();
+        if let Some(name) = params.save_as {
+            let export = if host.derives_key_exports() {
+                encryption
+                    .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
+                    .await
+            } else {
+                encryption
+                    .export_room_keys_to_string(&params.passphrase, |_| true)
+                    .await
+            }
+            .context("exporting the room keys")?;
+            let saved = host
+                .save_file(&name, export.into_bytes())
+                .await
+                .map_err(|error| BackendError::internal(format!("saving the export: {error}")))?;
+            return Ok(ExportedKeys {
+                data: None,
+                saved: Some(saved),
+            });
+        }
         match params.path {
             #[cfg(not(target_family = "wasm"))]
             Some(path) => {
@@ -395,7 +415,10 @@ impl Active {
                     .export_room_keys(path.into(), &params.passphrase, |_| true)
                     .await
                     .context("exporting the room keys")?;
-                Ok(ExportedKeys { data: None })
+                Ok(ExportedKeys {
+                    data: None,
+                    saved: None,
+                })
             }
             #[cfg(target_family = "wasm")]
             Some(_) => Err(BackendError::new(
@@ -407,14 +430,20 @@ impl Active {
                     .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
                     .await
                     .context("exporting the room keys")?;
-                Ok(ExportedKeys { data: Some(data) })
+                Ok(ExportedKeys {
+                    data: Some(data),
+                    saved: None,
+                })
             }
             None => {
                 let data = encryption
                     .export_room_keys_to_string(&params.passphrase, |_| true)
                     .await
                     .context("exporting the room keys")?;
-                Ok(ExportedKeys { data: Some(data) })
+                Ok(ExportedKeys {
+                    data: Some(data),
+                    saved: None,
+                })
             }
         }
     }
