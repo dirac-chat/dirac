@@ -955,40 +955,51 @@ impl Book {
         // the room's own timeline while the look did not reach the receipt
         // (they are older than everything held), thread replies by their
         // threads' receipts. Nothing a redaction the look met removed.
+        // An edit of a read message is kept by the message it edits, with the
+        // edit as its revision: a redaction of the edit takes it back.
         let kept: Vec<Counted> = std::mem::take(&mut ledger.entries)
             .into_values()
             .filter(|entry| !look.met.contains(&entry.id))
             .filter(|entry| !look.redacted.contains(&entry.id))
+            .filter(|entry| {
+                entry.edit.is_none()
+                    || !entry
+                        .revision
+                        .as_ref()
+                        .is_some_and(|edit| look.redacted.contains(edit))
+            })
             .filter(|entry| entry.root.is_some() || !complete)
             .collect();
 
         // Edits: of a message unread itself (found now or kept), nothing; of
-        // a message read before, what they add.
+        // a message read before, what they add (worked out from the whole
+        // chain of its edits, so it replaces what an earlier edit added).
         let unread_ids: HashSet<OwnedEventId> = found
             .iter()
-            .chain(&kept)
+            .chain(kept.iter().filter(|entry| entry.edit.is_none()))
             .map(|entry| entry.id.clone())
             .collect();
+        let edit_targets: HashSet<OwnedEventId> =
+            edits.iter().map(|edit| edit.target.clone()).collect();
         let mut edited = Vec::new();
-        let kept_targets: HashSet<OwnedEventId> = edits
-            .iter()
-            .map(|edit| edit.target.clone())
-            .filter(|target| kept.iter().any(|entry| entry.id == *target))
-            .collect();
         tally
             .edits_of_read(&cache, edits, &unread_ids, &mut edited)
             .await;
-        found.extend(edited);
         let mut kept = kept;
+        // What an earlier edit of a read message added gives way to what
+        // the edits add now; nothing, when they add nothing.
+        kept.retain(|entry| entry.edit.is_none() || !edit_targets.contains(&entry.id));
         for entry in kept.iter_mut() {
-            // A message no longer held that a newer edit changed: counted
-            // again as it reads now.
-            if kept_targets.contains(&entry.id)
+            // An unread message no longer held that a newer edit changed:
+            // counted again as it reads now.
+            if entry.edit.is_none()
+                && edit_targets.contains(&entry.id)
                 && let Some(counts) = recount(&cache, &tally, &entry.id).await
             {
                 entry.counts = counts;
             }
         }
+        found.extend(edited);
 
         // Thread replies, by their threads' receipts.
         let roots: HashSet<OwnedEventId> = look
@@ -1038,9 +1049,12 @@ impl Book {
             None => true,
         });
 
-        // The look's findings are newer than what the ledger kept.
+        // The look's findings are newer than what the ledger kept; one that
+        // counts nothing takes the place of what was kept for the event.
         for entry in kept.into_iter().chain(found) {
-            if entry.counts != Counts::default() {
+            if entry.counts == Counts::default() {
+                ledger.entries.remove(&entry.id);
+            } else {
                 ledger.entries.insert(entry.id.clone(), entry);
             }
         }

@@ -669,6 +669,58 @@ async fn backfill_resumes_after_transient_failures() {
     panic!("the room stays behind: {:?}", lab.published.last());
 }
 
+/// A read message, then an edit of it that names the account (counted by
+/// what it adds); the edit is unloaded by a gap, and a redaction of it comes
+/// with the gap's sync. Fetching only back to the last exact count, nothing
+/// of the edit stays counted or listed.
+#[tokio::test]
+async fn redacting_an_evicted_edit_clears_its_ping() {
+    let mut lab = Lab::new().await;
+    let original = lab.message("$original");
+    lab.sync(vec![original], (1, 0)).await;
+    let receipt = lab.receipt("$original", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let me = lab.me();
+    let edit = lab.message_from(
+        FRIEND,
+        "$edit",
+        json!({
+            "msgtype": "m.text",
+            "body": "* look at this",
+            "m.mentions": { "user_ids": [me] },
+            "m.new_content": {
+                "msgtype": "m.text",
+                "body": "look at this",
+                "m.mentions": { "user_ids": [me] },
+            },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" },
+        }),
+    );
+    lab.ts += 1_000;
+    let reaction = json!({
+        "type": "m.reaction", "event_id": "$reaction", "sender": OTHER,
+        "origin_server_ts": lab.ts, "room_id": lab.room_id,
+        "content": { "m.relates_to": {
+            "rel_type": "m.annotation", "event_id": "$original", "key": "+1",
+        } },
+    });
+    lab.sync(vec![edit, reaction.clone()], (1, 1)).await;
+    assert_eq!(lab.count().await.counts.mentions, 1);
+    // A gap unloads the edit; its redaction comes with the gap's sync.
+    let redaction = lab.redaction("$unsaid", "$edit");
+    lab.history("gap", vec![reaction], Some("older")).await;
+    lab.sync_with(vec![redaction], (1, 1), Some("gap"), None)
+        .await;
+    lab.why = Why::Redacted;
+    let after = lab.count().await;
+    assert_eq!(after.counts, counts(0, 0), "{:?}", after.entries);
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(0, 0));
+    assert!(counting.entries.is_empty(), "{:?}", counting.entries);
+}
+
 /// A receipt the history does not reach: the homeserver's count is all
 /// there is, and a count it sends without events shows.
 #[tokio::test]
