@@ -1,5 +1,12 @@
-import React, { KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo } from 'react';
+import React, {
+  KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { Editor, Element, Transforms } from 'slate';
+import { HistoryEditor } from 'slate-history';
 import { Avatar, Icon, Icons, MenuItem, Text } from 'folds';
 import { useAtomValue } from 'jotai';
 
@@ -101,39 +108,62 @@ export function RoomMentionAutocomplete({
 
   const autoCompleteRoomIds = result ? result.items.slice(0, 20) : allRooms.slice(0, 20);
 
+  // The servers that can find each room offered by its ID, asked for while
+  // the list is open, so that a room picked is linked with them at once.
+  const viaOf = useRef(new Map<string, string[]>());
+  const idOnly = autoCompleteRoomIds
+    .filter((id) => rooms.get(id) && !rooms.get(id)?.canonicalAlias)
+    .join(' ');
+  useEffect(() => {
+    idOnly
+      .split(' ')
+      .filter((id) => id && !viaOf.current.has(id))
+      .forEach((id) => {
+        command('room.via', { roomId: id })
+          .then((via) => viaOf.current.set(id, via))
+          .catch(() => undefined);
+      });
+  }, [idOnly, command]);
+
   useEffect(() => {
     if (query.text) search(query.text);
     else resetSearch();
   }, [query.text, search, resetSearch]);
 
   const handleAutocomplete: MentionAutoCompleteHandler = (roomAliasOrId, name) => {
+    const known = viaOf.current.get(roomAliasOrId);
     const mentionEl = createMentionElement(
       roomAliasOrId,
       name.startsWith('#') ? name : `#${name}`,
-      roomId === roomAliasOrId || rooms.get(roomId)?.canonicalAlias === roomAliasOrId
+      roomId === roomAliasOrId || rooms.get(roomId)?.canonicalAlias === roomAliasOrId,
+      undefined,
+      known && known.length > 0 ? known : undefined
     );
     replaceWithElement(editor, query.range, mentionEl);
     moveCursor(editor, true);
     requestClose();
     // A room known only by its ID is linked with the servers that can find
-    // it. The mention is in the composer at once; the servers join it as soon
-    // as the backend names them.
-    if (!rooms.get(roomAliasOrId)) return;
+    // it. Picked before the backend named them, the mention is in the
+    // composer at once and the servers join it as soon as they are known,
+    // without a step of its own to undo.
+    if (known || !rooms.get(roomAliasOrId)) return;
     command('room.via', { roomId: roomAliasOrId })
       .then((via) => {
         if (via.length === 0) return;
-        Transforms.setNodes(
-          editor,
-          { viaServers: via },
-          {
-            at: [],
-            mode: 'all',
-            match: (node) =>
-              Element.isElement(node) &&
-              node.type === BlockType.Mention &&
-              node.id === roomAliasOrId &&
-              !node.viaServers,
-          }
+        HistoryEditor.withoutSaving(editor, () =>
+          Transforms.setNodes(
+            editor,
+            { viaServers: via },
+            {
+              at: [],
+              mode: 'all',
+              match: (node) =>
+                Element.isElement(node) &&
+                node.type === BlockType.Mention &&
+                node.id === roomAliasOrId &&
+                !node.viaServers,
+            }
+          )
         );
       })
       .catch(() => undefined);

@@ -179,7 +179,14 @@ const run = async () => {
     has: page.getByText('Rooms', { exact: true }),
   });
   await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
-  await eventually(async () => (await composer.innerText()).includes('#Details'));
+  const mention = composer.getByText('#Details', { exact: true });
+  await mention.waitFor(PATIENCE);
+  // Undoing the pick takes it back in one step, and redoing brings it again.
+  await page.waitForTimeout(1000);
+  await page.keyboard.press('Control+z');
+  await mention.waitFor({ state: 'detached', ...PATIENCE });
+  await page.keyboard.press('Control+Shift+z');
+  await mention.waitFor(PATIENCE);
   await page.keyboard.type('from now on');
   await page.keyboard.press('Enter');
   const linked = await eventually(async () =>
