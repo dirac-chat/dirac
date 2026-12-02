@@ -246,9 +246,20 @@ const run = async (sessions) => {
     PATIENCE
   );
 
-  // The second leaves too, and the call is over.
-  await two.page.getByRole('button', { name: 'End', exact: true }).first().click();
-  await eventually(async () => (await membership(callee)).length === 0, PATIENCE);
+  // The second one's tab closes in the call while another tab of the same
+  // browser keeps the app: the call is left for it at once, whether the
+  // homeserver has delayed leaves (Continuwuity has none) or not.
+  const spare = await two.context.newPage();
+  spare.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  spare.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  await spare.goto(`${base}/#/home/`);
+  await spare.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+  const closed = Date.now();
+  await two.page.close();
+  await eventually(async () => (await membership(callee)).length === 0, { timeout: 15_000 });
+  results.closedTab = `left in ${((Date.now() - closed) / 1000).toFixed(1)} s`;
+  two.page = spare;
+  // And the call is over.
   await eventually(
     async () => (await callButton(one.page).getAttribute('aria-label')) === 'Start Call',
     PATIENCE

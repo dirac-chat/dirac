@@ -18,6 +18,8 @@ This document describes calls in Dirac: what runs where, starting and joining a 
 - Element Call is pinned to compatibility mode (`web/element-call/config.json`, `matrix_rtc_mode`), which every homeserver takes.
 - One account has one call at a time, whichever window hosts it: every tab of a browser shares the account's device, and two widgets on one device would write the same call membership. A second `call` stream fails with `conflict` while another connection has one open, and the room says "You are in a call in another window".
 
+- A call's widget that goes away without leaving, when its tab closes while another tab keeps the backend, or when a new call of the same connection takes its place in another room, leaves the call through the backend: the backend keeps the membership the widget last wrote without a delay, and sends an empty one for it. Homeservers without delayed leaves (MSC4140) would otherwise keep the account in the call until the membership expires. When the backend itself stops (the last tab closes, the app quits), the homeserver's delayed leave is all there is.
+
 ## Starting and joining
 
 - Every room and direct chat has a call button in its header. It shows how many people are in the room's call, and reads "Start Call" or "Join Call". A call starts with the microphone, camera and sound as the user last left them.
