@@ -65,6 +65,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | pack-media | `npm run test:pack-media:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | pack-media-latency | `npm run test:pack-media:latency` | 8089 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | packs | `node tests/packs.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| people | `node tests/people.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | recent-mentions | `node tests/recent-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | recovery | `node tests/recovery.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |

@@ -5,7 +5,8 @@ import * as css from './RoomTombstone.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { StateEvent } from '../../../types/matrix/room';
 import { useRoomSummary } from '../../hooks/useRooms';
 
 type RoomTombstoneProps = { roomId: string; body?: string; replacementRoomId?: string };
@@ -13,6 +14,15 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
   const command = useCommand();
   const { navigateRoom } = useRoomNavigate();
   const replacementRoom = useRoomSummary(replacementRoomId ?? '');
+  // The text the upgrade left in the old room, when the caller has none.
+  const tombstone = useStreamItem(
+    'roomState',
+    { roomId, type: StateEvent.RoomTombstone },
+    useAccount(),
+    ''
+  );
+  const tombstoneBody = (tombstone?.content as { body?: unknown } | undefined)?.body;
+  const text = body || (typeof tombstoneBody === 'string' ? tombstoneBody : undefined);
 
   const [joinState, handleJoin] = useAsyncCallback(
     useCallback(async () => {
@@ -31,7 +41,7 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
   return (
     <RoomInputPlaceholder alignItems="Center" gap="600" className={css.RoomTombstone}>
       <Box direction="Column" grow="Yes">
-        <Text size="T400">{body || 'This room has been replaced and is no longer active.'}</Text>
+        <Text size="T400">{text || 'This room has been replaced and is no longer active.'}</Text>
         {joinState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(joinState.error as Error | undefined)?.message ?? 'Failed to join replacement room!'}
