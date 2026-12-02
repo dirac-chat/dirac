@@ -230,6 +230,16 @@ impl Lab {
         self.apply(room).await;
     }
 
+    /// History that never reaches anything: every page is empty and leads
+    /// to another.
+    async fn endless_history(&self) {
+        self.server
+            .mock_room_messages()
+            .ok_json(json!({ "start": "gap", "end": "further", "chunk": [], "state": [] }))
+            .mount()
+            .await;
+    }
+
     /// The history before `from`, newest first, ending at `end` (no more
     /// before it when `None`).
     async fn history(&self, from: &str, events: Vec<Value>, end: Option<&str>) {
@@ -486,6 +496,34 @@ async fn a_room_without_a_receipt_fetches_its_history() {
     lab.assert_never_back();
 }
 
+/// A room without a receipt whose history holds no event of the account's
+/// own: once the history is fetched to the room's start, the count is exact
+/// and the room is not fetched again.
+#[tokio::test]
+async fn a_room_without_a_receipt_stops_at_the_start() {
+    let mut lab = Lab::with_join(false).await;
+    let mut older = Vec::new();
+    for index in 0..4 {
+        older.push(lab.message(&format!("$older{index}")));
+    }
+    let newest = lab.message("$newest");
+    older.reverse();
+    lab.history("gap", older, None).await;
+    lab.sync_with(vec![newest], (0, 0), Some("gap"), None).await;
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(5, 0));
+    // Quiet from here: counting again starts no fetch, and none ends.
+    let mut caught_up = lab.book.caught_up();
+    for _ in 0..5 {
+        let counting = lab.count().await;
+        assert!(!counting.behind, "the room counts as behind again");
+        assert_eq!(counting.counts, counts(5, 0));
+    }
+    let more = tokio::time::timeout(Duration::from_millis(500), caught_up.recv()).await;
+    assert!(more.is_err(), "the room was fetched again: {more:?}");
+    lab.assert_never_back();
+}
+
 /// A receipt the history does not reach: the homeserver's count is all
 /// there is, and a count it sends without events shows.
 #[tokio::test]
@@ -507,7 +545,7 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
         .await
         .unwrap();
     let two = lab.message("$two");
-    lab.history("gap", vec![], None).await;
+    lab.endless_history().await;
     lab.sync_with(vec![two], (3, 0), Some("gap"), None).await;
     let mut caught_up = lab.book.caught_up();
     assert_eq!(lab.count().await.counts.messages, 1);

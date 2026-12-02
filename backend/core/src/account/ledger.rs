@@ -23,7 +23,7 @@
 //! ledger. Three cases:
 //!
 //! - **Complete**: the look reached the receipt (or a message of the
-//!   account's own, which reads what came before it). Everything after the
+//!   account's own, which reads what came before it, or the room's start). Everything after the
 //!   receipt was looked at, so the ledger becomes exactly what the look found.
 //! - **Complete through the ledger**: the look did not reach the receipt, but
 //!   it reached the newest event of the last complete look, for the same
@@ -75,7 +75,7 @@ use dirac_protocol::rooms::{ServerUnread, Unread};
 use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
     Room, RoomState,
-    event_cache::RoomEventCache,
+    event_cache::{PaginationStatus, RoomEventCache},
     executor::spawn,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -157,6 +157,8 @@ enum Stop {
     Receipt,
     /// To a message of the account's own, which reads what came before it.
     Own,
+    /// To the room's start, which the device holds: nothing came before.
+    Start,
     /// To the oldest event held: the room is behind.
     Held,
 }
@@ -232,6 +234,20 @@ async fn look(
     // thread replies too.
     let mut room_read = false;
     let mut past = 0;
+    // Whether the events held reach back to the room's start. The SDK sets
+    // this when a fetch of history reaches the start, and clears it under
+    // the same lock as it unloads events, so read here it belongs to the
+    // events the look sees.
+    let pagination = cache.pagination();
+    let at_start = || {
+        matches!(
+            pagination.status().get(),
+            PaginationStatus::Idle {
+                hit_timeline_start: true
+            }
+        )
+    };
+    let mut start = false;
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
             if first {
@@ -239,6 +255,7 @@ async fn look(
                 look.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
                 look.server = server_counts(room);
                 look.newest = event.event_id().map(ToOwned::to_owned);
+                start = at_start();
             }
             if main_done {
                 past += 1;
@@ -319,6 +336,11 @@ async fn look(
         // Nothing held at all.
         look.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
         look.server = server_counts(room);
+        start = at_start();
+    }
+    if look.stop == Stop::Held && start && !main_done {
+        // Every event of the room's own timeline was looked at.
+        look.stop = Stop::Start;
     }
     // A replacement held before the message it replaces (delivered out of
     // order) was not seen yet when the message was: such a message is
@@ -565,11 +587,10 @@ impl Chases {
                     match cache.pagination().run_backwards_once(CHASE_PAGE).await {
                         Ok(outcome) if !outcome.reached_start => fetched += outcome.events.len(),
                         Ok(_) => {
-                            // The whole room is held: without a receipt,
-                            // everything in it was counted.
-                            if target.receipt.is_none() {
-                                how = How::Reached;
-                            }
+                            // The whole room is held: the look counts from
+                            // its start (a receipt not in its history reads
+                            // nothing of it).
+                            how = How::Reached;
                             break;
                         }
                         Err(error) => {
