@@ -808,6 +808,16 @@ async fn an_unverified_device_verifies_a_user(
                 .flatten()
         })
         .await;
+    // Bob joins the direct chat from its invite, as a user does.
+    let bob_rooms = ui.subscribe::<p::Rooms>(Some(bob), Empty {}).await;
+    ui.wait(bob_rooms, "the new device's invite to reach Bob", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(bob_rooms);
     ui.request::<p::RoomJoin>(
         Some(bob),
         JoinParams {
