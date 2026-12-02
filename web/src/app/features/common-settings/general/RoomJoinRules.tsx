@@ -13,7 +13,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useAccount, useCommand } from '../../../../backend/hooks';
-import { restrictedAllow } from './restrictedAllow';
+import { canChangeJoinRule, restrictedAllow } from './restrictedAllow';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -62,7 +62,7 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
   // on offer when the settings were opened in a space.
   const inSpace = !!spaceId;
 
-  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, userId);
+  const canEdit = canChangeJoinRule(permissions, userId);
 
   const content = useRoomStateContent<RoomJoinRulesContent>(StateEvent.RoomJoinRules);
   const rule: JoinRule = (content?.join_rule as JoinRule | undefined) ?? JoinRule.Invite;

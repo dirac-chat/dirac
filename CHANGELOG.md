@@ -70,6 +70,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After device verification is reset, your old Recovery Key and key backup go on bringing back your encrypted messages, also on a new device, until you confirm that you saved the new key. Only then does the new key replace the old one: the keys only your old backup held move to the new backup first, and the old backup is deleted only if all of them did and no other device has added keys to it since. Before, the old key and backup were gone before you had seen the new key, together with messages only the old backup could read.
 - When another device deletes or replaces your encryption backup, or turns recovery off, the backup settings show it without a restart, and this device no longer turns recovery off or changes your Recovery Key over the new backup.
 - Dragging a room to another place in a space's lobby, in a space whose rooms have no order yet, puts it where you dropped it. It sometimes landed after the other rooms.
+- Room Access can be changed by anyone the room allows to change who may join it. Before, it depended on who could change the room's history visibility instead.
+- Room Access no longer saves a "Space Members" rule that names no space, which would let no one join. It allows only the spaces the room names as its parents and that still list it.
+- Moving a room to another space in the lobby keeps it listed in the old space until it is in the new one and its Space Members rule names the new space. If a step fails, the lobby says what was done and what was not.
 
 ## [v1.9.3] - 2026-10-02
 

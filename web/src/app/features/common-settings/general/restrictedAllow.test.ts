@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { restrictedAllow } from './restrictedAllow';
+import { getRoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
+import { canChangeJoinRule, restrictedAllow } from './restrictedAllow';
 
 const VIA = { via: ['example.org'] };
 const listedIn = new Set(['!guild', '!wing']);
@@ -39,4 +40,49 @@ test('the parents are read when the rule is saved, and a failed read saves nothi
     ),
     /timed out/
   );
+});
+
+test('a cleared or redacted parent event names no space', async () => {
+  const allow = await restrictedAllow(
+    async () => [
+      { state_key: '!guild', content: {} },
+      { state_key: '!wing', content: { via: [''] } },
+    ],
+    listedIn,
+    '!guild',
+    ['!wing']
+  );
+  // Neither parent is valid, so it is as if the room named none.
+  assert.deepEqual(allow, ['!wing', '!guild']);
+});
+
+test('a restricted rule that would let no space in is refused', async () => {
+  await assert.rejects(
+    restrictedAllow(
+      async () => [{ state_key: '!elsewhere', content: VIA }],
+      listedIn,
+      undefined,
+      []
+    ),
+    /in no space whose members it could let in/
+  );
+  await assert.rejects(
+    restrictedAllow(async () => [{ state_key: '!guild', content: {} }], new Set(), '!guild', []),
+    /left as it was/
+  );
+});
+
+test('who may change the join rule is decided by the join rule event, not history visibility', () => {
+  const permissions = getRoomPermissionsAPI(new Set(), {
+    users: { '@mod:example.org': 50 },
+    events: { 'm.room.join_rules': 50, 'm.room.history_visibility': 100 },
+    state_default: 50,
+  });
+  assert.equal(canChangeJoinRule(permissions, '@mod:example.org'), true);
+  const strict = getRoomPermissionsAPI(new Set(), {
+    users: { '@mod:example.org': 50 },
+    events: { 'm.room.join_rules': 100, 'm.room.history_visibility': 50 },
+    state_default: 50,
+  });
+  assert.equal(canChangeJoinRule(strict, '@mod:example.org'), false);
 });
