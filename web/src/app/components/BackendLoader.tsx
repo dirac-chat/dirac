@@ -13,6 +13,9 @@ import { AlreadySignedInNotice } from './AlreadySignedInNotice';
 
 const AppBackendContext = createContext<AppBackend | null>(null);
 
+/** Hands a backend to what renders inside; the app's comes from `BackendLoader`. */
+export const AppBackendProvider = AppBackendContext.Provider;
+
 /** The backend, with the handles the app keeps on it. */
 export const useAppBackend = (): AppBackend => {
   const backend = useContext(AppBackendContext);

@@ -245,7 +245,10 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
       <Overlay
         open={
-          loginState.status === AsyncStatus.Loading || loginState.status === AsyncStatus.Success
+          loginState.status === AsyncStatus.Loading ||
+          // Until the account opens; a switch that failed gives the form
+          // back, with why.
+          (loginState.status === AsyncStatus.Success && !switchFailure)
         }
         backdrop={<OverlayBackdrop />}
       >
