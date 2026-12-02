@@ -100,6 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop and Android apps, signing in again right after signing out no longer fails now and then with a disk error.
 - Signing out while an identity reset waits for your password closes the password prompt and ends the reset.
 - A sign-in after one that failed or was interrupted always starts fresh, never on what the earlier one stored. If that cannot be deleted from this device, the account is shown as unfinished, with Try Again.
+- Deleting the message that ended a poll opens the poll again at once, and votes cast after it then count. Before, the poll stayed ended until Dirac was restarted, and other devices could show it open.
 - The PDF viewer shows Chinese, Japanese and Korean text in PDFs that do not include their own fonts, draws symbols such as checkmarks with the right shapes, and shows the true colors of JPEG 2000 images.
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.
