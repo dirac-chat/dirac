@@ -19,6 +19,7 @@ mod matching;
 mod media;
 mod notifications;
 mod presence;
+pub use presence::set_in_background;
 mod profile;
 mod raw;
 mod reconcile;
@@ -475,6 +476,13 @@ impl AccountBackend {
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
     /// first, without starting the account.
+    /// Wakes the account's presence to look at the app's background again.
+    pub(crate) fn wake_presence(&self) {
+        if let Phase::Active(active) = &*self.inner.phase.borrow() {
+            active.presence.woken();
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         // A logout or a removal can take a while on a slow homeserver. The
