@@ -72,6 +72,10 @@ pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
              in use. Discard any copy you saved, and verify this device again before you change \
              the key.",
         ),
+        RecoveryError::KeyChangeSuperseded => gone(
+            "Your Recovery Key was changed on another device meanwhile, and the key set there \
+             stays in use. Discard any copy you saved of this one.",
+        ),
         other => recovery_error(other),
     }
 }
