@@ -135,7 +135,8 @@ try {
     1,
     'cross-surface unknown original requests should deduplicate into one transfer'
   );
-  assert.equal(requests[0].authorization, 'Bearer test-token');
+  // In a browser the service worker authorizes media requests, not the page.
+  assert.equal(requests[0].authorization, undefined);
   assert.equal(await run('disk'), false, 'unknown emoji persisted');
   const coldBytes = requests.reduce((sum, r) => sum + r.bytes, 0);
   await run('resolve', { allowNetwork: false });
@@ -311,6 +312,7 @@ try {
   await run('mountPack');
   assert.ok(await page.getByRole('switch', { name: 'Optimize emojis & stickers' }).isVisible());
   assert.deepEqual(errors, []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(
     JSON.stringify({ passed: true, coldBytes, warmBytes: 0, largePack: 400, responsiveWidth: 390 })
   );
