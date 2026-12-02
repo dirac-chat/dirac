@@ -41,7 +41,7 @@ export const readChildContents = async (
 };
 
 /** Whether a child event still lists its room: one without servers to join through does not. */
-export const isListed = (content: ChildContent | undefined): boolean =>
+export const isListed = (content: ChildContent | undefined): content is ChildContent =>
   Array.isArray(content?.via) &&
   content.via.some((server) => typeof server === 'string' && server.length > 0);
 

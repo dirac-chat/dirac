@@ -173,3 +173,49 @@ test('within one space only the orders change', async () => {
   assert.deepEqual(writes, ['!annex/!dock']);
   assert.deepEqual(w.children['!annex']['!dock'], { via, suggested: true, order: 'c' });
 });
+
+test('a space that lists the room already keeps its own event, and only the order changes', async () => {
+  const w = world();
+  w.children['!annex']['!hall'] = { via: ['annex.example.org'], suggested: true, 'org.example': 1 };
+  const { io } = fake(w);
+  await moveRoom(io, across);
+  assert.deepEqual(w.children['!annex']['!hall'], {
+    via: ['annex.example.org'],
+    suggested: true,
+    'org.example': 1,
+    order: 'b',
+  });
+});
+
+test('a space whose link to the room was removed takes the old space event, not the empty one', async () => {
+  const w = world();
+  w.children['!annex']['!hall'] = {};
+  const { io } = fake(w);
+  await moveRoom(io, across);
+  assert.deepEqual(w.children['!annex']['!hall'], { via, auto_join: true, order: 'b' });
+});
+
+test('a link removed since the lobby was drawn is not brought back by a new order', async () => {
+  const w = world();
+  w.children['!annex']['!dock'] = {};
+  const { io, writes } = fake(w);
+  await moveRoom(io, across);
+  assert.deepEqual(writes, ['!annex/!hall', 'rules/!hall', '!guild/!hall']);
+  assert.deepEqual(w.children['!annex']['!dock'], {});
+});
+
+test('a room dragged within a space that no longer lists it is not listed again', async () => {
+  const w = world();
+  w.children['!annex']['!dock'] = {};
+  const { io, writes } = fake(w);
+  await assert.rejects(
+    moveRoom(io, {
+      ...across,
+      from: '!annex',
+      roomId: '!dock',
+      orders: [{ roomId: '!dock', order: 'c' }],
+    }),
+    /annex no longer lists dock, so nothing was changed/
+  );
+  assert.deepEqual(writes, []);
+});

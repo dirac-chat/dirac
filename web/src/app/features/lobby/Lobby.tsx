@@ -62,7 +62,7 @@ import { useSpaceId } from '../../hooks/useSpaceRooms';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { JsonValue } from '../../../backend/protocol.gen';
 import { aliasOrRoomId } from '../../state/rooms';
-import { useSpaceChildState } from './spaceChildren';
+import { isListed, useSpaceChildState } from './spaceChildren';
 import { followsSpaces, JoinRules, moveRoom } from './moveRoom';
 
 /** What the lobby says when a new order could not be saved. */
@@ -302,8 +302,9 @@ export function Lobby() {
               if (!parentId) return;
               if (!contents.has(parentId)) contents.set(parentId, await childContents(parentId));
               const stored = contents.get(parentId)?.get(reorder.item.roomId);
-              // Only the stored event is the whole of it.
-              if (!stored) return;
+              // Only the stored event is the whole of it, and one emptied
+              // since stays empty.
+              if (!isListed(stored)) return;
               await setChild(parentId, reorder.item.roomId, { ...stored, order: reorder.orderKey });
             },
             { stopOnFailure: true }

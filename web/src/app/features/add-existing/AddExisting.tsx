@@ -39,10 +39,10 @@ import {
 } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { StateEvent } from '../../../types/matrix/room';
-import { rateLimitedActions } from '../../utils/matrix';
 import { useAlive } from '../../hooks/useAlive';
 import { useCommand } from '../../../backend/hooks';
+import { useSpaceChildState } from '../lobby/spaceChildren';
+import { addChildren } from './addChildren';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
 import { byName, isChatRoom, isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
@@ -64,6 +64,7 @@ type AddExistingModalProps = {
 };
 export function AddExistingModal({ parentId, space, requestClose }: AddExistingModalProps) {
   const command = useCommand();
+  const { childContents, setChild } = useSpaceChildState();
   const alive = useAlive();
 
   const mDirects = useAtomValue(mDirectAtom);
@@ -126,30 +127,24 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   const [applyState, applyChanges] = useAsyncCallback<undefined, Error, [RoomSummary[]]>(
     useCallback(
       async (selectedRooms) => {
-        const failures = await rateLimitedActions(selectedRooms, async (room) => {
-          const via = await command('room.via', { roomId: room.roomId });
-
-          await command('room.setState', {
-            roomId: parentId,
-            type: StateEvent.SpaceChild,
-            stateKey: room.roomId,
-            content: {
-              auto_join: false,
-              suggested: false,
-              via,
-            },
-          });
-        });
+        const failures = await addChildren(
+          {
+            readChildren: () => childContents(parentId),
+            via: (roomId) => command('room.via', { roomId }),
+            writeChild: (roomId, content) => setChild(parentId, roomId, content),
+          },
+          selectedRooms
+        );
         if (failures.length > 0) {
           // What was added is done; what failed stays selected to try again.
-          setSelected(failures.map((failure) => failure.item.roomId));
-          const names = failures.map((failure) => failure.item.name).join(', ');
+          setSelected(failures.map((room) => room.roomId));
+          const names = failures.map((room) => room.name).join(', ');
           throw new Error(
             `${failures.length} of ${selectedRooms.length} could not be added: ${names}.`
           );
         }
       },
-      [command, parentId]
+      [command, parentId, childContents, setChild]
     )
   );
   const applyingChanges = applyState.status === AsyncStatus.Loading;

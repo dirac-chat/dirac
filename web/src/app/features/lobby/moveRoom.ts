@@ -38,8 +38,9 @@ const writeOrders = async (
     orders,
     async ({ roomId, order }) => {
       const stored = contents.get(roomId);
-      // Only the stored event is the whole of it.
-      if (!stored) return;
+      // Only the stored event is the whole of it, and a link someone
+      // removed since stays removed.
+      if (!isListed(stored)) return;
       await io.writeChild(spaceId, roomId, { ...stored, order });
     },
     { stopOnFailure: true }
@@ -72,6 +73,9 @@ export const moveRoom = async (
 
   if (from === to) {
     const contents = await io.readChildren(to);
+    if (!isListed(contents.get(roomId))) {
+      throw new Error(`${io.name(to)} no longer lists ${room}, so nothing was changed.`);
+    }
     try {
       await writeOrders(io, to, contents, orders);
     } catch (error) {
@@ -88,9 +92,11 @@ export const moveRoom = async (
   }
   const contents = await io.readChildren(to);
 
-  // 1. Listed in the new space.
+  // 1. Listed in the new space. A space that lists it already keeps what its
+  // own event says, and only the order changes.
   const own = orders.find((change) => change.roomId === roomId);
-  const content: ChildContent = { ...source };
+  const there = contents.get(roomId);
+  const content: ChildContent = { ...(there && isListed(there) ? there : source) };
   delete content.order;
   if (own?.order !== undefined) content.order = own.order;
   try {
