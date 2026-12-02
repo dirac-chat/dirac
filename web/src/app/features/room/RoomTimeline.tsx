@@ -172,6 +172,8 @@ function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryCh
 const LOAD_NEWER_DISTANCE = 600;
 
 type TimelineRowContext = {
+  /** The account the timeline is shown to: the texts it kept are its own. */
+  account: string;
   roomId: string;
   focus: Focus;
   messageSpacing: MessageSpacing;
@@ -221,9 +223,9 @@ const asObject = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-/** The text this device kept of a deleted message, by its event. */
-const keptOf = (item: EventItem) =>
-  item.body.t === 'redacted' && item.eventId ? getCachedMessage(item.eventId) : undefined;
+/** The text this device kept for the account of a deleted message, by its event. */
+const keptOf = (account: string, item: EventItem) =>
+  item.body.t === 'redacted' && item.eventId ? getCachedMessage(account, item.eventId) : undefined;
 
 /**
  * What an edited message said before, oldest first: the texts that differ
@@ -245,10 +247,11 @@ const previousBodies = (item: EventItem): string[] => {
  * Keeps the text of a message this device showed, as it was sent before any
  * edit, so that it can be shown again after the message is deleted.
  */
-const keepText = (item: EventItem) => {
+const keepText = (account: string, item: EventItem) => {
   if (item.body.t !== 'message' || !item.eventId) return;
   const content = asObject(item.previousContents[0] ?? item.body.content);
   cacheMessage(
+    account,
     item.eventId,
     typeof content.body === 'string' ? content.body : '',
     item.sender,
@@ -274,7 +277,7 @@ const renderMessageBody = (
 ) => {
   const { body } = item;
   if (body.t === 'redacted') {
-    const kept = hiddenContentVisible ? keptOf(item) : undefined;
+    const kept = hiddenContentVisible ? keptOf(ctx.account, item) : undefined;
     return (
       <RedactedContent reason={body.reason} cachedBody={kept?.body} cachedMsgtype={kept?.msgtype} />
     );
@@ -449,8 +452,8 @@ function TimelineRowInner({
 
   if (MESSAGE_KINDS.has(item.body.t)) {
     const showReply = !!item.inReplyTo;
-    keepText(item);
-    const kept = keptOf(item);
+    keepText(ctx.account, item);
+    const kept = keptOf(ctx.account, item);
     const canToggleHiddenContent =
       !!(kept?.body || kept?.msgtype) || previousBodies(item).length > 0;
     return (
@@ -696,9 +699,9 @@ export function RoomTimeline({
         showHidden: showHiddenEvents,
         hideMembershipEvents,
         hideNickAvatarEvents,
-        keptDeleted: (deletedId) => getCachedMessage(deletedId) !== undefined,
+        keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
       }),
-    [items, showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents]
+    [items, showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents, account]
   );
 
   // What messages no longer say is hidden, or with "Show Redacted Content"
@@ -1392,6 +1395,7 @@ export function RoomTimeline({
 
   const ctx = useMemo<TimelineRowContext>(
     () => ({
+      account,
       roomId,
       focus,
       messageSpacing,
@@ -1456,6 +1460,7 @@ export function RoomTimeline({
       onOpenThread,
       handleOpenReply,
       handleHiddenContentToggle,
+      account,
     ]
   );
 

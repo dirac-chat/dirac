@@ -1,5 +1,5 @@
 import { AppBackend, loggedInAccounts } from '../state/backend';
-import { clearMessageCache } from '../plugins/message-cache';
+import { clearMessageCache, forgetAccountMessages } from '../plugins/message-cache';
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
@@ -29,6 +29,8 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   await purgeJournal(account).catch(() => undefined);
   // What its searches found must not show to the next account.
   dropSearchCache(queryClient, account);
+  // The texts of deleted messages it kept, which are its own.
+  forgetAccountMessages(account);
   if (!removed.sessionEnded) {
     announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }

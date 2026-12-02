@@ -7,6 +7,11 @@ const MAX_FLUSH_DELAY_MS = 2000;
 // Used when requestIdleCallback is unavailable.
 const FALLBACK_FLUSH_DELAY_MS = 1000;
 
+// Each text is kept under the account that saw it, as `<account>|<event ID>`:
+// several accounts can be signed in on one device, and none may read what
+// another kept. Neither user IDs nor event IDs contain `|`.
+const keyOf = (account: string, eventId: string) => `${account}|${eventId}`;
+
 type CachedMessage = {
   body: string;
   msgtype?: string;
@@ -55,7 +60,10 @@ function getCache(): Map<string, CachedMessage> {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           Object.entries(parsed).forEach(([key, value]) => {
             const entry = toCachedMessage(value);
-            if (entry) loaded.set(key, entry);
+            // An entry kept before texts were kept per account belongs to
+            // nobody it can be shown to, and is dropped.
+            if (entry && key.includes('|')) loaded.set(key, entry);
+            else dirty = true;
           });
         }
       } catch {
@@ -166,6 +174,24 @@ export function openMessageCache() {
   closed = false;
 }
 
+/**
+ * Drops the texts kept for one account and writes the cache at once: the
+ * account was removed from this device, or its session was ended elsewhere
+ * (a lost device signed out from another one keeps nothing it showed).
+ */
+export function forgetAccountMessages(account: string) {
+  if (closed) return;
+  const c = getCache();
+  const prefix = keyOf(account, '');
+  Array.from(c.keys())
+    .filter((key) => key.startsWith(prefix))
+    .forEach((key) => {
+      c.delete(key);
+      dirty = true;
+    });
+  flushMessageCache();
+}
+
 function onVisibilityChange() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     flushMessageCache();
@@ -202,6 +228,7 @@ function scheduleFlush() {
 }
 
 export function cacheMessage(
+  account: string,
   eventId: string,
   body: string,
   sender: string,
@@ -210,13 +237,14 @@ export function cacheMessage(
 ) {
   if (closed) return;
   const c = getCache();
-  if (c.has(eventId)) return;
-  c.set(eventId, { body, sender, ts, msgtype });
+  const key = keyOf(account, eventId);
+  if (c.has(key)) return;
+  c.set(key, { body, sender, ts, msgtype });
   dirty = true;
   installListeners();
   scheduleFlush();
 }
 
-export function getCachedMessage(eventId: string): CachedMessage | undefined {
-  return getCache().get(eventId);
+export function getCachedMessage(account: string, eventId: string): CachedMessage | undefined {
+  return getCache().get(keyOf(account, eventId));
 }

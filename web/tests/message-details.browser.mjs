@@ -336,6 +336,16 @@ const run = async () => {
   await friend.setTyping(notes, false);
   done.typing = true;
 
+  // A session ended elsewhere, as when a lost device is signed out from
+  // another one, keeps none of the texts it showed, without anyone pressing
+  // anything.
+  const keptTexts = () => page.evaluate(() => localStorage.getItem('dirac_message_cache') ?? '');
+  await eventually(async () => (await keptTexts()).includes('meet at the north gate'));
+  await me.post('/logout/all', {});
+  await page.getByText('Log in again', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () => !(await keptTexts()).includes('meet at the north gate'));
+  done.sessionEnded = true;
+
   assert.deepEqual(errors, []);
 };
 

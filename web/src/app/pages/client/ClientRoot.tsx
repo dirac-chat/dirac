@@ -47,7 +47,7 @@ import {
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
-import { openMessageCache } from '../../plugins/message-cache';
+import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
@@ -310,6 +310,15 @@ export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
   const active = pickActiveAccount(accounts, backend.lastActive);
+  // A session ended elsewhere, as when a lost device is signed out from
+  // another one: the texts of deleted messages it kept go at once, not when
+  // someone gets to "Log in again".
+  useEffect(() => {
+    accounts
+      .filter((summary) => summary.attention === 'loggedOut')
+      .forEach((summary) => forgetAccountMessages(summary.account));
+  }, [accounts]);
+
   const account = active?.account;
   const { key: locationKey } = useLocation();
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
