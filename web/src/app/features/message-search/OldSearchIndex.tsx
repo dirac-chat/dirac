@@ -3,15 +3,11 @@ import { useBackend, useStreamItems } from '../../../backend/hooks';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { handStoredChoice } from './storedChoice';
+import { keepRemoving, removeOldIndexFrom } from './oldIndex';
 
-/**
- * The directory of the index the web client kept itself, in the origin's
- * private file system, before the backend kept one.
- */
-const OLD_INDEX_DIRECTORY = '.dirac-msg-index';
 const REMOVED_KEY = 'dirac.oldSearchIndexRemoved';
-/** How long an account that could not take the stored choice waits for another try. */
-const RETRY_AFTER = 5000;
+/** How long a removal of the old index waits for an older tab to let go. */
+const REMOVE_AGAIN_AFTER = 30_000;
 
 const read = (key: string): string | null => {
   try {
@@ -29,17 +25,8 @@ const write = (key: string) => {
   }
 };
 
-/** Deletes the old index's files; false while a tab of an older version still has them open. */
-const removeOldIndex = async (): Promise<boolean> => {
-  if (!navigator.storage?.getDirectory) return true;
-  try {
-    const root = await navigator.storage.getDirectory();
-    await root.removeEntry(OLD_INDEX_DIRECTORY, { recursive: true });
-    return true;
-  } catch (error) {
-    return error instanceof DOMException && error.name === 'NotFoundError';
-  }
-};
+/** How long an account that could not take the stored choice waits for another try. */
+const RETRY_AFTER = 5000;
 
 /**
  * Leaves the old index behind. Its content is not carried over: the
@@ -80,11 +67,14 @@ export function OldSearchIndex() {
   }, [backend, running, indexingWanted, retry]);
 
   useEffect(() => {
-    if (!read(REMOVED_KEY)) {
-      removeOldIndex().then((removed) => {
-        if (removed) write(REMOVED_KEY);
-      });
-    }
+    if (read(REMOVED_KEY)) return undefined;
+    const storage =
+      typeof navigator.storage?.getDirectory === 'function' ? navigator.storage : undefined;
+    return keepRemoving(
+      () => removeOldIndexFrom(storage && (() => storage.getDirectory())),
+      () => write(REMOVED_KEY),
+      REMOVE_AGAIN_AFTER
+    );
   }, []);
 
   return null;
