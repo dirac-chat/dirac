@@ -1276,6 +1276,7 @@ dependencies = [
  "dirac-host-tauri",
  "dirs",
  "notify-rust",
+ "regex",
  "serde",
  "serde_json",
  "tauri",
@@ -1289,6 +1290,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tracing-subscriber",
+ "urlpattern",
 ]
 
 [[package]]

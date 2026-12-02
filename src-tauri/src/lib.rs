@@ -115,4 +115,117 @@ mod tests {
         let test = config(include_str!("../tauri.dev.conf.json"));
         assert_eq!(test["identifier"], TEST_IDENTIFIER);
     }
+
+    /// Parses a scope entry as the http plugin does: a pattern without a
+    /// path, query or fragment matches any.
+    fn http_pattern(text: &str) -> urlpattern::UrlPattern {
+        let mut init =
+            urlpattern::UrlPatternInit::parse_constructor_string::<regex::Regex>(text, None)
+                .unwrap_or_else(|err| panic!("{text}: {err}"));
+        if init.search.as_deref().is_none_or(str::is_empty) {
+            init.search = Some("*".to_owned());
+        }
+        if init.hash.as_deref().is_none_or(str::is_empty) {
+            init.hash = Some("*".to_owned());
+        }
+        if init
+            .pathname
+            .as_deref()
+            .is_none_or(|p| p.is_empty() || p == "/")
+        {
+            init.pathname = Some("*".to_owned());
+        }
+        urlpattern::UrlPattern::parse(init, Default::default())
+            .unwrap_or_else(|err| panic!("{text}: {err}"))
+    }
+
+    #[test]
+    fn the_page_reaches_other_sites_and_opens_links_only() {
+        for (name, text) in [
+            (
+                "main-window",
+                include_str!("../capabilities/main-window.json"),
+            ),
+            (
+                "mobile-window",
+                include_str!("../capabilities/mobile-window.json"),
+            ),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+            let permissions = capability["permissions"].as_array().unwrap();
+            // The page opens links in the browser and does not show files
+            // in the file manager.
+            let named: Vec<&str> = permissions.iter().filter_map(|p| p.as_str()).collect();
+            assert!(named.contains(&"opener:allow-open-url"), "{name}");
+            assert!(named.contains(&"opener:allow-default-urls"), "{name}");
+            assert!(
+                !named
+                    .iter()
+                    .any(|p| *p == "opener:default" || p.contains("reveal")),
+                "{name}"
+            );
+
+            // The Android app has no native HTTP client for the page: the
+            // backend fetches what the page cannot, under its own rules.
+            let http = permissions.iter().find(|p| {
+                p.as_str()
+                    .or_else(|| p["identifier"].as_str())
+                    .is_some_and(|id| id.starts_with("http:"))
+            });
+            if name == "mobile-window" {
+                assert!(http.is_none(), "{name}: {http:?}");
+                continue;
+            }
+            let http = http.unwrap();
+            let entries = |key: &str| -> Vec<urlpattern::UrlPattern> {
+                http[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| http_pattern(entry["url"].as_str().unwrap()))
+                    .collect()
+            };
+            let (allow, deny) = (entries("allow"), entries("deny"));
+            let allowed = |address: &str| {
+                let url: tauri::Url = address.parse().unwrap();
+                let test = |p: &urlpattern::UrlPattern| {
+                    p.test(urlpattern::UrlPatternMatchInput::Url(url.clone()))
+                        .unwrap_or_default()
+                };
+                !deny.iter().any(test) && allow.iter().any(test)
+            };
+            // A link preview's image, from any site.
+            for address in [
+                "https://example.org/picture.png",
+                "http://cdn.example.com/a/b.jpg?size=large",
+                "https://192.0.2.10/picture.png",
+                "http://172.32.0.1/picture.png",
+                "http://172.15.0.1/picture.png",
+                "https://localhost.example.org/picture.png",
+            ] {
+                assert!(allowed(address), "{name}: {address}");
+            }
+            // Never the computer itself or a network of its own.
+            for address in [
+                "http://localhost/",
+                "http://localhost:8080/admin",
+                "https://app.localhost/",
+                "http://127.0.0.1/",
+                "https://127.0.0.1:43917/x",
+                "http://127.1.2.3:9/",
+                "http://0.0.0.0:80/",
+                "http://10.0.0.1/",
+                "http://192.168.50.20/admin",
+                "http://172.16.0.1/",
+                "http://172.31.255.255:8443/",
+                "http://169.254.169.254/latest/meta-data",
+                "http://printer.local/",
+                "http://[::1]:8080/",
+                "https://[fd00::1]/",
+                "file:///etc/passwd",
+            ] {
+                assert!(!allowed(address), "{name}: {address}");
+            }
+        }
+    }
 }
