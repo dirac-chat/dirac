@@ -6,6 +6,9 @@ import { useMatrixClient } from './useMatrixClient';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { matchesRecentMention } from '../notifications/mentions';
 import { getNotificationDisplayName } from '../notifications/displayName';
+import { useCommand } from '../../backend/hooks';
+import { useSearchIndexState } from '../features/message-search/searchIndex';
+import { mentionSearches, nextIndexedMentions } from './indexedMentions';
 
 const HISTORY_BATCH_SIZE = 100;
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
@@ -105,6 +108,21 @@ export function useRoomMentions(
   const mx = useMatrixClient();
   const userId = mx.getUserId();
   const isEncrypted = room.hasEncryptionStateEvent();
+  const command = useCommand();
+  // An encrypted room picked for indexing has its mentions read from the
+  // backend's index, history included; any other room is scanned live.
+  const indexState = useSearchIndexState();
+  const indexedRoom =
+    isEncrypted && indexState?.enabled && indexState.unavailable === undefined
+      ? indexState.rooms.find((r) => r.roomId === room.roomId && r.picked)
+      : undefined;
+  // Whether the room is read from the index is known once the index says.
+  const indexKnown = !isEncrypted || indexState !== undefined;
+  const indexedRoomRef = useRef(indexedRoom);
+  indexedRoomRef.current = indexedRoom;
+  // Decided at the first page of a menu session, and kept for it.
+  const useIndexRef = useRef<boolean | undefined>(undefined);
+  const indexCursorsRef = useRef<Array<string | null | undefined>>([]);
   const displayName = getNotificationDisplayName(mx, room);
   // Keep the search criteria stable until this menu session closes. Room/tab
   // changes remount it, and a reopen picks up any updated profile name.
@@ -173,6 +191,8 @@ export function useRoomMentions(
     oldestScannedTsRef.current = undefined;
     scanProgressRef.current = 0;
     hydratedRef.current = false;
+    useIndexRef.current = undefined;
+    indexCursorsRef.current = [];
     hasMoreRef.current = true;
     autoScanRef.current = false;
     setAutoScanning(false);
@@ -216,6 +236,33 @@ export function useRoomMentions(
       }));
 
       try {
+        useIndexRef.current ??= indexedRoomRef.current !== undefined;
+        if (useIndexRef.current) {
+          const { found, hasMore } = await nextIndexedMentions(
+            mentionSearches(room.roomId, names),
+            indexCursorsRef.current,
+            (params) => command('search.messages', params),
+            userId,
+            (content) => matchesRecentMention(content, userId, names),
+            Math.min(count, 100)
+          );
+          if (!activeRef.current) return;
+          commitMentions(found);
+          hasMoreRef.current = hasMore;
+          scanProgressRef.current += 1;
+          setState((current) => ({
+            ...current,
+            loading: false,
+            loadingMore: false,
+            hasMore,
+            indexedResults: true,
+            incomplete: indexedRoomRef.current?.history !== 'complete',
+            mentions: mentionsRef.current,
+            fallbackActive: false,
+          }));
+          return;
+        }
+
         // Live scan: unencrypted rooms, and encrypted rooms with no usable index.
         //
         // The scanned history is modeled as ONE contiguous interval: `topEventId`
@@ -448,7 +495,7 @@ export function useRoomMentions(
         loadingRef.current = false;
       }
     },
-    [commitMentions, isEncrypted, mx, room, userId, names]
+    [commitMentions, command, isEncrypted, mx, room, userId, names]
   );
 
   const stopAutoScan = useCallback(() => {
@@ -523,9 +570,10 @@ export function useRoomMentions(
     // Reopens still scan the live window and heal any gap, but skip the deep
     // extend — so a normal reopen stays instant and the scanned count does not
     // creep up, while a gap opened during an absence is still bridged on open.
+    if (!indexKnown) return;
     const seeded = liveScanCache.has(liveCacheKey(userId, room.roomId, names));
     loadMore(HISTORY_BATCH_SIZE, !seeded).catch(() => undefined);
-  }, [loadMore, room.roomId, userId, names]);
+  }, [loadMore, room.roomId, userId, names, indexKnown]);
 
   return useMemo(
     () => ({

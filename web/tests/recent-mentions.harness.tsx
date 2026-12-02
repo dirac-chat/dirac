@@ -9,12 +9,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import parse from 'html-dom-parser';
 import { settingsAtom } from '../src/app/state/settings';
+import { BackendClient, Transport } from '../src/backend/client';
+import { AccountProvider, BackendProvider } from '../src/backend/hooks';
+import { Replica } from '../src/backend/replica';
+import type { Down, IndexState, SearchPage, SearchParams, Up } from '../src/backend/protocol.gen';
 import { getNotificationText, walkNotificationText } from '../src/app/notifications/matching';
 import { matchesRecentMention } from '../src/app/notifications/mentions';
 import { sanitizeCustomHtml } from '../src/app/utils/sanitize';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
+import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { PowerLevelsContextProvider } from '../src/app/hooks/usePowerLevels';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
@@ -40,6 +45,9 @@ const room = new Room('!mentions:test', mx, '@me:test');
 mx.store.storeRoom(room);
 const params = new URLSearchParams(window.location.search);
 const roomName = params.has('roomname');
+// The room is encrypted and picked for indexing: its mentions come from the
+// backend's index, which this page plays, not from its timeline.
+const indexed = params.has('indexed');
 const store = createStore();
 store.set(settingsAtom, {
   ...store.get(settingsAtom),
@@ -73,7 +81,109 @@ mx.fetchRoomEvent = async (_roomId, id) => {
   if (!event) throw new Error('Unknown fixture event');
   return event.event;
 };
+/** The account's backend, as far as the mentions menu asks it. */
+/* eslint-disable class-methods-use-this */
+class FakeBackend implements Transport {
+  onMessage: (down: Down) => void = () => undefined;
+
+  state(): IndexState {
+    return {
+      enabled: true,
+      settled: true,
+      rooms: indexed
+        ? [
+            {
+              roomId: room.roomId,
+              messages: events.size,
+              picked: true,
+              history: 'fetching',
+              waitingForKeys: 0,
+            },
+          ]
+        : [],
+    };
+  }
+
+  /** What the index finds: by `m.mentions`, or by a whole word, newest first. */
+  search(args: SearchParams): SearchPage {
+    const term = (args.terms ?? '').toLowerCase();
+    const found = [...events.values()]
+      .map((event) => event.event)
+      .filter((event) => {
+        const content = event.content as Record<string, unknown>;
+        if (args.mentionsMe) {
+          const ids = (content['m.mentions'] as { user_ids?: string[] })?.user_ids ?? [];
+          return ids.includes('@me:test');
+        }
+        return !!term && String(content.body).toLowerCase().split(' ').includes(term);
+      })
+      .sort((a, b) => (b.origin_server_ts ?? 0) - (a.origin_server_ts ?? 0));
+    const start = Number(args.cursor ?? 0);
+    const end = start + args.limit;
+    return {
+      results: found.slice(start, end).map((event) => ({ event, reactions: [] })),
+      next: end < found.length ? String(end) : undefined,
+    };
+  }
+
+  send(up: Up) {
+    if (up.t === 'sub') {
+      if (up.stream === 'searchIndex') {
+        this.onMessage({ t: 'snap', sub: up.id, seq: 0, data: this.state() });
+      }
+      return;
+    }
+    if (up.t !== 'req') return;
+    if (up.method === 'search.messages') {
+      const result = this.search(up.params as SearchParams);
+      setTimeout(() => this.onMessage({ t: 'res', id: up.id, ok: true, result }), 20);
+      return;
+    }
+    this.onMessage({
+      t: 'res',
+      id: up.id,
+      ok: false,
+      error: { code: 'bad_request', message: `the harness does not answer ${up.method}` },
+    });
+  }
+
+  async stage(): Promise<never> {
+    throw new Error('the harness takes no files');
+  }
+}
+const replica = new Replica(new BackendClient(new FakeBackend()), { linger: 0 });
+
 async function prepare() {
+  if (indexed) {
+    room.currentState.setStateEvents([
+      new MatrixEvent({
+        type: 'm.room.encryption',
+        state_key: '',
+        room_id: room.roomId,
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      }),
+    ]);
+    // Only in the index: the timeline has none of them.
+    for (let i = 0; i < 1500; i += 1) {
+      const id = `$${String(i).padStart(4, '0')}`;
+      const content =
+        i < 45
+          ? { msgtype: 'm.text', body: `me mention ${i}`, 'm.mentions': { user_ids: ['@me:test'] } }
+          : { msgtype: 'm.text', body: `unrelated ${i}` };
+      events.set(
+        id,
+        new MatrixEvent({
+          event_id: id,
+          room_id: room.roomId,
+          sender: '@other:test',
+          origin_server_ts: i,
+          type: 'm.room.message',
+          content,
+        })
+      );
+    }
+    return;
+  }
   if (!roomName) return;
   Array.from({ length: 10 }, (_, i) => {
     const id = `$${String(i).padStart(4, '0')}`;
@@ -167,27 +277,35 @@ function Harness() {
 prepare().then(() =>
   createRoot(document.getElementById('root')!).render(
     <Provider store={store}>
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <MatrixClientProvider value={mx}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-              <PowerLevelsContextProvider value={{}}>
-                <ThemeContextProvider value={LightTheme}>
-                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                      <HiddenMediaProvider value={hiddenMedia}>
-                        <RoomNotificationOverridesProvider value={overrides}>
-                          <Harness />
-                        </RoomNotificationOverridesProvider>
-                      </HiddenMediaProvider>
-                    </OverlayContainerProvider>
-                  </ScreenSizeProvider>
-                </ThemeContextProvider>
-              </PowerLevelsContextProvider>
-            </SpecVersionsProvider>
-          </MatrixClientProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
+      <BackendProvider replica={replica}>
+        <AccountProvider account="@me:test">
+          <QueryClientProvider client={new QueryClient()}>
+            <MemoryRouter>
+              <MatrixClientProvider value={mx}>
+                <MediaClientProvider value={mx}>
+                  <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+                    <PowerLevelsContextProvider value={{}}>
+                      <ThemeContextProvider value={LightTheme}>
+                        <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                          <OverlayContainerProvider
+                            value={document.getElementById('portalContainer')!}
+                          >
+                            <HiddenMediaProvider value={hiddenMedia}>
+                              <RoomNotificationOverridesProvider value={overrides}>
+                                <Harness />
+                              </RoomNotificationOverridesProvider>
+                            </HiddenMediaProvider>
+                          </OverlayContainerProvider>
+                        </ScreenSizeProvider>
+                      </ThemeContextProvider>
+                    </PowerLevelsContextProvider>
+                  </SpecVersionsProvider>
+                </MediaClientProvider>
+              </MatrixClientProvider>
+            </MemoryRouter>
+          </QueryClientProvider>
+        </AccountProvider>
+      </BackendProvider>
     </Provider>
   )
 );
