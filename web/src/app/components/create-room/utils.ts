@@ -154,7 +154,8 @@ export const createRoomCallState = () => ({
   content: {},
 });
 
-export const createVoiceRoomPowerLevelsOverride = () => ({
+/** Lets every member join the room's calls, which write a call membership of their own. */
+export const createCallPowerLevelsOverride = () => ({
   events: {
     [StateEvent.GroupCallMemberPrefix]: 0,
   },
@@ -212,8 +213,8 @@ export const createRoom = async (
       data.allowFederation,
       data.additionalCreators
     ),
-    power_level_content_override:
-      data.type === RoomType.Call ? createVoiceRoomPowerLevelsOverride() : undefined,
+    // Every room can have a call, not only voice rooms.
+    power_level_content_override: createCallPowerLevelsOverride(),
     initial_state: initialState,
   };
 

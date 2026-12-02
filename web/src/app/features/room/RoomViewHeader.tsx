@@ -1,6 +1,7 @@
 import React, { MouseEventHandler, forwardRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { useNavigate } from 'react-router-dom';
+import { useAtom } from 'jotai';
 import {
   Box,
   Avatar,
@@ -51,7 +52,9 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { aliasOrRoomId, roomAvatarMxc } from '../../state/rooms';
+import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { callChatAtom } from '../../state/callEmbed';
+import { RoomCallButton } from '../call/RoomCallButton';
 import { useRooms } from '../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
@@ -210,6 +213,10 @@ type RoomViewHeaderProps = {
   room: RoomSummary;
   direct: boolean;
   canInvite: boolean;
+  /** Whether the account may join a call in the room. */
+  canCall: boolean;
+  /** Whether the header is above the room's call rather than its timeline. */
+  callView?: boolean;
   /** The room's pinned events, the one pinned first first. */
   pinnedEventIds: string[];
   canPinEvent: boolean;
@@ -221,11 +228,14 @@ export function RoomViewHeader({
   room,
   direct,
   canInvite,
+  canCall,
+  callView,
   pinnedEventIds,
   canPinEvent,
   membersOpen,
   onMembersToggle,
 }: RoomViewHeaderProps) {
+  const [chatOpen, setChatOpen] = useAtom(callChatAtom);
   const mediaUrl = useMediaUrl();
   const screenSize = useScreenSizeContext();
   const { navigateRoom } = useRoomNavigate();
@@ -328,6 +338,32 @@ export function RoomViewHeader({
           </Box>
         </Box>
         <Box shrink="No">
+          {!callView && !isCallRoom(room) && (
+            <RoomCallButton roomId={room.roomId} direct={direct} canCall={canCall} />
+          )}
+          {callView && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>{chatOpen ? 'Close Chat' : 'Open Chat'}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  ref={triggerRef}
+                  onClick={() => setChatOpen((open) => !open)}
+                  aria-label="Chat"
+                  aria-pressed={chatOpen}
+                >
+                  <Icon size="400" src={Icons.Message} filled={chatOpen} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <TooltipProvider
             position="Bottom"
             offset={4}

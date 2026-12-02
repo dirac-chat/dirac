@@ -12,13 +12,10 @@ import {
 import { callEmbedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
-import { usePowerLevelsContext } from '../../hooks/usePowerLevels';
-import { useRoom } from '../../hooks/useRoom';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../hooks/useRoomPermissions';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { useCallMembers, useCallSession } from '../../hooks/useCall';
+import { useRoomCall } from '../../hooks/useCall';
+import { RoomDetails } from '../../../backend/protocol.gen';
 import { CallMemberRenderer } from './CallMemberCard';
 import * as css from './styles.css';
 import { CallControls } from './CallControls';
@@ -94,23 +91,24 @@ function AlreadyInCallMessage() {
   );
 }
 
-function CallPrescreen() {
-  const mx = useMatrixClient();
-  const room = useRoom();
+type CallViewProps = {
+  details: RoomDetails;
+  direct: boolean;
+};
+
+function CallPrescreen({ details, direct }: CallViewProps) {
+  const { roomId } = details.summary;
   const livekitSupported = useLivekitSupport();
 
-  const powerLevels = usePowerLevelsContext();
-  const creators = useRoomCreators(room);
+  // Joining writes the account's call membership, a state event.
+  const hasPermission = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
 
-  const permissions = useRoomPermissions(creators, powerLevels);
-  const hasPermission = permissions.event(StateEvent.GroupCallMemberPrefix, mx.getSafeUserId());
-
-  const callSession = useCallSession(room);
-  const callMembers = useCallMembers(room, callSession);
+  const call = useRoomCall(roomId);
+  const callMembers = call?.participants ?? [];
   const hasParticipant = callMembers.length > 0;
 
   const callEmbed = useCallEmbed();
-  const inOtherCall = callEmbed && callEmbed.roomId !== room.roomId;
+  const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
 
   const desktopSettings = useDesktopSettings();
   // Fail closed while the settings are still loading (areCallsDisabled treats
@@ -136,8 +134,17 @@ function CallPrescreen() {
               </Badge>
             </Header>
           )}
-          <CallMemberRenderer members={callMembers} />
-          <PrescreenControls canJoin={canJoin} />
+          <CallMemberRenderer
+            roomId={roomId}
+            members={callMembers}
+            audioOnly={call?.intent === 'audio'}
+          />
+          <PrescreenControls
+            roomId={roomId}
+            direct={direct}
+            ongoing={hasParticipant}
+            canJoin={canJoin}
+          />
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
             {!inOtherCall &&
@@ -238,8 +245,9 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
   );
 }
 
-export function CallView() {
-  const room = useRoom();
+/** A room's call: the way in to it, or the call itself while the account is in it here. */
+export function CallView({ details, direct }: CallViewProps) {
+  const { roomId } = details.summary;
   const callContainerRef = useRef<HTMLDivElement>(null);
   useCallEmbedPlacementSync(callContainerRef);
 
@@ -247,9 +255,9 @@ export function CallView() {
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
 
-  const callAttempt = useCallAttempt(room.roomId);
+  const callAttempt = useCallAttempt(roomId);
 
-  const currentCall = callEmbed?.roomId === room.roomId;
+  const currentCall = callEmbed?.roomId === roomId;
   // While retrying EC stays hidden (EC reports the join before it has connected).
   const retrying = currentCall && callAttempt?.phase === 'retrying';
   const currentJoined = currentCall && callJoined && !retrying;
@@ -263,7 +271,9 @@ export function CallView() {
       grow="Yes"
     >
       {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
-      {!retrying && !currentJoined && !currentError && <CallPrescreen />}
+      {!retrying && !currentJoined && !currentError && (
+        <CallPrescreen details={details} direct={direct} />
+      )}
       <CallJoined
         joined={currentJoined}
         errorMessage={currentError}

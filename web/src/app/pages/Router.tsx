@@ -50,6 +50,8 @@ import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
+import { CallEmbedProvider } from '../components/CallEmbedProvider';
+import { CallStatusRenderer } from './CallStatusRenderer';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
@@ -165,19 +167,24 @@ export const createRouter = (
                   <ClientRoomsNotificationPreferences>
                     <ClientCapabilities>
                       <ConnectionStateBinder />
-                      <ClientLayout
-                        nav={
-                          <MobileFriendlyClientNav>
-                            <PanelErrorBoundary label="Sidebar" variant="icon">
-                              <SidebarNav />
-                            </PanelErrorBoundary>
-                          </MobileFriendlyClientNav>
-                        }
-                      >
-                        <PanelErrorBoundary label="This page">
-                          <Outlet />
-                        </PanelErrorBoundary>
-                      </ClientLayout>
+                      <CallEmbedProvider>
+                        <ClientLayout
+                          nav={
+                            <MobileFriendlyClientNav>
+                              <PanelErrorBoundary label="Sidebar" variant="icon">
+                                <SidebarNav />
+                              </PanelErrorBoundary>
+                            </MobileFriendlyClientNav>
+                          }
+                        >
+                          <PanelErrorBoundary label="This page">
+                            <Outlet />
+                          </PanelErrorBoundary>
+                        </ClientLayout>
+                        <FeatureErrorBoundary label="Call status">
+                          <CallStatusRenderer />
+                        </FeatureErrorBoundary>
+                      </CallEmbedProvider>
                       {/* Each client feature gets its own boundary, so one that
                           crashes can't take the rest of the client down with it. */}
                       <FeatureErrorBoundary label="Notifications">

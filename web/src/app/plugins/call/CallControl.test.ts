@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ClientWidgetApi } from 'matrix-widget-api';
 import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
@@ -14,13 +13,11 @@ globals.MutationObserver ??= function FakeMutationObserver() {
 const setup = (microphone: boolean, video: boolean) => {
   const sent: ElementMediaStatePayload[] = [];
   const call = {
-    transport: {
-      send: async (_action: string, data: ElementMediaStatePayload) => {
-        sent.push(data);
-        return {};
-      },
+    send: async (_action: string, data: Record<string, unknown>) => {
+      sent.push(data as ElementMediaStatePayload);
+      return {};
     },
-  } as unknown as ClientWidgetApi;
+  };
   // Just enough of EC's document for the shortcut listeners.
   const doc = Object.assign(new EventTarget(), {
     querySelector: () => null,

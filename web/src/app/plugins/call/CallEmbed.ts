@@ -1,29 +1,5 @@
-import {
-  ClientEvent,
-  KnownMembership,
-  MatrixClient,
-  MatrixEvent,
-  MatrixEventEvent,
-  type ReceivedToDeviceMessage,
-  Room,
-  RoomStateEvent,
-} from 'matrix-js-sdk';
-import {
-  ClientWidgetApi,
-  IRoomEvent,
-  IWidget,
-  Widget,
-  WidgetApiToWidgetAction,
-  WidgetApiFromWidgetAction,
-  WidgetDriver,
-  IWidgetApiRequest,
-  IWidgetApiRequestEmptyData,
-  IWidgetApiErrorResponseData,
-  IWidgetApiResponseData,
-  IStickyActionRequest,
-} from 'matrix-widget-api';
-import { CallWidgetDriver } from './CallWidgetDriver';
 import { trimTrailingSlash } from '../../utils/common';
+import type { BackendClient } from '../../../backend/client';
 import {
   ElementCallIntent,
   ElementCallThemeKind,
@@ -33,25 +9,47 @@ import {
 import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
+import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
+
+/** The widget's ID; the bridge and the driver only take messages that carry it. */
+const WIDGET_ID = 'call-embed';
+
+/** Who the call is for: the account, as the widget needs to know it. */
+export type CallIdentity = {
+  /** The account, as the backend names it. */
+  account: string;
+  userId: string;
+  deviceId: string;
+  /** The homeserver's base URL. */
+  homeserver: string;
+};
+
+export type CallEmbedOptions = {
+  client: BackendClient;
+  identity: CallIdentity;
+  roomId: string;
+  intent: ElementCallIntent;
+  theme: ElementCallThemeKind;
+  container: HTMLElement;
+  initialControlState?: CallControlState;
+};
+
+/** Whether this browser can share the screen (Android's WebView cannot). */
+const canShareScreen = (): boolean =>
+  typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
 export class CallEmbed {
-  private mx: MatrixClient;
-
-  public readonly call: ClientWidgetApi;
+  public readonly call: CallBridge;
 
   public readonly iframe: HTMLIFrameElement;
 
-  public readonly room: Room;
+  public readonly roomId: string;
 
   public joined = false;
 
   public readonly control: CallControl;
 
   private readonly container: HTMLElement;
-
-  private readUpToMap: { [roomId: string]: string } = {}; // room ID to event ID
-
-  private eventsToFeed = new WeakSet<MatrixEvent>();
 
   private readonly disposables: Array<() => void> = [];
 
@@ -79,21 +77,10 @@ export class CallEmbed {
 
   private readonly stateListeners = new Set<() => void>();
 
-  // Bound once so the exact same references are passed to mx.on/mx.off;
-  // `.bind(this)` at each call site creates a fresh function and the listeners
-  // would never be removed.
-  private readonly boundOnEvent = this.onEvent.bind(this);
-
-  private readonly boundOnEventDecrypted = this.onEventDecrypted.bind(this);
-
-  private readonly boundOnStateUpdate = this.onStateUpdate.bind(this);
-
-  private readonly boundOnToDeviceMessage = this.onToDeviceMessage.bind(this);
-
   /**
-   * EC 0.26 turns the camera on by default once it has found one, unless the intent is a
-   * voice one, and has no URL parameter for the initial mute state. So a call that should
-   * start with the camera off uses the voice intents.
+   * EC turns the camera on by default once it has found one, unless the intent is a voice
+   * one, and has no URL parameter for the initial mute state. So a call that should start
+   * with the camera off uses the voice intents.
    */
   static getIntent(dm: boolean, ongoing: boolean, video: boolean): ElementCallIntent {
     if (ongoing) {
@@ -107,54 +94,36 @@ export class CallEmbed {
     return video ? ElementCallIntent.StartCall : ElementCallIntent.StartCallVoice;
   }
 
-  static getWidget(
-    mx: MatrixClient,
-    room: Room,
+  /** The address Element Call is loaded from, with what it needs to know in its query. */
+  static getWidgetUrl(
+    identity: CallIdentity,
+    roomId: string,
     intent: ElementCallIntent,
     themeKind: ElementCallThemeKind
-  ): Widget {
-    const userId = mx.getSafeUserId();
-    const deviceId = mx.getDeviceId() ?? '';
-    const clientOrigin = window.location.origin;
-    const widgetId = 'call-embed';
-
+  ): string {
     const params = new URLSearchParams({
-      widgetId,
-      parentUrl: clientOrigin,
-      baseUrl: mx.baseUrl,
-      roomId: room.roomId,
-      userId,
-      deviceId,
+      widgetId: WIDGET_ID,
+      parentUrl: window.location.origin,
+      baseUrl: identity.homeserver,
+      roomId,
+      userId: identity.userId,
+      deviceId: identity.deviceId,
       intent,
-
       skipLobby: 'true',
       confineToRoom: 'true',
-      perParticipantE2EE: room.hasEncryptionStateEvent().toString(),
       lang: 'en-EN',
       theme: themeKind,
       // EC >= 0.22 draws a gradient by default; the host view already provides the background.
       background: 'solid',
     });
+    if (!canShareScreen()) params.set('hideScreensharing', 'true');
 
     const widgetUrl = new URL(
       `${trimTrailingSlash(import.meta.env.BASE_URL)}/public/element-call/index.html`,
       window.location.origin
     );
     widgetUrl.search = params.toString();
-
-    const options: IWidget = {
-      id: widgetId,
-      creatorUserId: userId,
-      name: 'Call',
-      type: 'm.call',
-      url: widgetUrl.href,
-      waitForIframeLoad: false,
-      data: {},
-    };
-
-    const widget: Widget = new Widget(options);
-
-    return widget;
+    return widgetUrl.href;
   }
 
   static getIframe(url: string): HTMLIFrameElement {
@@ -173,50 +142,51 @@ export class CallEmbed {
     return iframe;
   }
 
-  constructor(
-    mx: MatrixClient,
-    room: Room,
-    widget: Widget,
-    container: HTMLElement,
-    initialControlState?: CallControlState,
-    getWellKnown?: () => Record<string, unknown> | undefined
-  ) {
-    const iframe = CallEmbed.getIframe(
-      widget.getCompleteUrl({ currentUserId: mx.getSafeUserId() })
-    );
-    container.append(iframe);
+  constructor({
+    client,
+    identity,
+    roomId,
+    intent,
+    theme,
+    container,
+    initialControlState,
+  }: CallEmbedOptions) {
+    const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
+    const iframe = CallEmbed.getIframe(url);
 
-    const callWidgetDriver: WidgetDriver = new CallWidgetDriver(mx, room.roomId, getWellKnown, () =>
-      this.onConnected()
-    );
-    const call: ClientWidgetApi = new ClientWidgetApi(widget, iframe, callWidgetDriver);
-
-    this.mx = mx;
-    this.call = call;
-    this.room = room;
+    this.roomId = roomId;
     this.iframe = iframe;
     this.container = container;
+    // Listening before the iframe loads, so that no early message is missed.
+    this.call = new CallBridge({
+      client,
+      account: identity.account,
+      roomId,
+      widgetId: WIDGET_ID,
+      url,
+      iframe,
+      onConnected: () => this.onConnected(),
+    });
+    container.append(iframe);
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
-    this.control = new CallControl(controlState, call, iframe);
+    this.control = new CallControl(controlState, this.call, iframe);
 
     let initialMediaEvent = true;
     this.disposables.push(
-      this.listenAction<ElementMediaStateDetail>(ElementWidgetActions.DeviceMute, (evt) => {
+      this.listenAction<ElementMediaStateDetail['data']>(ElementWidgetActions.DeviceMute, (evt) => {
         if (initialMediaEvent) {
           initialMediaEvent = false;
           this.control.applyState();
           return;
         }
-        this.control.onMediaState(evt);
+        this.control.onMediaState({
+          detail: { data: evt.detail.data },
+        } as CustomEvent<ElementMediaStateDetail>);
       })
     );
 
     this.start();
-  }
-
-  get roomId(): string {
-    return this.room.roomId;
   }
 
   get document(): Document | undefined {
@@ -224,9 +194,7 @@ export class CallEmbed {
   }
 
   public setTheme(theme: ElementCallThemeKind) {
-    return this.call.transport.send(WidgetApiToWidgetAction.ThemeChange, {
-      name: theme,
-    });
+    return this.call.send('theme_change', { name: theme }).catch(() => undefined);
   }
 
   public async hangup() {
@@ -238,7 +206,7 @@ export class CallEmbed {
     // EC answers by leaving and asking to be closed; tear down anyway if it never does.
     this.setLeaving(true);
     this.teardown.onHangupRequested();
-    await this.call.transport.send(ElementWidgetActions.HangupCall, {});
+    await this.call.send(ElementWidgetActions.HangupCall, {}).catch(() => undefined);
   }
 
   public get leaving(): boolean {
@@ -307,26 +275,19 @@ export class CallEmbed {
     };
   }
 
-  public onPreparing(callback: () => void) {
-    return this.listenEvent('preparing', callback);
+  /** The driver could not start the call (the stream ended before the widget was ready). */
+  public onPreparingError(callback: (error: unknown) => void) {
+    return this.listenEvent<unknown>('error:preparing', callback);
   }
 
-  public onPreparingError(callback: (error: any) => void) {
-    return this.listenEvent('error:preparing', callback);
-  }
-
+  /** The driver has told the widget what it may do. */
   public onReady(callback: () => void) {
+    if (this.call.ready) queueMicrotask(callback);
     return this.listenEvent('ready', callback);
-  }
-
-  public onCapabilitiesNotified(callback: () => void) {
-    return this.listenEvent('capabilitiesNotified', callback);
   }
 
   private start() {
     this.teardown.start();
-    // Room widgets get locked to the room they were added in
-    this.call.setViewedRoomId(this.roomId);
     this.disposables.push(
       this.listenAction(ElementWidgetActions.JoinCall, this.onCallJoined.bind(this))
     );
@@ -339,39 +300,17 @@ export class CallEmbed {
       this.listenAction(ElementWidgetActions.Close, () => this.teardown.onClose())
     );
     this.disposables.push(
-      this.listenAction<IStickyActionRequest>(
-        WidgetApiFromWidgetAction.UpdateAlwaysOnScreen,
-        async (evt) => {
-          // EC gives this up when leaving (then asks to be closed) or on an error (then not).
-          if (evt.detail.data?.value === false) this.teardown.onAlwaysOnScreenOff();
-          return { success: true };
-        }
-      )
+      this.listenAction<{ value?: boolean }>('set_always_on_screen', async (evt) => {
+        // EC gives this up when leaving (then asks to be closed) or on an error (then not).
+        if (evt.detail.data?.value === false) this.teardown.onAlwaysOnScreenOff();
+        return { success: true };
+      })
     );
-
-    // Populate the map of "read up to" events for this widget with the current event in every room.
-    // This is a bit inefficient, but should be okay. We do this for all rooms in case the widget
-    // requests timeline capabilities in other rooms down the road. It's just easier to manage here.
-    this.mx.getRooms().forEach((room) => {
-      // Timelines are most recent last
-      const events = room.getLiveTimeline()?.getEvents() || [];
-      const roomEvent = events[events.length - 1];
-      if (!roomEvent) return; // force later code to think the room is fresh
-      this.readUpToMap[room.roomId] = roomEvent.getId()!;
-    });
-
-    // Attach listeners for feeding events - the underlying widget classes handle permissions for us
-    this.mx.on(ClientEvent.Event, this.boundOnEvent);
-    this.mx.on(MatrixEventEvent.Decrypted, this.boundOnEventDecrypted);
-    this.mx.on(RoomStateEvent.Events, this.boundOnStateUpdate);
-    this.mx.on(ClientEvent.ReceivedToDeviceMessage, this.boundOnToDeviceMessage);
+    // The driver went away while the call ran: nothing reaches Matrix any more.
+    this.disposables.push(this.listenEvent('error:driver', () => this.teardown.onClose()));
   }
 
-  /**
-   * Stops the widget messaging for if it is started. Skips stopping if it is an active
-   * widget.
-   * @param opts
-   */
+  /** Stops the widget messaging and removes the iframe. */
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -382,24 +321,15 @@ export class CallEmbed {
       disposable();
     });
     this.call.stop();
-    this.container.removeChild(this.iframe);
+    if (this.iframe.parentNode === this.container) this.container.removeChild(this.iframe);
     this.control.dispose();
-
-    this.mx.off(ClientEvent.Event, this.boundOnEvent);
-    this.mx.off(MatrixEventEvent.Decrypted, this.boundOnEventDecrypted);
-    this.mx.off(RoomStateEvent.Events, this.boundOnStateUpdate);
-    this.mx.off(ClientEvent.ReceivedToDeviceMessage, this.boundOnToDeviceMessage);
-
-    // Clear internal state
-    this.readUpToMap = {};
-    this.eventsToFeed = new WeakSet<MatrixEvent>();
   }
 
   private onCallJoined(): void {
     this.joined = true;
     this.teardown.onJoin();
     this.setLeaving(false);
-    // EC 0.26 announces the join before it renders its footer.
+    // EC announces the join before it renders its footer.
     this.whenFooterRendered(() => {
       this.applyStyles();
       this.control.startObserving();
@@ -447,171 +377,38 @@ export class CallEmbed {
     }
   }
 
-  private onEvent(ev: MatrixEvent): void {
-    if (this.disposed) return;
-    this.mx.decryptEventIfNeeded(ev);
-    this.feedEvent(ev);
-  }
-
-  private onEventDecrypted(ev: MatrixEvent): void {
-    if (this.disposed) return;
-    this.feedEvent(ev);
-  }
-
-  private onStateUpdate(ev: MatrixEvent): void {
-    if (this.disposed || this.call === null) return;
-    const raw = ev.getEffectiveEvent();
-    this.call.feedStateUpdate(raw as IRoomEvent).catch((e) => {
-      console.error('Error sending state update to widget: ', e);
-    });
-  }
-
-  private async onToDeviceMessage({
-    message,
-    encryptionInfo,
-  }: ReceivedToDeviceMessage): Promise<void> {
-    if (this.disposed) return;
-    // Messages arrive already decrypted; encryptionInfo is set only for encrypted ones.
-    await this.call?.feedToDevice(message, encryptionInfo !== null);
-  }
-
   /**
-   * Determines whether the event has a relation to an unknown parent.
+   * Answers one of the actions the app handles (see `HOST_ACTIONS`). The callback's result
+   * is the answer; a callback that throws answers with the error.
    */
-  private relatesToUnknown(ev: MatrixEvent): boolean {
-    // Replies to unknown events don't count
-    if (!ev.relationEventId || ev.replyEventId) return false;
-    const room = this.mx.getRoom(ev.getRoomId());
-    return room === null || !room.findEventById(ev.relationEventId);
-  }
-
-  /**
-   * Advances the "read up to" marker for a room to a certain event. No-ops if
-   * the event is before the marker.
-   * @returns Whether the "read up to" marker was advanced.
-   */
-  private advanceReadUpToMarker(ev: MatrixEvent): boolean {
-    const evId = ev.getId();
-    if (evId === undefined) return false;
-    const roomId = ev.getRoomId();
-    if (roomId === undefined) return false;
-    const room = this.mx.getRoom(roomId);
-    if (room === null) return false;
-
-    const upToEventId = this.readUpToMap[ev.getRoomId()!];
-    if (!upToEventId) {
-      // There's no marker yet; start it at this event
-      this.readUpToMap[roomId] = evId;
-      return true;
-    }
-
-    // Small optimization for exact match (skip the search)
-    if (upToEventId === evId) return false;
-
-    // Timelines are most recent last, so reverse the order and limit ourselves to 100 events
-    // to avoid overusing the CPU.
-    const timeline = room.getLiveTimeline();
-    const events = [...timeline.getEvents()].reverse().slice(0, 100);
-    function isRelevantTimelineEvent(timelineEvent: MatrixEvent): boolean {
-      return timelineEvent.getId() === upToEventId || timelineEvent.getId() === ev.getId();
-    }
-    const possibleMarkerEv = events.find(isRelevantTimelineEvent);
-    if (possibleMarkerEv?.getId() === upToEventId) {
-      // The event must be somewhere before the "read up to" marker
-      return false;
-    }
-    if (possibleMarkerEv?.getId() === ev.getId()) {
-      // The event is after the marker; advance it
-      this.readUpToMap[roomId] = evId;
-      return true;
-    }
-
-    // We can't say for sure whether the widget has seen the event; let's
-    // just assume that it has
-    return false;
-  }
-
-  /**
-   * Determines whether the event comes from a room that we've been invited to
-   * (in which case we likely don't have the full timeline).
-   */
-  private isFromInvite(ev: MatrixEvent): boolean {
-    const room = this.mx.getRoom(ev.getRoomId());
-    return room?.getMyMembership() === KnownMembership.Invite;
-  }
-
-  private feedEvent(ev: MatrixEvent): void {
-    if (this.disposed || this.call === null) return;
-    if (
-      // If we had decided earlier to feed this event to the widget, but
-      // it just wasn't ready, give it another try
-      this.eventsToFeed.delete(ev) ||
-      // Skip marker timeline check for events with relations to unknown parent because these
-      // events are not added to the timeline here and will be ignored otherwise:
-      // https://github.com/matrix-org/matrix-js-sdk/blob/d3dfcd924201d71b434af3d77343b5229b6ed75e/src/models/room.ts#L2207-L2213
-      this.relatesToUnknown(ev) ||
-      // Skip marker timeline check for rooms where membership is
-      // 'invite', otherwise the membership event from the invitation room
-      // will advance the marker and new state events will not be
-      // forwarded to the widget.
-      this.isFromInvite(ev) ||
-      // Check whether this event would be before or after our "read up to" marker. If it's
-      // before, or we can't decide, then we assume the widget will have already seen the event.
-      // If the event is after, or we don't have a marker for the room,
-      // then the marker will advance and we'll send it through.
-      // This approach of "read up to" prevents widgets receiving decryption spam from startup or
-      // receiving ancient events from backfill and such.
-      this.advanceReadUpToMarker(ev)
-    ) {
-      // If the event is still being decrypted, remember that we want to
-      // feed it to the widget (even if not strictly in the order given by
-      // the timeline) and get back to it later
-      if (ev.isBeingDecrypted() || ev.isDecryptionFailure()) {
-        this.eventsToFeed.add(ev);
-      } else {
-        const raw = ev.getEffectiveEvent();
-        this.call.feedEvent(raw as IRoomEvent).catch((e) => {
-          console.error('Error sending event to widget: ', e);
-        });
-      }
-    }
-  }
-
-  public listenAction<T>(
+  public listenAction<T = Record<string, unknown>>(
     type: string,
-    callback: (event: CustomEvent<T>) => void | Promise<void | IWidgetApiResponseData>
+    callback: (
+      event: WidgetActionEvent<T>
+    ) => void | Record<string, unknown> | Promise<void | Record<string, unknown>>
   ) {
-    const handler = (event: CustomEvent<T>) => {
+    const handler = (event: CustomEvent) => {
       event.preventDefault();
-      Promise.resolve(callback(event))
-        .then((response) => {
-          const payload =
-            (response ?? ({} as IWidgetApiRequestEmptyData)) as IWidgetApiResponseData;
-          this.call.transport.reply(event.detail as IWidgetApiRequest, payload);
-        })
+      const request = event.detail as WidgetMessage;
+      Promise.resolve(callback(event as WidgetActionEvent<T>))
+        .then((response) => this.call.reply(request, response ?? {}))
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
-          this.call.transport.reply(
-            event.detail as IWidgetApiRequest,
-            {
-              error: {
-                message,
-              },
-            } as IWidgetApiErrorResponseData
-          );
+          this.call.reply(request, { error: { message } });
         });
     };
 
-    this.call.on(`action:${type}`, handler as (...args: any[]) => void);
+    this.call.on(`action:${type}`, handler);
     return () => {
-      this.call.off(`action:${type}`, handler as (...args: any[]) => void);
+      this.call.off(`action:${type}`, handler);
     };
   }
 
   public listenEvent<T>(type: string, callback: (event: T) => void) {
-    this.call.on(type, callback);
+    const handler = (event: CustomEvent) => callback(event.detail as T);
+    this.call.on(type, handler);
     return () => {
-      this.call.off(type, callback);
+      this.call.off(type, handler);
     };
   }
 }

@@ -1,59 +1,46 @@
 import { Box, config, Icon, Icons, Text } from 'folds';
-import { CallMembership } from 'matrix-js-sdk/lib/matrixrtc/CallMembership';
 import React from 'react';
-import { Room } from 'matrix-js-sdk';
 import { UserAvatar } from '../../components/user-avatar';
-import { getMemberAvatarMxc, getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { getMouseEventCords } from '../../utils/dom';
 import * as css from './styles.css';
 
 type MemberGlanceProps = {
-  room: Room;
-  members: CallMembership[];
+  roomId: string;
+  /** The users in the call. */
+  members: string[];
   speakers: Set<string>;
   max?: number;
 };
-export function MemberGlance({ room, members, speakers, max = 6 }: MemberGlanceProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+export function MemberGlance({ roomId, members, speakers, max = 6 }: MemberGlanceProps) {
+  const mediaUrl = useMediaUrl();
   const openUserProfile = useOpenUserRoomProfile();
 
   const visibleMembers = members.slice(0, max);
+  const lookup = useMembersOf(roomId, visibleMembers);
   const remainingCount = max && members.length > max ? members.length - max : 0;
 
   return (
     <Box alignItems="Center">
-      {visibleMembers.map((callMember) => {
-        const { userId } = callMember;
-        if (!userId) return null;
-        const name = getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
-        const avatarMxc = getMemberAvatarMxc(room, userId);
-        const avatarUrl = avatarMxc
-          ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96) ?? undefined
-          : undefined;
+      {visibleMembers.map((userId) => {
+        const member = lookup(userId);
+        const name = memberName(member, userId);
+        const avatarUrl = mediaUrl(member?.avatarUrl, 96);
 
         return (
           <StackedAvatar
-            key={callMember.memberId}
-            className={speakers.has(callMember.userId) ? css.SpeakerAvatarOutline : undefined}
+            key={userId}
+            className={speakers.has(userId) ? css.SpeakerAvatarOutline : undefined}
             title={name}
             as="button"
             variant="Background"
             size="200"
             radii="Pill"
             onClick={(evt) =>
-              openUserProfile(
-                room.roomId,
-                undefined,
-                userId,
-                getMouseEventCords(evt.nativeEvent),
-                'Top'
-              )
+              openUserProfile(roomId, undefined, userId, getMouseEventCords(evt.nativeEvent), 'Top')
             }
           >
             <UserAvatar

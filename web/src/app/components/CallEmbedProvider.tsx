@@ -11,13 +11,12 @@ import {
   useCallError,
   useCallJoined,
   useCallThemeSync,
-  useCallMemberSoundSync,
 } from '../hooks/useCallEmbed';
 import { callAttemptAtom, callChatAtom, callEmbedAtom } from '../state/callEmbed';
 import { CallEmbed } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
-import { useMatrixClient } from '../hooks/useMatrixClient';
-import { useTheme } from '../hooks/useTheme';
+import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
+import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
@@ -28,7 +27,6 @@ const noop = () => undefined;
 function CallUtils({ embed }: { embed: CallEmbed }) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
 
-  useCallMemberSoundSync(embed);
   useCallThemeSync(embed);
   useCallTeardown(
     embed,
@@ -52,18 +50,32 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const connected = useCallConnected(callEmbed);
   const callAttempt = useAtomValue(callAttemptAtom);
   const setCallAttempt = useSetAtom(callAttemptAtom);
-  const mx = useMatrixClient();
+  const client = useBackend();
+  const account = useAccount();
+  const summary = useStreamItem('accounts', {}, undefined, account);
   const theme = useTheme();
 
   // Starts (or, on a retry, replaces) the embed for a call. Kept in a ref so the retry
-  // controller, created once, always uses the current client, theme and container.
+  // controller, created once, always uses the current account, theme and container.
   const launchRef = useRef<(params: CallStartParams) => void>(undefined);
-  launchRef.current = ({ room, dm, pref, getWellKnown }) => {
+  launchRef.current = (params) => {
     const container = callEmbedRef.current;
     if (!container) {
       throw new Error('Failed to start call, No embed container element found!');
     }
-    setCallEmbed(createCallEmbed(mx, room, dm, theme.kind, container, pref, getWellKnown));
+    if (!summary?.deviceId || !summary.homeserver) {
+      throw new Error('Failed to start call: the account is not ready');
+    }
+    const identity = {
+      account,
+      userId: summary.userId ?? account,
+      deviceId: summary.deviceId,
+      homeserver: summary.homeserver,
+    };
+    const themeKind = theme.kind === ThemeKind.Dark ? 'dark' : 'light';
+    // The previous attempt's driver stops before the next one starts.
+    setCallEmbed(undefined);
+    setCallEmbed(createCallEmbed(client, identity, params, themeKind, container));
   };
   const [callRetry] = useState(
     () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
@@ -104,7 +116,6 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
 
     let startupTimer: number | null = null;
     let removeReadyListener: () => void = noop;
-    let removeCapabilitiesListener: () => void = noop;
     let removePreparingErrorListener: () => void = noop;
     let settled = false;
     const clearStartup = () => {
@@ -114,7 +125,6 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
         window.clearTimeout(startupTimer);
       }
       removeReadyListener();
-      removeCapabilitiesListener();
       removePreparingErrorListener();
     };
 
@@ -125,9 +135,6 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     };
 
     removeReadyListener = callEmbed.onReady(() => {
-      clearStartup();
-    });
-    removeCapabilitiesListener = callEmbed.onCapabilitiesNotified(() => {
       clearStartup();
     });
     removePreparingErrorListener = callEmbed.onPreparingError(() => {
@@ -147,6 +154,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const retrying = callAttempt?.roomId === callEmbed?.roomId && callAttempt?.phase === 'retrying';
   const callVisible =
     callEmbed &&
+    callEmbed.call.account === account &&
     selectedRoom === callEmbed.roomId &&
     (joined || callError) &&
     !retrying &&
