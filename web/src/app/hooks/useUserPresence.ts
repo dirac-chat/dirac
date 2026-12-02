@@ -60,7 +60,10 @@ export const usePresenceStream = <S extends Extract<StreamName, 'presence' | 'ow
   useEffect(() => {
     if (!store) return undefined;
     replica.retain(store);
-    return () => replica.release(store, PRESENCE_LINGER);
+    // A page being hidden closes its streams at once: a WebView in the
+    // background may run no timer until it is shown again.
+    return () =>
+      replica.release(store, document.visibilityState === 'hidden' ? 0 : PRESENCE_LINGER);
   }, [replica, store]);
   return store;
 };
