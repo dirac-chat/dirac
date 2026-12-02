@@ -145,8 +145,8 @@ const run = async (first) => {
    */
   const barrier = async (tab = page) => {
     await tab.evaluate(() => {
-      const w = /** @type {any} */ (window);
-      if (w.preparation) return;
+      if (window.preparation) return;
+      /** @type {Window['preparation']} */
       const b = {
         thumbnails: false,
         heldThumbnails: /** @type {(() => void)[]} */ ([]),
@@ -161,7 +161,7 @@ const run = async (first) => {
           b.heldStage = undefined;
         },
       };
-      w.preparation = b;
+      window.preparation = b;
       const { toBlob } = HTMLCanvasElement.prototype;
       HTMLCanvasElement.prototype.toBlob = function held(callback, ...rest) {
         if (!b.thumbnails) {
@@ -184,7 +184,7 @@ const run = async (first) => {
     });
     const state = () =>
       tab.evaluate(() => {
-        const b = /** @type {any} */ (window).preparation;
+        const b = window.preparation;
         return {
           thumbnails: b.heldThumbnails.length,
           stage: !!b.heldStage,
@@ -195,13 +195,13 @@ const run = async (first) => {
       state,
       holdThumbnails: () =>
         tab.evaluate(() => {
-          /** @type {any} */ (window).preparation.thumbnails = true;
+          window.preparation.thumbnails = true;
         }),
       holdStage: (/** @type {string} */ name) =>
         tab.evaluate((n) => {
-          /** @type {any} */ (window).preparation.stageFile = n;
+          window.preparation.stageFile = n;
         }, name),
-      release: () => tab.evaluate(() => /** @type {any} */ (window).preparation.release()),
+      release: () => tab.evaluate(() => window.preparation.release()),
     };
   };
   /** Whether a submission written down on this device mentions `text`. */

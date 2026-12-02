@@ -19,6 +19,19 @@ import type {} from './uia-fallback.harness';
 // recent-mentions, timeline-touch). Such a page gets its global typed by
 // declaring it, and its line here goes.
 
+/**
+ * Holds the page's preparation of attachments where the uploads suite says
+ * (see `barrier` there).
+ */
+type PreparationBarrier = {
+  thumbnails: boolean;
+  heldThumbnails: (() => void)[];
+  stageFile: string | undefined;
+  heldStage: (() => void) | undefined;
+  staged: string[];
+  release(): void;
+};
+
 declare global {
   // Page code in the suites reads what a selector found as the HTML element
   // it expects (an image's `complete`, a row's `innerText`).
@@ -34,7 +47,8 @@ declare global {
   }
 
   interface Window {
-    accountsHandle: any;
+    /** The bundles suite's handle on the `accounts` stream. */
+    accountsHandle?: number;
     answerTakeover: any;
     autocompleteBlurs: any;
     avatarTests: any;
@@ -55,6 +69,7 @@ declare global {
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;
+    preparation?: PreparationBarrier;
     releaseLocks: any;
     releaseOlderHub: any;
     releaseTake: any;

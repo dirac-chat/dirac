@@ -7,7 +7,11 @@ type Native = { openerFails: boolean; opened: string[] };
 
 /** What the pages and suites use of Tauri's internals. */
 type TauriInternals = {
-  invoke: (cmd: string, args?: any, options?: unknown) => Promise<any>;
+  invoke: (
+    cmd: string,
+    args?: Record<string, unknown> | Uint8Array,
+    options?: { headers?: Record<string, string> }
+  ) => Promise<unknown>;
   convertFileSrc?: (path: string, protocol?: string) => string;
   [key: string]: unknown;
 };
@@ -25,10 +29,10 @@ if (new URLSearchParams(window.location.search).has('app')) {
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
     transformCallback: () => 0,
-    invoke: async (cmd: string, args: { url?: string }) => {
+    invoke: async (cmd, args) => {
       if (cmd === 'plugin:opener|open_url') {
         if (native.openerFails) throw new Error('no browser to open');
-        native.opened.push(String(args?.url));
+        native.opened.push(String(args && !(args instanceof Uint8Array) ? args.url : undefined));
         return undefined;
       }
       throw new Error(`not played here: ${cmd}`);

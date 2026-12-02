@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { BackendError } from '../../../backend/client';
-import { DIRECT_RETRIES, directRetryDelay } from './directRetry';
+import { directRetryDelay } from './directRetry';
 
 const matrix = (
   status: number,
@@ -29,8 +29,10 @@ describe('directRetryDelay', () => {
     assert.equal(directRetryDelay(matrix(429, 'M_LIMIT_EXCEEDED', 100), 1), 4_000);
   });
 
-  it('stops after the last try', () => {
-    assert.equal(directRetryDelay(matrix(502), DIRECT_RETRIES), undefined);
+  it('tries again five times, then stops', () => {
+    let retries = 0;
+    while (directRetryDelay(matrix(502), retries) !== undefined) retries += 1;
+    assert.equal(retries, 5);
   });
 
   it('never tries again what the homeserver refused or the user cancelled', () => {
