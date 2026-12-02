@@ -477,6 +477,100 @@ try {
         proxy.close();
       }
     }
+
+    // A newer build takes over while the older one's deletion of an
+    // account's stores waits on a connection something else holds open.
+    // The older one keeps its lock until the deletion settles, however long
+    // that is; the newer one's tab is told after a while that an older
+    // version holds things up, and the newer worker starts only once the
+    // deletion is done.
+    if (homeserver && accounts.length > 0) {
+      const context = await browser.newContext();
+      try {
+        const older = await context.newPage();
+        older.on('pageerror', buildError);
+        await older.goto(builds.url('a'));
+        await older.waitForFunction(() => window.backendHarness !== undefined);
+        await request(older, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const { account: pending } = await request(older, 'accounts.beginLogin', {});
+        const slot = pending.slice('pending:'.length);
+        await request(older, 'auth.discover', { server: homeserver }, pending);
+        const { account } = await request(
+          older,
+          'auth.loginPassword',
+          { server: homeserver, user: accounts[0].user, password: accounts[0].password },
+          pending
+        );
+        await until('the account syncing', async () =>
+          (await listed(older)).some((a) => a.account === account && a.phase === 'ready')
+        );
+        await older.evaluate(async (prefix) => {
+          const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith(prefix));
+          window.heldStore = await new Promise((resolve, reject) => {
+            const opening = indexedDB.open(name);
+            opening.onerror = () => reject(opening.error);
+            opening.onsuccess = () => {
+              // Asked to close for the deletion, and does not.
+              opening.result.onversionchange = () => {
+                window.deletionWaits = true;
+              };
+              resolve(opening.result);
+            };
+          });
+        }, `dirac-${slot}::`);
+        await older.evaluate((a) => {
+          window.logout = window.backendHarness.request('auth.logout', {}, a).then(
+            () => 'done',
+            (error) => error.message
+          );
+        }, account);
+        await until(
+          'the deletion to wait on the held store',
+          () => older.evaluate(() => window.deletionWaits === true),
+          30_000
+        );
+
+        const newer = await context.newPage();
+        newer.on('pageerror', buildError);
+        await newer.goto(builds.url('b'));
+        await newer.waitForFunction(() => window.backendHarness !== undefined);
+        await request(newer, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const asked = Date.now();
+        await newer.evaluate(
+          ([p, server]) => {
+            window.lookup = window.backendHarness.request('auth.discover', { server }, p).then(
+              () => {
+                window.lookedUp = Date.now();
+              },
+              (error) => {
+                window.lookedUp = error.message;
+              }
+            );
+          },
+          [pending, homeserver]
+        );
+        await newer.waitForFunction(() => window.backendHarness.versions.blocked, null, {
+          timeout: 20_000,
+        });
+        const blockedMs = Date.now() - asked;
+        // Well past the time an older worker used to wait before letting go.
+        await newer.waitForTimeout(Math.max(0, 20_000 - blockedMs));
+        assert.equal(
+          await newer.evaluate(() => window.lookedUp),
+          undefined,
+          'the newer worker started while the deletion still waited'
+        );
+        const freed = Date.now();
+        await older.evaluate(() => window.heldStore.close());
+        await newer.waitForFunction(() => window.lookedUp !== undefined, null, { timeout: 20_000 });
+        const lookedUp = await newer.evaluate(() => window.lookedUp);
+        assert.equal(typeof lookedUp, 'number', `the lookup after the deletion: ${lookedUp}`);
+        assert.ok(lookedUp >= freed, 'the newer worker started before the deletion settled');
+        outcome.handoverDuringDeletion = { blockedMs };
+      } finally {
+        await context.close();
+      }
+    }
   } finally {
     await builds.close();
   }

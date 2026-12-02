@@ -46,6 +46,19 @@ export async function kvRemove(key) {
 // stays open belongs to something else that still runs the account.
 const DELETE_PATIENCE_MS = 10_000;
 
+// Deletions the browser has not finished, including those whose caller
+// stopped waiting after the patience: until one settles, opening that
+// database waits behind it.
+const unsettled = new Set();
+
+// Resolves once every deletion this worker asked for has finished, or
+// failed, in the browser.
+export async function deletesSettled() {
+  while (unsettled.size > 0) {
+    await Promise.allSettled([...unsettled]);
+  }
+}
+
 // Deletes every database whose name starts with the prefix, and resolves
 // once they are all gone. Fails if one cannot be deleted, or is still held
 // open elsewhere after the patience; the browser then deletes it once the
@@ -59,13 +72,23 @@ export async function deleteDatabases(prefix) {
         (database) =>
           new Promise((resolve, reject) => {
             let timer;
+            let settle;
+            const settled = new Promise((done) => {
+              settle = done;
+            });
+            unsettled.add(settled);
+            const finish = () => {
+              clearTimeout(timer);
+              unsettled.delete(settled);
+              settle();
+            };
             const request = indexedDB.deleteDatabase(database.name);
             request.onsuccess = () => {
-              clearTimeout(timer);
+              finish();
               resolve();
             };
             request.onerror = () => {
-              clearTimeout(timer);
+              finish();
               reject(request.error ?? new Error(`could not delete ${database.name}`));
             };
             request.onblocked = () => {
@@ -141,6 +164,27 @@ export function closeBus(channel) {
 // worker script (`web/src/backend/worker.ts`) listens for this and stops.
 export function storeUpgraded(name) {
   globalThis.dispatchEvent(new CustomEvent('dirac-store-upgraded', { detail: name }));
+}
+
+// Takes a Web Lock if no one holds it or waits for it. Resolves to a
+// function that lets it go, or to null when it is taken, or where the
+// browser has no Web Locks.
+export function tryLock(name) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    locks
+      .request(name, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve(null);
+          return undefined;
+        }
+        return new Promise((release) => {
+          resolve(() => release());
+        });
+      })
+      .catch(() => resolve(null));
+  });
 }
 
 // Waits for a Web Lock and calls `granted` once this worker holds it.

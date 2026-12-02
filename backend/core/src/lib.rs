@@ -77,8 +77,15 @@ impl Backend {
         };
         for slot in abandoned {
             // A login that was never finished left at most empty stores.
-            let _ = host.remove(&format!("session/{slot}")).await;
-            let _ = host.delete_stores(&slot).await;
+            // Nothing else runs this process's accounts.
+            match backend.inner.app.prune_abandoned(&slot).await {
+                Ok(true) => {
+                    let _ = host.remove(&format!("session/{slot}")).await;
+                    let _ = host.delete_stores(&slot).await;
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),
+            }
         }
         for slot in slots {
             backend.inner.start_account(&slot);

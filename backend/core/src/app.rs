@@ -185,27 +185,19 @@ impl AppBackend {
                 changed = true;
             }
         }
-        let (kept, abandoned): (Vec<_>, Vec<_>) = registry
-            .accounts
-            .drain(..)
-            .partition(|entry| entry.user_id.is_some() || entry.stranded.is_some());
-        registry.accounts = kept;
-        let (removing, slots): (Vec<_>, Vec<_>) = registry
-            .accounts
-            .iter()
-            .partition::<Vec<&Entry>, _>(|e| e.removing);
-        let removing = removing.into_iter().map(|e| e.slot.clone()).collect();
-        let slots = slots.into_iter().map(|e| e.slot.clone()).collect();
-        let abandoned: Vec<String> = abandoned.into_iter().map(|e| e.slot).collect();
-        changed |= !abandoned.is_empty();
-        // A login that was given up may have left a session the homeserver
-        // was not told had ended (a second sign-in of an account this
-        // device has): it is ended from the list of removed accounts.
-        for slot in &abandoned {
-            if crate::account::has_unended(host.as_ref(), slot).await
-                && !registry.unended.contains(slot)
-            {
-                registry.unended.push(slot.clone());
+        // A removal is finished whatever the slot holds; a login that was
+        // never finished is left for the caller to prune (`prune_abandoned`)
+        // once nothing can still be using it; every other account starts.
+        let mut removing = Vec::new();
+        let mut abandoned = Vec::new();
+        let mut slots = Vec::new();
+        for entry in &registry.accounts {
+            if entry.removing {
+                removing.push(entry.slot.clone());
+            } else if entry.user_id.is_none() && entry.stranded.is_none() {
+                abandoned.push(entry.slot.clone());
+            } else {
+                slots.push(entry.slot.clone());
             }
         }
 
@@ -233,6 +225,40 @@ impl AppBackend {
             abandoned,
             removing,
         })
+    }
+
+    /// Forgets a login that was never finished, found by `load`, once the
+    /// caller made sure nothing uses its slot any more (on the web: it holds
+    /// the lock of the slot's worker). A session that login could not end
+    /// moves to the list of removed accounts' sessions, and the caller then
+    /// deletes what is left of the slot. False, and nothing changes, when
+    /// the slot is in use again or being removed.
+    pub async fn prune_abandoned(&self, slot: &str) -> Result<bool> {
+        let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
+        let pruned = self
+            .commit_seeing(|registry, seen| {
+                let Some(entry) = registry.accounts.iter().find(|e| e.slot == slot) else {
+                    return Ok(false);
+                };
+                if entry.user_id.is_some()
+                    || entry.stranded.is_some()
+                    || entry.removing
+                    || seen.removing.contains(slot)
+                {
+                    return Ok(false);
+                }
+                registry.accounts.retain(|e| e.slot != slot);
+                if unended && !registry.unended.iter().any(|s| s == slot) {
+                    registry.unended.push(slot.to_owned());
+                }
+                Ok(true)
+            })
+            .await?;
+        if pruned {
+            self.state.lock().unwrap().summaries.remove(slot);
+            self.notify();
+        }
+        Ok(pruned)
     }
 
     /// Makes a change to the registry and stores it. A change that cannot
@@ -525,11 +551,23 @@ impl AppBackend {
         Ok(())
     }
 
+    /// Makes an account the one the app opens to. Decided under the
+    /// registry's lock: an account removed, or being removed, meanwhile is
+    /// refused.
     pub async fn set_active(&self, account: &str) -> Result<()> {
-        if self.slot_of(account).is_none() {
-            return Err(BackendError::not_found("no such account"));
-        }
-        self.commit(|registry| {
+        self.commit_seeing(|registry, seen| {
+            let listed =
+                registry
+                    .accounts
+                    .iter()
+                    .find(|e| match account.strip_prefix("pending:") {
+                        Some(slot) => e.slot == slot,
+                        None => e.user_id.as_deref() == Some(account),
+                    });
+            match listed {
+                Some(entry) if !entry.removing && !seen.removing.contains(&entry.slot) => {}
+                _ => return Err(BackendError::not_found("no such account")),
+            }
             registry.last_active = Some(account.to_owned());
             Ok(())
         })
@@ -812,6 +850,67 @@ mod tests {
             "{}",
             refused.message
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_blank_slot_being_removed_is_finished_never_pruned() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let blank = app.begin_login().await.unwrap();
+        let unused = app.begin_login().await.unwrap();
+        app.mark_removing(&blank).await.unwrap();
+        drop(app);
+
+        let Loaded {
+            app,
+            abandoned,
+            removing,
+            ..
+        } = AppBackend::load(host.clone()).await.unwrap();
+        assert_eq!(removing, vec![blank.clone()]);
+        assert_eq!(abandoned, vec![unused.clone()]);
+        assert!(!app.prune_abandoned(&blank).await.unwrap());
+        assert_eq!(app.slot_of(&pending_key(&blank)), Some(blank.clone()));
+        // An unfinished login stays listed until the caller prunes it.
+        assert_eq!(app.slot_of(&pending_key(&unused)), Some(unused.clone()));
+        assert!(app.prune_abandoned(&unused).await.unwrap());
+        assert_eq!(app.slot_of(&pending_key(&unused)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_removed_while_it_is_opened_is_not_opened() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, _) = signed_in_and_blank(&app).await;
+
+        // The removal waits for the registry first, and the switch after it.
+        let held = app.saving.lock().await;
+        let removing = tokio::spawn({
+            let app = app.clone();
+            let first = first.clone();
+            async move { app.remove(&first).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let opening = tokio::spawn({
+            let app = app.clone();
+            async move { app.set_active("@me:example.org").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        drop(held);
+        removing.await.unwrap().unwrap();
+        let refused = opening.await.unwrap().expect_err("it is gone");
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        assert_eq!(app.app_state().last_active, None);
+
+        // Nor one whose removal has started.
+        let (other, _) = signed_in_and_blank(&app).await;
+        app.mark_removing(&other).await.unwrap();
+        let refused = app.set_active("@me:example.org").await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

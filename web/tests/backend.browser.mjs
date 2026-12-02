@@ -407,6 +407,41 @@ try {
       throw new Error('the account worker never asked for its lock');
     await holder.waitForTimeout(100);
   }
+  // Nothing is deleted before the removal is recorded. The holder keeps the
+  // app's own store busy, so the hub's record of the removal waits, and
+  // listens on the workers' bus. A summary of the account arrives
+  // meanwhile, as one from its worker starting would: the hub does not ask
+  // the account to wipe itself until the record is saved.
+  const summary = (await third.evaluate((h) => window.backendHarness.read(h), thirdAccounts))
+    .items[0];
+  const bus = await third.evaluate(() => window.backendHarness.bus);
+  await holder.evaluate(
+    (name) =>
+      new Promise((ready, failed) => {
+        window.heard = [];
+        window.bus = new BroadcastChannel(name);
+        window.bus.onmessage = (event) => window.heard.push(event.data);
+        const opening = indexedDB.open('dirac-app');
+        opening.onerror = () => failed(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction('values', 'readwrite');
+          const values = transaction.objectStore('values');
+          let busy = true;
+          // A transaction stays open while it has requests under way.
+          const spin = () => {
+            if (busy) values.get('nothing').onsuccess = spin;
+          };
+          spin();
+          transaction.oncomplete = () => database.close();
+          window.freeValues = () => {
+            busy = false;
+          };
+          ready();
+        };
+      }),
+    bus
+  );
   await third.evaluate((account) => {
     window.removals = Promise.allSettled(
       [0, 1].map(() => window.backendHarness.request('accounts.remove', { account }))
@@ -417,6 +452,22 @@ try {
       window.removed = all;
     });
   }, lateAccount);
+  await holder.waitForTimeout(1_000);
+  await holder.evaluate((s) => window.bus.postMessage({ type: 'summary', summary: s }), summary);
+  await holder.waitForTimeout(2_000);
+  const wipeAsked = () =>
+    holder.evaluate(
+      (slot) => window.heard.some((m) => m.type === 'wipe' && m.slot === slot),
+      lateSlot
+    );
+  assert.equal(await wipeAsked(), false, 'a wipe was asked for before the removal was recorded');
+  await holder.evaluate(() => window.freeValues());
+  const wipeDeadline = Date.now() + 10_000;
+  while (!(await wipeAsked())) {
+    if (Date.now() > wipeDeadline) throw new Error('the recorded removal never asked for a wipe');
+    await holder.waitForTimeout(100);
+  }
+  await holder.evaluate(() => window.bus.close());
   await third.waitForTimeout(6_000);
   assert.equal(await third.evaluate(() => window.removed), undefined, 'the removal waits');
   const lateStores = await third.evaluate(
@@ -430,10 +481,93 @@ try {
   assert.equal(removals[0].ok?.sessionEnded, true, JSON.stringify(removals));
   await until(third, thirdAccounts, 'no account left', (s) => s.items.length === 0);
   await storesGone(third, lateSlot);
-  await holder.close();
-
   const fatal = await third.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
+
+  // A login left unfinished is forgotten when the app starts again, but
+  // only once no worker runs it: one may still be signing a session out
+  // there. The holder stands in for such a worker by holding its lock.
+  const { account: leftLogin } = await request(third, 'accounts.beginLogin', {});
+  await request(third, 'auth.discover', { server: homeserver }, leftLogin);
+  const unfinishedSlot = leftLogin.slice('pending:'.length);
+  await third.close();
+  const holdLock = (name) =>
+    holder.evaluate(
+      (n) =>
+        new Promise((granted, failed) => {
+          setTimeout(() => failed(new Error(`${n} was not let go`)), 30_000);
+          navigator.locks.request(
+            n,
+            () =>
+              new Promise((release) => {
+                window.releaseLocks = [...(window.releaseLocks ?? []), release];
+                granted();
+              })
+          );
+        }),
+      name
+    );
+  const releaseLocks = () =>
+    holder.evaluate(() => {
+      (window.releaseLocks ?? []).forEach((release) => release());
+      window.releaseLocks = [];
+    });
+  // Both workers stopped with the last tab.
+  await holdLock(`dirac-worker:dirac-account-${unfinishedSlot}`);
+  await holdLock('dirac-worker:dirac-hub');
+  await holder.evaluate(() => {
+    const [hub] = window.releaseLocks.splice(1, 1);
+    hub();
+  });
+  const registered = async (page) =>
+    page.evaluate(
+      (slot) =>
+        new Promise((resolve, reject) => {
+          const opening = indexedDB.open('dirac-app');
+          opening.onerror = () => reject(opening.error);
+          opening.onsuccess = () => {
+            const database = opening.result;
+            const reading = database.transaction('values').objectStore('values').get('registry');
+            reading.onsuccess = () => {
+              database.close();
+              const value = reading.result;
+              const registry = typeof value === 'string' ? JSON.parse(value) : value;
+              resolve(registry.accounts.some((entry) => entry.slot === slot));
+            };
+            reading.onerror = () => reject(reading.error);
+          };
+        }),
+      unfinishedSlot
+    );
+  const fourth = await openTab(context, errors);
+  await until(
+    fourth,
+    await open(fourth, 'accounts', {}),
+    'the hub started',
+    (s) => s.status === 'ready'
+  );
+  assert.equal(await registered(fourth), true, 'a login still run elsewhere was forgotten');
+  await fourth.close();
+  await releaseLocks();
+  await holdLock('dirac-worker:dirac-hub');
+  await releaseLocks();
+  const fifth = await openTab(context, errors);
+  await until(
+    fifth,
+    await open(fifth, 'accounts', {}),
+    'the hub started',
+    (s) => s.status === 'ready'
+  );
+  const forgetDeadline = Date.now() + 10_000;
+  while (await registered(fifth)) {
+    if (Date.now() > forgetDeadline) throw new Error('an unfinished login was never forgotten');
+    await fifth.waitForTimeout(100);
+  }
+  await storesGone(fifth, unfinishedSlot);
+  await holder.close();
+  await fifth.close();
+
+  assert.deepEqual(errors, []);
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -449,7 +583,9 @@ try {
       unfinishedRemoval: true,
       twoLoginsAtOnce: outcomes,
       removalWhileStarting: true,
+      removalRecordedFirst: true,
       twoRemovalsAtOnce: true,
+      unfinishedLoginKeptWhileRun: true,
     })
   );
   await context.close();

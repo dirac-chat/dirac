@@ -65,6 +65,10 @@ extern "C" {
     fn store_upgraded(name: &str);
     #[wasm_bindgen(js_name = waitForLock)]
     fn wait_for_lock(name: &str, granted: &js_sys::Function) -> JsValue;
+    #[wasm_bindgen(js_name = tryLock)]
+    async fn try_lock(name: &str) -> JsValue;
+    #[wasm_bindgen(js_name = deletesSettled)]
+    async fn deletes_settled() -> JsValue;
 }
 
 /// A wait for the Web Lock a worker holds for as long as it runs, and then
@@ -123,8 +127,9 @@ fn bus_name(build: &str) -> String {
 const HUB: &str = "dirac-hub";
 const ACCOUNT_PREFIX: &str = "dirac-account-";
 /// Where the browser has no Web Locks: how long the hub waits for an
-/// account's worker to say it is wiping itself, before it takes it that no
-/// worker runs the account and deletes the account's data directly.
+/// account's worker to say it is wiping itself. Nothing then proves that no
+/// worker runs the account, so the hub does not delete its data itself: the
+/// removal fails, and the account stays listed.
 const WIPE_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a worker that is wiping its account may take: ending the
 /// session on a slow homeserver, and deleting the stores. Also how long the
@@ -194,16 +199,23 @@ impl WebHost {
         write.await.map_err(js_error)
     }
 
-    /// Lets no write start from here on, and waits for those under way.
+    /// Lets no write start from here on, and waits for those under way,
+    /// and for every deletion this worker asked for to finish in the
+    /// browser: one whose caller stopped waiting still keeps the database
+    /// from opening. There is no time limit: the worker keeps its lock
+    /// until then, and a newer version waiting for that lock tells its
+    /// tabs, after its own patience, that an older one keeps it from
+    /// starting (see `web/src/backend/worker.ts`).
     async fn fence(&self) {
         self.fenced.set(true);
         loop {
             let idle = self.idle.notified();
             if self.writing.get() == 0 {
-                return;
+                break;
             }
             idle.await;
         }
+        deletes_settled().await;
     }
 }
 
@@ -450,6 +462,9 @@ struct Hub {
 }
 
 struct Wiping {
+    /// Set once the removal is recorded in the registry: until then no
+    /// worker is asked to wipe anything.
+    marked: bool,
     taken: Option<oneshot::Sender<()>>,
     done: Option<oneshot::Sender<Result<bool, BackendError>>>,
     /// Removals of the account asked for while this one runs: they get its
@@ -713,12 +728,27 @@ impl Hub {
             removing,
             ..
         } = AppBackend::load(host.clone()).await?;
-        app.end_unended_later();
         for slot in abandoned {
-            // A login that was never finished left at most empty stores.
-            let _ = host.remove(&format!("session/{slot}")).await;
-            let _ = host.delete_stores(&slot).await;
+            // A login that was never finished left at most empty stores, and
+            // perhaps a session to end. Only while no worker runs the slot,
+            // which holding its worker's lock proves: an older version's
+            // worker may still be signing a session out there. Otherwise,
+            // or without Web Locks, it is left for the next start.
+            let release = try_lock(&format!("dirac-worker:{ACCOUNT_PREFIX}{slot}")).await;
+            let Ok(release) = release.dyn_into::<js_sys::Function>() else {
+                continue;
+            };
+            match app.prune_abandoned(&slot).await {
+                Ok(true) => {
+                    let _ = host.remove(&format!("session/{slot}")).await;
+                    let _ = host.delete_stores(&slot).await;
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),
+            }
+            let _ = release.call0(&JsValue::NULL);
         }
+        app.end_unended_later();
         let hub = Rc::new(Hub {
             host,
             app,
@@ -739,7 +769,7 @@ impl Hub {
                         .wiping
                         .borrow()
                         .get(&summary.slot)
-                        .is_some_and(|wiping| wiping.taken.is_some());
+                        .is_some_and(|wiping| wiping.marked && wiping.taken.is_some());
                     if untaken {
                         hub.post(&Bus::Wipe {
                             slot: summary.slot.clone(),
@@ -843,6 +873,7 @@ impl Hub {
                     wiping.insert(
                         slot.to_owned(),
                         Wiping {
+                            marked: false,
                             taken: Some(taken),
                             done: Some(done),
                             joined: Vec::new(),
@@ -879,6 +910,10 @@ impl Hub {
             // finished.
             self.app.mark_removing(slot).await?;
         }
+        // From here a worker that starts is asked again (see `Hub::start`).
+        if let Some(wiping) = self.wiping.borrow_mut().get_mut(slot) {
+            wiping.marked = true;
+        }
         self.post(&Bus::Wipe {
             slot: slot.to_owned(),
         });
@@ -890,19 +925,27 @@ impl Hub {
             Unrun,
             Taken,
             Stuck,
+            Unprovable,
         }
         let next = {
             let unrun = async {
                 match lock.as_mut() {
-                    Some(lock) => lock.granted().await,
-                    None => sleep(WIPE_PATIENCE).await,
+                    Some(lock) => {
+                        lock.granted().await;
+                        true
+                    }
+                    None => {
+                        sleep(WIPE_PATIENCE).await;
+                        false
+                    }
                 }
             };
             let patience = sleep(WIPING_PATIENCE);
             pin_mut!(was_taken, unrun, patience);
             match select(select(was_taken, unrun), patience).await {
                 Either::Left((Either::Left(_), _)) => Next::Taken,
-                Either::Left((Either::Right(_), _)) => Next::Unrun,
+                Either::Left((Either::Right((true, _)), _)) => Next::Unrun,
+                Either::Left((Either::Right((false, _)), _)) => Next::Unprovable,
                 Either::Right(_) => Next::Stuck,
             }
         };
@@ -932,6 +975,13 @@ impl Hub {
             Next::Stuck => {
                 return Err(BackendError::internal(
                     "the account is still open in a version of Dirac that does not let go of it",
+                ));
+            }
+            Next::Unprovable => {
+                // Silence proves nothing: a worker may still be starting.
+                return Err(BackendError::internal(
+                    "this browser cannot tell whether another Dirac tab still uses the account; \
+                     close the other Dirac tabs and try again",
                 ));
             }
         };

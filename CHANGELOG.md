@@ -49,9 +49,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver limits registration attempts, the registration page tells you when to try again.
 - Registering with single sign-on tells your homeserver that you came to create an account, so it can show its sign-up page instead of its login page.
 - Logging out or removing an account that could not delete everything it stored on this device says so and offers to try again, instead of reporting success. Until then the account cannot be signed in to again on that slot.
-- When your homeserver cannot be told that a removed account's session ended, Dirac says the session may still be listed among your devices and tries again each time it starts.
+- When your homeserver cannot be told that a removed account's session ended, Dirac says the session may still be listed among your devices and tries again each time it starts. A homeserver that does not answer at all no longer keeps the removal waiting: after half a minute Dirac goes on and ends the session later.
 - On the web, after a login that switched to an account already signed in, everything you do in that account reaches it, instead of sometimes going to the login that was left behind.
-- On the web, removing an account while Dirac is still starting it in another tab waits until it has started, instead of deleting the account's data under it, and removing it twice at once gives both the same result.
+- On the web, removing an account while Dirac is still starting it in another tab waits until it has started, instead of deleting the account's data under it, and removing it twice at once gives both the same result. In a browser that cannot tell whether another tab still uses the account, the removal asks you to close the other Dirac tabs and try again.
 - On the web, a tab of an older version of Dirac that was logging out when a newer version took over no longer deletes what the newer version stored once the homeserver finally answers.
 - On the web, a newer version of Dirac that cannot load no longer stops the older version that is still working in other tabs.
 - After Dirac stops with an error, Retry starts it again, instead of showing the app as if it were still running. This also works while Dirac is open in another tab, and in browsers that run Dirac separately in each tab.
@@ -60,7 +60,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Registration and password reset send a verification email only for a step your homeserver is asking for at that moment.
 - The password reset dialog shows which step of your homeserver's questions you are on, instead of always "Step 1/1".
 - Resetting device verification while your homeserver limits requests answers at once, instead of keeping the dialog waiting. When your homeserver asks for a further step after your password, Dirac asks you instead of sending the same answer again and again, and it offers your password only to a homeserver that asked for it.
-- With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere says to close or reload the other tabs.
+- With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere, or is still deleting an account's data there, says to close or reload the other tabs. A sign-out of an extra device that the older version had under way is finished later instead of forgotten.
 
 ## [v1.9.3] - 2026-10-02
 

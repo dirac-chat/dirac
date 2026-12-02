@@ -156,9 +156,28 @@ fn already_ended(error: &BackendError) -> bool {
         .is_some_and(|matrix| matrix.errcode == "M_UNKNOWN_TOKEN")
 }
 
+/// How long the homeserver may take to end a session for a device this
+/// app will not use. Past it the session is recorded to end later, and
+/// whatever waits on it (a removal, a login) goes on.
+#[cfg(not(test))]
+const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Ends a session on the homeserver from a client of its own that stores
-/// nothing. A session the homeserver no longer knows counts as ended.
+/// nothing. A session the homeserver no longer knows counts as ended; one
+/// it does not answer for within `REVOKE_PATIENCE` does not.
 async fn end_session(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
+    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), REVOKE_PATIENCE)
+        .await
+        .unwrap_or_else(|_| {
+            Err(BackendError::internal(
+                "ending the session: the homeserver did not answer in time",
+            ))
+        })
+}
+
+async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
     let builder = Client::builder()
         .homeserver_url(homeserver)
         // An access token that has run out is refreshed, not taken as the
@@ -287,26 +306,45 @@ pub async fn has_unended(host: &dyn Host, slot: &str) -> bool {
 }
 
 /// Tries again to end the sessions of a slot that the homeserver was not
-/// told had ended. True once none is left.
+/// told had ended. True once none is left. The record is not held while
+/// the homeserver answers: a session recorded meanwhile is kept.
 pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
-    let _turn = UNENDED.lock().await;
     let key = unended_key(slot);
-    let sessions: Vec<StoredSession> = match host.load(&key).await {
-        Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
-        Ok(None) => return true,
+    let sessions: Vec<StoredSession> = {
+        let _turn = UNENDED.lock().await;
+        match host.load(&key).await {
+            Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
+            Ok(None) => return true,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the sessions to end");
+                return false;
+            }
+        }
+    };
+    let mut ended = Vec::new();
+    for stored in &sessions {
+        let StoredAuth::Matrix(session) = &stored.auth;
+        match end_session(host, &stored.homeserver, session.clone()).await {
+            Ok(()) => ended.push(session_device(stored)),
+            Err(error) => {
+                tracing::warn!(%error, "the homeserver did not take the end of a session yet");
+            }
+        }
+    }
+    let _turn = UNENDED.lock().await;
+    // Read again: sessions may have been recorded while this asked.
+    let left: Vec<StoredSession> = match host.load(&key).await {
+        Ok(Some(json)) => serde_json::from_str::<Vec<StoredSession>>(&json)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !ended.contains(&session_device(s)))
+            .collect(),
+        Ok(None) => Vec::new(),
         Err(error) => {
             tracing::warn!(%error, "could not read the sessions to end");
             return false;
         }
     };
-    let mut left = Vec::new();
-    for stored in sessions {
-        let StoredAuth::Matrix(session) = &stored.auth;
-        if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
-            tracing::warn!(%error, "the homeserver did not take the end of a session yet");
-            left.push(stored);
-        }
-    }
     let saved = if left.is_empty() {
         host.remove(&key).await
     } else {
@@ -1036,18 +1074,25 @@ impl Inner {
     /// says whether the homeserver took that. One it did not is recorded and
     /// tried again each time the backend starts (see `AppBackend::load`).
     async fn abandon_session(&self, homeserver: &str, session: MatrixSession) -> bool {
-        let Err(error) = end_session(self.host.as_ref(), homeserver, session.clone()).await else {
-            return true;
-        };
-        tracing::warn!(%error, "could not end a session this device does not use");
+        // Recorded before the homeserver is asked, and forgotten once it
+        // took the end: whatever stops this part way (the app closing, a
+        // newer version taking over), the device is signed out later.
         let stored = StoredSession {
             homeserver: homeserver.to_owned(),
-            auth: StoredAuth::Matrix(session),
+            auth: StoredAuth::Matrix(session.clone()),
         };
-        if let Err(error) = keep_unended(self.host.as_ref(), &self.slot, stored).await {
+        if let Err(error) = keep_unended(self.host.as_ref(), &self.slot, stored.clone()).await {
             tracing::error!(%error, "could not record a session to end");
         }
-        false
+        if let Err(error) = end_session(self.host.as_ref(), homeserver, session).await {
+            tracing::warn!(%error, "could not end a session this device does not use");
+            return false;
+        }
+        if let Err(error) = forget_unended(self.host.as_ref(), &self.slot, &stored).await {
+            // Tried again later, and taken as ended then.
+            tracing::warn!(%error, "could not record that the session ended");
+        }
+        true
     }
 
     /// Ends a session a login made but cannot use, and says so in the
@@ -1899,6 +1944,8 @@ mod tests {
         homeserver.logout_status.store(200, Ordering::SeqCst);
         let loaded = crate::app::AppBackend::load(host.clone()).await.unwrap();
         assert_eq!(loaded.abandoned, vec![second_slot.clone()]);
+        // As the hosts do once nothing uses the slot.
+        assert!(loaded.app.prune_abandoned(&second_slot).await.unwrap());
         loaded.app.end_unended_later();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while has_unended(host.as_ref(), &second_slot).await {
@@ -1935,6 +1982,122 @@ mod tests {
         let tries = homeserver.logouts.load(Ordering::SeqCst);
         assert!(end_unended(host.as_ref(), "slot").await);
         assert!(homeserver.logouts.load(Ordering::SeqCst) > tries);
+        assert!(!has_unended(host.as_ref(), "slot").await);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session of `device` on `homeserver`, as this device stores one.
+    fn stored_session(homeserver: &str, device: &str) -> StoredSession {
+        StoredSession {
+            homeserver: homeserver.to_owned(),
+            auth: StoredAuth::Matrix(MatrixSession {
+                meta: SessionMeta {
+                    user_id: "@me:example.org".try_into().unwrap(),
+                    device_id: device.into(),
+                },
+                tokens: SessionTokens {
+                    access_token: format!("token-{device}"),
+                    refresh_token: None,
+                },
+            }),
+        }
+    }
+
+    fn native_host() -> (Arc<dyn Host>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
+        (Arc::new(DirHost::new(&dir, "Dirac test")), dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_removal_does_not_wait_on_a_homeserver_that_never_answers() {
+        // Far longer than the patience; the fake answers on a thread of
+        // this test's runtime, which waits for it at the end.
+        let homeserver = counting_homeserver(std::time::Duration::from_secs(6)).await;
+        let (host, dir) = native_host();
+        let stored = stored_session(&homeserver.url, "SILENT");
+        host.save("session/slot", &serde_json::to_string(&stored).unwrap())
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let ended = tokio::time::timeout(
+            REVOKE_PATIENCE + std::time::Duration::from_secs(4),
+            wipe_stored(host.as_ref(), "slot"),
+        )
+        .await
+        .expect("the removal goes on")
+        .expect("wiped");
+        assert!(!ended, "the user is told");
+        assert!(started.elapsed() < REVOKE_PATIENCE + std::time::Duration::from_secs(3));
+        assert!(
+            has_unended(host.as_ref(), "slot").await,
+            "tried again later"
+        );
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_recorded_while_others_are_ended_is_kept() {
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver(std::time::Duration::from_millis(700)).await;
+        let (host, dir) = native_host();
+        keep_unended(
+            host.as_ref(),
+            "slot",
+            stored_session(&homeserver.url, "OLD"),
+        )
+        .await
+        .unwrap();
+        let ending = tokio::spawn({
+            let host = host.clone();
+            async move { end_unended(host.as_ref(), "slot").await }
+        });
+        while homeserver.logouts.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Recorded while the homeserver is asked: at once, and kept.
+        let started = std::time::Instant::now();
+        keep_unended(
+            host.as_ref(),
+            "slot",
+            stored_session(&homeserver.url, "NEW"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(300),
+            "recording waited {:?} for the homeserver",
+            started.elapsed()
+        );
+        assert!(!ending.await.unwrap(), "one is left");
+        let left: Vec<StoredSession> =
+            serde_json::from_str(&host.load("unended/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            left.iter().map(session_device).collect::<Vec<_>>(),
+            vec!["@me:example.org NEW".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_given_up_is_recorded_before_the_homeserver_is_asked() {
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver(std::time::Duration::from_millis(500)).await;
+        let (account, _claims, dir) = test_account(&homeserver.url).await;
+        let StoredAuth::Matrix(session) = stored_session(&homeserver.url, "EXTRA").auth;
+        let giving_up = tokio::spawn({
+            let account = account.clone();
+            let url = homeserver.url.clone();
+            async move { account.inner.abandon_session(&url, session).await }
+        });
+        while homeserver.logouts.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Whatever stops the app now, the session is ended later.
+        let host = account.inner.host.clone();
+        assert!(has_unended(host.as_ref(), "slot").await);
+        assert!(giving_up.await.unwrap(), "the homeserver took it");
         assert!(!has_unended(host.as_ref(), "slot").await);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
