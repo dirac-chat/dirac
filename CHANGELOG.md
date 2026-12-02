@@ -50,6 +50,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.
 - A download with a very long name keeps its file extension when the name is shortened.
 - On Android, saving a large attachment, such as a long video, no longer closes the app. A picture, PDF or text file too large to preview in the app (over 64 MB) says so, and can still be downloaded.
+- On Linux, the desktop app no longer freezes for good when a short video plays to its end and starts over.
 - In the desktop and Android apps, saving the Recovery Key or a PDF says when the file could not be written, so you can try again. The recovery dialog no longer lets you go on until the key is saved or copied.
 - Download in the picture viewer saves the picture that was sent. Before, it saved what the viewer showed: for a HEIC picture, the JPEG made from it for display.
 - On Android, a video over 256 MB says it is too large to play in the app instead of closing the app, and can still be downloaded. Previewing a file no longer downloads all of it first when the homeserver does not say how large it is.

@@ -833,15 +833,32 @@ const run = async () => {
     }
   }
   await shot('5-encrypted');
-  // The clip is short, so it plays on its own and loops. WebKitGTK 2.52 can
-  // deadlock the page when a loop's seek (HTMLMediaElement's restart at the
-  // end, on the main thread) meets the video sink waiting for the main thread
-  // to draw a frame (MediaPlayerPrivateGStreamer::triggerRepaint): the window
-  // then stops answering for good. Nothing later needs it playing.
-  await js(`document.querySelectorAll('video').forEach((v) => {
-    v.loop = false;
-    v.pause();
-  })`);
+  // The clip is short, so it plays on its own and loops, and keeps playing
+  // through the rest of the suite. WebKitGTK 2.52 can deadlock the page when
+  // a loop's seek (HTMLMediaElement's restart at the end, on the main
+  // thread) meets the video sink waiting for the main thread to draw a frame
+  // (MediaPlayerPrivateGStreamer::triggerRepaint): the window then stops
+  // answering for good. The app loops there by loading the video again when
+  // it ends, without that seek: it plays again from the start.
+  if (clip) {
+    const looping = await js(
+      `return Array.from(document.querySelectorAll('[data-testid="timeline"] video')).map((v) => v.loop)`
+    );
+    assert.ok(looping.length > 0, 'no video in the timeline');
+    assert.ok(
+      looping.every((loop) => loop === false),
+      'a video loops by seeking back'
+    );
+    await js(`window.__diracRestarts = 0;
+      document.querySelectorAll('[data-testid="timeline"] video').forEach((v) =>
+        v.addEventListener('ended', () => { window.__diracRestarts += 1; }));`);
+    await eventually(
+      () =>
+        js(`const vs = Array.from(document.querySelectorAll('[data-testid="timeline"] video'));
+            return window.__diracRestarts > 0 && vs.some((v) => !v.paused && v.currentTime < 0.9) || null;`),
+      { ...PATIENCE, what: 'a clip that ended to play again from its start' }
+    );
+  }
 
   // Recovery is set up, and its key saved with the dialog's Download
   // button.

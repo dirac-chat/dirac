@@ -43,6 +43,7 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
+import { loopsByRestart, restartVideo } from '../../utils/media/videoLoop';
 import {
   getPreviewUrl,
   getTwitterProfileHandle,
@@ -664,6 +665,9 @@ function TwitterVideoFrame({
   isGif: boolean;
   maxHeight: number;
 }) {
+  // WebKitGTK can freeze on the seek that loops a video: there a GIF's
+  // video is loaded again when it ends (see utils/media/videoLoop).
+  const restarts = isGif && loopsByRestart();
   const iframeHtml = `
     <html>
       <head>
@@ -674,7 +678,14 @@ function TwitterVideoFrame({
         </style>
       </head>
       <body>
-        <video ${isGif ? 'autoplay muted loop playsinline' : 'controls playsinline'} name="media">
+        <video ${
+          // eslint-disable-next-line no-nested-ternary
+          isGif
+            ? restarts
+              ? 'autoplay muted playsinline'
+              : 'autoplay muted loop playsinline'
+            : 'controls playsinline'
+        } name="media">
           <source src="${videoUrl}" type="${videoType}">
         </video>
       </body>
@@ -694,6 +705,14 @@ function TwitterVideoFrame({
         backgroundColor: '#000',
       }}
       allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+      onLoad={
+        restarts
+          ? (evt) => {
+              const video = evt.currentTarget.contentDocument?.querySelector('video');
+              video?.addEventListener('ended', () => restartVideo(video));
+            }
+          : undefined
+      }
     />
   );
 }

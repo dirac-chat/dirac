@@ -22,6 +22,7 @@ import {
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
 import { MediaTooLargeError, nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { loopsByRestart, restartVideo } from '../../../utils/media/videoLoop';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -48,6 +49,7 @@ type RenderVideoProps = {
   muted: boolean;
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
   loop: boolean;
+  onEnded?: React.ReactEventHandler<HTMLVideoElement>;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -83,6 +85,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     ref
   ) => {
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
+    const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
@@ -301,7 +304,11 @@ export const VideoContent = as<'div', VideoContentProps>(
                 );
                 if (next !== videoVolume) setVideoVolume(next);
               },
-              loop: typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
+              // WebKitGTK can freeze on the seek that loops a video: there it
+              // is loaded again when it ends.
+              loop: loops && !loopsByRestart(),
+              onEnded:
+                loops && loopsByRestart() ? (evt) => restartVideo(evt.currentTarget) : undefined,
               controls: true,
             })}
           </Box>
