@@ -359,6 +359,16 @@ const run = async (page) => {
   };
   await opensIn(dock, beta);
   await opensIn(pier, alpha);
+  // Going somewhere else at once wins over the space still being looked up.
+  await page.goto(`${base}/#/home/${enc(deck)}/`);
+  const dockLink = page.getByTestId('timeline').locator(`[data-mention-id="${dock}"]`);
+  await dockLink.waitFor(PATIENCE);
+  await dockLink.click();
+  await page.evaluate(() => {
+    window.location.hash = '#/inbox/';
+  });
+  await page.waitForTimeout(3000);
+  assert.ok(page.url().includes('/inbox/'), `the newer navigation stays: ${page.url()}`);
 
   // A space the account is not in opens on what it is, and is joined from
   // there onto its lobby.

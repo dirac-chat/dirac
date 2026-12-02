@@ -9,6 +9,7 @@ import {
 } from '../pages/pathUtils';
 import { getOrphanParents } from '../utils/room';
 import { guessBestParent } from '../utils/bestParent';
+import { createNavigationGate } from '../utils/navigationGate';
 import { useAccount, useReadStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId } from '../state/rooms';
@@ -18,6 +19,10 @@ import { mDirectAtom } from '../state/mDirectList';
 import { useSelectedSpace } from './router/useSelectedSpace';
 import { settingsAtom } from '../state/settings';
 import { useSetting } from '../state/hooks/settings';
+
+// One for the whole app: a navigation in any component supersedes one still
+// looking up where to go in another.
+const gate = createNavigationGate(() => window.location.href);
 
 export const useRoomNavigate = () => {
   const navigate = useNavigate();
@@ -38,6 +43,7 @@ export const useRoomNavigate = () => {
 
   const navigateSpace = useCallback(
     (roomId: string) => {
+      gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       navigate(getSpacePath(roomIdOrAlias));
     },
@@ -46,6 +52,7 @@ export const useRoomNavigate = () => {
 
   const navigateRoom = useCallback(
     (roomId: string, eventId?: string, opts?: NavigateOptions, threadRootId?: string) => {
+      const current = gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
@@ -76,6 +83,8 @@ export const useRoomNavigate = () => {
         }
         const ids = [roomId, ...orphanParents];
         Promise.all(ids.map((id) => readValue('room', { roomId: id }, account))).then((found) => {
+          // The user went somewhere else while the spaces were looked up.
+          if (!current()) return;
           const details = new Map<string, RoomDetails>();
           found.forEach((item, index) => {
             if (item) details.set(ids[index], item);
