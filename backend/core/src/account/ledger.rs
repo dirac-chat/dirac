@@ -74,7 +74,7 @@ use std::{
 use dirac_protocol::rooms::{ServerUnread, Unread};
 use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
-    Room, RoomState,
+    Client, Room, RoomState, SendOutsideWasm, SyncOutsideWasm,
     event_cache::{PaginationStatus, RoomEventCache},
     executor::spawn,
     ruma::{
@@ -91,6 +91,7 @@ use matrix_sdk::{
 use tokio::sync::{
     Semaphore,
     broadcast::{self, error::RecvError},
+    watch,
 };
 
 use super::{
@@ -270,17 +271,25 @@ async fn look(
                 look.met.insert(id.to_owned());
             }
             let peeked = peek(event);
+            if !main_done && id.is_some() && id == exact_at {
+                look.met_exact = true;
+            }
             if let Some(id) = id
                 && wanted.remove(id)
             {
+                // A receipt of the account's for the room as a whole: this
+                // event and everything before it is read, whatever the SDK's
+                // own receipt says yet (it can wait for its event).
                 room_read = true;
                 if let Some(ts) = peeked.as_ref().and_then(|p| p.origin_server_ts) {
                     let reply = peeked.as_ref().is_some_and(|p| thread_root(p).is_some());
                     look.found.push((ts, reply));
                 }
-            }
-            if !main_done && id.is_some() && id == exact_at {
-                look.met_exact = true;
+                if !main_done {
+                    look.stop = Stop::Receipt;
+                    main_done = true;
+                }
+                return None;
             }
             if !main_done && look.receipt.is_some() && id == look.receipt.as_deref() {
                 look.stop = Stop::Receipt;
@@ -655,6 +664,20 @@ pub(crate) struct Book {
     /// A room whose published state changed.
     changed: broadcast::Sender<OwnedRoomId>,
     chases: Chases,
+    /// Tests: holds the next count before its look.
+    #[cfg(test)]
+    pub hold: Mutex<Option<Arc<Hold>>>,
+    /// Tests: every count published, in order.
+    #[cfg(test)]
+    pub publications: Mutex<Vec<Counts>>,
+}
+
+/// Tests: where a held count waits, and what lets it go on.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Hold {
+    pub reached: tokio::sync::Notify,
+    pub go: tokio::sync::Notify,
 }
 
 impl Default for Book {
@@ -667,6 +690,10 @@ impl Default for Book {
             // once; a consumer that falls behind starts over.
             changed: broadcast::channel(1024).0,
             chases: Chases::default(),
+            #[cfg(test)]
+            hold: Mutex::default(),
+            #[cfg(test)]
+            publications: Mutex::default(),
         }
     }
 }
@@ -696,6 +723,15 @@ impl Book {
         self.published.lock().unwrap().get(room_id).cloned()
     }
 
+    #[cfg(test)]
+    async fn hold_here(&self) {
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            hold.go.notified().await;
+        }
+    }
+
     /// The room's state: as last published, or counted now when it was not
     /// counted yet, or counted by other rules.
     pub async fn get(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
@@ -717,6 +753,8 @@ impl Book {
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
         let counting = self.count_into(room, rules, &mut ledger).await;
+        #[cfg(test)]
+        self.publications.lock().unwrap().push(counting.counts);
         let changed = {
             let mut published = self.published.lock().unwrap();
             let before = published.insert(room.room_id().to_owned(), counting.clone());
@@ -775,17 +813,36 @@ impl Book {
         };
         let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
         let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted, power);
-        let (unthreaded, room_read) = unthreaded(room, &cache).await;
         let known: HashSet<OwnedEventId> = ledger.entries.keys().cloned().collect();
-        let look = look(
-            room,
-            &cache,
-            &tally,
-            &unthreaded,
-            &known,
-            ledger.exact_at.as_deref(),
-        )
-        .await;
+        // The receipts the look goes by, read again after it: a sync can
+        // store new ones while the look waits for the event cache, and the
+        // look must not count from two of them at once (thread replies from
+        // the old one, the room's own timeline from the new). The SDK stores
+        // a sync's receipts before it hands the sync's events to the event
+        // cache, so receipts unchanged after the look are those of the
+        // events it saw.
+        let (mut unthreaded, _) = unthreaded(room, &cache).await;
+        let mut tries = 0;
+        let (look, room_read) = loop {
+            #[cfg(test)]
+            self.hold_here().await;
+            let look = look(
+                room,
+                &cache,
+                &tally,
+                &unthreaded,
+                &known,
+                ledger.exact_at.as_deref(),
+            )
+            .await;
+            let (after, read_after) = self::unthreaded(room, &cache).await;
+            tries += 1;
+            if after == unthreaded || tries == LOOKS_PER_COUNT {
+                unthreaded = after;
+                break (look, read_after);
+            }
+            unthreaded = after;
+        };
         // The furthest receipt for the room as a whole, when it names a
         // thread reply: the SDK counts the room's own timeline only from
         // receipts on that timeline. Its event is held, and the history
@@ -1001,6 +1058,10 @@ enum Wake {
     All,
 }
 
+/// How many times one count looks at a room whose receipts keep moving
+/// under it; the next count looks again.
+const LOOKS_PER_COUNT: u32 = 5;
+
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 8;
 
@@ -1010,19 +1071,52 @@ const COUNTS_AT_ONCE: usize = 8;
 /// itself only when it has never been counted). `updates` is subscribed to
 /// before the sync starts, so that no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    let driver = Driver {
+        client: active.client.clone(),
+        book: active.book.clone(),
+        user_id: active.user_id.clone(),
+        rules: active.unread_rules.subscribe(),
+    };
+    drive(driver, updates, move |updates| {
+        unread::forget_renamed(&active, updates)
+    })
+    .await;
+}
+
+/// What `drive` counts with.
+pub(super) struct Driver {
+    pub client: Client,
+    pub book: Arc<Book>,
+    pub user_id: OwnedUserId,
+    pub rules: watch::Receiver<Arc<Rules>>,
+}
+
+/// `book_task`'s loop; `on_sync` sees each sync first.
+pub(super) async fn drive(
+    driver: Driver,
+    updates: broadcast::Receiver<RoomUpdates>,
+    on_sync: impl Fn(&RoomUpdates) + SendOutsideWasm + SyncOutsideWasm + 'static,
+) {
+    let Driver {
+        client,
+        book,
+        user_id,
+        rules: rules_rx,
+    } = driver;
     // The syncs: the rooms whose events, state, account data, own receipts
     // (threaded ones too, which change nothing else the SDK reports) or
     // homeserver counts changed. The SDK takes in a sync before it sends it
     // here, so a count started now sees it.
-    let syncing = active.clone();
+    let syncing = Arc::new((book.clone(), user_id.clone(), on_sync));
     let synced = stream::unfold(
         (updates, HashMap::<OwnedRoomId, ServerUnread>::new()),
         move |(mut rx, mut server)| {
-            let active = syncing.clone();
+            let syncing = syncing.clone();
             async move {
+                let (book, user_id, on_sync) = &*syncing;
                 let wakes = match rx.recv().await {
                     Ok(updates) => {
-                        unread::forget_renamed(&active, &updates);
+                        on_sync(&updates);
                         let mut wakes = Vec::new();
                         for (room_id, update) in &updates.joined {
                             let now = ServerUnread {
@@ -1032,19 +1126,19 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
                                 highlights: clamp_u32(update.unread_notifications.highlight_count),
                             };
                             let moved = server.insert(room_id.clone(), now) != Some(now);
-                            if moved || unread::may_change_counts(update, &active.user_id) {
+                            if moved || unread::may_change_counts(update, user_id) {
                                 wakes.push(Wake::Room(room_id.clone()));
                             }
                         }
                         for room_id in updates.left.keys() {
                             server.remove(room_id);
-                            active.book.forget(room_id);
+                            book.forget(room_id);
                         }
                         wakes
                     }
                     Err(RecvError::Lagged(_)) => {
                         // The names may have changed in what was missed.
-                        active.book.matcher.forget_names();
+                        book.matcher.forget_names();
                         vec![Wake::All]
                     }
                     Err(RecvError::Closed) => return None,
@@ -1056,7 +1150,7 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
     .flatten();
     // The room's info: its receipt, its marked-unread flag, its membership.
     let notable = stream::unfold(
-        active.client.room_info_notable_update_receiver(),
+        client.room_info_notable_update_receiver(),
         |mut rx| async move {
             match rx.recv().await {
                 Ok(update) => Some((Wake::Room(update.room_id), rx)),
@@ -1067,8 +1161,7 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
     );
     // Events: new ones, history fetched, events decrypted late or unloaded.
     let events = stream::unfold(
-        active
-            .client
+        client
             .event_cache()
             .map(|cache| cache.subscribe_to_room_generic_updates()),
         |rx| async move {
@@ -1081,20 +1174,20 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
         },
     );
     // A room whose history fetch ended, with the history or without.
-    let caught_up = stream::unfold(active.book.caught_up(), |mut rx| async move {
+    let caught_up = stream::unfold(book.caught_up(), |mut rx| async move {
         match rx.recv().await {
             Ok(room_id) => Some((Wake::Room(room_id), rx)),
             Err(RecvError::Lagged(_)) => Some((Wake::All, rx)),
             Err(RecvError::Closed) => None,
         }
     });
-    let mut rules_rx = active.unread_rules.subscribe();
-    rules_rx.mark_unchanged();
-    let rules = stream::unfold(rules_rx, |mut rx| async move {
+    let mut changed_rx = rules_rx.clone();
+    changed_rx.mark_unchanged();
+    let rules = stream::unfold(changed_rx, |mut rx| async move {
         rx.changed().await.ok()?;
         Some((Wake::All, rx))
     });
-    let mut renamed_rx = active.book.matcher.renamed();
+    let mut renamed_rx = book.matcher.renamed();
     renamed_rx.mark_unchanged();
     let renamed = stream::unfold(renamed_rx, |mut rx| async move {
         rx.changed().await.ok()?;
@@ -1126,25 +1219,23 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
             }
         }
         if all {
-            rooms = active
-                .client
+            rooms = client
                 .rooms()
                 .iter()
                 .map(|room| room.room_id().to_owned())
                 .collect();
         }
-        let rules = active.rules();
+        let rules = rules_rx.borrow().clone();
         stream::iter(rooms)
             .for_each_concurrent(COUNTS_AT_ONCE, |room_id| {
-                let active = &active;
-                let rules = &rules;
+                let (client, book, rules) = (&client, &book, &rules);
                 async move {
-                    match active.client.get_room(&room_id) {
+                    match client.get_room(&room_id) {
                         Some(room) if room.state() == RoomState::Joined => {
-                            active.book.count(&room, rules).await;
+                            book.count(&room, rules).await;
                         }
                         // Left, or never joined: nothing is unread.
-                        _ => active.book.forget(&room_id),
+                        _ => book.forget(&room_id),
                     }
                 }
             })

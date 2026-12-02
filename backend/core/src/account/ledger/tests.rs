@@ -15,7 +15,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use super::{Book, Counting};
+use super::{Book, Counting, Driver, Hold, drive};
 use crate::account::unread::{self, Counts, Rules};
 
 const FRIEND: &str = "@friend:example.org";
@@ -39,7 +39,7 @@ struct Lab {
     server: MatrixMockServer,
     client: Client,
     room_id: OwnedRoomId,
-    book: Book,
+    book: Arc<Book>,
     rules: Arc<Rules>,
     pos: u32,
     ts: u64,
@@ -72,7 +72,7 @@ impl Lab {
             server,
             client,
             room_id: owned_room_id!("!room:example.org"),
-            book: Book::default(),
+            book: Arc::default(),
             rules: Arc::new(Rules::new(UnreadRules::default())),
             pos: 0,
             ts: 1_000,
@@ -105,6 +105,23 @@ impl Lab {
         });
         lab.apply(room).await;
         lab
+    }
+
+    /// Runs the account's count driver on this client and book, as the
+    /// account does.
+    fn drive(&self) -> tokio::task::JoinHandle<()> {
+        let (rules, rules_rx) = tokio::sync::watch::channel(self.rules.clone());
+        let driver = Driver {
+            client: self.client.clone(),
+            book: self.book.clone(),
+            user_id: self.client.user_id().unwrap().to_owned(),
+            rules: rules_rx,
+        };
+        let updates = self.client.subscribe_to_all_room_updates();
+        tokio::spawn(async move {
+            let _rules = rules;
+            drive(driver, updates, |_| {}).await;
+        })
     }
 
     fn me(&self) -> String {
@@ -562,6 +579,47 @@ async fn receipt_change_during_limited_sync_keeps_unread_after_receipt() {
         let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
     }
     panic!("the room stays behind: {:?}", lab.published);
+}
+
+/// A sync that brings a thread reply, a message after it and the account's
+/// receipt on that message, while a count has read the receipts but not yet
+/// looked at the events: the count does not take the reply as unread with
+/// the old receipt and the message as read with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_uses_the_same_whole_room_receipt_for_threads_and_main() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    lab.sync(vec![root], (1, 0)).await;
+    let receipt = lab.receipt("$root", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let driver = lab.drive();
+    lab.book.publications.lock().unwrap().clear();
+    // A count held after it read the receipts.
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let book = lab.book.clone();
+    let room = lab.room();
+    let rules = lab.rules.clone();
+    let held = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+    let reply = lab.reply("$reply", "$root");
+    let after = lab.message("$after");
+    let receipt = lab.receipt("$after", None);
+    lab.sync_with(vec![reply, after], (0, 0), None, Some(receipt))
+        .await;
+    hold.go.notify_one();
+    assert_eq!(held.await.unwrap().counts, counts(0, 0));
+    // The driver counts the room for the sync as well.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    driver.abort();
+    let publications = lab.book.publications.lock().unwrap().clone();
+    assert!(
+        publications
+            .iter()
+            .all(|counts| *counts == Counts::default()),
+        "a read room showed unread: {publications:?}"
+    );
 }
 
 /// A receipt the history does not reach: the homeserver's count is all

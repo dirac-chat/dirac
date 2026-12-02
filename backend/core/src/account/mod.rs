@@ -163,7 +163,7 @@ pub(crate) struct Active {
     /// This device's rules for unread counts.
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
     /// Each room's unread state, counted in one place for every consumer.
-    pub book: ledger::Book,
+    pub book: Arc<ledger::Book>,
     /// Held while the account's identity is reset, or recovery set up or
     /// changed.
     pub resetting: tokio::sync::Mutex<()>,
