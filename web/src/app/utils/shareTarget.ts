@@ -24,6 +24,8 @@ export type SharePayload = {
   /** Native enqueue time (epoch ms); used to expire stale/abandoned shares. */
   receivedAt?: number | null;
   items: ShareItem[];
+  /** How many shared files the app refused to read (its own files, for one). */
+  refused?: number | null;
 };
 
 type ShareQueueResponse = {

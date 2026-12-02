@@ -39,6 +39,10 @@ pub struct SharePayload {
   pub received_at: Option<i64>,
   /// Shared file/media streams. Empty for a pure-text share.
   pub items: Vec<ShareItem>,
+  /// How many of the shared streams the app refused to read (its own
+  /// files, for one). The page tells the user when nothing else is left.
+  #[serde(default)]
+  pub refused: u32,
 }
 
 /// Response for the `pop_share_queue` command: every share intent that has
@@ -62,4 +66,20 @@ pub struct CopyShareRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CopyShareResponse {
   pub size: u64,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_page_learns_how_many_files_were_refused() {
+    let native = r#"{"shares":[{"contentType":"image/png","receivedAt":1,"items":[],"refused":2}]}"#;
+    let queue: ShareQueueResponse = serde_json::from_str(native).unwrap();
+    let page = serde_json::to_value(&queue).unwrap();
+    assert_eq!(page["shares"][0]["refused"], 2);
+    let older: ShareQueueResponse =
+      serde_json::from_str(r#"{"shares":[{"items":[]}]}"#).unwrap();
+    assert_eq!(older.shares[0].refused, 0);
+  }
 }

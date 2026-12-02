@@ -12,6 +12,7 @@ import {
 } from '../../utils/shareTarget';
 import { PendingShare, stageShareToRoom } from './stageShare';
 import { SharePicker } from './SharePicker';
+import { ShareRefused } from './ShareRefused';
 
 /**
  * Android share-target handler. Drains the native share queue (cold-start +
@@ -64,6 +65,20 @@ const sweepStalePending = () => {
   notifyShareListeners();
 };
 
+// Set when the newest share held nothing the app would take: every file in it
+// was refused and it had no text. The user is told rather than left wondering
+// why the app opened.
+let refusedNotice = false;
+const showRefused = () => {
+  pendingShares.splice(0, pendingShares.length);
+  refusedNotice = true;
+  notifyShareListeners();
+};
+const dismissRefused = () => {
+  refusedNotice = false;
+  notifyShareListeners();
+};
+
 let draining = false;
 let drainAgain = false;
 // Bumped per non-empty drain. A batch may only land while it is still the
@@ -92,12 +107,20 @@ const stagePayloads = async (payloads: SharePayload[], generation: number) => {
   }
   const files = await readSharedFiles(payload);
   const text = payload.text ?? undefined;
-  if (files.length === 0 && !text) return;
   if (generation !== drainGeneration) {
     // eslint-disable-next-line no-console
     console.log('[sharetarget] discarding late-landing batch: a newer share arrived');
     return;
   }
+  if (files.length === 0 && !text) {
+    if ((payload.refused ?? 0) > 0) {
+      // eslint-disable-next-line no-console
+      console.log('[sharetarget] refused share:', payload.refused, 'file(s)');
+      showRefused();
+    }
+    return;
+  }
+  refusedNotice = false;
   replacePending([{ files, text, receivedAt: payload.receivedAt ?? undefined }]);
   // eslint-disable-next-line no-console
   console.log('[sharetarget] staged share:', files.length, 'file(s)', text ? '+ text' : '');
@@ -213,7 +236,9 @@ export function ShareTargetManager() {
     [rooms, store, current, navigateRoom, dropCurrent]
   );
 
-  if (!current) return null;
+  if (!current) {
+    return refusedNotice ? <ShareRefused onClose={dismissRefused} /> : null;
+  }
 
   return <SharePicker share={current} requestClose={dropCurrent} onSelectRoom={handleSelectRoom} />;
 }

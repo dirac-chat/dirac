@@ -1,7 +1,6 @@
 package app.tauri.sharetarget
 
 import android.app.Activity
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -243,18 +242,14 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
 
         val items = JSArray()
         val context = activity.applicationContext
-        var refused = 0
-        for (uri in extractStreamUris(intent)) {
-            if (mayRead(context, uri)) {
-                items.put(uriToItem(context, uri))
-            } else {
-                refused++
-            }
-        }
+        val (readable, refused) = ShareCheck.sort(extractStreamUris(intent)) { mayRead(context, it) }
+        for (uri in readable) items.put(uriToItem(context, uri))
         payload.put("items", items)
+        // The page tells the user when nothing of a share could be taken.
+        payload.put("refused", refused)
 
         Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=$refused hasText=${text != null}")
-        if (items.length() == 0 && text.isNullOrEmpty()) return false
+        if (items.length() == 0 && text.isNullOrEmpty() && refused == 0) return false
 
         synchronized(shareQueue) { shareQueue.add(payload) }
         return true
@@ -283,18 +278,15 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /**
-     * Whether a shared stream is another app's content, which alone may be
-     * read. The app opens a stream with its own rights, so a `file://`
-     * address, or a `content://` one of the app's own providers, would let
-     * the app that shares hand over the app's private files (its accounts'
-     * sessions and keys) for the user to send without knowing it.
-     */
-    private fun mayRead(context: Context, uri: Uri): Boolean {
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
-        val authority = uri.authority ?: return false
-        return authority !in ownAuthorities(context)
-    }
+    /** Whether a shared stream is another app's content; see [ShareCheck]. */
+    private fun mayRead(context: Context, uri: Uri): Boolean =
+        ShareCheck.mayRead(uri.scheme, uri.authority, ownAuthorities(context), context.packageName) { name ->
+            try {
+                context.packageManager.resolveContentProvider(name, 0)?.packageName
+            } catch (e: Exception) {
+                null
+            }
+        }
 
     private fun ownAuthorities(context: Context): Set<String> {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

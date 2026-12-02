@@ -211,8 +211,11 @@ const { phone, page } = await (async () => {
 // What the page says about shares, for when one does not arrive.
 const shareConsole = [];
 page.on('console', (message) => {
-  if (/sharetarget|share/i.test(message.text())) shareConsole.push(message.text());
+  if (/sharetarget|share/i.test(message.text()) || message.type() === 'error') {
+    shareConsole.push(`${message.type()}: ${message.text()}`);
+  }
 });
+page.on('pageerror', (error) => shareConsole.push(`pageerror: ${error.message}`));
 // Presses a system UI button by its label through adb alone, as a person
 // would: the system pickers are outside the webview. A slow emulator may
 // cover the picker with a "System UI isn't responding" dialog; that one is
@@ -613,16 +616,77 @@ const run = async () => {
   await phone.shell(`rm ${sharedPath}`);
 
   // Another app cannot have the app's own files shared out of it: the share
-  // target reads a stream with the app's rights, so a file:// address into
-  // its data, or an address of its own file provider, is refused.
-  const dataDir = await page.evaluate(() =>
-    window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 14 })
+  // target reads a stream with the app's rights, so an address of the app's
+  // own files is refused however it is written, and the user is told. The
+  // file asked for is the test's own: a picture shared and then not sent,
+  // whose copy stays in the app's cache.
+  const fixtureName = `dirac-fixture-${Date.now()}.png`;
+  const fixturePath = `/sdcard/Pictures/${fixtureName}`;
+  await phone.push(png(40, [200, 60, 60]), fixturePath);
+  await phone.shell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${fixturePath}`
   );
+  const fixtureMedia = await eventually(async () => {
+    const found = await phone.shell(
+      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${fixtureName}'"`
+    );
+    return /_id=(\d+)/.exec(found.toString())?.[1];
+  });
+  const fixtureUri = `content://media/external/images/media/${fixtureMedia}`;
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -d ${fixtureUri} -t image/png --eu android.intent.extra.STREAM ${fixtureUri} --grant-read-uri-permission -p ${pkg}`
+  );
+  // The page copies a share's files before it offers the rooms; the picker
+  // names how many there are, not what they are called.
+  const fixturePicker = page.getByText('Share 1 file', { exact: true });
+  await fixturePicker.waitFor(PATIENCE);
+  const fixture = await eventually(
+    async () =>
+      /copyShare: copied ([\w-]+)/.exec(
+        (await phone.shell('logcat -d -s ShareTarget:*')).toString()
+      )?.[1],
+    { timeout: PATIENCE.timeout, every: 500 }
+  );
+  await page.keyboard.press('Escape');
+  await fixturePicker.waitFor({ timeout: 5000, state: 'hidden' }).catch(async () => {
+    await phone.shell('input keyevent KEYCODE_BACK');
+    await fixturePicker.waitFor({ ...PATIENCE, state: 'hidden' });
+  });
+  await phone.shell(`rm ${fixturePath}`);
+  const cacheDir = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 2 })
+  );
+  const ownStreams = [
+    `content://${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+    `content://0@${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+    `file://${cacheDir}/shares/${fixture}`,
+  ];
+  const refusedNotice = page.getByTestId('share-refused');
+  const refuseShare = async (stream, from = page) => {
+    const enqueued = await eventually(
+      async () => {
+        const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+        return /enqueue share: .*refused=\d+/.test(log) && log;
+      },
+      { timeout: PATIENCE.timeout, every: 500 }
+    );
+    assert.match(enqueued, /items=0 refused=1/, stream);
+    const notice = from.getByTestId('share-refused');
+    await notice
+      .getByText('That file cannot be shared into Dirac.')
+      .waitFor(PATIENCE)
+      .catch(async (error) => {
+        console.log(`share console: ${shareConsole.join(' | ')}`);
+        throw error;
+      });
+    await notice.getByRole('button', { name: 'OK' }).click();
+    await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+    const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+    assert.doesNotMatch(after, /copyShare: copied/, stream);
+  };
   // eslint-disable-next-line no-restricted-syntax
-  for (const stream of [
-    `file://${dataDir}/backend/values/registry.json`,
-    `content://${pkg}.fileprovider/my_cache_images/downloads`,
-  ]) {
+  for (const stream of ownStreams) {
     // eslint-disable-next-line no-await-in-loop
     await phone.shell('logcat -c');
     // eslint-disable-next-line no-await-in-loop
@@ -630,20 +694,10 @@ const run = async () => {
       `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
     );
     // eslint-disable-next-line no-await-in-loop
-    const enqueued = await eventually(async () => {
-      const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-      return /enqueue share: .*refused=\d+/.test(log) && log;
-    });
-    assert.match(enqueued, /items=0 refused=1/, stream);
-    // Long enough for a page that drained a share to have copied it.
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 3000);
-    });
-    // eslint-disable-next-line no-await-in-loop
-    const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-    assert.doesNotMatch(after, /copyShare: copied/, stream);
+    await refuseShare(stream);
   }
+  assert.equal(await refusedNotice.count(), 0);
+
   // A share too large for the app is not copied whole into its cache: any
   // app can start a copy, so nothing it shares may fill the device. The copy
   // stops at the ceiling (256 MB) and leaves nothing behind.
@@ -1290,6 +1344,17 @@ const run = async () => {
   if (!process.env.ANDROID_TEST_LARGE) {
     console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
   }
+
+  // The same on a cold start, where the refused share is the intent that
+  // starts the app; this runs last, as it ends the page the suite drives.
+  await phone.shell(`am force-stop ${pkg}`);
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${ownStreams[1]} -p ${pkg}`
+  );
+  const cold = await (await phone.webView({ pkg })).page();
+  await refuseShare(ownStreams[1], cold);
+  console.log('refused share on a cold start: told');
 };
 
 try {

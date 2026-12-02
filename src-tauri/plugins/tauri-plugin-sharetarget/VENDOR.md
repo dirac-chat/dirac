@@ -23,10 +23,11 @@ changes that are specific to dirac and that we want under our own build:
 - **Per-item metadata.** Each shared stream is resolved to `{ uri, name, mime }`
   via the ContentResolver, returned as an `items` array (was a single `stream`).
 - **Only other apps' content.** A stream is read with the app's own rights,
-  so a `file://` address or a `content://` address of one of the app's own
-  providers would hand over the app's private files (sessions, keys) for the
-  user to send. Such streams are refused when the share arrives; a share left
-  with nothing is dropped.
+  so only another app's content is read (`ShareCheck.kt`): a `file://`
+  address is refused, and so is a `content://` address whose provider is the
+  app's own, by name or as the system resolves it, however the address is
+  written. The user is told when nothing of a share is left. Unit tests in
+  `android/src/test`, and a step in `web/tests/android.app.mjs`.
 - **Bounded copies.** Any installed app can start a copy, so a copy is
   bounded (`ShareCopy.kt`): at most 256 MB, never leaving less than 1 GB
   free, ended 30 seconds after the page asked for it (a read that hangs is
