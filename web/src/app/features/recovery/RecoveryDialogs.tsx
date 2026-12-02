@@ -106,6 +106,8 @@ export function RecoveryDialog({
 }
 
 const recoverFailure = (error: unknown): string => {
+  // The key of an identity a reset replaced: the backend says what it did.
+  if (error instanceof BackendError && error.code === 'not_found') return error.message;
   if (error instanceof BackendError && error.code === 'bad_request') {
     return 'That is not the recovery key or passphrase of this account.';
   }
@@ -313,6 +315,88 @@ function RecoveryKeyDisplay({
   );
 }
 
+type NewKeyDialogProps = {
+  title: string;
+  testId?: string;
+  phase?: string;
+  recoveryKey: RecoveryKey;
+  onClose: () => void;
+  /** Offers to keep the key in use instead. */
+  offerDrop?: boolean;
+  /** Said after a failure that leaves the new key waiting. */
+  retry: string;
+};
+/**
+ * Shows a new Recovery Key. A key that waits beside the one in use, with a
+ * `change`, is put in place by "I Have Saved It", and only the one this
+ * dialog showed: a key another window replaced is said not to work.
+ */
+function NewKeyDialog({
+  title,
+  testId,
+  phase,
+  recoveryKey,
+  onClose,
+  offerDrop,
+  retry,
+}: NewKeyDialogProps) {
+  const command = useCommand();
+  const { change } = recoveryKey;
+  const [keepState, keep] = useAsyncCallback(
+    useCallback(async () => {
+      if (change) await command('crypto.keepRecoveryKey', { change });
+    }, [command, change])
+  );
+  const [dropState, drop] = useAsyncCallback(
+    useCallback(async () => {
+      if (change) await command('crypto.dropRecoveryKey', { change });
+    }, [command, change])
+  );
+  const finishing =
+    keepState.status === AsyncStatus.Loading || dropState.status === AsyncStatus.Loading;
+
+  useEffect(() => {
+    if (keepState.status === AsyncStatus.Success || dropState.status === AsyncStatus.Success) {
+      onClose();
+    }
+  }, [keepState, dropState, onClose]);
+
+  const failed =
+    (keepState.status === AsyncStatus.Error && keepState.error) ||
+    (dropState.status === AsyncStatus.Error && dropState.error);
+  if (failed && keyChangeReplaced(failed)) {
+    return (
+      <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
+        <Box direction="Column" gap="400">
+          <Text size="T300" data-testid="recovery-key-replaced">
+            <b>This Recovery Key does not work: do not rely on it.</b>{' '}
+            {failed instanceof Error && failed.message}
+          </Text>
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
+  // The key is gone once the dialog closes, so only the buttons close it.
+  return (
+    <RecoveryDialog title={title} testId={testId} phase={phase}>
+      <RecoveryKeyDisplay
+        recoveryKey={recoveryKey.recoveryKey}
+        onDone={() => keep().catch(() => undefined)}
+        onCancel={offerDrop && change ? () => drop().catch(() => undefined) : undefined}
+        saving={finishing}
+        error={
+          failed
+            ? `${failed instanceof Error ? failed.message : 'Unexpected Error!'} ${retry}`
+            : undefined
+        }
+      />
+    </RecoveryDialog>
+  );
+}
+
 type SetUpRecoveryProps = {
   onClose: () => void;
 };
@@ -320,11 +404,8 @@ type SetUpRecoveryProps = {
 export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
-  const [state, enable] = useAsyncCallback<string, unknown, [string | undefined]>(
-    useCallback(
-      async (passphrase) => (await command('crypto.enableRecovery', { passphrase })).recoveryKey,
-      [command]
-    )
+  const [state, enable] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
+    useCallback((passphrase) => command('crypto.enableRecovery', { passphrase }), [command])
   );
   const loading = state.status === AsyncStatus.Loading;
 
@@ -336,11 +417,14 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
   };
 
   if (state.status === AsyncStatus.Success) {
-    // The key is gone once the dialog closes, so only the button closes it.
+    // After a reset, the new key waits until it is saved.
     return (
-      <RecoveryDialog title="Set Up Recovery">
-        <RecoveryKeyDisplay recoveryKey={state.data} onDone={onClose} />
-      </RecoveryDialog>
+      <NewKeyDialog
+        title="Set Up Recovery"
+        recoveryKey={state.data}
+        onClose={onClose}
+        retry="The new key is not in place yet; try again."
+      />
     );
   }
 
@@ -394,24 +478,6 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
     useCallback((passphrase) => command('crypto.changeRecoveryKey', { passphrase }), [command])
   );
   const loading = state.status === AsyncStatus.Loading;
-  // The old key works until the new one is kept, after the user saved it.
-  // Both buttons name the change this dialog showed, and act on no other.
-  const shown = state.status === AsyncStatus.Success ? state.data.change : undefined;
-  const [keepState, keep] = useAsyncCallback(
-    useCallback(() => command('crypto.keepRecoveryKey', { change: shown ?? '' }), [command, shown])
-  );
-  const [dropState, drop] = useAsyncCallback(
-    useCallback(() => command('crypto.dropRecoveryKey', { change: shown ?? '' }), [command, shown])
-  );
-  const finishing =
-    keepState.status === AsyncStatus.Loading || dropState.status === AsyncStatus.Loading;
-
-  useEffect(() => {
-    if (keepState.status === AsyncStatus.Success || dropState.status === AsyncStatus.Success) {
-      onClose();
-    }
-  }, [keepState, dropState, onClose]);
-
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (loading) return;
@@ -420,41 +486,16 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
   };
 
   if (state.status === AsyncStatus.Success) {
-    const failed =
-      (keepState.status === AsyncStatus.Error && keepState.error) ||
-      (dropState.status === AsyncStatus.Error && dropState.error);
-    if (failed && keyChangeReplaced(failed)) {
-      return (
-        <RecoveryDialog title="Change Recovery Key" onClose={onClose} testId="change-recovery-key">
-          <Box direction="Column" gap="400">
-            <Text size="T300" data-testid="recovery-key-replaced">
-              <b>This Recovery Key does not work: do not rely on it.</b>{' '}
-              {failed instanceof Error && failed.message}
-            </Text>
-            <Button onClick={onClose} variant="Secondary" fill="Soft">
-              <Text size="B400">Close</Text>
-            </Button>
-          </Box>
-        </RecoveryDialog>
-      );
-    }
-    // Only the buttons close this: one keeps the new key, the other the old.
+    // The old key works until the new one is kept, after the user saved it.
     return (
-      <RecoveryDialog title="Change Recovery Key" testId="change-recovery-key">
-        <RecoveryKeyDisplay
-          recoveryKey={state.data.recoveryKey}
-          onDone={() => keep().catch(() => undefined)}
-          onCancel={() => drop().catch(() => undefined)}
-          saving={finishing}
-          error={
-            failed
-              ? `${
-                  failed instanceof Error ? failed.message : 'Unexpected Error!'
-                } Your old Recovery Key still works; try again.`
-              : undefined
-          }
-        />
-      </RecoveryDialog>
+      <NewKeyDialog
+        title="Change Recovery Key"
+        testId="change-recovery-key"
+        recoveryKey={state.data}
+        onClose={onClose}
+        offerDrop
+        retry="Your old Recovery Key still works; try again."
+      />
     );
   }
 
@@ -588,7 +629,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   const { question, run } = useUia();
   // Resolves to the new recovery key, or to nothing when the user gave up
   // on what the homeserver asked.
-  const [state, reset] = useAsyncCallback<string | undefined, unknown, [string | undefined]>(
+  const [state, reset] = useAsyncCallback<RecoveryKey | undefined, unknown, [string | undefined]>(
     useCallback(
       async (passphrase) => {
         const result = await run((onAsk) =>
@@ -596,7 +637,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
         );
         // Giving up leaves the account as it was, and closes the dialog.
         if (!result) onClose();
-        return result?.recoveryKey;
+        return result;
       },
       [command, run, onClose]
     )
@@ -627,11 +668,16 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   };
 
   if (state.status === AsyncStatus.Success && state.data) {
-    // The key is gone once the dialog closes, so only the button closes it.
+    // The old key and backup recover what they did until this key is saved.
     return (
-      <RecoveryDialog title={title} testId="reset-dialog" phase="key">
-        <RecoveryKeyDisplay recoveryKey={state.data} onDone={onClose} />
-      </RecoveryDialog>
+      <NewKeyDialog
+        title={title}
+        testId="reset-dialog"
+        phase="key"
+        recoveryKey={state.data}
+        onClose={onClose}
+        retry="The new key is not in place yet; try again."
+      />
     );
   }
 

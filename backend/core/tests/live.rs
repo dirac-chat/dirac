@@ -605,14 +605,16 @@ async fn hold_the_identity(ui: &mut Ui, user: &str, password: &str) {
     .is_ok();
     if !held {
         eprintln!("{user} lost its identity to another device, and resets it");
-        ui.request::<p::CryptoResetIdentity>(
-            Some(user),
-            ResetIdentityParams {
-                passphrase: None,
-                password: Some(password.to_owned()),
-            },
-        )
-        .await;
+        let key = ui
+            .request::<p::CryptoResetIdentity>(
+                Some(user),
+                ResetIdentityParams {
+                    passphrase: None,
+                    password: Some(password.to_owned()),
+                },
+            )
+            .await;
+        keep_key(ui, user, &key).await;
         ui.wait(
             session,
             "the device to hold the identity it reset",
@@ -5568,6 +5570,20 @@ async fn master_key(ui: &mut Ui, account: &str) -> Value {
     keys["master_keys"][account]["keys"].clone()
 }
 
+/// Keeps the new recovery key a command returned, as "I Have Saved It" does:
+/// one that waits beside the key in use comes with a `change`.
+async fn keep_key(ui: &mut Ui, account: &str, key: &p::crypto::RecoveryKey) {
+    if let Some(change) = &key.change {
+        ui.request::<p::CryptoKeepRecoveryKey>(
+            Some(account),
+            KeyChangeParams {
+                change: change.clone(),
+            },
+        )
+        .await;
+    }
+}
+
 /// Room keys go from one device to another in a key export, and a device
 /// that has lost every way to verify itself gives the account a new
 /// identity, recovery included.
@@ -5701,6 +5717,30 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         before.0.is_string() && before.1["key"].is_string(),
         "a key backup and recovery to begin with: {before:?}"
     );
+
+    // It writes in a second room, after the export, and the key backup
+    // takes the room key: the backup holds it, and no later device of the
+    // account gets it any other way.
+    let backed_up = first
+        .request::<p::CryptoBackupInfo>(Some(&heidi), Empty {})
+        .await
+        .count
+        .unwrap_or(0);
+    let late_room = diary(&mut first, &heidi).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while first
+        .request::<p::CryptoBackupInfo>(Some(&heidi), Empty {})
+        .await
+        .count
+        .unwrap_or(0)
+        <= backed_up
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the backup to take the second room's key"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 
     // A reset that stops at the password, or gets a wrong one, changes
     // nothing: not the account, and not the device, which keeps the keys of
@@ -5885,7 +5925,7 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             },
         )
         .await;
-    let recovery_key = answer_passwords::<p::CryptoResetIdentity>(
+    let shown = answer_passwords::<p::CryptoResetIdentity>(
         &mut second,
         &heidi,
         reset(),
@@ -5893,22 +5933,80 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     )
     .await
     .expect("the reset with the password")
-    .0
-    .recovery_key;
+    .0;
+    assert!(shown.change.is_some(), "the new key waits until it is kept");
     let new_master = master_key(&mut second, &heidi).await;
     assert!(new_master.is_object(), "{new_master}");
     assert_ne!(old_master, new_master, "the identity is a new one");
-    let after = backup_and_recovery(&mut second, &heidi).await;
-    assert!(after.0.is_string(), "a new key backup: {after:?}");
-    assert_ne!(after.0, before.0, "the old key backup is gone");
-    assert!(after.1["key"].is_string(), "new recovery: {after:?}");
-    assert_ne!(after.1, before.1, "recovery has a new key");
+    // Until the new key is kept, the old key backup and recovery stay.
+    assert_eq!(backup_and_recovery(&mut second, &heidi).await, before);
 
-    // The device that reset is verified by the new identity, and recovery is
-    // on again; the keys it imported stay, also across the restart.
+    // The new key never reaches the user: the backend stops first. A fresh
+    // device recovers with the old key what only the old backup holds; the
+    // old key no longer verifies it, as the identity is a new one.
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let third_dir = data_dir("export-third");
+    let third_backend = start(&third_dir).await;
+    let mut third = Ui::connect(&third_backend);
+    assert_eq!(login(&mut third, &homeserver, account).await, heidi);
+    let stale = third
+        .try_request::<p::CryptoRecover>(
+            Some(&heidi),
+            RecoverParams {
+                key: old_recovery_key.clone(),
+            },
+        )
+        .await
+        .expect_err("the old key verifies nothing of the new identity");
+    assert_eq!(stale.code, ErrorCode::NotFound, "{stale:?}");
+    let restored = third
+        .request::<p::CryptoRestoreBackup>(Some(&heidi), Empty {})
+        .await;
+    assert!(restored.imported >= 1, "{restored:?}");
+    read_diary(&mut third, &heidi, &late_room).await;
+    drop(third);
+    third_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&third_dir);
+
+    // Back on the second device, the reset waits for recovery, whose new key
+    // is kept this time. This device could not read the old backup, so it
+    // stays on the homeserver.
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
     let session = second
         .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
         .await;
+    second
+        .wait(session, "the reset to wait for recovery", |r| {
+            (r.value["recovery"] == "disabled" && r.value["verified"] == true).then_some(())
+        })
+        .await;
+    let shown = second
+        .request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
+        .await;
+    keep_key(&mut second, &heidi, &shown).await;
+    let recovery_key = shown.recovery_key;
+    let after = backup_and_recovery(&mut second, &heidi).await;
+    assert!(after.0.is_string(), "a new key backup: {after:?}");
+    assert_ne!(after.0, before.0, "the key backup is a new one");
+    assert!(after.1["key"].is_string(), "new recovery: {after:?}");
+    assert_ne!(after.1, before.1, "recovery has a new key");
+    let old_backup = before.0.as_str().expect("the old backup");
+    let kept = raw_get(
+        &mut second,
+        &heidi,
+        format!("/_matrix/client/v3/room_keys/version/{old_backup}"),
+    )
+    .await;
+    assert_eq!(
+        kept["version"], before.0,
+        "the old backup, whose keys this device could not carry, stays: {kept}"
+    );
+
+    // The device that reset is verified by the new identity, and recovery is
+    // on again; the keys it imported stay, also across the restart.
     second
         .wait(session, "the new identity with recovery", settled)
         .await;
@@ -6367,9 +6465,11 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     // same: the device signs itself again and sets recovery up.
     let before = master_key(&mut ui, &heidi).await;
     proxy.refuse_next_signatures();
-    ui.try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), with_password)
+    let key = ui
+        .try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), with_password)
         .await
         .expect("the reset");
+    keep_key(&mut ui, &heidi, &key).await;
     assert!(
         proxy.refused_signatures(),
         "the proxy refused the signatures"
@@ -6381,18 +6481,33 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
         .await;
 
     // The homeserver takes another new identity, and the new key backup
-    // cannot be made. The old one stays, and recovery reads as not set up,
-    // also after a restart, until setting it up finishes the reset.
+    // cannot be made once its recovery key is kept. The old backup and the
+    // old recovery stay, and recovery reads as not set up, also after a
+    // restart, until setting it up finishes the reset.
     let (old_backup, old_recovery) = backup_and_recovery(&mut ui, &heidi).await;
     let old_backup = old_backup.as_str().expect("a key backup").to_owned();
+    let key = ui
+        .request::<p::CryptoResetIdentity>(Some(&heidi), reset())
+        .await;
+    let change = KeyChangeParams {
+        change: key
+            .change
+            .clone()
+            .expect("the new key waits beside the old one"),
+    };
     proxy.refuse_next_backup();
     let failed = ui
-        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset())
+        .try_request::<p::CryptoKeepRecoveryKey>(Some(&heidi), change)
         .await
         .expect_err("the key backup cannot be made");
     assert!(
-        failed.message.contains("the new identity is in place"),
+        failed.message.contains("making the new key backup"),
         "{failed:?}"
+    );
+    assert_eq!(
+        backup_and_recovery(&mut ui, &heidi).await,
+        (json!(old_backup), old_recovery.clone()),
+        "the old backup and recovery stay"
     );
     let unfinished = master_key(&mut ui, &heidi).await;
     assert_ne!(unfinished, taken, "the identity is a new one");
@@ -6429,8 +6544,10 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
         unfinished_recovery,
     )
     .await;
-    ui.request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
+    let key = ui
+        .request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
         .await;
+    keep_key(&mut ui, &heidi, &key).await;
     ui.wait(session, "the reset finished with recovery", settled)
         .await;
     assert_eq!(master_key(&mut ui, &heidi).await, unfinished);
@@ -6491,10 +6608,12 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
         ),
     );
     let (recovery_key, refused) = match (one, two) {
-        (Ok(key), Err(refused)) | (Err(refused), Ok(key)) => (key.recovery_key, refused),
+        (Ok(key), Err(refused)) | (Err(refused), Ok(key)) => (key, refused),
         other => panic!("one reset and one refusal: {other:?}"),
     };
     assert_eq!(refused.code, ErrorCode::Cancelled, "{refused:?}");
+    keep_key(&mut ui, &heidi, &recovery_key).await;
+    let recovery_key = recovery_key.recovery_key;
     let new_master = master_key(&mut ui, &heidi).await;
     assert_ne!(new_master, taken, "the identity is a new one");
 

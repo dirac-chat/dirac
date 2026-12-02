@@ -14,7 +14,9 @@ use matrix_sdk::{
     BoxFuture,
     encryption::{
         CrossSigningResetAuthType, CrossSigningResetHandle, KeyExportError, RoomKeyImportError,
-        backups::BackupState, recovery::RecoveryError, secret_storage::SecretStorageError,
+        backups::BackupState,
+        recovery::RecoveryError,
+        secret_storage::{ImportError, SecretStorageError},
     },
     ruma::{events::GlobalAccountDataEventType, serde::Raw},
 };
@@ -109,14 +111,14 @@ const KEY_BACKUP: &str = "m.key_backup";
 const BACKUP_DISABLED: &str = "m.org.matrix.custom.backup_disabled";
 
 /// The state store's custom value that records an identity reset, from
-/// before its new identity goes to the homeserver until recovery is set up
-/// for it, so that a reset the backend stopped in the middle of is finished
-/// after a restart.
+/// before its new identity goes to the homeserver until the user kept the
+/// recovery key of the new identity, so that a reset the backend stopped in
+/// the middle of is finished after a restart.
 const IDENTITY_RESET: &[u8] = b"dirac.identity_reset";
 
 /// An identity reset, as `IDENTITY_RESET` records it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct IdentityReset {
+pub(super) struct IdentityReset {
     /// The master key of the identity the reset replaces, as this device
     /// knew it, if the account had one.
     replaced: Option<String>,
@@ -125,6 +127,14 @@ struct IdentityReset {
     /// The key backup the account had, which stays until the new identity's
     /// backup is in use.
     old_backup: Option<String>,
+    /// The new recovery key the user was shown, which waits beside the old
+    /// one until the user kept it, see `Active::acknowledge_reset`.
+    #[serde(default)]
+    staged: Option<String>,
+    /// Whether this device holds every room key of the old backup, which
+    /// the new backup then holds too, so that the old one can go.
+    #[serde(default)]
+    carried: bool,
 }
 
 impl Active {
@@ -136,7 +146,21 @@ impl Active {
             // the spaces in a recovery key itself.
             .recover(&params.key)
             .await
-            .map_err(recovery_error)?;
+            .map_err(|error| match error {
+                // The key opens recovery, whose identity keys a reset has
+                // replaced since: it was not finished, or its new key was
+                // not kept. The SDK fork still takes the backup key.
+                RecoveryError::SecretStorage(SecretStorageError::ImportError {
+                    error: ImportError::MismatchedPublicKeys,
+                    ..
+                }) => BackendError::new(
+                    ErrorCode::NotFound,
+                    "This Recovery Key is from before your identity was reset. It brings back \
+                     messages from the key backup it holds, but cannot verify this device: use \
+                     the new Recovery Key for that.",
+                ),
+                other => recovery_error(other),
+            })?;
         // The user opened recovery as it is: a reset that may not have
         // reached the homeserver has nothing left to finish.
         let _resetting = self.resetting.lock().await;
@@ -232,30 +256,160 @@ impl Active {
         }
     }
 
-    /// Sets recovery up for the new identity of a recorded reset, and
-    /// forgets the reset.
+    /// Makes the recovery key of the new identity of a recorded reset.
+    ///
+    /// When the account had recovery, the new key waits beside the old one,
+    /// which goes on working with the old key backup until the user kept the
+    /// new key (`crypto.keepRecoveryKey`, see `Active::acknowledge_reset`);
+    /// the reset stays recorded until then. Without recovery to keep, it is
+    /// set up at once and the reset forgotten.
     async fn finish_identity_reset(
         &self,
-        reset: IdentityReset,
+        mut reset: IdentityReset,
         passphrase: Option<String>,
     ) -> Result<RecoveryKey> {
         self.reset_unfinished.set(true);
-        let recovery_key = async {
+        let had_recovery = async {
             self.sign_this_device().await?;
-            self.recovery_for_new_identity(passphrase, reset.old_backup.clone())
+            self.client
+                .encryption()
+                .secret_storage()
+                .is_enabled()
                 .await
-        }
-        .await
-        .map_err(|mut error| {
+                .context("reading the account's recovery")
+        };
+        let failed = |mut error: BackendError| {
             error.message = format!(
                 "the new identity is in place, but setting up its recovery failed: {}",
                 error.message
             );
             error
-        })?;
+        };
+        if had_recovery.await.map_err(failed)? {
+            let staged = self
+                .client
+                .encryption()
+                .recovery()
+                .stage_key_after_reset(passphrase.as_deref())
+                .await
+                .map_err(|error| failed(recovery_error(error)))?;
+            reset.staged = Some(staged.key_id.clone());
+            self.record_identity_reset(Some(&reset)).await?;
+            return Ok(RecoveryKey {
+                recovery_key: staged.recovery_key.clone(),
+                change: Some(staged.key_id.clone()),
+            });
+        }
+        let recovery_key = self
+            .recovery_for_new_identity(passphrase, &mut reset)
+            .await
+            .map_err(failed)?;
         self.record_identity_reset(None).await?;
         self.reset_unfinished.set(false);
         Ok(recovery_key)
+    }
+
+    /// The recorded reset whose new recovery key is the one of `change`, and
+    /// waits for the user to keep it.
+    pub(super) async fn reset_waiting_for(&self, change: &str) -> Result<Option<IdentityReset>> {
+        Ok(self
+            .reset_follow_up()
+            .await?
+            .filter(|reset| reset.staged.as_deref() == Some(change)))
+    }
+
+    /// Puts the new recovery of a reset in place, once the user kept its key.
+    /// Until then the old key and the old key backup recover what they did.
+    ///
+    /// Unless the backup is turned off, a new backup is made first, and this
+    /// device's room keys go to it. Those only the old backup held come
+    /// first: if this device can read the old backup, it takes every key from
+    /// it. Only then does the new key replace the old one, and the old backup
+    /// is deleted only if everything it held was carried over; otherwise it
+    /// stays on the homeserver. The reset is forgotten last, so a failure
+    /// leaves it to be acknowledged again.
+    pub(super) async fn acknowledge_reset(
+        &self,
+        mut reset: IdentityReset,
+        change: &str,
+    ) -> Result<()> {
+        let recovery = self.client.encryption().recovery();
+        let backup_off = self.backup_turned_off().await?;
+        if backup_off {
+            self.keep_backup_off().await?;
+        } else {
+            self.new_backup_for_reset(&mut reset).await?;
+            recovery
+                .restage_backup_key(change)
+                .await
+                .map_err(key_change_error)?;
+        }
+        recovery
+            .confirm_key(change)
+            .await
+            .map_err(key_change_error)?;
+        // The new key is in place: a backup left behind is only clutter.
+        if !backup_off && let Err(error) = self.delete_carried_backup(&reset).await {
+            tracing::warn!(error = %error.message, "could not delete the old key backup");
+        }
+        self.record_identity_reset(None).await?;
+        self.reset_unfinished.set(false);
+        Ok(())
+    }
+
+    /// Makes the new identity's key backup, unless an earlier attempt made
+    /// it, after taking every room key of the old backup if this device can
+    /// read it; then waits until this device's room keys are in the new one.
+    async fn new_backup_for_reset(&self, reset: &mut IdentityReset) -> Result<()> {
+        let backups = self.client.encryption().backups();
+        if let Err(error) = backups.follow_server().await {
+            tracing::warn!(%error, "could not compare the backup with the server's");
+        }
+        let current = self.latest_backup_version().await?;
+        let in_use = backups.state() == BackupState::Enabled;
+        let made_already = in_use && current.is_some() && current != reset.old_backup;
+        if !made_already {
+            if !reset.carried && reset.old_backup.is_some() && current == reset.old_backup && in_use
+            {
+                let restored = self.restore_backup().await?;
+                if restored.failed == 0 {
+                    reset.carried = true;
+                    self.record_identity_reset(Some(reset)).await?;
+                } else {
+                    tracing::warn!(
+                        failed = restored.failed,
+                        "some room keys of the old backup could not be read; it stays"
+                    );
+                }
+            }
+            backups
+                .create()
+                .await
+                .context("making the new key backup")?;
+        }
+        backups
+            .wait_for_steady_state()
+            .await
+            .map_err(|error| BackendError::internal(format!("filling the new key backup: {error}")))
+    }
+
+    /// Deletes the old key backup of a reset, once the new one holds every
+    /// room key it held.
+    async fn delete_carried_backup(&self, reset: &IdentityReset) -> Result<()> {
+        let Some(old_backup) = reset.old_backup.clone() else {
+            return Ok(());
+        };
+        if !reset.carried {
+            tracing::info!(
+                old_backup,
+                "keeping the old key backup, whose keys were not carried"
+            );
+            return Ok(());
+        }
+        if self.latest_backup_version().await? != Some(old_backup.clone()) {
+            self.delete_backup_version(old_backup).await?;
+        }
+        Ok(())
     }
 
     /// Sets recovery up, with a key backup unless the user turned the
@@ -322,8 +476,8 @@ impl Active {
             None => {
                 let mut reset = IdentityReset {
                     replaced: self.own_master_key().await?,
-                    new: None,
                     old_backup: self.latest_backup_version().await?,
+                    ..IdentityReset::default()
                 };
                 self.record_identity_reset(Some(&reset)).await?;
                 if let Err(error) = self.replace_identity(asker).await {
@@ -514,18 +668,17 @@ impl Active {
     async fn recovery_for_new_identity(
         &self,
         passphrase: Option<String>,
-        old_backup: Option<String>,
+        reset: &mut IdentityReset,
     ) -> Result<RecoveryKey> {
         if self.backup_turned_off().await? {
             return self.recovery_without_backup(passphrase).await;
         }
-        self.recovery_with_new_backup(passphrase, old_backup).await
+        self.recovery_with_new_backup(passphrase, reset).await
     }
 
-    /// Recovery that holds the identity's keys only. The SDK counts it as
-    /// complete only while it reads the backup as turned off; the setting
-    /// is written in its unstable form too, for clients that read only that.
-    async fn recovery_without_backup(&self, passphrase: Option<String>) -> Result<RecoveryKey> {
+    /// Records the key backup as turned off in its unstable form too, which
+    /// the SDK reads to count recovery without a backup as complete.
+    async fn keep_backup_off(&self) -> Result<()> {
         let content = Raw::new(&json!({ "disabled": true }))
             .context("writing the key backup setting")?
             .cast_unchecked();
@@ -534,6 +687,14 @@ impl Active {
             .set_account_data_raw(GlobalAccountDataEventType::from(BACKUP_DISABLED), content)
             .await
             .context("keeping the key backup off")?;
+        Ok(())
+    }
+
+    /// Recovery that holds the identity's keys only. The SDK counts it as
+    /// complete only while it reads the backup as turned off; the setting
+    /// is written in its unstable form too, for clients that read only that.
+    async fn recovery_without_backup(&self, passphrase: Option<String>) -> Result<RecoveryKey> {
+        self.keep_backup_off().await?;
         let recovery = self.client.encryption().recovery();
         let reset = recovery.reset_key();
         let recovery_key = match passphrase.as_deref() {
@@ -547,31 +708,15 @@ impl Active {
         })
     }
 
-    /// Sets recovery up anew with a new key backup, then deletes the old
-    /// identity's backup, `old_backup`. Until the new backup and recovery are
-    /// in place, the old backup stays on the homeserver, and whoever holds
-    /// its key can still restore from it.
-    ///
-    /// A new backup that an earlier attempt made, which this device uses and
-    /// the homeserver has as its current one, is used again.
+    /// Sets recovery up anew with a new key backup, for an account that had
+    /// no recovery, then deletes the old identity's backup once the new one
+    /// holds its room keys, see `Active::new_backup_for_reset`.
     async fn recovery_with_new_backup(
         &self,
         passphrase: Option<String>,
-        old_backup: Option<String>,
+        reset: &mut IdentityReset,
     ) -> Result<RecoveryKey> {
-        let backups = self.client.encryption().backups();
-        if let Err(error) = backups.follow_server().await {
-            tracing::warn!(%error, "could not compare the backup with the server's");
-        }
-        let current = self.latest_backup_version().await?;
-        let made_already =
-            backups.state() == BackupState::Enabled && current.is_some() && current != old_backup;
-        if !made_already {
-            backups
-                .create()
-                .await
-                .context("making the new key backup")?;
-        }
+        self.new_backup_for_reset(reset).await?;
         let recovery = self.client.encryption().recovery();
         let enable = recovery.enable();
         let recovery_key = match passphrase.as_deref() {
@@ -579,11 +724,7 @@ impl Active {
             None => enable.await,
         }
         .map_err(recovery_error)?;
-        if let Some(old_backup) = old_backup
-            && self.latest_backup_version().await? != Some(old_backup.clone())
-        {
-            self.delete_backup_version(old_backup).await?;
-        }
+        self.delete_carried_backup(reset).await?;
         Ok(RecoveryKey {
             recovery_key,
             change: None,

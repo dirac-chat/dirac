@@ -211,6 +211,13 @@ impl Active {
     ) -> Result<RecoveryKey> {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
+        // The new key of a reset waits beside the old one, and a new change
+        // would drop it.
+        if self.reset_unfinished.get() {
+            return Err(BackendError::bad_request(
+                "save the Recovery Key of the identity reset first",
+            ));
+        }
         if recovery.state() != RecoveryState::Enabled {
             return Err(BackendError::bad_request(
                 "recovery is not set up, or this device has not opened it",
@@ -227,9 +234,13 @@ impl Active {
         })
     }
 
-    /// Puts the key of the given change in place of the old one.
+    /// Puts the key of the given change in place of the old one; for the new
+    /// key of an identity reset, the new identity's recovery.
     pub(super) async fn keep_recovery_key(&self, params: KeyChangeParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
+        if let Some(reset) = self.reset_waiting_for(&params.change).await? {
+            return self.acknowledge_reset(reset, &params.change).await;
+        }
         self.client
             .encryption()
             .recovery()

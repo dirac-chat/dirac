@@ -322,12 +322,14 @@ commands! {
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`
-    /// stream reports the outcome.
+    /// stream reports the outcome. Fails `not_found` for the key of an
+    /// identity a reset replaced, before the reset's new key was kept: the
+    /// device then uses the key backup that key holds, but is not verified.
     "crypto.recover" => CryptoRecover(RecoverParams) -> (), Account;
     /// Sets recovery up for an account that has none, and returns the key.
     /// After a `crypto.resetIdentity` that failed once the new identity was
-    /// in place, it sets recovery up for the new identity, as that command
-    /// would.
+    /// in place, or whose key was not kept, it makes the new identity's
+    /// recovery key as that command would, `change` and all.
     "crypto.enableRecovery" => CryptoEnableRecovery(EnableRecoveryParams) -> RecoveryKey, Account;
     /// Gives the account a new identity, for someone who lost the recovery
     /// key or passphrase and has no other device to verify with: the old
@@ -339,27 +341,39 @@ commands! {
     /// else it names); a user who gives up fails the command `cancelled`,
     /// and the account and the device are as they were. A homeserver that
     /// wants the reset approved in the account's settings (OAuth 2.0) gets
-    /// `unsupported`, and nothing changes either. Recovery gets a new key
-    /// backup, unless the user turned the backup off (`m.key_backup`, or
-    /// the unstable `m.org.matrix.custom.backup_disabled`); the old backup
-    /// stays until the new one is in use. If recovery cannot be set up once
-    /// the new identity is in place, the command fails, and the next one only
-    /// tries recovery again, also after the backend restarted; until then the
-    /// `session` stream reads `recovery` as `disabled`, and
-    /// `crypto.enableRecovery` finishes the reset too. A command that waited
-    /// for another one to reset the identity fails `cancelled`.
+    /// `unsupported`, and nothing changes either.
+    ///
+    /// When the account had recovery, the new key comes with a `change`, and
+    /// waits beside the old key: until `crypto.keepRecoveryKey` keeps it, the
+    /// old key and the old key backup recover what they did, also on a new
+    /// device. Keeping it gives recovery a new key backup, unless the user
+    /// turned the backup off (`m.key_backup`, or the unstable
+    /// `m.org.matrix.custom.backup_disabled`): this device first takes every
+    /// room key of the old backup if it can read it, and the old backup is
+    /// deleted only once the new one holds them all; otherwise it stays.
+    /// Without recovery to keep, the new key comes without a `change`, and
+    /// recovery is in place at once.
+    ///
+    /// If recovery cannot be set up once the new identity is in place, or the
+    /// new key is not kept, the next command only makes the key again, also
+    /// after the backend restarted; until then the `session` stream reads
+    /// `recovery` as `disabled`, and `crypto.enableRecovery` finishes the
+    /// reset too. A command that waited for another one to reset the
+    /// identity fails `cancelled`.
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
     /// Makes a new recovery key, or passphrase, and stores every secret
     /// recovery keeps under it beside the key in use, which keeps working;
-    /// returns the new key and its `change`. Only on a device that holds every secret
-    /// (`recovery` is `enabled`). `crypto.keepRecoveryKey` then puts the new
+    /// returns the new key and its `change`. Only on a device that holds
+    /// every secret (`recovery` is `enabled`), and no reset waits for its key
+    /// to be kept. `crypto.keepRecoveryKey` then puts the new
     /// key in place of the old one, which stops working, and
     /// `crypto.dropRecoveryKey` drops it. A new key neither kept nor dropped
     /// when the backend stops is dropped at its next start, unless it was
     /// being put in place: that is finished.
     "crypto.changeRecoveryKey" => CryptoChangeRecoveryKey(EnableRecoveryParams) -> RecoveryKey, Account;
-    /// Puts the key of the change `crypto.changeRecoveryKey` returned in
-    /// place of the old one, which stops opening recovery. Fails `not_found`
+    /// Puts the key of the change `crypto.changeRecoveryKey`,
+    /// `crypto.resetIdentity` or `crypto.enableRecovery` returned in place of
+    /// the old one, which stops opening recovery. Fails `not_found`
     /// when the key it brought opens nothing and never will, with a message
     /// for the user that says why: another change of key, made in another
     /// window or after a restart, replaced it; or it does not read every
