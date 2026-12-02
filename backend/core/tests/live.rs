@@ -5690,8 +5690,8 @@ async fn an_edited_message_keeps_what_it_said_before() {
     assert!(
         messages(&ui.replica(timeline).list)
             .iter()
-            .all(|(item, _)| item.get("previousContents").is_none()
-                && item.get("senderNameAmbiguous").is_none())
+            .all(|(item, _)| item["previousContents"] == json!([])
+                && item["senderNameAmbiguous"] == false)
     );
     let bodies = |item: &Value| -> Vec<String> {
         item["previousContents"]
