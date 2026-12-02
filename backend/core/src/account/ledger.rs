@@ -67,7 +67,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    hash::{Hash, Hasher},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -99,9 +99,9 @@ use super::{
     Active,
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
-        self, Counted, Counts, Edit, Peek, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied, Tally,
-        latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
-        thread_root, ts_of,
+        self, Counted, Counts, Edit, EditMemo, Peek, Revision, RoomKind, Rules, SCAN_LIMIT,
+        Tallied, Tally, latest_revision, peek, read_up_to, redaction_target, sdk_counts,
+        server_counts, thread_root, ts_of,
     },
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
@@ -146,6 +146,11 @@ pub(crate) struct Ledger {
     /// The newest event when the entries were last complete, for the same
     /// position and basis.
     exact_at: Option<OwnedEventId>,
+    /// What the edits of read messages added, for the redactions in `memo_redacted`.
+    edit_memo: EditMemo,
+    /// The redactions the look met when `edit_memo` was made: one more may
+    /// take back a revision of the chain.
+    memo_redacted: u64,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -368,7 +373,7 @@ async fn look(
             .then(|| id.clone())
             .flatten()
     };
-    let mut again: Vec<OwnedEventId> = look
+    let mut again: HashSet<OwnedEventId> = look
         .main
         .iter()
         .filter(|entry| matches!(entry.tallied, Tallied::Counts(_)))
@@ -381,8 +386,46 @@ async fn look(
             .filter(|reply| !reply.own)
             .filter_map(|reply| later(&reply.id, &reply.revision)),
     );
-    for id in again {
-        let Ok(Some(event)) = cache.find_event(&id).await else {
+    if again.is_empty() {
+        return look;
+    }
+    // Where each of them is in the look, and their events: one more pass
+    // over what is held, however many there are.
+    let mut main_at: HashMap<OwnedEventId, usize> = HashMap::new();
+    for (index, entry) in look.main.iter().enumerate() {
+        if let Some(id) = entry.id.as_ref().filter(|id| again.contains(*id)) {
+            main_at.insert(id.clone(), index);
+        }
+    }
+    let mut reply_at: HashMap<OwnedEventId, (OwnedEventId, usize)> = HashMap::new();
+    for (root, replies) in &look.replies {
+        for (index, reply) in replies.iter().enumerate() {
+            if let Some(id) = reply.id.as_ref().filter(|id| again.contains(*id)) {
+                reply_at.insert(id.clone(), (root.clone(), index));
+            }
+        }
+    }
+    let mut events = Vec::new();
+    let mut wanted = again.clone();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            tracing::trace!(target: "dirac::cost", "event looked up");
+            if let Some(id) = event.event_id()
+                && wanted.remove(id)
+            {
+                events.push(event.clone());
+            }
+            wanted.is_empty().then_some(())
+        })
+        .await;
+    // Unloaded since the look: from the store.
+    for id in wanted {
+        if let Ok(Some(event)) = cache.find_event(&id).await {
+            events.push(event);
+        }
+    }
+    for event in events {
+        let Some(id) = event.event_id().map(ToOwned::to_owned) else {
             continue;
         };
         let Some(peek) = peek(&event) else {
@@ -395,19 +438,16 @@ async fn look(
             continue;
         };
         let used = revision.map(|r| (r.ts, r.id.clone()));
-        if let Some(entry) = look
-            .main
-            .iter_mut()
-            .find(|entry| entry.id.as_ref() == Some(&id))
-        {
+        if let Some(&index) = main_at.get(&id) {
+            let entry = &mut look.main[index];
             entry.tallied = Tallied::Counts(counts);
             entry.revision = used.clone();
         }
-        if let Some(reply) = look
-            .replies
-            .values_mut()
-            .flatten()
-            .find(|reply| reply.id.as_ref() == Some(&id))
+        if let Some((root, index)) = reply_at.get(&id)
+            && let Some(reply) = look
+                .replies
+                .get_mut(root)
+                .and_then(|replies| replies.get_mut(*index))
         {
             reply.counts = counts;
             reply.revision = used;
@@ -982,8 +1022,25 @@ impl Book {
         let edit_targets: HashSet<OwnedEventId> =
             edits.iter().map(|edit| edit.target.clone()).collect();
         let mut edited = Vec::new();
+        let redacted = {
+            let mut redacted: Vec<&OwnedEventId> = look.redacted.iter().collect();
+            redacted.sort();
+            let mut hasher = DefaultHasher::new();
+            redacted.hash(&mut hasher);
+            hasher.finish()
+        };
+        if ledger.memo_redacted != redacted {
+            ledger.edit_memo.clear();
+            ledger.memo_redacted = redacted;
+        }
         tally
-            .edits_of_read(&cache, edits, &unread_ids, &mut edited)
+            .edits_of_read(
+                &cache,
+                edits,
+                &unread_ids,
+                &mut edited,
+                &mut ledger.edit_memo,
+            )
             .await;
         let mut kept = kept;
         // What an earlier edit of a read message added gives way to what
@@ -1182,23 +1239,28 @@ pub(super) async fn drive(
     // (threaded ones too, which change nothing else the SDK reports) or
     // homeserver counts changed. The SDK takes in a sync before it sends it
     // here, so a count started now sees it.
-    let syncing = Arc::new((book.clone(), user_id.clone(), on_sync));
+    let syncing = Arc::new((client.clone(), book.clone(), user_id.clone(), on_sync));
     let synced = stream::unfold(
         (updates, HashMap::<OwnedRoomId, ServerUnread>::new()),
         move |(mut rx, mut server)| {
             let syncing = syncing.clone();
             async move {
-                let (book, user_id, on_sync) = &*syncing;
+                let (client, book, user_id, on_sync) = &*syncing;
                 let wakes = match rx.recv().await {
                     Ok(updates) => {
                         on_sync(&updates);
                         let mut wakes = Vec::new();
                         for (room_id, update) in &updates.joined {
+                            // The counts the room holds, not the update's: an
+                            // update that only brings typing carries no counts
+                            // (zeroes), and the room keeps the ones it had.
+                            let Some(room) = client.get_room(room_id) else {
+                                continue;
+                            };
+                            let stored = room.unread_notification_counts();
                             let now = ServerUnread {
-                                notifications: clamp_u32(
-                                    update.unread_notifications.notification_count,
-                                ),
-                                highlights: clamp_u32(update.unread_notifications.highlight_count),
+                                notifications: clamp_u32(stored.notification_count),
+                                highlights: clamp_u32(stored.highlight_count),
                             };
                             let moved = server.insert(room_id.clone(), now) != Some(now);
                             if moved || unread::may_change_counts(update, user_id) {

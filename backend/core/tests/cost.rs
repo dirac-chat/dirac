@@ -1,7 +1,10 @@
 //! What the unread counts cost in a large account, against a real homeserver:
-//! an account in a few hundred rooms, a message edited two hundred times and
-//! an inbox with a thousand unread messages. It prints what it measured and
-//! fails only past bounds far above what the counts need.
+//! an account in a few hundred rooms (typing in read and unread ones), a
+//! message edited two hundred times and an inbox with a thousand unread
+//! messages. Edits delivered before their messages, which a homeserver does
+//! not send, are measured against a mocked one in `account/ledger/tests.rs`.
+//! It prints what it measured and fails only past bounds far above what the
+//! counts need.
 //!
 //! Not run by default (it makes thousands of requests):
 //! `cargo test -p dirac-core --test cost -- --ignored --nocapture`, with the
@@ -29,6 +32,7 @@ use tracing_subscriber::{Layer, layer::SubscriberExt};
 const ROOMS: usize = 300;
 const EDITS: usize = 200;
 const UNREAD: usize = 1000;
+const UNREAD_ROOMS: usize = 50;
 
 /// Counts the backend's `dirac::cost` events by message.
 #[derive(Clone, Default)]
@@ -216,6 +220,42 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     let counted = tally.take("room counted");
     println!("typing in {ROOMS} read rooms: rooms counted {counted} times");
 
+    // Typing in unread rooms: the homeserver's counts of them stay as they
+    // were (a sync that brings only typing carries none).
+    let unread_rooms = &room_ids[2..2 + UNREAD_ROOMS];
+    for room_id in unread_rooms {
+        send(
+            &mut there,
+            &writer,
+            room_id,
+            json!({ "msgtype": "m.text", "body": "again" }),
+        )
+        .await;
+    }
+    ui.wait(rooms, "the rooms unread", |r| {
+        unread_rooms
+            .iter()
+            .all(|id| unread(r, id).is_some_and(|u| u.0 > 0))
+            .then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    tally.take("room counted");
+    for room_id in unread_rooms {
+        let path = format!("/_matrix/client/v3/rooms/{room_id}/typing/{writer}");
+        raw(
+            &mut there,
+            &writer,
+            "PUT",
+            path,
+            json!({ "typing": true, "timeout": 30000 }),
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let counted_unread = tally.take("room counted");
+    println!("typing in {UNREAD_ROOMS} unread rooms: rooms counted {counted_unread} times");
+
     // A message read, then edited two hundred times.
     let room_id = room_ids[0].clone();
     let original = send(
@@ -322,6 +362,10 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     println!("inbox with {UNREAD} unread: {rows} rows, {size} bytes, in {times:?}");
 
     assert!(counted < ROOMS as u64 / 10, "rooms counted {counted} times");
+    assert!(
+        counted_unread < UNREAD_ROOMS as u64 / 10,
+        "unread rooms counted {counted_unread} times"
+    );
     // Each count of the room reads each revision a couple of times; reading
     // the chain again for each edit would take tens of thousands.
     assert!(last < 50 * EDITS as u64, "revisions read {last} times");

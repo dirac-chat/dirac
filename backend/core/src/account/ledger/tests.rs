@@ -920,3 +920,79 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
         "{publications:?}"
     );
 }
+
+/// Counts the `dirac::cost` probe "event looked up".
+#[derive(Clone, Default)]
+struct LookedUp(Arc<std::sync::atomic::AtomicU64>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LookedUp {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Message(bool);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}") == "event looked up";
+                }
+            }
+        }
+        let mut message = Message(false);
+        event.record(&mut message);
+        if message.0 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// One sync brings `n` messages, each after an edit of it (delivered out
+/// of order); what counting the room looks up to place the edits.
+async fn looked_up_for(n: usize) -> u64 {
+    use tracing_subscriber::layer::SubscriberExt;
+    let mut lab = Lab::new().await;
+    let start = lab.message("$start");
+    lab.sync(vec![start], (0, 0)).await;
+    let receipt = lab.receipt("$start", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let me = lab.me();
+    let mut events = Vec::new();
+    for index in 0..n {
+        events.push(lab.message_from(
+            FRIEND,
+            &format!("$edit{index}"),
+            json!({
+                "msgtype": "m.text",
+                "body": "* look at this",
+                "m.mentions": { "user_ids": [me] },
+                "m.new_content": {
+                    "msgtype": "m.text",
+                    "body": "look at this",
+                    "m.mentions": { "user_ids": [me] },
+                },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": format!("$m{index}") },
+            }),
+        ));
+    }
+    for index in 0..n {
+        events.push(lab.message(&format!("$m{index}")));
+    }
+    lab.sync(events, (n as u64, 0)).await;
+    let looked_up = LookedUp::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(looked_up.clone()));
+    let counting = lab.count().await;
+    // Each message counts as its edit reads: a mention.
+    assert_eq!(counting.counts, counts(n as u32, n as u32));
+    looked_up.0.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Messages whose edits came before them are counted as their edits read,
+/// with lookups that grow with their number, not with its square.
+#[tokio::test]
+async fn out_of_order_edits_cost_no_lookup_per_message() {
+    let few = looked_up_for(50).await;
+    let many = looked_up_for(200).await;
+    println!("events looked up for out-of-order edits: 50 messages {few}, 200 messages {many}");
+    assert!(
+        many < 8 * few.max(1),
+        "50 messages: {few} lookups, 200 messages: {many}"
+    );
+}

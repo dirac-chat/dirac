@@ -321,6 +321,10 @@ pub(crate) struct Tally<'a> {
     power: Option<Arc<RoomPowerLevels>>,
 }
 
+/// What the edits of read messages added at the last count, by the message
+/// they edit, with a key of the edits: the same edits add the same again.
+pub(super) type EditMemo = HashMap<OwnedEventId, (u64, Counted)>;
+
 /// An edit to count once the text before it is found.
 pub(super) struct Edit {
     id: OwnedEventId,
@@ -454,6 +458,7 @@ impl<'a> Tally<'a> {
         edits: Vec<Edit>,
         unread: &HashSet<OwnedEventId>,
         counted: &mut Vec<Counted>,
+        memo: &mut EditMemo,
     ) -> Counts {
         let mut by_target: BTreeMap<OwnedEventId, Vec<Edit>> = BTreeMap::new();
         for edit in edits {
@@ -462,7 +467,22 @@ impl<'a> Tally<'a> {
             }
         }
         let mut counts = Counts::default();
+        let mut fresh = EditMemo::new();
         for (target, edits) in by_target {
+            // The same edits as last time: the chain is not read again.
+            let mut hasher = DefaultHasher::new();
+            for edit in &edits {
+                (&edit.id, &edit.event_type).hash(&mut hasher);
+            }
+            let key = hasher.finish();
+            if let Some((at, done)) = memo.remove(&target)
+                && at == key
+            {
+                counts = counts.plus(done.counts);
+                counted.push(done.clone());
+                fresh.insert(target, (at, done));
+                continue;
+            }
             let found = cache
                 .find_event_with_relations(&target, Some(vec![RelationType::Replacement]))
                 .await
@@ -492,17 +512,29 @@ impl<'a> Tally<'a> {
                 mentions: u32::from(latest.is_some_and(|(_, special)| special)),
             };
             counts = counts.plus(these);
+            // Kept only while nothing of the chain waits to be decrypted,
+            // which would change it without a new edit.
+            let settled = found.as_ref().is_some_and(|(original, related)| {
+                std::iter::once(original)
+                    .chain(related)
+                    .all(|event| peek(event).is_some_and(|p| p.kind != "m.room.encrypted"))
+            });
             if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
-                counted.push(Counted {
-                    id: target,
+                let done = Counted {
+                    id: target.clone(),
                     root: None,
                     ts: edit.ts,
                     counts: these,
                     revision: Some(edit.id.clone()),
                     edit: Some((edit.sender.clone(), edit.content.clone())),
-                });
+                };
+                if settled {
+                    fresh.insert(target, (key, done.clone()));
+                }
+                counted.push(done);
             }
         }
+        *memo = fresh;
         counts
     }
 
