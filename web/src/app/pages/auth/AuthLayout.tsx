@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Header, Scroll, Spinner, Text, color } from 'folds';
+import { Box, Button, Header, Scroll, Spinner, Text, color } from 'folds';
 import {
   Outlet,
   generatePath,
@@ -50,12 +50,19 @@ export function AuthLayoutLoading({ message }: { message: string }) {
   );
 }
 
-export function AuthLayoutError({ message }: { message: string }) {
+export function AuthLayoutError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <Box justifyContent="Center" alignItems="Center" gap="200">
+    <Box direction="Column" justifyContent="Center" alignItems="Center" gap="400">
       <Text align="Center" style={{ color: color.Critical.Main }} size="T300">
         {message}
       </Text>
+      {onRetry && (
+        <Button variant="Secondary" fill="Soft" size="400" onClick={onRetry}>
+          <Text as="span" size="B400">
+            Try Again
+          </Text>
+        </Button>
+      )}
     </Box>
   );
 }

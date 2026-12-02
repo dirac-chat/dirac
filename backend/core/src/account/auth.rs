@@ -522,7 +522,12 @@ impl Inner {
         if server.is_empty() {
             return Err(BackendError::bad_request("no homeserver given"));
         }
-        let probe = Client::builder().server_name_or_homeserver_url(server);
+        // Someone waits on the login screen for this. A homeserver that
+        // limits it (Continuwuity limits asking how to log in, with no time
+        // given) is answered at once, as a login is.
+        let probe = Client::builder()
+            .server_name_or_homeserver_url(server)
+            .request_config(at_once());
         #[cfg(not(target_family = "wasm"))]
         let probe = match self.host.proxy() {
             Some(proxy) => probe.proxy(proxy),
@@ -1503,6 +1508,46 @@ mod tests {
             self.0.lock().unwrap().push(format!("release {slot}"));
             Ok(())
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limited_lookup_answers_at_once() {
+        // Continuwuity limits asking how to log in, and says no time.
+        let homeserver = fake::homeserver(|received| {
+            if received.method == "GET" && received.path == "/_matrix/client/v3/login" {
+                return (
+                    429,
+                    json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Rate limit exceeded." }),
+                );
+            }
+            fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-limited-{}", crate::util::random_id()));
+        let account = AccountBackend::new(
+            Arc::new(DirHost::new(&dir, "Dirac test")),
+            "slot",
+            Arc::new(Recorded::default()),
+        );
+        let looked_up = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            account
+                .inner
+                .discover(DiscoverParams { server: homeserver }),
+        )
+        .await
+        .expect("the lookup waited out the limit");
+        let matrix = looked_up
+            .expect_err("a limit is an error")
+            .matrix
+            .expect("the homeserver's error");
+        assert_eq!(
+            (matrix.status, matrix.errcode.as_str()),
+            (429, "M_LIMIT_EXCEEDED")
+        );
+        assert_eq!(matrix.retry_after_ms, None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

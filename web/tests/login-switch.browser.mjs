@@ -1,7 +1,8 @@
 // A login that switches to an account this device has signed in already,
 // where the switch itself fails: the password form says why and is usable
-// again, instead of staying behind its spinner. Needs no homeserver: the
-// harness plays the backend.
+// again, instead of staying behind its spinner. And a homeserver that limits
+// being looked up: the page says so at once and looks it up again on Try
+// Again. Needs no homeserver: the harness plays the backend.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -39,8 +40,29 @@ try {
   await page.getByRole('button', { name: 'Login' }).click({ trial: true, timeout: 5_000 });
   await page.locator('input[name="passwordInput"]').fill('another try', { timeout: 5_000 });
 
+  const lookup = await browser.newPage();
+  lookup.on('pageerror', (error) => errors.push(error.message));
+  await lookup.goto(`${base}/tests/login-switch.html?view=lookup`);
+  await lookup
+    .getByText('The homeserver is limiting requests right now.')
+    .waitFor({ timeout: 10_000 });
+  await lookup.getByRole('button', { name: 'Try Again' }).click();
+  await lookup.getByText('The homeserver was found.').waitFor({ timeout: 10_000 });
+  assert.deepEqual(await lookup.evaluate(() => window.loginHarness.sent), [
+    'accounts.beginLogin',
+    'auth.discover',
+    'auth.discover',
+  ]);
+
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ browser: browserName, switchRefused: true, formUsable: true }));
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      switchRefused: true,
+      formUsable: true,
+      limitedLookup: true,
+    })
+  );
 } finally {
   await browser.close();
 }

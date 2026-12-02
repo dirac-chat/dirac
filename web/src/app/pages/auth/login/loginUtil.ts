@@ -164,7 +164,10 @@ export const loginWithPassword = async (
       let info: ServerInfo;
       try {
         info = await backend.client.request('auth.discover', { server: otherServer }, account);
-      } catch {
+      } catch (error) {
+        if (error instanceof BackendError && error.matrix?.status === 429) {
+          throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);
+        }
         throw new LoginFailure(LoginError.InvalidServer);
       }
       if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);

@@ -6,6 +6,7 @@ import { useAuthServer } from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
 import { pendingAccount } from './login/loginUtil';
+import { tryAgainIn } from './tryAgainIn';
 
 /**
  * Has the backend look up the picked homeserver, on the pending account the
@@ -30,7 +31,22 @@ export function ServerInfoLoader({ children }: { children: ReactNode }) {
   }, [discover]);
 
   if (state.status === AsyncStatus.Error) {
-    const notFound = state.error instanceof BackendError && state.error.code === 'not_found';
+    const { error } = state;
+    // A homeserver that limits how often it is asked (Continuwuity limits
+    // asking how to log in): said at once, with a way to ask again.
+    if (error instanceof BackendError && error.matrix?.status === 429) {
+      return (
+        <AuthLayoutError
+          message={`The homeserver is limiting requests right now. ${tryAgainIn(
+            error.matrix.retryAfterMs
+          )}`}
+          onRetry={() => {
+            discover().catch(() => undefined);
+          }}
+        />
+      );
+    }
+    const notFound = error instanceof BackendError && error.code === 'not_found';
     return (
       <AuthLayoutError
         message={
