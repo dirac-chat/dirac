@@ -174,6 +174,14 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
         return Ok(());
     }
 
+    // The installer closes the app on Windows: ask before it runs. Declined,
+    // the update is offered again at the next start.
+    #[cfg(target_os = "windows")]
+    if desktop::sends_in_hand(&app) && !desktop::confirm_losing_sends(&app, desktop::Leave::Restart)
+    {
+        return Ok(());
+    }
+
     update
         .download_and_install(
             |chunk_length, content_length| {
@@ -190,5 +198,10 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
         return Ok(());
     }
 
+    // Declined, the update takes effect at the next start.
+    if desktop::sends_in_hand(&app) && !desktop::confirm_losing_sends(&app, desktop::Leave::Restart)
+    {
+        return Ok(());
+    }
     app.restart();
 }

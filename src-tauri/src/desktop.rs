@@ -31,6 +31,7 @@ const TRAY_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_QUIT_LABEL: &str = "Quit";
 const PROMPT_QUIT_ANYWAY_LABEL: &str = "Quit anyway";
+const PROMPT_RESTART_ANYWAY_LABEL: &str = "Restart anyway";
 const PROMPT_CANCEL_LABEL: &str = "Cancel";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,9 +167,7 @@ pub fn set_calls_disabled(
 
 #[tauri::command]
 pub fn restart_app(app: AppHandle, state: State<'_, DesktopState>) {
-    // Mark as quitting so the close-to-tray handler lets the window die.
-    state.is_quitting.store(true, Ordering::SeqCst);
-    app.restart();
+    request_app_leave(&app, &state, Leave::Restart);
 }
 
 #[tauri::command]
@@ -271,7 +270,7 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if event.id() == TRAY_QUIT_ID {
-        request_app_exit(app, &state);
+        request_app_leave(app, &state, Leave::Quit);
     }
 }
 
@@ -283,8 +282,8 @@ fn disable_proxy_and_restart(app: &AppHandle, state: &DesktopState) -> tauri::Re
     update_settings(app, state, |settings| {
         settings.proxy_url = None;
     })?;
-    state.is_quitting.store(true, Ordering::SeqCst);
-    app.restart()
+    request_app_leave(app, state, Leave::Restart);
+    Ok(())
 }
 
 pub fn handle_tray_icon_event(app: &AppHandle, event: TrayIconEvent) {
@@ -334,7 +333,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         };
 
         if !close_to_tray_enabled {
-            request_app_exit(window.app_handle(), &state);
+            request_app_leave(window.app_handle(), &state, Leave::Quit);
             return;
         }
 
@@ -395,7 +394,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         eprintln!("failed to persist close warning state: {err}");
                     }
 
-                    request_app_exit(&app, &state);
+                    request_app_leave(&app, &state, Leave::Quit);
                 }
                 _ => {}
             }
@@ -414,9 +413,18 @@ fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
     }
 }
 
-fn request_app_exit(app: &AppHandle, state: &DesktopState) {
+/// Quitting, or restarting (a new proxy, an installed update).
+#[derive(Clone, Copy)]
+pub enum Leave {
+    Quit,
+    Restart,
+}
+
+/// Quits or restarts, after asking when that would lose a message the web
+/// client is still preparing.
+fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
     if !state.sends_in_hand.load(Ordering::SeqCst) {
-        exit_app(app, state);
+        leave_app(app, state, leave);
         return;
     }
     if state
@@ -428,36 +436,64 @@ fn request_app_exit(app: &AppHandle, state: &DesktopState) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let quit = app
-            .dialog()
-            .message(
-                "Dirac is still preparing a message to send. If you quit now, the message is lost.",
-            )
-            .title("Quit before the message is sent?")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                PROMPT_QUIT_ANYWAY_LABEL.to_string(),
-                PROMPT_CANCEL_LABEL.to_string(),
-            ))
-            .blocking_show_with_result();
+        let confirmed = confirm_losing_sends(&app, leave);
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
         state.quit_prompt_open.store(false, Ordering::SeqCst);
-        let quit = match quit {
-            MessageDialogResult::Ok | MessageDialogResult::Yes => true,
-            MessageDialogResult::Custom(choice) => choice == PROMPT_QUIT_ANYWAY_LABEL,
-            _ => false,
-        };
-        if quit {
-            exit_app(&app, &state);
+        if confirmed {
+            leave_app(&app, &state, leave);
         }
     });
 }
 
-fn exit_app(app: &AppHandle, state: &DesktopState) {
+/// Whether quitting or restarting now would lose a message the web client is
+/// still preparing.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub fn sends_in_hand(app: &AppHandle) -> bool {
+    app.try_state::<DesktopState>()
+        .is_some_and(|state| state.sends_in_hand.load(Ordering::SeqCst))
+}
+
+/// Asks whether to quit or restart although a message being prepared is then
+/// lost. Blocks until answered: never on the main thread.
+pub fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
+    let (title, message, confirm) = match leave {
+        Leave::Quit => (
+            "Quit before the message is sent?",
+            "Dirac is still preparing a message to send. If you quit now, the message is lost.",
+            PROMPT_QUIT_ANYWAY_LABEL,
+        ),
+        Leave::Restart => (
+            "Restart before the message is sent?",
+            "Dirac is still preparing a message to send. If you restart now, the message is lost.",
+            PROMPT_RESTART_ANYWAY_LABEL,
+        ),
+    };
+    let answer = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            confirm.to_string(),
+            PROMPT_CANCEL_LABEL.to_string(),
+        ))
+        .blocking_show_with_result();
+    match answer {
+        MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+        MessageDialogResult::Custom(choice) => choice == confirm,
+        _ => false,
+    }
+}
+
+fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
+    // Marked first, so that the close-to-tray handler lets the window go.
     state.is_quitting.store(true, Ordering::SeqCst);
-    app.exit(0);
+    match leave {
+        Leave::Quit => app.exit(0),
+        Leave::Restart => app.restart(),
+    }
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
