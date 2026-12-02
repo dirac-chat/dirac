@@ -16,13 +16,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dirac_core::{
-    Backend, Within,
+    Backend, Budget, Within,
     protocol::{BackendError, ErrorCode},
 };
 use matrix_sdk::{
@@ -99,6 +99,18 @@ const HELD_LIMIT: Option<u64> = if cfg!(target_os = "android") {
 } else {
     None
 };
+/// The most of a thumbnail read where memory is short: what the homeserver
+/// makes is small, and anything larger is refused as too large.
+const THUMBNAIL_LIMIT: Option<u64> = if cfg!(target_os = "android") {
+    Some(16 * 1024 * 1024)
+} else {
+    None
+};
+/// What every file read whole into memory may take together where memory
+/// is short: one held file's worth. A video opened while another still
+/// comes (a gallery of large videos) waits for it, instead of both being
+/// held at once beside the latest one kept ([`Cache`]).
+static HELD_BUDGET: LazyLock<Option<Budget>> = LazyLock::new(|| HELD_LIMIT.map(Budget::new));
 
 type Body = Arc<Vec<u8>>;
 
@@ -733,16 +745,17 @@ pub(crate) async fn respond(
     let queued = queued_media(&media.request.source);
     // Where memory is short, a file is read only up to what may be held of
     // it, and refused as too large beyond that.
-    let cap = if queued || !matches!(media.request.format, MediaFormat::File) {
-        None
-    } else {
-        held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT)
-    };
+    let cap = cap_for(
+        queued,
+        &media.request.format,
+        held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT),
+        THUMBNAIL_LIMIT,
+    );
     let fetch = || async {
         let failed = |error: BackendError| Failed::Status(failure_status(&error), error.message);
         match cap {
             Some(cap) => match backend
-                .media_content_within(&media.account, &media.request, cap)
+                .media_content_within(&media.account, &media.request, cap, HELD_BUDGET.as_ref())
                 .await
             {
                 Ok(Within::Body(body)) => Ok(Arc::new(body)),
@@ -821,6 +834,22 @@ fn held_limit(
     }
 }
 
+/// The most of a body read for a request: `file` (from [`held_limit`]) for
+/// a file, `thumbnail` for a thumbnail, and nothing for a file the send
+/// queue holds, which is on this device already.
+fn cap_for(
+    queued: bool,
+    format: &MediaFormat,
+    file: Option<u64>,
+    thumbnail: Option<u64>,
+) -> Option<u64> {
+    match format {
+        _ if queued => None,
+        MediaFormat::File => file,
+        MediaFormat::Thumbnail(_) => thumbnail,
+    }
+}
+
 /// Whether a request for a body of `len` bytes is refused for asking for it
 /// whole where answers must stay below `limit` ([`WHOLE_LIMIT`]).
 fn refuses_whole(head: bool, range: Option<&str>, len: usize, limit: Option<usize>) -> bool {
@@ -856,7 +885,27 @@ mod tests {
         assert_eq!(held_limit(false, None, None, None), None);
         assert_eq!(held_limit(false, Some("bytes=0-"), None, None), None);
         assert_eq!(HELD_LIMIT.is_some(), cfg!(target_os = "android"));
+        assert_eq!(THUMBNAIL_LIMIT.is_some(), HELD_LIMIT.is_some());
+        assert_eq!(HELD_BUDGET.is_some(), HELD_LIMIT.is_some());
         assert!(HELD_LIMIT.is_none_or(|held| held > ASSEMBLED_LIMIT));
+    }
+
+    #[test]
+    fn a_thumbnail_is_read_no_further_than_its_own_limit() {
+        let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+            UInt::from(96u32),
+            UInt::from(96u32),
+        ));
+        assert_eq!(cap_for(false, &thumbnail, Some(256), Some(16)), Some(16));
+        assert_eq!(
+            cap_for(false, &MediaFormat::File, Some(256), Some(16)),
+            Some(256)
+        );
+        // The send queue's file is on this device.
+        assert_eq!(cap_for(true, &thumbnail, Some(256), Some(16)), None);
+        assert_eq!(cap_for(true, &MediaFormat::File, Some(256), Some(16)), None);
+        // Elsewhere nothing limits either.
+        assert_eq!(cap_for(false, &thumbnail, None, None), None);
     }
 
     #[test]

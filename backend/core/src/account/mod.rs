@@ -9,7 +9,7 @@ mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
 #[cfg(not(target_family = "wasm"))]
-pub use download::{MediaDownload, Session, Within};
+pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
 mod feed;
@@ -433,11 +433,12 @@ impl AccountBackend {
         &self,
         request: &matrix_sdk::media::MediaRequestParameters,
         limit: u64,
+        budget: Option<&Budget>,
     ) -> Result<download::Within> {
         self.inner
             .active()
             .await?
-            .media_content_within(request, limit)
+            .media_content_within(request, limit, budget)
             .await
     }
 
