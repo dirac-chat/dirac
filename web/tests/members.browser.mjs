@@ -30,7 +30,7 @@ const presenceRequests = [];
 let appHomeserver = '';
 const proxy = http.createServer((request, response) => {
   if (/\/_matrix\/client\/[^/]+\/presence\//.test(request.url)) {
-    presenceRequests.push({ method: request.method, at: Date.now() });
+    presenceRequests.push({ method: request.method, url: request.url, at: Date.now() });
   }
   const target = new URL(request.url, homeserver);
   // A homeserver that names its address in `.well-known` would send the app
@@ -208,8 +208,21 @@ const run = async (page) => {
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
       document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
-  const requestsSince = (since, method) =>
-    presenceRequests.filter((request) => request.at >= since && request.method === method).length;
+  const requestsSince = (since, method, about) =>
+    presenceRequests.filter(
+      (request) =>
+        request.at >= since &&
+        request.method === method &&
+        (!about || request.url.includes(encodeURIComponent(about)) || request.url.includes(about))
+    ).length;
+  const othersSince = (since) =>
+    presenceRequests.filter(
+      (request) =>
+        request.at >= since &&
+        request.method === 'GET' &&
+        !request.url.includes(encodeURIComponent(me.userId)) &&
+        !request.url.includes(me.userId)
+    ).length;
   assert.ok(requestsSince(0, 'GET') > 0, 'the presence checks are seen');
   await setHidden(true);
   await new Promise((resolve) => {
@@ -224,7 +237,10 @@ const run = async (page) => {
   await new Promise((resolve) => {
     setTimeout(resolve, 20_000);
   });
-  assert.equal(requestsSince(hiddenFrom, 'GET'), 0, 'presence checks while hidden');
+  // Nobody else is asked about; the account's own status is read once,
+  // to keep it, before offline is told.
+  assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
+  assert.ok(requestsSince(hiddenFrom, 'GET', me.userId) <= 1, 'own presence read while hidden');
   assert.ok(requestsSince(hiddenFrom, 'PUT') <= 1, 'presence told while hidden');
   await setHidden(false);
   await eventually(async () => (await myPresence()) === 'online', PATIENCE);
