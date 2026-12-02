@@ -236,10 +236,10 @@ type AnyFixture = Fixture;
 export type FixtureOf<S extends StreamName> = S extends ValueStream
   ? ValueFixture<S>
   : S extends KeyedStream
-    ? KeyedFixture<S>
-    : S extends ListStream
-      ? ListFixture<S>
-      : never;
+  ? KeyedFixture<S>
+  : S extends ListStream
+  ? ListFixture<S>
+  : never;
 
 const shapeOf = (fixture: AnyFixture): 'value' | 'keyed' | 'list' => {
   if (fixture instanceof ValueFixture) return 'value';
@@ -278,6 +278,9 @@ export class MockBackend {
 
   /** Commands and streams the page asked for that no fixture answers. */
   readonly unhandled: string[] = [];
+
+  /** How many command answers have reached the page. */
+  answered = 0;
 
   /** Files the page staged, by the reference it got. */
   readonly staged = new Map<string, Blob>();
@@ -340,7 +343,9 @@ export class MockBackend {
 
   /** The commands of one kind the page ran, with their parameters. */
   callsOf<M extends CommandName>(method: M): Params<M>[] {
-    return this.calls.filter((call) => call.method === method).map((call) => call.params as Params<M>);
+    return this.calls
+      .filter((call) => call.method === method)
+      .map((call) => call.params as Params<M>);
   }
 
   private key(stream: StreamName, params: unknown, account: string | undefined): string {
@@ -362,7 +367,10 @@ export class MockBackend {
     account: string | null | undefined,
     fixture: F
   ): F {
-    this.fixtures.set(this.key(stream, params, this.accountOf(account)), this.checked(stream, fixture));
+    this.fixtures.set(
+      this.key(stream, params, this.accountOf(account)),
+      this.checked(stream, fixture)
+    );
     return fixture;
   }
 
@@ -456,7 +464,10 @@ export class MockBackend {
 
   /** Sends a message to the page, as a real transport would: later, not now. */
   deliver(down: Down) {
-    setTimeout(() => this.transport.onMessage(down), this.latency);
+    setTimeout(() => {
+      this.transport.onMessage(down);
+      if (down.t === 'res') this.answered += 1;
+    }, this.latency);
   }
 
   private stage(file: Blob): FileRef {
@@ -579,6 +590,7 @@ export function MockBackendProvider({
 export type MockBackendView = {
   calls: () => Call[];
   unhandled: () => string[];
+  answered: () => number;
 };
 
 /** Lets the suite read the backend's record from the page. */
@@ -586,6 +598,7 @@ export const exposeMockBackend = (backend: MockBackend): void => {
   const view: MockBackendView = {
     calls: () => JSON.parse(JSON.stringify(backend.calls)),
     unhandled: () => backend.unhandled.slice(),
+    answered: () => backend.answered,
   };
   Object.assign(window, { mockBackend: view });
 };

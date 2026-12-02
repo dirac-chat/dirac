@@ -46,6 +46,7 @@ declare global {
     mockBackend: {
       calls(): { method: string; params: unknown; account: string | undefined }[];
       unhandled(): string[];
+      answered(): number;
     };
     native: any;
     packManagement: any;

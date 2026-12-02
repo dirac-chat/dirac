@@ -10,6 +10,12 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  /** What one document left behind: no page error, nothing the mock did not answer. */
+  const clean = async (where) => {
+    assert.deepEqual(errors, [], where);
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), [], where);
+  };
+  const committed = () => page.evaluate(() => window.messageEditTests.committed());
 
   // Opening an edit while the room composer is mounted and empty. Editors used
   // to share one empty-paragraph object, so each claimed it from the other and
@@ -32,8 +38,7 @@ try {
   await inlineEditor.waitFor();
   assert.equal(await inlineEditor.innerText(), 'Original message');
   assert.equal(await composer.innerText(), 'Composer draft');
-  assert.deepEqual(errors, []);
-  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  await clean('beside the composer');
 
   // Saving a message whose send is still pending edits it at once: the
   // backend edits the queued send, so the UI does not wait for the echo.
@@ -44,8 +49,10 @@ try {
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   assert.equal(await editor.getAttribute('contenteditable'), 'false');
   // The echo becoming the remote event while the save runs does not reseed
-  // the editor or stop the save.
+  // the editor or stop the save, once the remote item has reached it.
+  assert.equal((await committed()).eventId, null);
   await page.evaluate(() => window.messageEditTests.acknowledge());
+  await page.waitForFunction(() => window.messageEditTests.committed().eventId === '$original');
   assert.equal(await editor.getAttribute('contenteditable'), 'false');
   assert.equal(await editor.innerText(), 'Revised message');
   await page.evaluate(() => window.messageEditTests.fail());
@@ -54,12 +61,18 @@ try {
   assert.equal(await editor.innerText(), 'Revised message');
 
   // A replacement item object for the same message must not reseed Slate.
+  const before = (await committed()).objects;
   await page.evaluate(() => window.messageEditTests.rerender());
-  await page.waitForTimeout(100);
+  await page.waitForFunction(
+    (objects) => window.messageEditTests.committed().objects === objects + 1,
+    before
+  );
   assert.equal(await editor.innerText(), 'Revised message');
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 2);
-  const sends = await page.evaluate(() => window.messageEditTests.snapshot().sends);
+  const { sends, sentWith } = await page.evaluate(() => window.messageEditTests.snapshot());
+  // The first save went out with the local echo, the retry with the remote item.
+  assert.deepEqual(sentWith, [null, '$original']);
   for (const edit of sends) {
     assert.equal(edit.roomId, '!edits:example.org');
     assert.deepEqual(edit.focus, { t: 'live' });
@@ -73,18 +86,27 @@ try {
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
 
-  // Cancel while a save runs closes the editor; the answer that arrives
-  // afterwards changes nothing.
+  await clean('saving and retrying');
+
+  // Cancel while a save runs closes the editor; a failure that arrives
+  // afterwards shows nothing and opens nothing.
   await page.reload();
-  await editor.fill('Cancelled edit');
+  await editor.fill('Canceled edit');
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   await page.getByText('Cancel', { exact: true }).click();
   await editor.waitFor({ state: 'detached' });
-  await page.evaluate(() => window.messageEditTests.succeed());
-  await page.waitForTimeout(100);
-  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().open), false);
+  const answered = await page.evaluate(() => window.mockBackend.answered());
+  await page.evaluate(() => window.messageEditTests.fail());
+  await page.waitForFunction((count) => window.mockBackend.answered() > count, answered);
+  // Let the page handle the answer before reading what it shows.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)))
+  );
+  assert.equal(await page.getByText('Failed to save edit', { exact: true }).count(), 0);
+  assert.equal(await editor.count(), 0);
   assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 1);
+  await clean('canceling a save');
 
   // Toolbar actions mutate Slate directly, even when Editable is read-only.
   await page.reload();
@@ -111,8 +133,7 @@ try {
   assert.match(laterSends[1].content.formatted_body, /<blockquote>/);
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
-  assert.deepEqual(errors, []);
-  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  await clean('formatting during a save');
   console.log(
     'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel, and formatting during a save passed.'
   );

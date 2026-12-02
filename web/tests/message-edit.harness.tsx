@@ -36,15 +36,23 @@ const echo = eventItem({
 const timelineParams = { roomId, focus, showHidden: false };
 const timeline = backend.list('timeline', timelineParams, [echo]);
 
+type EventTimelineItem = Extract<TimelineItem, { kind: 'event' }>;
+const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind === 'event';
+
+// The item as React last committed it, and how many item objects it has
+// committed: a suite waits for a change to reach the editor before it
+// checks that the change left the draft alone.
+const committed: { item?: EventTimelineItem; objects: number } = { objects: 0 };
+
 const saves: Deferred<null>[] = [];
+// The event ID of the committed item when each save was sent.
+const sentWith: (string | null)[] = [];
 backend.handle('timeline.edit', () => {
   const save = deferred<null>();
   saves.push(save);
+  sentWith.push(committed.item?.eventId ?? null);
   return save.promise;
 });
-
-type EventTimelineItem = Extract<TimelineItem, { kind: 'event' }>;
-const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind === 'event';
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
@@ -68,6 +76,12 @@ function Harness() {
   const item = items.find(isEvent);
   const [open, setOpen] = useState(!withComposer);
   useEffect(() => {
+    if (item && item !== committed.item) {
+      committed.item = item;
+      committed.objects += 1;
+    }
+  }, [item]);
+  useEffect(() => {
     Object.assign(window, {
       messageEditTests: {
         /** The echo reaches the server: the item gets its event ID. */
@@ -82,11 +96,11 @@ function Harness() {
           const current = timeline.items().find(isEvent);
           if (current) timeline.replace(current.id, { ...current });
         },
-        fail: () =>
-          saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
+        fail: () => saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
         succeed: () => saves.shift()?.resolve(null),
         open: () => setOpen(true),
-        snapshot: () => ({ sends: backend.callsOf('timeline.edit'), open }),
+        snapshot: () => ({ sends: backend.callsOf('timeline.edit'), sentWith, open }),
+        committed: () => ({ eventId: committed.item?.eventId ?? null, objects: committed.objects }),
       },
     });
   }, [open]);
