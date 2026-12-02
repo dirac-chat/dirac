@@ -4,7 +4,9 @@
 // generates.
 
 export class Worker {
-  static start(name: string): Promise<Worker>;
+  static start(name: string, build: string): Promise<Worker>;
+
+  shutdown(): Promise<void>;
 
   connect(id: number, send: (down: unknown) => void): void;
 
