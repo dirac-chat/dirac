@@ -38,3 +38,21 @@ test('a single space is the answer, known or not', () => {
   assert.equal(guessBestParent('!unknown', ['!far'], detailsOf), '!far');
   assert.equal(guessBestParent('!unknown', ['!north', '!south'], detailsOf), undefined);
 });
+
+test('a level written as a string counts as its number', () => {
+  const legacy = (roomId: string) =>
+    ((
+      {
+        '!dock': {
+          creators: ['@ann:example.org'],
+          powerLevels: { users: { '@bo:example.org': '50' } },
+        },
+        '!north': { creators: ['@cy:example.org'], powerLevels: {} },
+        '!south': {
+          creators: ['@cy:example.org'],
+          powerLevels: { users: { '@bo:example.org': '100' } },
+        },
+      } as Record<string, unknown>
+    )[roomId] as never);
+  assert.equal(guessBestParent('!dock', ['!north', '!south'], legacy), '!south');
+});

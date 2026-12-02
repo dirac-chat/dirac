@@ -13,7 +13,9 @@ const prominent = (details: PeopleOf | undefined): Set<string> => {
     | undefined;
   const usersDefault = typeof levels?.users_default === 'number' ? levels.users_default : 0;
   Object.entries(levels?.users ?? {}).forEach(([userId, level]) => {
-    if (typeof level === 'number' && level > usersDefault) people.add(userId);
+    // Rooms from older servers may carry a level as a string ("50"), which
+    // counts as the number it spells.
+    if (Number(level) > usersDefault) people.add(userId);
   });
   return people;
 };
