@@ -610,6 +610,39 @@ const run = async () => {
   );
   assert.match(copyLeft, /gone/);
   await phone.shell(`rm ${sharedPath}`);
+
+  // Another app cannot have the app's own files shared out of it: the share
+  // target reads a stream with the app's rights, so a file:// address into
+  // its data, or an address of its own file provider, is refused.
+  const dataDir = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 14 })
+  );
+  // eslint-disable-next-line no-restricted-syntax
+  for (const stream of [
+    `file://${dataDir}/backend/values/registry.json`,
+    `content://${pkg}.fileprovider/my_cache_images/downloads`,
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await phone.shell('logcat -c');
+    // eslint-disable-next-line no-await-in-loop
+    await phone.shell(
+      `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
+    );
+    // eslint-disable-next-line no-await-in-loop
+    const enqueued = await eventually(async () => {
+      const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+      return /enqueue share: .*refused=\d+/.test(log) && log;
+    });
+    assert.match(enqueued, /items=0 refused=1/, stream);
+    // Long enough for a page that drained a share to have copied it.
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3000);
+    });
+    // eslint-disable-next-line no-await-in-loop
+    const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+    assert.doesNotMatch(after, /copyShare: copied/, stream);
+  }
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);

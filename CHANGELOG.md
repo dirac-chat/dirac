@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Changes in a space's lobby (orders, Suggested, Remove and Add Existing) start from what the homeserver has at that moment, so they keep what another admin changed meanwhile and do not bring back a room another admin removed. Remove says when it fails. Add Existing keeps the rooms it could not add selected, so you can try again, and names them.
 - When the homeserver asks the lobby to slow down while it saves orders, moves a room or adds existing rooms, it waits at most a minute each time, and no longer waits after the last change.
 - A room or space created inside a space always names a server in its link to that space. If the room is created but the space does not take it, the form says so and offers to add it to the space again, instead of leaving it outside the space; if the form was closed meanwhile, the space's lobby does.
+- On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers.
 
 ## [v1.9.3] - 2026-10-02
 

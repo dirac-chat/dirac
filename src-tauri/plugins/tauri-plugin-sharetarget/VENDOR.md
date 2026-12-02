@@ -22,6 +22,11 @@ changes that are specific to dirac and that we want under our own build:
   multi-file shares (`EXTRA_STREAM` as a `Uri` list).
 - **Per-item metadata.** Each shared stream is resolved to `{ uri, name, mime }`
   via the ContentResolver, returned as an `items` array (was a single `stream`).
+- **Only other apps' content.** A stream is read with the app's own rights,
+  so a `file://` address or a `content://` address of one of the app's own
+  providers would hand over the app's private files (sessions, keys) for the
+  user to send. Such streams are refused when the share arrives; a share left
+  with nothing is dropped.
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
   package; the (small) JS bridge lives in the web client at
   `web/src/app/utils/shareTarget.ts`.

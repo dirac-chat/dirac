@@ -1,8 +1,10 @@
 package app.tauri.sharetarget
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -212,12 +214,19 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         val items = JSArray()
+        val context = activity.applicationContext
+        var refused = 0
         for (uri in extractStreamUris(intent)) {
-            items.put(uriToItem(activity.applicationContext, uri))
+            if (mayRead(context, uri)) {
+                items.put(uriToItem(context, uri))
+            } else {
+                refused++
+            }
         }
         payload.put("items", items)
 
-        Log.i(TAG, "enqueue share: action=$action items=${items.length()} hasText=${text != null}")
+        Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=$refused hasText=${text != null}")
+        if (items.length() == 0 && text.isNullOrEmpty()) return false
 
         synchronized(shareQueue) { shareQueue.add(payload) }
         return true
@@ -244,6 +253,34 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             }
             else -> emptyList()
         }
+    }
+
+    /**
+     * Whether a shared stream is another app's content, which alone may be
+     * read. The app opens a stream with its own rights, so a `file://`
+     * address, or a `content://` one of the app's own providers, would let
+     * the app that shares hand over the app's private files (its accounts'
+     * sessions and keys) for the user to send without knowing it.
+     */
+    private fun mayRead(context: Context, uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val authority = uri.authority ?: return false
+        return authority !in ownAuthorities(context)
+    }
+
+    private fun ownAuthorities(context: Context): Set<String> {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PROVIDERS)
+        }
+        return info.providers.orEmpty()
+            .flatMap { it.authority?.split(';').orEmpty() }
+            .toSet()
     }
 
     private fun uriToItem(context: Context, uri: Uri): JSObject {
