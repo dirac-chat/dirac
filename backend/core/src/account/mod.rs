@@ -878,6 +878,9 @@ impl Inner {
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
                 Subscribe::RoomEventsStream(_) => active.room_events_stream(emitter).await,
                 Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
+                Subscribe::UserVerificationStream(p) => {
+                    active.user_verification_stream(p, emitter).await
+                }
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

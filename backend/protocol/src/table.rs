@@ -463,6 +463,10 @@ streams! {
     /// user, that is under way, or the last one; `null` when there has been
     /// none.
     "verification" => VerificationStream(Empty) -> Shape::Value, Option<Verification>, Account;
+    /// Whether the account vouches for a user, as `user.verification` reads
+    /// it, again whenever the user's identity or the account's own changes,
+    /// and when a verification is done.
+    "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
     /// What the latest sync brought for an encrypted room, decrypted; `null`
     /// before the first. Not a state to look at: each snapshot is a delivery.
     "roomEvents" => RoomEventsStream(Empty) -> Shape::Value, Option<RoomEvents>, Account;

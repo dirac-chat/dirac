@@ -7,7 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Added
 
 - Importing encryption keys from a file says how many new keys it brought.
-- Verify other users from their profile, and answer the verification requests they send you, by comparing emoji. Requests from other users used to go unanswered. A request sent in a direct chat before you joined it reaches you too, also when its keys arrive late, and one already cancelled or finished there does not.
+- Verify other users from their profile, and answer the verification requests they send you, by comparing emoji. Requests from other users used to go unanswered. A request sent in a direct chat before you joined it reaches you too, also when its keys arrive late, and one already cancelled or finished there does not. Whether a profile shows a user as verified stays up to date, also when either of you resets device verification.
 - Verify a device, or another user, by scanning a QR code: one side shows a code and the other scans it with its camera, instead of comparing emoji. On Android, Dirac asks for the camera only when you scan. The camera goes off as soon as the scanner closes or fails. On macOS, Dirac says what it needs the camera for when it first asks.
 - Settings > Devices can give your recovery a new Recovery Key, which replaces the old key and passphrase once you have saved it, or turn recovery off, which deletes your encryption backup from the server. Until you confirm that you saved the new key, or if Dirac closes before you do, your old key keeps working.
 - The emoji picker offers the emoji added in recent Unicode versions, such as the face with bags under eyes, the fingerprint and the orca. They show as your device's emoji font draws them.

@@ -55,6 +55,7 @@ use super::Active;
 use crate::{
     conn::Emitter,
     error::{Context, Result},
+    util::boxed,
 };
 
 /// Names the device on the other side. The SDK's device type is not
@@ -1047,6 +1048,61 @@ impl Active {
             .map_err(|error| BackendError::internal(format!("asking the user: {error}")))?;
         self.verifications.follow(request, false, params.can_scan);
         Ok(())
+    }
+
+    /// Whether the account vouches for a user's identity, read again
+    /// whenever the user's identity or the account's own changes, and when a
+    /// verification is done: the signature it puts on the identity may come
+    /// back from the homeserver after that.
+    pub(super) async fn user_verification_stream(
+        &self,
+        params: UserParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        let user_id = self.other_user(&params.user_id)?;
+        let own = self.user_id.clone();
+        let identities = self
+            .client
+            .encryption()
+            .user_identities_stream()
+            .await
+            .map_err(|error| {
+                BackendError::internal(format!("following the users' identities: {error}"))
+            })?
+            .filter(move |update| {
+                let touched = |id| update.new.contains_key(id) || update.changed.contains_key(id);
+                future::ready(touched(&user_id) || touched(&own))
+            })
+            .map(|_| ());
+        let done = stream::unfold(
+            self.verifications.state.subscribe(),
+            |mut state| async move {
+                state.changed().await.ok()?;
+                let done = state
+                    .borrow_and_update()
+                    .as_ref()
+                    .is_some_and(|flow| flow.phase == VerificationPhase::Done);
+                Some((done, state))
+            },
+        )
+        .filter(|done| future::ready(*done))
+        .map(|_| ());
+        let mut changes = stream::select(boxed(identities), boxed(done));
+        let mut last = None;
+        loop {
+            let value = self
+                .user_verification(UserParams {
+                    user_id: params.user_id.clone(),
+                })
+                .await?;
+            if last.as_ref() != Some(&value) {
+                emitter.snap(&value);
+                last = Some(value);
+            }
+            if changes.next().await.is_none() {
+                return Ok(());
+            }
+        }
     }
 
     /// Whether the account vouches for a user's identity.

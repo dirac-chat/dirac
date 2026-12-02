@@ -1,30 +1,19 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback } from 'react';
 import { Chip, Icon, Icons, Spinner, Text } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
-import { UserVerification } from '../../../backend/protocol.gen';
 import { hasCamera } from '../../features/verification/qr';
 
 /**
  * Whether the account vouches for a user, and a way to verify them: the
- * verification dialog takes over once asked.
+ * verification dialog takes over once asked. It follows the identities as
+ * they change: after a verification, and after either side resets its
+ * identity.
  */
 export function VerifyChip({ userId }: { userId: string }) {
   const account = useAccount();
   const command = useCommand();
-  const verification = useStreamValue('verification', {}, account) ?? undefined;
-
-  const [state, load] = useAsyncCallback<UserVerification, unknown, []>(
-    useCallback(() => command('user.verification', { userId }), [command, userId])
-  );
-  // Read again when a verification with this user is done.
-  const doneWithUser =
-    verification?.otherUserId === userId && verification.phase === 'done'
-      ? verification.flowId
-      : undefined;
-  useEffect(() => {
-    load().catch(() => undefined);
-  }, [load, doneWithUser]);
+  const state = useStreamValue('userVerification', { userId }, account);
 
   const [askState, ask] = useAsyncCallback(
     useCallback(
@@ -34,8 +23,8 @@ export function VerifyChip({ userId }: { userId: string }) {
   );
   const asking = askState.status === AsyncStatus.Loading;
 
-  if (state.status !== AsyncStatus.Success || !state.data.hasIdentity) return null;
-  if (state.data.verified) {
+  if (!state?.hasIdentity) return null;
+  if (state.verified) {
     return (
       <Chip
         variant="Success"

@@ -634,6 +634,24 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         .request::<p::UserVerificationOf>(Some(alice), of(bob))
         .await;
     assert!(before.has_identity && !before.verified, "{before:?}");
+    // Each side follows whether it vouches for the other, as a profile does.
+    let alice_vouches = ui
+        .subscribe::<p::UserVerificationStream>(Some(alice), of(bob))
+        .await;
+    let bob_vouches = ui
+        .subscribe::<p::UserVerificationStream>(Some(bob), of(alice))
+        .await;
+    let vouches = |verified: bool| {
+        move |r: &support::Replica| {
+            (r.value["hasIdentity"] == true && r.value["verified"] == verified).then_some(())
+        }
+    };
+    ui.wait(
+        alice_vouches,
+        "Alice not to vouch for Bob yet",
+        vouches(false),
+    )
+    .await;
 
     let alice_flow = ui
         .subscribe::<p::VerificationStream>(Some(alice), Empty {})
@@ -717,21 +735,23 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         "the verification took {took:?}"
     );
 
-    // Each side signs the other's identity once it is done.
+    // Each side signs the other's identity once it is done, and the stream
+    // of each follows without being asked again.
+    ui.wait(alice_vouches, "Alice to vouch for Bob", vouches(true))
+        .await;
+    ui.wait(bob_vouches, "Bob to vouch for Alice", vouches(true))
+        .await;
     for (me, other) in [(alice, bob), (bob, alice)] {
-        let mut tries = 0;
-        loop {
-            let after = ui
-                .request::<p::UserVerificationOf>(Some(me), of(other))
-                .await;
-            if after.has_identity && after.verified {
-                break;
-            }
-            tries += 1;
-            assert!(tries < 60, "{me} does not vouch for {other}: {after:?}");
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
+        let after = ui
+            .request::<p::UserVerificationOf>(Some(me), of(other))
+            .await;
+        assert!(
+            after.has_identity && after.verified,
+            "{me} does not vouch for {other}: {after:?}"
+        );
     }
+    ui.unsubscribe(alice_vouches);
+    ui.unsubscribe(bob_vouches);
 }
 
 #[tokio::test(flavor = "multi_thread")]
