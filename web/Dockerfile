@@ -1,5 +1,7 @@
 # Self-hosting image: builds the web client and serves it with nginx on port 80.
-# Build it from this directory:
+# The client needs the backend package in backend-pkg/, which this image does
+# not build: run `npm run backend:web` in the repository root first, then
+# build the image from this directory:
 #   docker build -t dirac-web .
 
 ## Builder

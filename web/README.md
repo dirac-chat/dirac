@@ -4,7 +4,7 @@ This directory holds Dirac's web client (React, TypeScript, Vite). The desktop a
 
 ## Develop
 
-Run these from `web/`, with the Node.js version in `.nvmrc`:
+Run these from `web/`, with the Node.js version in `.nvmrc`. The client in a browser needs the backend package in `backend-pkg/` first: run `npm run backend:web` in the repository root once, and again after any change in `backend/` (see the [root README](../README.md#build-from-source)).
 
 ```sh
 npm ci              # install dependencies
@@ -18,7 +18,7 @@ The browser suites are described in [tests/README.md](tests/README.md) and the p
 
 ## Self-hosting
 
-Build the client and serve `dist/` as static files, with a fallback to `index.html` for paths that do not match a file. [contrib/](contrib/) has sample server configurations. Serve `.wasm` files as `application/wasm`.
+Build the backend package and the client and serve `dist/` as static files, with a fallback to `index.html` for paths that do not match a file. [contrib/](contrib/) has sample server configurations. Serve `.wasm` files as `application/wasm`.
 
 [config.json](config.json) is the runtime configuration: the app name, the homeserver list and default, the featured rooms and servers, and the router mode. The build copies it into `dist/`, where it can be edited without rebuilding. With `hashRouter.enabled` set to `true`, the default, routes live behind `/#/` and the app also works without the `index.html` fallback.
 
