@@ -1008,6 +1008,8 @@ const run = async () => {
   // page; it shows decrypted all the same.
   await clickText(`[data-room-id="${vault}"] *`, 'Vault');
   await waitFor('[data-testid="room-title"]');
+  // The first encrypted room open on the device asks about link previews.
+  await clickText('button', 'Keep off');
   const blueprint = join(files, 'blueprint.png');
   writeFileSync(blueprint, png(48, [90, 60, 200]));
   await attach(blueprint);

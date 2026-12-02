@@ -451,7 +451,12 @@ export type EventItem = {
  * Stable and unique within the timeline; survives a local echo becoming
  * a remote event.
  */
-id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean,
+id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, 
+/**
+ * Who shared the keys to this event with the user when they invited
+ * them to the room (MSC4268): the event's authenticity rests on them.
+ */
+keyForwarder?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean, 
 /**
  * A push rule highlighted this event for the user.
  */

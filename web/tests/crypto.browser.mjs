@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, say } from './support/homeserver.mjs';
+import { device, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -58,6 +58,7 @@ const newDevice = async () => {
     })
   );
   const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);
@@ -302,6 +303,7 @@ const run = async () => {
     // starts a reset too. It waits while this window is at the password:
     // one reset at a time.
     const twin = await second.context().newPage();
+    await keepLinkPreviewsOff(twin);
     twin.on('pageerror', (error) => errors.push(error.message));
     pages.push(twin);
     await twin.goto(second.url());

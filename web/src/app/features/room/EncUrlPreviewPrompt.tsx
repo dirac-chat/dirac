@@ -1,6 +1,5 @@
 import React, { useCallback } from 'react';
 import { atom, useAtom, useAtomValue } from 'jotai';
-import { Room } from 'matrix-js-sdk';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
@@ -16,7 +15,8 @@ import { syncJoinPromptOpenAtom } from '../../state/syncAcrossDevices';
 const dismissedThisSessionAtom = atom(false);
 
 type EncUrlPreviewPromptProps = {
-  room: Room;
+  /** Whether the room that is open is encrypted. */
+  encrypted: boolean;
 };
 
 /**
@@ -29,7 +29,7 @@ type EncUrlPreviewPromptProps = {
  * makes an explicit choice (here or in Settings → Messages). Mounted in the room
  * timeline; renders nothing for unencrypted rooms or once a choice exists.
  */
-export function EncUrlPreviewPrompt({ room }: EncUrlPreviewPromptProps) {
+export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
   const setEncUrlPreview = useSetSetting(settingsAtom, 'encUrlPreview');
   const [decided, setDecided] = useSetting(settingsAtom, 'encUrlPreviewDecided');
   const [dismissed, setDismissed] = useAtom(dismissedThisSessionAtom);
@@ -40,12 +40,7 @@ export function EncUrlPreviewPrompt({ room }: EncUrlPreviewPromptProps) {
   const mediaPromptOpen = useAtomValue(mediaAutoLoadPromptOpenAtom);
   const syncJoinPromptOpen = useAtomValue(syncJoinPromptOpenAtom);
 
-  const open =
-    room.hasEncryptionStateEvent() &&
-    !decided &&
-    !dismissed &&
-    !mediaPromptOpen &&
-    !syncJoinPromptOpen;
+  const open = encrypted && !decided && !dismissed && !mediaPromptOpen && !syncJoinPromptOpen;
 
   const choose = useCallback(
     (value: boolean) => {

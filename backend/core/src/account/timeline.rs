@@ -576,6 +576,15 @@ impl Active {
             txn_id,
             sender: item.sender().to_string(),
             sender_profile: user_ref(item.sender().as_str(), item.sender_profile()),
+            key_forwarder: item.forwarder().map(|forwarder| {
+                item.forwarder_profile()
+                    .and_then(|profile| user_ref(forwarder.as_str(), profile))
+                    .unwrap_or_else(|| UserRef {
+                        user_id: forwarder.to_string(),
+                        display_name: None,
+                        avatar_url: None,
+                    })
+            }),
             ts: item.timestamp().0.into(),
             is_own: item.is_own(),
             editable: item.is_editable(),
@@ -1600,10 +1609,25 @@ impl Active {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         };
+        let key_forwarder = event
+            .encryption_info()
+            .and_then(|info| info.forwarder.as_ref())
+            .map(|forwarder| forwarder.user_id.clone());
         let content = TimelineItemContent::from_event(room, event).await?;
         let sender_profile = Profile::load(room, &sender)
             .await
             .map(|profile| loaded_user_ref(sender.as_str(), profile));
+        let key_forwarder = match key_forwarder {
+            Some(forwarder) => Some(match Profile::load(room, &forwarder).await {
+                Some(profile) => loaded_user_ref(forwarder.as_str(), profile),
+                None => UserRef {
+                    user_id: forwarder.to_string(),
+                    display_name: None,
+                    avatar_url: None,
+                },
+            }),
+            None => None,
+        };
         let in_reply_to = match reply_to {
             Some(reply_to) => Some(InReplyTo {
                 event_id: reply_to.to_string(),
@@ -1619,6 +1643,7 @@ impl Active {
             is_own: sender == self.user_id,
             sender: sender.to_string(),
             sender_profile,
+            key_forwarder,
             ts,
             editable: false,
             edited,

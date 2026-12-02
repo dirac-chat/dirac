@@ -68,6 +68,11 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sender_profile: Option<UserRef>,
+    /// Who shared the keys to this event with the user when they invited
+    /// them to the room (MSC4268): the event's authenticity rests on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key_forwarder: Option<UserRef>,
     #[ts(type = "number")]
     pub ts: u64,
     pub is_own: bool,

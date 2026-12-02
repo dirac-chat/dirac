@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, say } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -58,6 +58,7 @@ const newDevice = async () => {
     })
   );
   const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);

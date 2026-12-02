@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -101,6 +101,7 @@ const run = async () => {
 
   await openRoom(page, details, 'Details');
   await message('the plan is on the board').waitFor(PATIENCE);
+  assert.equal(await page.getByText('Show link previews here?').count(), 0);
 
   // The text of a deleted message that was shown here is kept on this
   // device: its row stays, and the text can be brought back from its menu.
@@ -172,6 +173,90 @@ const run = async () => {
     linked.content.formatted_body
   );
   done.via = true;
+
+  // The keys of an encrypted room's history go with an invite: the friend
+  // writes in the app before inviting, and the messages they wrote name them
+  // as the one who shared their keys. A message written after the join
+  // names nobody.
+  const notes = await friend.createRoom({
+    name: 'Field notes',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  const friendPage = await newDevice(accounts[1]);
+  // The app has set up the account's identity: keys go only from and to
+  // devices that an identity signed.
+  const identityReady = '[data-testid="recovery-tab"][data-need="setup"]';
+  await friendPage.locator(identityReady).waitFor(PATIENCE);
+  await page.locator(identityReady).waitFor(PATIENCE);
+  await openRoom(friendPage, notes, 'Field notes');
+  // The first encrypted room open on a device asks whether to show link
+  // previews in encrypted rooms; the answer is kept on the device.
+  const question = (on) => on.getByText('Show link previews here?', { exact: true });
+  await question(friendPage).waitFor(PATIENCE);
+  await friendPage.getByRole('button', { name: 'Show previews', exact: true }).click();
+  await question(friendPage).waitFor({ state: 'detached', ...PATIENCE });
+  const stored = JSON.parse(await friendPage.evaluate(() => localStorage.getItem('settings')));
+  assert.equal(stored.encUrlPreview, true);
+  assert.equal(stored.encUrlPreviewDecided, true);
+  const friendTimeline = friendPage.getByTestId('timeline');
+  await say(friendPage, 'the creek rose overnight');
+  await friendTimeline.getByText('the creek rose overnight').waitFor(PATIENCE);
+  await friendPage.getByRole('button', { name: 'More options' }).click();
+  await friendPage.getByRole('button', { name: 'Invite', exact: true }).click();
+  await friendPage.locator('input[name="userIdInput"]').fill(me.userId);
+  await friendPage.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await eventually(async () => {
+    const member = await friend
+      .get(
+        `/rooms/${encodeURIComponent(notes)}/state/m.room.member/${encodeURIComponent(me.userId)}`
+      )
+      .catch(() => undefined);
+    return member?.membership === 'invite';
+  });
+  await friendPage.keyboard.press('Escape');
+
+  const inboxTab = page.getByTestId('inbox-tab');
+  await inboxTab.click();
+  await page.getByText('Field notes', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await page.getByTestId('room-title').getByText('Field notes', { exact: true }).waitFor(PATIENCE);
+  // Sent away without an answer, the question waits for another launch.
+  await question(page).waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await question(page).waitFor({ state: 'detached', ...PATIENCE });
+  // Named as the room knows them: by their display name, else their user
+  // name.
+  const profile = await friend
+    .get(`/profile/${encodeURIComponent(friend.userId)}`)
+    .catch(() => ({}));
+  const friendName = profile.displayname || friend.userId.slice(1).split(':')[0];
+  const shared = message('the creek rose overnight');
+  await shared.waitFor(PATIENCE);
+  const note = shared.getByRole('note');
+  await note.getByText(`Keys shared by ${friendName}`).waitFor(PATIENCE);
+  assert.equal(
+    await note.getAttribute('title'),
+    `${friend.userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`
+  );
+  // A message written now is readable. Whether its keys count as shared
+  // depends on whether the bundle or the friend's own key came first.
+  await say(friendPage, 'bring boots');
+  await message('bring boots').waitFor(PATIENCE);
+  done.keyForwarder = true;
+
+  // Not again in this session, and never in a room that is not encrypted.
+  await openRoom(page, details, 'Details');
+  await message('the plan is on the board').waitFor(PATIENCE);
+  await openRoom(page, notes, 'Field notes');
+  await message('bring boots').waitFor(PATIENCE);
+  await page.waitForTimeout(1000);
+  assert.equal(await question(page).count(), 0);
+  const mine = JSON.parse((await page.evaluate(() => localStorage.getItem('settings'))) ?? '{}');
+  assert.notEqual(mine.encUrlPreviewDecided, true);
+  done.previewQuestion = true;
 
   assert.deepEqual(errors, []);
 };

@@ -83,6 +83,7 @@ import {
 } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
+import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
@@ -1591,6 +1592,7 @@ export function RoomTimeline({
           </TimelineFloat>
         )}
         <MessageViewerRenderer />
+        <EncUrlPreviewPrompt encrypted={room.encrypted} />
       </Box>
     </ShownEventsContext.Provider>
   );

@@ -3915,7 +3915,9 @@ async fn verify_by_qr_code(
 }
 
 /// The keys of an encrypted room's history go with an invite (MSC4268): the
-/// invitee reads what was written before they were invited.
+/// invitee reads what was written before they were invited, and each such
+/// message names who shared its keys. A message written after they joined
+/// names nobody.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_shares_the_keys_of_the_history() {
     let Some((homeserver, accounts)) = live() else {
@@ -3983,6 +3985,12 @@ async fn an_invite_shares_the_keys_of_the_history() {
         (sent == 2).then_some(())
     })
     .await;
+    // The inviter's own messages were never shared with them.
+    assert!(
+        messages(&ui.replica(ivan_timeline).list)
+            .iter()
+            .all(|(item, _)| item.get("keyForwarder").is_none())
+    );
 
     ui.request::<p::RoomInvite>(
         Some(&ivan),
@@ -4022,7 +4030,7 @@ async fn an_invite_shares_the_keys_of_the_history() {
             .collect();
         (notes.len() == 2).then_some(notes)
     };
-    tokio::time::timeout(PATIENCE, async {
+    let notes = tokio::time::timeout(PATIENCE, async {
         loop {
             if let Some(notes) = readable(ui.replica(olga_timeline)) {
                 break notes;
@@ -4046,6 +4054,22 @@ async fn an_invite_shares_the_keys_of_the_history() {
     })
     .await
     .expect("the notes written before the invite to be readable");
+    for note in &notes {
+        assert_eq!(note["keyForwarder"]["userId"], ivan.as_str(), "{note}");
+    }
+
+    // A message written once both are in the room is readable. It may use
+    // the session the bundle carried: then its keys count as shared or as
+    // Ivan's own depending on which reached Olga's device first.
+    ui.request::<p::TimelineSend>(Some(&ivan), send("bring boots"))
+        .await;
+    ui.wait(olga_timeline, "the new message", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(_, body)| *body == "bring boots")
+            .map(|_| ())
+    })
+    .await;
 
     drop(ui);
     backend.shutdown().await;
