@@ -4,7 +4,10 @@
 //! groups rooms in several ways of its own. So the backend streams the rooms
 //! as a keyed map and leaves filtering and sorting to the UI's replica.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
 
 use super::{
     Active,
@@ -301,12 +304,18 @@ pub(crate) fn room_call(room: &Room) -> Option<RoomCall> {
     })
 }
 
+/// How often the rooms with a call are summarized again: a call membership
+/// runs out by the clock, with nothing in the room changing.
+const CALL_RECHECK: Duration = Duration::from_secs(60);
+
 /// Something that may have changed rooms.
 enum Change {
     /// The set of rooms changed.
     Diffs(Vec<VectorDiff<Room>>),
     /// One room's data or counts changed, or everything did.
     Touch(Touch),
+    /// Time passed: a call may have run out.
+    Clock,
 }
 
 impl Active {
@@ -330,7 +339,14 @@ impl Active {
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
         // Subscribe before taking the snapshot, so nothing falls in between.
         let (_, diffs) = self.client.rooms_stream();
-        let changes = stream::select(diffs.map(Change::Diffs), self.touches().map(Change::Touch));
+        let clock = stream::unfold((), |()| async {
+            matrix_sdk::sleep::sleep(CALL_RECHECK).await;
+            Some((Change::Clock, ()))
+        });
+        let changes = stream::select(
+            stream::select(diffs.map(Change::Diffs), self.touches().map(Change::Touch)),
+            clock,
+        );
         pin_mut!(changes);
 
         // What was sent of each room, so that a room is sent again only
@@ -354,6 +370,11 @@ impl Active {
                         touched.insert(room_id);
                     }
                     Change::Touch(Touch::All) => reset = true,
+                    Change::Clock => touched.extend(
+                        sent.iter()
+                            .filter(|(_, summary)| summary.call.is_some())
+                            .map(|(room_id, _)| room_id.clone()),
+                    ),
                     Change::Diffs(diffs) => {
                         for diff in diffs {
                             match diff {
