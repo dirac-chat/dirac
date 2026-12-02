@@ -7414,6 +7414,8 @@ async fn attachments_go_through_the_send_queue() {
     let (backend, host) = start_with_host(&dir).await;
     let mut ui = Ui::connect(&backend);
     let bob = login(&mut ui, &gate.url, &accounts[1]).await;
+    // The index below takes in nothing until the account has its choice.
+    stored_index_choice(&mut ui, &bob, true).await;
 
     let room_id = ui
         .request::<p::RoomCreate>(
