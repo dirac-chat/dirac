@@ -32,9 +32,10 @@ const browser = engines[browserName]
 
 const PATIENCE = 60_000;
 
-// The accounts reach the homeserver through a gate that can hold uploads.
+// The upload steps run on an account that reaches the homeserver through a
+// gate that can hold uploads; the others reach it directly, discovery and
+// all.
 const uploads = await uploadGate(upstream);
-const homeserver = uploads.url;
 
 /** Opens a tab on the harness page. */
 const openTab = async (context, errors) => {
@@ -78,7 +79,7 @@ const until = async (page, handle, what, check) => {
   }
 };
 
-const login = async (page, account) => {
+const login = async (page, account, homeserver = upstream) => {
   const { account: pending } = await request(page, 'accounts.beginLogin', {});
   const info = await request(page, 'auth.discover', { server: homeserver }, pending);
   assert.equal(info.slidingSync, true);
@@ -160,7 +161,7 @@ try {
   const { roomId } = await request(
     first,
     'room.create',
-    { request: { name: 'Shared workers', invite: [bob] } },
+    { request: { name: 'Shared workers', invite: [bob], preset: 'public_chat' } },
     alice
   );
   await until(first, aliceRooms, 'the new room', (s) =>
@@ -177,28 +178,39 @@ try {
     )
   );
 
+  // Carol signs in through the gate, for the upload steps.
+  const carol = await login(first, accounts[2], uploads.url);
+  await request(first, 'room.join', { idOrAlias: roomId, via: [] }, carol);
+  const carolTimeline = await open(first, 'timeline', timelineParams, carol);
+  const carolSlot = (
+    await until(first, accountsSub, 'the slots', (s) => s.items.length === 3)
+  ).items.find((a) => a.account === carol).slot;
+
   // An attachment is in the timeline at once, its file served from the
   // account's worker while the upload is under way (held here).
   uploads.mode = 'hold';
   const picture = Array.from({ length: 5000 }, (_, i) => (i * 7) % 256);
-  const file = await first.evaluate(
-    ([bytes, a]) => window.backendHarness.stage(bytes, 'image/png', a),
-    [picture, alice]
-  );
-  await request(
-    first,
-    'timeline.sendAttachment',
-    {
-      roomId,
-      focus: { t: 'live' },
-      file,
-      filename: 'held.png',
-      mimeType: 'image/png',
-      content: { info: { w: 50, h: 100 }, 'm.mentions': {} },
-    },
-    alice
-  );
-  const echo = await until(first, aliceTimeline, "the attachment's local echo", (s) =>
+  const stage = (bytes) =>
+    first.evaluate(
+      ([b, a]) => window.backendHarness.stage(b, 'image/png', a),
+      [bytes, carol]
+    );
+  const attach = async (filename, bytes) =>
+    request(
+      first,
+      'timeline.sendAttachment',
+      {
+        roomId,
+        focus: { t: 'live' },
+        file: await stage(bytes),
+        filename,
+        mimeType: 'image/png',
+        content: { info: { w: 50, h: 100 }, 'm.mentions': {} },
+      },
+      carol
+    );
+  await attach('held.png', picture);
+  const echo = await until(first, carolTimeline, "the attachment's local echo", (s) =>
     s.items.some(
       (i) =>
         i.kind === 'event' &&
@@ -209,7 +221,7 @@ try {
   const local = echo.items.find((i) => i.body?.content?.body === 'held.png');
   assert.equal(local.sendState.t, 'pending');
   // The file went to the gate, which holds it: the item says so.
-  const progressed = await until(first, aliceTimeline, 'the upload progress', (s) =>
+  const progressed = await until(first, carolTimeline, 'the upload progress', (s) =>
     s.items.some(
       (i) =>
         i.body?.content?.body === 'held.png' &&
@@ -220,12 +232,9 @@ try {
   assert.equal(uploads.seen, 1);
   const { progress } = progressed.items.find((i) => i.body?.content?.body === 'held.png').sendState;
   assert.equal(local.body.content.info.w, 50);
-  const slot = (
-    await until(first, accountsSub, 'the slots', (s) => s.items.length === 2)
-  ).items.find((a) => a.account === alice).slot;
   const served = await first.evaluate(
     ([s, id]) => window.backendHarness.localMedia(s, id),
-    [slot, local.body.content.url.split('/').pop()]
+    [carolSlot, local.body.content.url.split('/').pop()]
   );
   assert.equal(
     served?.error,
@@ -238,6 +247,99 @@ try {
   await until(first, aliceTimeline, 'the attachment to be sent', (s) =>
     s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
   );
+
+  // Cancelling an upload under way stops its request: the browser closes the
+  // connection itself, and the answer says the message was taken back.
+  uploads.mode = 'hold';
+  const seenBeforeCancel = uploads.seen;
+  await attach('cancelled.png', picture);
+  const cancelling = await until(first, carolTimeline, 'the upload to cancel', (s) =>
+    s.items.some((i) => i.body?.content?.body === 'cancelled.png')
+  );
+  const deadline = Date.now() + PATIENCE;
+  while (uploads.seen === seenBeforeCancel && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  const abortedBefore = uploads.aborted;
+  const { cancelled } = await request(
+    first,
+    'timeline.cancel',
+    {
+      roomId,
+      focus: { t: 'live' },
+      itemId: cancelling.items.find((i) => i.body?.content?.body === 'cancelled.png').id,
+    },
+    carol
+  );
+  assert.equal(cancelled, true);
+  while (uploads.aborted === abortedBefore && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  assert.equal(uploads.aborted, abortedBefore + 1, 'the browser abandoned the upload');
+  uploads.mode = 'pass';
+
+  // A plain upload (an avatar's) stops the same way when cancelled.
+  uploads.mode = 'hold';
+  const avatarFile = await stage(picture);
+  const seenBeforeAvatar = uploads.seen;
+  const avatar = request(
+    first,
+    'media.upload',
+    { file: avatarFile, mimeType: 'image/png', progress: 'avatar' },
+    carol
+  ).then(
+    () => 'uploaded',
+    (error) => error.code
+  );
+  while (uploads.seen === seenBeforeAvatar && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  const abortedBeforeAvatar = uploads.aborted;
+  await request(first, 'media.cancelUpload', { progress: 'avatar' }, carol);
+  assert.equal(await avatar, 'cancelled');
+  while (uploads.aborted === abortedBeforeAvatar && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  assert.equal(uploads.aborted, abortedBeforeAvatar + 1, 'the browser abandoned the avatar');
+  uploads.mode = 'pass';
+
+  // The progress of an upload comes in steps as the bytes go, not at the
+  // end only.
+  uploads.mode = 'slow';
+  uploads.rate = 2 * 1024 * 1024;
+  const big = await first.evaluate(
+    ([a]) => window.backendHarness.stageSize(12 * 1024 * 1024, 'application/octet-stream', a),
+    [carol]
+  );
+  await request(
+    first,
+    'media.upload',
+    { file: big, mimeType: 'application/octet-stream', progress: 'steps' },
+    carol
+  );
+  const steps = await first.evaluate(() => window.backendHarness.progressOf('steps'));
+  const partial = steps.filter((step) => step.current > 0 && step.current < step.total);
+  assert.ok(
+    new Set(partial.map((step) => step.current)).size >= 3,
+    `progress in steps: ${JSON.stringify(steps.slice(0, 20))}`
+  );
+  uploads.mode = 'pass';
+
+  // Carol is done; the rest is about Alice and Bob.
+  await request(first, 'accounts.remove', { account: carol });
+  await until(first, accountsSub, 'two accounts again', (s) => s.items.length === 2);
 
   // Second tab: no login, the same workers. It shows the other account.
   const second = await openTab(context, errors);
@@ -316,12 +418,12 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'pending'
   );
   assert.equal(loggedOut.items[0].account, blank);
-  await request(second, 'auth.discover', { server: homeserver }, blank);
+  await request(second, 'auth.discover', { server: upstream }, blank);
   const startedAgain = Date.now();
   const signedInAgain = await request(
     second,
     'auth.loginPassword',
-    { server: homeserver, user: accounts[0].user, password: accounts[0].password },
+    { server: upstream, user: accounts[0].user, password: accounts[0].password },
     blank
   );
   assert.equal(signedInAgain.account, alice);
@@ -341,14 +443,14 @@ try {
   // again on the slot, and removing the account, do not wait for that:
   // each deletes the stores, and both a second deletion and opening them
   // again would otherwise wait until those connections closed.
-  const carol = await login(second, accounts[2]);
+  const carolLate = await login(second, accounts[2]);
   await until(
     second,
     reloaded,
     'both accounts syncing',
     (s) => s.items.length === 2 && s.items.every((a) => a.phase === 'ready' && a.sync === 'running')
   );
-  const carolSlot = slotOf(await until(second, reloaded, 'the slots', () => true), carol);
+  const carolLateSlot = slotOf(await until(second, reloaded, 'the slots', () => true), carolLate);
   const quick = async (what, command) => {
     const start = Date.now();
     await command();
@@ -357,21 +459,21 @@ try {
     return took;
   };
   await second.waitForTimeout(3_000);
-  await request(second, 'auth.logout', {}, carol);
-  await request(second, 'auth.discover', { server: homeserver }, `pending:${carolSlot}`);
+  await request(second, 'auth.logout', {}, carolLate);
+  await request(second, 'auth.discover', { server: upstream }, `pending:${carolLateSlot}`);
   const carolAgainMs = await quick('signing in again just after a login', () =>
     request(
       second,
       'auth.loginPassword',
-      { server: homeserver, user: accounts[2].user, password: accounts[2].password },
-      `pending:${carolSlot}`
+      { server: upstream, user: accounts[2].user, password: accounts[2].password },
+      `pending:${carolLateSlot}`
     )
   );
   await second.waitForTimeout(3_000);
   const removeMs = await quick('removing an account just after a login', () =>
-    request(second, 'accounts.remove', { account: carol })
+    request(second, 'accounts.remove', { account: carolLate })
   );
-  await storesGone(second, carolSlot);
+  await storesGone(second, carolLateSlot);
 
   // A removal whose stores cannot be deleted, because something else holds
   // them open and does not let go, fails instead of reporting success. The
@@ -406,13 +508,13 @@ try {
   // Two logins at once on one slot (a double click on Login): one signs in,
   // the other is refused, and the slot holds the one session.
   const { account: racing } = await request(second, 'accounts.beginLogin', {});
-  await request(second, 'auth.discover', { server: homeserver }, racing);
+  await request(second, 'auth.discover', { server: upstream }, racing);
   const twice = await Promise.allSettled(
     [0, 1].map(() =>
       request(
         second,
         'auth.loginPassword',
-        { server: homeserver, user: accounts[2].user, password: accounts[2].password },
+        { server: upstream, user: accounts[2].user, password: accounts[2].password },
         racing
       )
     )
@@ -556,7 +658,7 @@ try {
   // only once no worker runs it: one may still be signing a session out
   // there. The holder stands in for such a worker by holding its lock.
   const { account: leftLogin } = await request(third, 'accounts.beginLogin', {});
-  await request(third, 'auth.discover', { server: homeserver }, leftLogin);
+  await request(third, 'auth.discover', { server: upstream }, leftLogin);
   const unfinishedSlot = leftLogin.slice('pending:'.length);
   await third.close();
   const holdLock = (name) =>
@@ -656,6 +758,8 @@ try {
       unfinishedLoginKeptWhileRun: true,
       localMedia: true,
       uploadProgress: progress,
+      cancelAborts: true,
+      progressSteps: true,
     })
   );
   await context.close();

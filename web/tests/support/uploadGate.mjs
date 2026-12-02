@@ -12,7 +12,11 @@ import http from 'node:http';
  *
  * `gate.mode` decides what happens to the next uploads: `'pass'` (the
  * default), `'hold'` (they wait until the mode changes to `'pass'`, or are
- * dropped by `gate.drop()`), or a status code to answer them with.
+ * dropped by `gate.drop()`), `'slow'` (they are read at `gate.rate` bytes a
+ * second, then passed), or a status code to answer them with.
+ *
+ * `gate.aborted` counts the uploads whose client gave up on them: it closed
+ * the connection before an answer, while the gate itself had not cut it.
  */
 export const uploadGate = async (upstream) => {
   const held = [];
@@ -23,6 +27,10 @@ export const uploadGate = async (upstream) => {
     seen: 0,
     /** How many uploads it let through to the homeserver. */
     passed: 0,
+    /** How many uploads their client abandoned. */
+    aborted: 0,
+    /** Bytes a second of an upload in `'slow'` mode. */
+    rate: 1024 * 1024,
     /** Lets every held upload through and passes the next ones. */
     release() {
       gate.mode = 'pass';
@@ -30,7 +38,7 @@ export const uploadGate = async (upstream) => {
     },
     /** Cuts the connections of every held upload. */
     drop() {
-      held.splice(0).forEach((held_) => held_.outgoing.destroy());
+      held.splice(0).forEach((held_) => held_.cut());
     },
     /** How many uploads are being held now. */
     get holding() {
@@ -64,14 +72,57 @@ export const uploadGate = async (upstream) => {
       return;
     }
     gate.seen += 1;
+    // The client closing the connection before the answer, not the gate.
+    let cut = false;
+    const entry = {
+      outgoing,
+      cut: () => {
+        cut = true;
+        outgoing.destroy();
+      },
+    };
+    outgoing.on('close', () => {
+      if (!cut && !outgoing.writableFinished) gate.aborted += 1;
+    });
     if (gate.mode === 'hold') {
-      held.push({
-        forward: () => {
-          gate.passed += 1;
-          forward();
-        },
-        outgoing,
+      held.push(
+        Object.assign(entry, {
+          forward: () => {
+            gate.passed += 1;
+            forward();
+          },
+        })
+      );
+      return;
+    }
+    if (gate.mode === 'slow') {
+      // Reads the body at the rate, then sends it on as one.
+      const chunks = [];
+      let budget = gate.rate / 10;
+      const tick = setInterval(() => {
+        budget = gate.rate / 10;
+        incoming.resume();
+      }, 100);
+      incoming.on('data', (chunk) => {
+        chunks.push(chunk);
+        budget -= chunk.length;
+        if (budget <= 0) incoming.pause();
       });
+      incoming.on('end', () => {
+        clearInterval(tick);
+        if (outgoing.destroyed) return;
+        gate.passed += 1;
+        const body = Buffer.concat(chunks);
+        const headers = { ...incoming.headers, host: target.host, 'content-length': body.length };
+        delete headers['transfer-encoding'];
+        const request = http.request(target, { method: incoming.method, headers }, (response) => {
+          outgoing.writeHead(response.statusCode, response.headers);
+          response.pipe(outgoing);
+        });
+        request.on('error', () => outgoing.destroy());
+        request.end(body);
+      });
+      incoming.on('close', () => clearInterval(tick));
       return;
     }
     if (typeof gate.mode === 'number') {

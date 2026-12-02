@@ -15,8 +15,8 @@ import { uploadGate } from './support/uploadGate.mjs';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const upstream = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!upstream || accounts.length < 2) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+if (!upstream || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
@@ -27,6 +27,9 @@ const homeserver = gate.url;
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+// Chromium-based: the storage quota can be lowered, to make the device
+// refuse to keep a file.
+const chromiumBased = browserName !== 'firefox' && browserName !== 'webkit';
 const engine = engines[browserName] ?? chromium;
 const launchOptions = engines[browserName]
   ? { headless: true }
@@ -101,6 +104,17 @@ const run = async (first) => {
     await page.keyboard.press('Enter');
   };
   const uploading = (text) => message(text).locator('[data-upload-state]');
+  /** The bodies (or file names) of my messages the other side has, oldest first. */
+  const order = async () =>
+    (await friend.latest(room, 50))
+      .filter((event) => event.sender === me.userId && event.type === 'm.room.message')
+      .map((event) => event.content?.body)
+      .reverse();
+  const isBefore = (list, earlier, later) => {
+    const a = list.indexOf(earlier);
+    const b = list.indexOf(later);
+    return a >= 0 && b >= 0 && a < b;
+  };
 
   // A file shows in the timeline at once, from the device, while its upload
   // is held; cancelling it means the homeserver never gets the message.
@@ -110,6 +124,91 @@ const run = async (first) => {
   await eventually(() => gate.holding === 1);
   const local = message('a held picture').locator('img').first();
   await eventually(() => local.evaluate((img) => img.complete && img.naturalWidth > 0));
+
+  // A second tab of the app shows the same pending file.
+  const secondTab = await context.newPage();
+  await secondTab.goto(base);
+  await secondTab
+    .locator(`[data-room-id="${room}"]`)
+    .getByText('Uploads', { exact: true })
+    .click(PATIENCE);
+  const secondLocal = secondTab
+    .getByTestId('timeline')
+    .locator('[data-item-id]')
+    .filter({ hasText: 'a held picture' })
+    .locator('img')
+    .first();
+  await secondLocal.waitFor(PATIENCE);
+  await eventually(() => secondLocal.evaluate((img) => img.complete && img.naturalWidth > 0));
+  await secondTab.close();
+
+  // A second account on the same homeserver, in the same workers, has a
+  // pending file of its own: each account's address reaches its own file.
+  const harness = await context.newPage();
+  await harness.goto(`${base}/tests/backend.html`);
+  await harness.waitForFunction(() => window.backendHarness !== undefined);
+  const call = (method, params, account) =>
+    harness.evaluate(([m, p, a]) => window.backendHarness.request(m, p, a), [method, params, account]);
+  const read = async (handle) => harness.evaluate((h) => window.backendHarness.read(h), handle);
+  const { account: pending } = await call('accounts.beginLogin', {});
+  await call('auth.discover', { server: homeserver }, pending);
+  const { account: carol } = await call(
+    'auth.loginPassword',
+    { server: homeserver, user: accounts[2].user, password: accounts[2].password },
+    pending
+  );
+  await call('room.join', { idOrAlias: room, via: [] }, carol);
+  const carolPicture = Array.from(png(40, [20, 20, 220]));
+  const carolFile = await harness.evaluate(
+    ([bytes, a]) => window.backendHarness.stage(bytes, 'image/png', a),
+    [carolPicture, carol]
+  );
+  await call(
+    'timeline.sendAttachment',
+    {
+      roomId: room,
+      focus: { t: 'live' },
+      file: carolFile,
+      filename: 'carol.png',
+      mimeType: 'image/png',
+      content: { 'm.mentions': {} },
+    },
+    carol
+  );
+  const live = { roomId: room, focus: { t: 'live' }, showHidden: false };
+  const queuedUrl = async (account, body) => {
+    const handle = await harness.evaluate(
+      ([p, a]) => window.backendHarness.open('timeline', p, a),
+      [live, account]
+    );
+    return eventually(async () => {
+      const state = await read(handle);
+      const item = state?.items?.find((i) => i.body?.content?.body === body);
+      const url = item?.body?.content?.url;
+      return url?.startsWith('mxc://send-queue.localhost/') ? url : undefined;
+    });
+  };
+  const accountsHandle = await harness.evaluate(() => window.backendHarness.open('accounts', {}));
+  const slotOf = async (account) =>
+    eventually(async () => (await read(accountsHandle))?.items?.find((a) => a.account === account)?.slot);
+  const previewOf = async (account, url) =>
+    `${homeserver}/_matrix/client/v1/media/download/send-queue.localhost/${url
+      .split('/')
+      .pop()}?dirac_account=${await slotOf(account)}`;
+  const fetched = (url) =>
+    harness.evaluate(async (u) => {
+      const response = await fetch(u);
+      return response.ok ? Array.from(new Uint8Array(await response.arrayBuffer())) : response.status;
+    }, url);
+  const carolPreview = await previewOf(carol, await queuedUrl(carol, 'carol.png'));
+  assert.deepEqual(await fetched(carolPreview), carolPicture, "the second account's own file");
+  const myPreview = await previewOf(me.userId, await queuedUrl(me.userId, 'a held picture'));
+  const mine = await fetched(myPreview);
+  assert.ok(Array.isArray(mine) && mine.length > 0, `the first account's own file: ${mine}`);
+  assert.notDeepEqual(mine, carolPicture);
+  await call('accounts.remove', { account: carol });
+  await harness.close();
+
   await message('a held picture').getByRole('button', { name: 'Cancel upload' }).click();
   await message('a held picture').waitFor({ state: 'detached', ...PATIENCE });
   gate.drop();
@@ -133,12 +232,110 @@ const run = async (first) => {
   // The cancelled one never went.
   assert.deepEqual(await withBody('a held picture'), []);
 
+  // Several files and their text go out in the order they were sent, and a
+  // text sent right after them comes after them.
+  {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await chooser
+    ).setFiles(
+      ['one.png', 'two.png', 'three.png'].map((name, index) => ({
+        name,
+        mimeType: 'image/png',
+        buffer: png(32 + index, [60 * index, 120, 30]),
+      }))
+    );
+    await page.getByText('three.png').first().waitFor(PATIENCE);
+    await composer.click();
+    await page.keyboard.type('three files');
+    await page.keyboard.press('Enter');
+    await composer.click();
+    await page.keyboard.type('right after the files');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await withBody('right after the files')).length === 1, {
+      timeout: 60_000,
+    });
+    const sentInOrder = await order();
+    [
+      ['one.png', 'two.png'],
+      ['two.png', 'three.png'],
+      ['three.png', 'three files'],
+      ['three files', 'right after the files'],
+    ].forEach(([earlier, later]) => {
+      assert.ok(isBefore(sentInOrder, earlier, later), `${earlier} before ${later}: ${sentInOrder}`);
+    });
+  }
+
+  if (chromiumBased) {
+    // A file this device cannot keep until it is uploaded (here: the storage
+    // quota is nearly used up) is uploaded straight away, on the card, which
+    // can cancel it before anything reaches the room.
+    const cdp = await context.newCDPSession(page);
+    const {origin} = new URL(base);
+    const usage = await page.evaluate(async () => (await navigator.storage.estimate()).usage ?? 0);
+    await cdp.send('Storage.overrideQuotaForOrigin', {
+      origin,
+      quotaSize: usage + 1024 * 1024,
+    });
+    const bigFile = (name) => ({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.alloc(3 * 1024 * 1024, 7),
+    });
+    const sendBig = async (name, caption) => {
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: 'Attach' }).click();
+      await (await chooser).setFiles(bigFile(name));
+      await page.getByText(name).first().waitFor(PATIENCE);
+      await composer.click();
+      await page.keyboard.type(caption);
+      await page.keyboard.press('Enter');
+    };
+    const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
+    try {
+      gate.mode = 'hold';
+      const abortedBefore = gate.aborted;
+      await sendBig('away.bin', 'kept away');
+      await card('kept away').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
+      await card('kept away').getByText('Too large to keep on this device', { exact: false }).waitFor(PATIENCE);
+      await eventually(() => gate.holding === 1);
+      await card('kept away').getByRole('button', { name: 'Cancel message' }).click();
+      await card('kept away').waitFor({ state: 'detached', ...PATIENCE });
+      // The browser itself abandoned the upload.
+      await eventually(() => gate.aborted === abortedBefore + 1);
+      // The text came back to the composer.
+      await composer.getByText('kept away').waitFor(PATIENCE);
+      await composer.click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Delete');
+
+      // A text sent while such an upload is under way waits for it.
+      await sendBig('later.bin', 'kept away again');
+      await card('kept away again').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
+      await composer.click();
+      await page.keyboard.type('after the big file');
+      await page.keyboard.press('Enter');
+      await card('after the big file').getByText('Waiting for the message above').waitFor(PATIENCE);
+      gate.release();
+      await eventually(async () => (await withBody('after the big file')).length === 1, {
+        timeout: 60_000,
+      });
+      assert.ok(isBefore(await order(), 'kept away again', 'after the big file'), await order());
+      assert.deepEqual(await withBody('kept away'), []);
+    } finally {
+      gate.mode = 'pass';
+      await cdp.send('Storage.overrideQuotaForOrigin', { origin });
+    }
+  }
+
   // A file the homeserver refuses fails, and the text after it waits behind
   // it; deleting the file lets the text go.
   gate.mode = 413;
   await sendPicture('refused.png', 'too big to send', [40, 40, 200]);
   const refused = message('too big to send');
-  await refused.getByText('Failed to send').waitFor(PATIENCE);
+  // It says why.
+  await refused.getByText('Too large for your homeserver').waitFor(PATIENCE);
   gate.mode = 'pass';
   await composer.click();
   await page.keyboard.type('behind the file');
@@ -178,6 +375,10 @@ try {
       cancelled: true,
       resumedAfterRestart: true,
       wedgeClearedByDelete: true,
+      secondTabPreview: true,
+      secondAccountPreview: true,
+      filesThenTextInOrder: true,
+      directUploadCancelAndOrder: chromiumBased,
       uploadsSeen: gate.seen,
     })
   );

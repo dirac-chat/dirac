@@ -10,6 +10,8 @@ import { PROTOCOL_VERSION } from '../src/backend/protocol.gen';
 import { BUILD } from '../src/backend/workerControl';
 
 const fatal: string[] = [];
+// Every `uploadProgress` event, by the upload's name.
+const progress = new Map<string, { current: number; total: number }[]>();
 /** What the workers said about other versions of the app. */
 const versions = { updated: false, blocked: false };
 // Made on first use: a page that only starts the app's backend (`startApp`)
@@ -28,6 +30,13 @@ const harness = () => {
         },
       })
     );
+    client.onEvent((event) => {
+      if (event.kind !== 'uploadProgress') return;
+      const data = event.data as { progress: string; current: number; total: number };
+      const seen = progress.get(data.progress) ?? [];
+      seen.push({ current: data.current, total: data.total });
+      progress.set(data.progress, seen);
+    });
     made = { client, replica: new Replica(client, { linger: 0 }) };
   }
   return made;
@@ -68,6 +77,14 @@ const api = {
     const store = open.get(handle);
     return store ? read(store) : undefined;
   },
+  /** Hands the account's worker a file of this many bytes. */
+  stageSize: (size: number, type: string, account: string) =>
+    harness().client.stage(
+      new Blob([new Uint8Array(size).map((_, i) => i % 251)], { type }),
+      account
+    ),
+  /** The `uploadProgress` events of an upload so far. */
+  progressOf: (name: string) => progress.get(name) ?? [],
   /** Hands the account's worker a file made of these bytes. */
   stage: (bytes: number[], type: string, account: string) =>
     harness().client.stage(new Blob([new Uint8Array(bytes)], { type }), account),
