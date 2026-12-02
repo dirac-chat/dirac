@@ -48,9 +48,9 @@ try {
 
   await page.getByRole('button', { name: 'Add Server', exact: true }).click();
   await fullScreen('Add Server');
-  await page.locator('input[name="serverInput"]').fill('matrix.org');
+  await page.locator('input[name="serverInput"]').fill('chat.example.net');
   await page.getByRole('button', { name: 'View', exact: true }).click();
-  await page.getByTestId('location').filter({ hasText: 'matrix.org' }).waitFor();
+  await page.getByTestId('location').filter({ hasText: 'chat.example.net' }).waitFor();
 
   for (const [button, title] of [
     ['create-room', 'New Chat Room'],
@@ -101,7 +101,16 @@ try {
       .last()
       .waitFor();
     if (action === 'Report') assert.equal(await drawer.count(), 1, 'report replaces the menu');
-    else await fullScreen('Source Code');
+    else {
+      await fullScreen('Source Code');
+      // The event as the server has it, not the timeline's copy of it.
+      const source = page.getByText('"origin_server_ts": 1600000000000', { exact: false });
+      await source.waitFor();
+      const shown = await source.evaluate((el) => el.closest('pre, code, [class]')?.textContent);
+      assert.match(shown, /"event_id": "\$message"/);
+      assert.match(shown, /"sender": "@other:example.org"/);
+      assert.doesNotMatch(shown, /"eventId"/);
+    }
     if (action === 'Report') {
       await page.locator('input[name="reasonInput"]').fill('Test reason');
       await page.getByRole('button', { name: 'Report', exact: true }).click();
@@ -160,6 +169,7 @@ try {
   await fullScreen('Share');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByText('Share', { exact: true }).waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
 
   for (const mode of ['fullscreen', 'drawer', 'attachment', 'emoji']) {
     await page.goto(`${base}/tests/mobile-surfaces.html?stack=${mode}`);
@@ -198,6 +208,7 @@ try {
     );
     await page.evaluate(() => history.back());
     await page.getByText('Stack closed', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), [], mode);
   }
 
   // A real router is essential: MemoryRouter hides leftover browser-history entries.
@@ -212,11 +223,12 @@ try {
     await historyPage.goto(`${base}/tests/mobile-surfaces.html?router=${router}`);
     const start = historyPage.url();
     await historyPage.getByRole('button', { name: 'Add Server', exact: true }).click();
-    await historyPage.locator('input[name="serverInput"]').fill('matrix.org');
+    await historyPage.locator('input[name="serverInput"]').fill('chat.example.net');
     await historyPage.getByRole('button', { name: 'View', exact: true }).click();
-    await historyPage.getByTestId('location').filter({ hasText: 'matrix.org' }).waitFor();
+    await historyPage.getByTestId('location').filter({ hasText: 'chat.example.net' }).waitFor();
     await historyPage.goBack();
     assert.equal(historyPage.url(), start, 'one Back returns to the original route');
+    assert.deepEqual(await historyPage.evaluate(() => window.mockBackend.unhandled()), [], router);
     await historyPage.goBack();
     assert.equal(
       historyPage.url(),
@@ -228,6 +240,7 @@ try {
     await historyPage.locator('[data-vaul-drawer]').waitFor();
     await historyPage.getByRole('button', { name: 'Login', exact: true }).click();
     await historyPage.getByTestId('location').filter({ hasText: '/login' }).waitFor();
+    assert.deepEqual(await historyPage.evaluate(() => window.mockBackend.unhandled()), [], router);
     await historyPage.close();
   }
 
@@ -242,6 +255,7 @@ try {
   await desktop.getByRole('button', { name: 'topic', exact: true }).click();
   await desktop.getByText('Test topic', { exact: true }).waitFor();
   assert.equal(await desktop.locator('[data-vaul-drawer]').count(), 0);
+  assert.deepEqual(await desktop.evaluate(() => window.mockBackend.unhandled()), []);
   assert.deepEqual(errors, []);
   console.log(
     'Mobile full-screen navigation, drawers, message handoff, nested settings, PWA dismissal, and desktop presentation passed.'

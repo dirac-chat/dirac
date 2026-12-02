@@ -47,35 +47,45 @@ import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import {
   MockBackend,
   MockBackendProvider,
-  backendError,
   exposeMockBackend,
   fixtureMediaClient,
 } from './support/mockBackend';
 import type { EventItem } from '../src/backend/protocol.gen';
-import { eventItem, roomSummary, textBody } from './support/fixtures';
+import { RawEvent, eventItem, roomSummary, textBody } from './support/fixtures';
+import { AccountDataEvent } from '../src/types/matrix/accountData';
 
 document.body.classList.add(configClass, varsClass);
 const mobile = new URLSearchParams(window.location.search).get('mobile') !== 'false';
 const roomId = '!room:example.org';
 const backend = new MockBackend({ account: '@me:example.org' });
 backend.keyed('rooms', {}, [roomSummary({ roomId, name: 'Test room' })]);
+// The emoji board reads the account's packs; this account has none.
+backend.value('accountData', { type: AccountDataEvent.PoniesUserEmotes }, null);
+backend.value('accountData', { type: AccountDataEvent.PoniesEmoteRooms }, null);
 const item = eventItem({
   id: 'item-1',
   eventId: '$message',
   sender: '@other:example.org',
   body: textBody('Original message'),
 }) as EventItem;
-backend.handle('event.raw', async (params) => ({
-  event_id: params.eventId,
-  room_id: params.roomId,
-  type: 'm.room.message',
-  content: { msgtype: 'm.text', body: 'Original message' },
-}));
+// The event as the homeserver serves it, which View Source shows. It differs
+// from the timeline item in its field names and its timestamp.
+backend.handle(
+  'event.raw',
+  async (params): Promise<RawEvent> => ({
+    event_id: params.eventId,
+    room_id: params.roomId,
+    sender: '@other:example.org',
+    type: 'm.room.message',
+    origin_server_ts: 1_600_000_000_000,
+    content: { msgtype: 'm.text', body: 'Original message' },
+  })
+);
 // Reporting goes to the homeserver as a raw request, recorded here.
 const reports: unknown[] = [];
 backend.handle('raw.request', async (request) => {
   if (request.method !== 'POST' || !request.path.includes('/report/')) {
-    throw backendError('bad_request', `Not played: ${request.method} ${request.path}`);
+    throw backend.unsupported(`raw.request ${request.method} ${request.path}`);
   }
   reports.push(request);
   return {};
