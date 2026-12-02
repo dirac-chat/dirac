@@ -637,6 +637,24 @@ const run = async () => {
     });
   }
 
+  // The account shows online while the app is in front, offline once it
+  // goes to the background, and online again when it comes back.
+  const myPresence = async () =>
+    (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await eventually(async () => (await myPresence()) === 'offline', PATIENCE).catch(
+    async (error) => {
+      const page_ = await page
+        .evaluate(() => `${document.visibilityState}, hidden ${document.hidden}`)
+        .catch((e) => `unreadable: ${e.message}`);
+      throw new Error(`${error.message}: the page in the background says ${page_}`);
+    }
+  );
+  await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  await timeline.getByText('sent from the phone').waitFor(PATIENCE);
+
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);
   const picture = await friend.upload(sunsetPng);

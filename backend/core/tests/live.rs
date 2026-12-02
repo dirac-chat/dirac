@@ -8255,18 +8255,24 @@ async fn a_homeserver_without_presence_costs_one_look() {
     assert!(accounts.len() >= 8, "this test needs eight accounts");
     // Synapse with presence off answers every read with a bare `offline`
     // and takes every change without keeping it; Tuwunel and Continuwuity
-    // refuse both.
-    for synapse_like in [true, false] {
-        let dir = data_dir(if synapse_like {
-            "presence-off-synapse"
-        } else {
-            "presence-off-conduit"
+    // refuse both. The third time, the account's first two changes fail
+    // (a homeserver in trouble): the checks wait for them all the same.
+    for (synapse_like, failing) in [(true, 0), (false, 0), (true, 2)] {
+        let dir = data_dir(match (synapse_like, failing) {
+            (true, 0) => "presence-off-synapse",
+            (false, _) => "presence-off-conduit",
+            (true, _) => "presence-off-synapse-failing",
         });
         let backend = start(&dir).await;
         let mut ui = Ui::connect(&backend);
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let proxy = Proxy::start(&homeserver, move |seen| {
             if !seen.path.contains("/presence/") {
                 Verdict::Forward
+            } else if seen.method == "PUT"
+                && changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < failing
+            {
+                Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
             } else if !synapse_like {
                 Verdict::Answer(
                     403,
@@ -8303,13 +8309,86 @@ async fn a_homeserver_without_presence_costs_one_look() {
         .await;
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         // Read the account's own, tell it, read it back; or one refusal.
-        let expected = if synapse_like { 3 } else { 1 };
+        // Every failed change costs a read and the change again.
+        let expected = if synapse_like { 3 + 2 * failing } else { 1 };
         assert_eq!(
             presence_requests(&proxy),
             expected,
             "{:?}",
             proxy.lines("/presence/")
         );
+    }
+}
+
+/// The account's status message, set in another client while Dirac is in
+/// use, stays: every change Dirac tells reads it first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_set_elsewhere_stays() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    let dir = data_dir("presence-status");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    // Once `elsewhere` is set, the homeserver has the status another client
+    // set (the proxy answers for it); the proxy keeps what Dirac tells.
+    let elsewhere = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let (set, record) = (elsewhere.clone(), told.clone());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if !seen.path.contains("/presence/") {
+            Verdict::Forward
+        } else if seen.method == "PUT" {
+            record.lock().unwrap().push(seen.body.clone());
+            Verdict::Forward
+        } else if set.load(std::sync::atomic::Ordering::SeqCst) {
+            Verdict::Answer(
+                200,
+                json!({
+                    "presence": "online",
+                    "status_msg": "Out to lunch",
+                    "last_active_ago": 1000,
+                    "currently_active": true,
+                }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let viewer = login(&mut ui, &proxy.url, &accounts[7]).await;
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(
+            Some(&viewer),
+            own_presence(p::presence::Activity::Active),
+        )
+        .await;
+    ui.wait(window, "online", |r| {
+        (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
+    })
+    .await;
+    if ui.replica(window).value["disabled"] == true {
+        eprintln!("skipped: the homeserver keeps no presence");
+        return;
+    }
+    elsewhere.store(true, std::sync::atomic::Ordering::SeqCst);
+    let from = told.lock().unwrap().len();
+    // Two heartbeats.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(70);
+    while told.lock().unwrap().len() < from + 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no two heartbeats in 70 s: {:?}, {:?}",
+            told.lock().unwrap(),
+            proxy.lines("/presence/")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let told = told.lock().unwrap();
+    for body in &told[from..] {
+        assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
     }
 }
 
@@ -8452,7 +8531,7 @@ async fn presence_fills_a_big_room_at_the_pace() {
             .collect();
         eprintln!("busiest second: {lines:#?}");
     }
-    assert!(most_within(&checks, std::time::Duration::from_secs(1)) <= 5);
+    let most_in_a_second = most_within(&checks, std::time::Duration::from_secs(1));
 
     // Hidden for as long: once the account's state is told, nothing.
     ui.unsubscribe(rows);
@@ -8468,4 +8547,8 @@ async fn presence_fills_a_big_room_at_the_pace() {
         proxy.count("sync") - syncs
     );
     assert_eq!(hidden, 0, "{:?}", proxy.lines("/presence/"));
+    assert!(
+        most_in_a_second <= 5,
+        "{most_in_a_second} checks in a second"
+    );
 }
