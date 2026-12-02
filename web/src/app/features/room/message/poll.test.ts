@@ -35,10 +35,10 @@ test('a poll nobody voted in has no winner', () => {
   assert.equal(tally.most, 0);
 });
 
-test('one choice moves, and is taken back by a second click', () => {
+test('one choice moves, and a second click on it changes nothing', () => {
   assert.deepEqual(nextSelection(new Set(), 'soup', 1), ['soup']);
   assert.deepEqual(nextSelection(new Set(['soup']), 'salad', 1), ['salad']);
-  assert.deepEqual(nextSelection(new Set(['soup']), 'soup', 1), []);
+  assert.equal(nextSelection(new Set(['soup']), 'soup', 1), undefined);
 });
 
 test('several choices add up to the limit', () => {

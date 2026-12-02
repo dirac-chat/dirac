@@ -31,19 +31,19 @@ export const pollTally = (poll: PollState, myUserId: string): PollTally => {
 
 /**
  * The account's choice after a click on an answer. A poll with one choice
- * moves it; a click on the chosen answer takes it back. A poll with several
- * choices adds up to as many as it allows, and a click on a chosen answer
- * takes that one back. `undefined` when the click changes nothing.
+ * moves it, and a click on the chosen answer changes nothing. A poll with
+ * several choices adds up to as many as it allows, and a click on a chosen
+ * answer takes that one back. `undefined` when the click changes nothing.
  */
 export const nextSelection = (
   current: ReadonlySet<string>,
   answerId: string,
   maxSelections: number
 ): string[] | undefined => {
+  if (maxSelections <= 1) return current.has(answerId) ? undefined : [answerId];
   if (current.has(answerId)) {
     return Array.from(current).filter((id) => id !== answerId);
   }
-  if (maxSelections <= 1) return [answerId];
   if (current.size >= maxSelections) return undefined;
   return [...Array.from(current), answerId];
 };
