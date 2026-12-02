@@ -13,12 +13,18 @@ import http from 'node:http';
  * `gate.mode` decides what happens to the next uploads: `'pass'` (the
  * default), `'hold'` (they wait until the mode changes to `'pass'`, or are
  * dropped by `gate.drop()`), `'slow'` (they are read at `gate.rate` bytes a
- * second, then passed), or a status code to answer them with.
+ * second, then passed), `'stand-in'` (they are read and answered with an
+ * address of their own, for files larger than the homeserver takes), or a
+ * status code to answer them with.
  *
  * `gate.aborted` counts the uploads whose client gave up on them: it closed
  * the connection before an answer, while the gate itself had not cut it.
+ *
+ * With `uploadLimit`, the gate tells clients that the homeserver takes files
+ * up to that many bytes, for files larger than the test homeservers take
+ * (which the gate then answers in their place: `'stand-in'`).
  */
-export const uploadGate = async (upstream) => {
+export const uploadGate = async (upstream, { uploadLimit } = {}) => {
   const held = [];
   const gate = {
     url: '',
@@ -29,13 +35,31 @@ export const uploadGate = async (upstream) => {
     passed: 0,
     /** How many uploads their client abandoned. */
     aborted: 0,
+    /** How many uploads it answered in the homeserver's place. */
+    standIns: 0,
     /** Bytes a second of an upload in `'slow'` mode. */
     rate: 1024 * 1024,
-    /** Lets every held upload through and passes the next ones. */
-    release() {
+    /**
+     * Lets every held upload through and passes the next ones; with
+     * `'stand-in'`, answers them in the homeserver's place.
+     */
+    release(how = 'pass') {
       gate.mode = 'pass';
-      held.splice(0).forEach((held_) => held_.forward());
+      held.splice(0).forEach((held_) => (how === 'stand-in' ? held_.standIn() : held_.forward()));
     },
+    /**
+     * Reads and throws away the bodies of every held upload, without an
+     * answer. A browser that gave an upload up closes its connection only
+     * once what it had already sent is read.
+     */
+    drain() {
+      held.splice(0).forEach((held_) => held_.drain());
+    },
+    /**
+     * Each upload the gate saw: its length, how much of it was read (of a
+     * drained one), and whether its client abandoned it.
+     */
+    uploads: [],
     /** Cuts the connections of every held upload. */
     drop() {
       held.splice(0).forEach((held_) => held_.cut());
@@ -66,23 +90,67 @@ export const uploadGate = async (upstream) => {
       request.on('error', () => outgoing.destroy());
       incoming.pipe(request);
     };
+    if (
+      uploadLimit &&
+      incoming.method === 'GET' &&
+      /\/media\/(v3\/)?config$/.test(target.pathname)
+    ) {
+      outgoing.writeHead(200, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      });
+      outgoing.end(JSON.stringify({ 'm.upload.size': uploadLimit }));
+      return;
+    }
     const upload = incoming.method === 'POST' && /\/media\/.*\/upload/.test(target.pathname);
     if (!upload) {
       forward();
       return;
     }
+    // Takes the whole upload and gives it an address nothing serves.
+    const standIn = () => {
+      if (outgoing.destroyed) return;
+      incoming.on('end', () => {
+        if (outgoing.destroyed) return;
+        gate.standIns += 1;
+        outgoing.writeHead(200, {
+          'content-type': 'application/json',
+          'access-control-allow-origin': '*',
+        });
+        outgoing.end(
+          JSON.stringify({ content_uri: `mxc://gate.invalid/stand-in-${gate.standIns}` })
+        );
+      });
+      incoming.resume();
+    };
     gate.seen += 1;
     // The client closing the connection before the answer, not the gate.
     let cut = false;
+    const record = {
+      length: Number(incoming.headers['content-length']),
+      received: 0,
+      abandoned: false,
+    };
+    gate.uploads.push(record);
     const entry = {
       outgoing,
+      standIn,
+      drain: () => {
+        incoming.on('data', (chunk) => {
+          record.received += chunk.length;
+        });
+        incoming.resume();
+      },
       cut: () => {
         cut = true;
         outgoing.destroy();
       },
     };
     outgoing.on('close', () => {
-      if (!cut && !outgoing.writableFinished) gate.aborted += 1;
+      if (!cut && !outgoing.writableFinished) {
+        gate.aborted += 1;
+        record.abandoned = true;
+      }
     });
     if (gate.mode === 'hold') {
       held.push(
@@ -93,6 +161,10 @@ export const uploadGate = async (upstream) => {
           },
         })
       );
+      return;
+    }
+    if (gate.mode === 'stand-in') {
+      standIn();
       return;
     }
     if (gate.mode === 'slow') {

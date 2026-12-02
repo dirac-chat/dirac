@@ -5,7 +5,8 @@
 // until it is deleted. Needs a homeserver and accounts; see the README.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -22,14 +23,13 @@ if (!upstream || accounts.length < 3) {
 
 // The app reaches the homeserver through the gate; the other side talks to
 // the homeserver directly.
-const gate = await uploadGate(upstream);
+// The client takes files over 100 MiB a different way, and the test
+// homeservers take no file that large: the gate says it does.
+const gate = await uploadGate(upstream, { uploadLimit: 200 * 1024 * 1024 });
 const homeserver = gate.url;
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-// Chromium-based: the storage quota can be lowered, to make the device
-// refuse to keep a file.
-const chromiumBased = browserName !== 'firefox' && browserName !== 'webkit';
 const engine = engines[browserName] ?? chromium;
 const launchOptions = engines[browserName]
   ? { headless: true }
@@ -195,8 +195,10 @@ const run = async (first) => {
     `${homeserver}/_matrix/client/v1/media/download/send-queue.localhost/${url
       .split('/')
       .pop()}?dirac_account=${await slotOf(account)}`;
+  // Fetched from the client's page, which the service worker controls in
+  // every browser (the harness page is not taken over).
   const fetched = (url) =>
-    harness.evaluate(async (u) => {
+    page.evaluate(async (u) => {
       const response = await fetch(u);
       return response.ok ? Array.from(new Uint8Array(await response.arrayBuffer())) : response.status;
     }, url);
@@ -267,22 +269,20 @@ const run = async (first) => {
     });
   }
 
-  if (chromiumBased) {
-    // A file this device cannot keep until it is uploaded (here: the storage
-    // quota is nearly used up) is uploaded straight away, on the card, which
-    // can cancel it before anything reaches the room.
-    const cdp = await context.newCDPSession(page);
-    const {origin} = new URL(base);
-    const usage = await page.evaluate(async () => (await navigator.storage.estimate()).usage ?? 0);
-    await cdp.send('Storage.overrideQuotaForOrigin', {
-      origin,
-      quotaSize: usage + 1024 * 1024,
-    });
-    const bigFile = (name) => ({
-      name,
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.alloc(3 * 1024 * 1024, 7),
-    });
+  {
+    // A file larger than the browser keeps until it is uploaded is uploaded
+    // straight away, on the card, which can cancel it before anything
+    // reaches the room. (Chromium keeps no single value over about 126 MiB;
+    // the client goes direct above 100 MiB in every browser.) The test
+    // homeservers take no file this large: the gate answers in their place.
+    // Random bytes, and from a file, as Playwright hands over no buffer over
+    // 50 MB.
+    const bigFiles = mkdtempSync(join(tmpdir(), 'dirac-big-'));
+    const bigFile = (name) => {
+      const path = join(bigFiles, name);
+      writeFileSync(path, randomBytes(101 * 1024 * 1024));
+      return path;
+    };
     const sendBig = async (name, caption) => {
       const chooser = page.waitForEvent('filechooser');
       await page.getByRole('button', { name: 'Attach' }).click();
@@ -302,30 +302,39 @@ const run = async (first) => {
       await eventually(() => gate.holding === 1);
       await card('kept away').getByRole('button', { name: 'Cancel message' }).click();
       await card('kept away').waitFor({ state: 'detached', ...PATIENCE });
-      // The browser itself abandoned the upload.
+      // The browser itself abandoned the upload. It closes the connection
+      // once what it had already sent is read (Chromium keeps it open while
+      // nothing is), so the gate reads on: the upload ends well short.
+      gate.drain();
       await eventually(() => gate.aborted === abortedBefore + 1);
+      const abandoned = gate.uploads.at(-1);
+      assert.ok(abandoned.abandoned && abandoned.received < abandoned.length, JSON.stringify(abandoned));
       // The text came back to the composer.
       await composer.getByText('kept away').waitFor(PATIENCE);
       await composer.click();
       await page.keyboard.press('Control+A');
       await page.keyboard.press('Delete');
 
-      // A text sent while such an upload is under way waits for it.
+      // A text sent while such an upload is under way waits for it, and
+      // follows it once it is up.
+      const standInsBefore = gate.standIns;
       await sendBig('later.bin', 'kept away again');
       await card('kept away again').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
+      await eventually(() => gate.holding === 1);
       await composer.click();
       await page.keyboard.type('after the big file');
       await page.keyboard.press('Enter');
       await card('after the big file').getByText('Waiting for the message above').waitFor(PATIENCE);
-      gate.release();
+      gate.release('stand-in');
       await eventually(async () => (await withBody('after the big file')).length === 1, {
-        timeout: 60_000,
+        timeout: 120_000,
       });
+      assert.equal(gate.standIns, standInsBefore + 1);
       assert.ok(isBefore(await order(), 'kept away again', 'after the big file'), await order());
       assert.deepEqual(await withBody('kept away'), []);
     } finally {
       gate.mode = 'pass';
-      await cdp.send('Storage.overrideQuotaForOrigin', { origin });
+      rmSync(bigFiles, { recursive: true, force: true });
     }
   }
 
@@ -378,7 +387,7 @@ try {
       secondTabPreview: true,
       secondAccountPreview: true,
       filesThenTextInOrder: true,
-      directUploadCancelAndOrder: chromiumBased,
+      directUploadCancelAndOrder: true,
       uploadsSeen: gate.seen,
     })
   );
