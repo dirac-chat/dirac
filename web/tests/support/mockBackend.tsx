@@ -1,0 +1,510 @@
+// A backend for the harness pages that answers from fixtures. It speaks the
+// real protocol through the real client and replica: the page's components
+// open streams and run commands exactly as they do in the app, and only the
+// other end of the transport is played here. Fixtures are typed with the
+// generated protocol types, so one that drifts from the protocol fails the
+// type check (`npm run typecheck`).
+
+import React, { ReactNode } from 'react';
+import {
+  BackendClient,
+  BackendError,
+  CommandName,
+  StreamName,
+  Transport,
+} from '../../src/backend/client';
+import {
+  AccountSummary,
+  BackendError as BackendErrorData,
+  Capability,
+  Commands,
+  Down,
+  FileRef,
+  KeyedOp,
+  ListOp,
+  STREAMS,
+  Streams,
+  Up,
+} from '../../src/backend/protocol.gen';
+import {
+  ItemOf,
+  KeyedStore,
+  KeyedStream,
+  ListStream,
+  Replica,
+  ValueStream,
+  applyListOp,
+  stableKey,
+} from '../../src/backend/replica';
+import { AccountProvider, BackendProvider } from '../../src/backend/hooks';
+import { AppBackendProvider } from '../../src/app/components/BackendLoader';
+import type { AppBackend } from '../../src/app/state/backend';
+
+type Params<M extends CommandName> = Commands[M]['params'];
+type Result<M extends CommandName> = Commands[M]['result'];
+
+/** Answers one command. Throwing a `BackendError` fails it with that error. */
+export type CommandHandler<M extends CommandName> = (
+  params: Params<M>,
+  account: string | undefined
+) => Result<M> | Promise<Result<M>>;
+
+/** A command the page ran, as the backend received it. */
+export type Call = {
+  method: string;
+  params: unknown;
+  account: string | undefined;
+};
+
+/** A promise and the functions that settle it, for commands a suite answers. */
+export type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+};
+
+export const deferred = <T,>(): Deferred<T> => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+/** An error as the backend sends it. */
+export const backendError = (
+  code: BackendErrorData['code'],
+  message: string,
+  matrix?: BackendErrorData['matrix']
+): BackendError => new BackendError({ code, message, matrix });
+
+const toErrorData = (error: unknown): BackendErrorData => {
+  if (error instanceof BackendError) {
+    return { code: error.code, message: error.message, matrix: error.matrix };
+  }
+  return { code: 'internal', message: error instanceof Error ? error.message : String(error) };
+};
+
+type Subscription = { id: number; seq: number };
+
+/** One stream's fixture: its state, and the subscriptions open on it. */
+abstract class Fixture {
+  readonly subs = new Set<Subscription>();
+
+  protected readonly backend: MockBackend;
+
+  constructor(backend: MockBackend) {
+    this.backend = backend;
+  }
+
+  /** How many subscriptions the page has open on this stream. */
+  get open(): number {
+    return this.subs.size;
+  }
+
+  abstract snapshotData(): unknown;
+
+  protected broadcastSnapshot() {
+    this.subs.forEach((sub) => {
+      this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() });
+      // eslint-disable-next-line no-param-reassign
+      sub.seq += 1;
+    });
+  }
+
+  protected broadcastOps(ops: unknown[]) {
+    if (ops.length === 0) return;
+    this.subs.forEach((sub) => {
+      this.backend.deliver({ t: 'diff', sub: sub.id, seq: sub.seq, ops });
+      // eslint-disable-next-line no-param-reassign
+      sub.seq += 1;
+    });
+  }
+
+  /** Ends every open subscription with an error, as a backend that gave up. */
+  end(error: BackendErrorData) {
+    this.subs.forEach((sub) => this.backend.deliver({ t: 'end', sub: sub.id, error }));
+    this.subs.clear();
+  }
+}
+
+export class ValueFixture<S extends ValueStream> extends Fixture {
+  private value: Streams[S]['snapshot'];
+
+  constructor(backend: MockBackend, value: Streams[S]['snapshot']) {
+    super(backend);
+    this.value = value;
+  }
+
+  get(): Streams[S]['snapshot'] {
+    return this.value;
+  }
+
+  /** Replaces the value; open subscriptions get it as a new snapshot. */
+  set(value: Streams[S]['snapshot']) {
+    this.value = value;
+    this.broadcastSnapshot();
+  }
+
+  snapshotData(): unknown {
+    return this.value;
+  }
+}
+
+export class KeyedFixture<S extends KeyedStream> extends Fixture {
+  private readonly items = new Map<string, ItemOf<S>>();
+
+  private readonly keyField: string;
+
+  constructor(backend: MockBackend, keyField: string, items: ReadonlyArray<ItemOf<S>>) {
+    super(backend);
+    this.keyField = keyField;
+    items.forEach((item) => this.items.set(this.keyOf(item), item));
+  }
+
+  private keyOf(item: ItemOf<S>): string {
+    return (item as Record<string, unknown>)[this.keyField] as string;
+  }
+
+  get(key: string): ItemOf<S> | undefined {
+    return this.items.get(key);
+  }
+
+  all(): ItemOf<S>[] {
+    return Array.from(this.items.values());
+  }
+
+  upsert(...values: ItemOf<S>[]) {
+    values.forEach((value) => this.items.set(this.keyOf(value), value));
+    this.broadcastOps(values.map((value): KeyedOp<ItemOf<S>> => ({ op: 'upsert', value })));
+  }
+
+  remove(...keys: string[]) {
+    keys.forEach((key) => this.items.delete(key));
+    this.broadcastOps(keys.map((key): KeyedOp<ItemOf<S>> => ({ op: 'remove', key })));
+  }
+
+  /** Replaces every item; open subscriptions get a new snapshot. */
+  reset(values: ReadonlyArray<ItemOf<S>>) {
+    this.items.clear();
+    values.forEach((value) => this.items.set(this.keyOf(value), value));
+    this.broadcastSnapshot();
+  }
+
+  snapshotData(): unknown {
+    return this.all();
+  }
+}
+
+export class ListFixture<S extends ListStream> extends Fixture {
+  private readonly list: ItemOf<S>[];
+
+  constructor(backend: MockBackend, items: ReadonlyArray<ItemOf<S>>) {
+    super(backend);
+    this.list = items.slice();
+  }
+
+  items(): ItemOf<S>[] {
+    return this.list.slice();
+  }
+
+  /** Applies list operations here and sends them to open subscriptions. */
+  apply(...ops: ListOp<ItemOf<S>>[]) {
+    ops.forEach((op) => applyListOp(this.list, op));
+    this.broadcastOps(ops);
+  }
+
+  /** Replaces the item whose `id` is the given one. */
+  replace(id: string, value: ItemOf<S>) {
+    const index = this.list.findIndex((item) => (item as { id?: string }).id === id);
+    if (index < 0) throw new Error(`No list item ${id}`);
+    this.apply({ op: 'set', index, value });
+  }
+
+  snapshotData(): unknown {
+    return this.list.slice();
+  }
+}
+
+type AnyFixture = Fixture;
+
+type StreamFactory = (params: unknown, account: string | undefined) => AnyFixture | undefined;
+
+export type MockBackendOptions = {
+  /** The account the page acts as. */
+  account?: string;
+  capabilities?: Capability[];
+  /** How long a command or stream message takes to arrive, in milliseconds. */
+  latency?: number;
+};
+
+/**
+ * Plays the backend for a harness page. Commands are answered by handlers,
+ * streams by fixtures; anything else fails with `bad_request` and is noted
+ * in `unhandled`, which suites check is empty.
+ */
+export class MockBackend {
+  readonly account: string;
+
+  readonly client: BackendClient;
+
+  readonly replica: Replica;
+
+  readonly app: AppBackend;
+
+  /** Every command the page ran, in order. */
+  readonly calls: Call[] = [];
+
+  /** Commands and streams the page asked for that no fixture answers. */
+  readonly unhandled: string[] = [];
+
+  /** Files the page staged, by the reference it got. */
+  readonly staged = new Map<string, Blob>();
+
+  private readonly transport: Transport;
+
+  private readonly handlers = new Map<string, CommandHandler<CommandName>>();
+
+  private readonly fixtures = new Map<string, AnyFixture>();
+
+  private readonly factories = new Map<string, StreamFactory>();
+
+  private readonly subscriptions = new Map<number, { fixture: AnyFixture; sub: Subscription }>();
+
+  private readonly latency: number;
+
+  private nextFile = 1;
+
+  constructor(options: MockBackendOptions = {}) {
+    this.account = options.account ?? '@me:example.org';
+    this.latency = options.latency ?? 0;
+    const backend = this;
+    this.transport = {
+      onMessage: () => undefined,
+      send: (up) => backend.receive(up),
+      stage: async (_account, file) => backend.stage(file),
+    };
+    this.client = new BackendClient(this.transport);
+    this.replica = new Replica(this.client);
+    const summary: AccountSummary = {
+      account: this.account,
+      slot: 'slot-1',
+      phase: 'ready',
+      userId: this.account,
+      deviceId: 'MOCKDEVICE',
+      homeserver: 'https://matrix.example.org',
+      order: 0,
+      sync: 'running',
+      unread: { notifications: 0, mentions: 0 },
+    };
+    this.keyed('accounts', {}, [summary], null);
+    const accounts = this.replica.store('accounts', {}, undefined) as KeyedStore<AccountSummary>;
+    this.replica.retain(accounts);
+    this.app = {
+      client: this.client,
+      replica: this.replica,
+      accounts,
+      lastActive: this.account,
+      capabilities: options.capabilities ?? [],
+      onLost: () => () => undefined,
+    };
+  }
+
+  /** Answers a command with a handler. A later handler replaces an earlier one. */
+  handle<M extends CommandName>(method: M, handler: CommandHandler<M>): this {
+    this.handlers.set(method, handler as unknown as CommandHandler<CommandName>);
+    return this;
+  }
+
+  /** The commands of one kind the page ran, with their parameters. */
+  callsOf<M extends CommandName>(method: M): Params<M>[] {
+    return this.calls.filter((call) => call.method === method).map((call) => call.params as Params<M>);
+  }
+
+  private key(stream: StreamName, params: unknown, account: string | undefined): string {
+    return `${account ?? ''}\n${stream}\n${stableKey(params)}`;
+  }
+
+  /**
+   * The account a fixture belongs to: the page's account by default, null
+   * for an app-level stream.
+   */
+  private accountOf(account: string | null | undefined): string | undefined {
+    if (account === null) return undefined;
+    return account ?? this.account;
+  }
+
+  private add<F extends AnyFixture>(
+    stream: StreamName,
+    params: unknown,
+    account: string | null | undefined,
+    fixture: F
+  ): F {
+    this.fixtures.set(this.key(stream, params, this.accountOf(account)), fixture);
+    return fixture;
+  }
+
+  value<S extends ValueStream>(
+    stream: S,
+    params: Streams[S]['params'],
+    value: Streams[S]['snapshot'],
+    account?: string | null
+  ): ValueFixture<S> {
+    return this.add(stream, params, account, new ValueFixture<S>(this, value));
+  }
+
+  keyed<S extends KeyedStream>(
+    stream: S,
+    params: Streams[S]['params'],
+    items: ReadonlyArray<ItemOf<S>>,
+    account?: string | null
+  ): KeyedFixture<S> {
+    const meta = STREAMS[stream] as { key: string };
+    return this.add(stream, params, account, new KeyedFixture<S>(this, meta.key, items));
+  }
+
+  list<S extends ListStream>(
+    stream: S,
+    params: Streams[S]['params'],
+    items: ReadonlyArray<ItemOf<S>>,
+    account?: string | null
+  ): ListFixture<S> {
+    return this.add(stream, params, account, new ListFixture<S>(this, items));
+  }
+
+  /**
+   * Makes fixtures for a stream on demand, for parameters the suite does
+   * not list one by one. Returning undefined leaves the stream unhandled.
+   */
+  onStream<S extends StreamName>(
+    stream: S,
+    factory: (
+      params: Streams[S]['params'],
+      account: string | undefined,
+      backend: MockBackend
+    ) => AnyFixture | undefined
+  ): this {
+    this.factories.set(stream, (params, account) =>
+      factory(params as Streams[S]['params'], account, this)
+    );
+    return this;
+  }
+
+  /** The fixture of a stream, made by its factory if there is one. */
+  fixture(stream: StreamName, params: unknown, account?: string | null): AnyFixture | undefined {
+    const resolved = this.accountOf(account);
+    const key = this.key(stream, params, resolved);
+    let fixture = this.fixtures.get(key);
+    if (!fixture) {
+      fixture = this.factories.get(stream)?.(params, resolved);
+      if (fixture) this.fixtures.set(key, fixture);
+    }
+    return fixture;
+  }
+
+  /** Sends a message to the page, as a real transport would: later, not now. */
+  deliver(down: Down) {
+    setTimeout(() => this.transport.onMessage(down), this.latency);
+  }
+
+  private stage(file: Blob): FileRef {
+    const id = `staged-${this.nextFile}`;
+    this.nextFile += 1;
+    this.staged.set(id, file);
+    return { id };
+  }
+
+  private note(what: string) {
+    if (!this.unhandled.includes(what)) this.unhandled.push(what);
+    // eslint-disable-next-line no-console
+    console.warn(`[mock backend] no fixture for ${what}`);
+  }
+
+  private receive(up: Up) {
+    switch (up.t) {
+      case 'req':
+        this.request(up.id, up.method, up.params, up.account);
+        break;
+      case 'sub': {
+        const fixture = this.fixture(up.stream as StreamName, up.params, up.account ?? null);
+        if (!fixture) {
+          this.note(`stream ${up.stream} ${stableKey(up.params)}`);
+          this.deliver({
+            t: 'end',
+            sub: up.id,
+            error: { code: 'bad_request', message: `No fixture for the ${up.stream} stream` },
+          });
+          break;
+        }
+        const sub: Subscription = { id: up.id, seq: 1 };
+        fixture.subs.add(sub);
+        this.subscriptions.set(up.id, { fixture, sub });
+        this.deliver({ t: 'snap', sub: up.id, seq: 0, data: fixture.snapshotData() });
+        break;
+      }
+      case 'unsub': {
+        const open = this.subscriptions.get(up.id);
+        if (!open) break;
+        open.fixture.subs.delete(open.sub);
+        this.subscriptions.delete(up.id);
+        break;
+      }
+      default:
+    }
+  }
+
+  private request(id: number, method: string, params: unknown, account: string | undefined) {
+    this.calls.push({ method, params, account });
+    const handler = this.handlers.get(method);
+    if (!handler) {
+      this.note(`command ${method}`);
+      this.deliver({
+        t: 'res',
+        id,
+        ok: false,
+        error: { code: 'bad_request', message: `No fixture for the ${method} command` },
+      });
+      return;
+    }
+    Promise.resolve()
+      .then(() => handler(params as never, account))
+      .then(
+        (result) => this.deliver({ t: 'res', id, ok: true, result }),
+        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) })
+      );
+  }
+}
+
+/** Gives everything inside the mock backend, as the app gives its own. */
+export function MockBackendProvider({
+  backend,
+  children,
+}: {
+  backend: MockBackend;
+  children: ReactNode;
+}) {
+  return (
+    <AppBackendProvider value={backend.app}>
+      <BackendProvider replica={backend.replica}>
+        <AccountProvider account={backend.account}>{children}</AccountProvider>
+      </BackendProvider>
+    </AppBackendProvider>
+  );
+}
+
+/** What a suite reads from the page through `window.mockBackend`. */
+export type MockBackendView = {
+  calls: () => Call[];
+  unhandled: () => string[];
+};
+
+/** Lets the suite read the backend's record from the page. */
+export const exposeMockBackend = (backend: MockBackend): void => {
+  const view: MockBackendView = {
+    calls: () => JSON.parse(JSON.stringify(backend.calls)),
+    unhandled: () => backend.unhandled.slice(),
+  };
+  Object.assign(window, { mockBackend: view });
+};
