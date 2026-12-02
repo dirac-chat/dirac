@@ -12,7 +12,7 @@
 //! rules are not asked: the predefined ones know nothing of these events.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -55,6 +55,15 @@ const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", "m.rtc.decli
 /// shows in the room's state, not as an event here.
 const RECHECK: Duration = Duration::from_secs(1);
 
+/// The longest a ring rings, whatever lifetime it names, in milliseconds.
+/// Also how long a decline is kept: its ring may be read after it.
+const MAX_RING_MS: u64 = 120_000;
+
+/// How long a ring waits for its room to show the call, in milliseconds.
+/// After that, a room without a call means the call ended: the ring stops,
+/// and a call started again there rings anew.
+const CALL_GRACE_MS: u64 = 10_000;
+
 /// A ring as it arrived, live or not.
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
@@ -64,12 +73,15 @@ struct Candidate {
     intent: Option<CallIntent>,
     /// When it stops ringing, in milliseconds since the epoch.
     expires_ts: u64,
+    /// When it arrived here, in milliseconds since the epoch.
+    seen_ts: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Rings {
     candidates: Mutex<Vec<Candidate>>,
-    declined: Mutex<HashSet<OwnedEventId>>,
+    /// The rings the account declined, with when the decline was seen.
+    declined: Mutex<HashMap<OwnedEventId, u64>>,
     live: SharedObservable<Vec<IncomingCall>>,
     changed: Notify,
 }
@@ -120,13 +132,15 @@ impl Rings {
         if !RING_TYPES.contains(&head.event_type.as_str()) || head.sender == own {
             return false;
         }
-        let Some(candidate) = candidate(room_id, raw) else {
+        let Some(candidate) = candidate(room_id, raw, now()) else {
             return false;
         };
         let mut candidates = self.candidates.lock().unwrap();
         if candidates.iter().any(|c| c.event_id == candidate.event_id) {
             return false;
         }
+        // One ring per room, the latest: a call started again rings once.
+        candidates.retain(|c| c.room_id != candidate.room_id);
         candidates.push(candidate);
         drop(candidates);
         self.changed.notify_one();
@@ -135,16 +149,32 @@ impl Rings {
 
     /// The account declined a ring.
     fn decline(&self, event_id: OwnedEventId) {
-        self.declined.lock().unwrap().insert(event_id);
+        self.declined.lock().unwrap().insert(event_id, now());
         self.changed.notify_one();
+    }
+
+    /// Forgets the declines old enough that their rings cannot ring any more.
+    fn forget_old_declines(&self, now: u64) {
+        self.declined
+            .lock()
+            .unwrap()
+            .retain(|_, seen| now.saturating_sub(*seen) < MAX_RING_MS);
     }
 
     /// Works out which rings are live, and forgets the ones that ran out.
     fn recheck(&self, active: &Active, now: u64) {
         let rules = active.rules();
+        self.forget_old_declines(now);
         let declined = self.declined.lock().unwrap().clone();
         let mut candidates = self.candidates.lock().unwrap();
-        candidates.retain(|c| c.expires_ts > now && !declined.contains(&c.event_id));
+        candidates.retain(|c| {
+            let ended = now.saturating_sub(c.seen_ts) > CALL_GRACE_MS
+                && !active
+                    .client
+                    .get_room(&c.room_id)
+                    .is_some_and(|room| room.has_active_room_call());
+            c.expires_ts > now && !declined.contains_key(&c.event_id) && !ended
+        });
         let live: Vec<IncomingCall> = candidates
             .iter()
             .filter(|c| {
@@ -169,18 +199,13 @@ impl Rings {
                 expires_ts: c.expires_ts,
             })
             .collect();
-        let pending = !candidates.is_empty();
         drop(candidates);
         self.live.set_if_not_eq(live);
-        // Declines of rings already gone are not needed any more.
-        if !pending {
-            self.declined.lock().unwrap().clear();
-        }
     }
 }
 
 /// A ring, if the event is one that can ring.
-fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) -> Option<Candidate> {
+fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>, now: u64) -> Option<Candidate> {
     let event = raw
         .deserialize_as_unchecked::<OriginalSyncMessageLikeEvent<RtcNotificationEventContent>>()
         .ok()?;
@@ -192,16 +217,19 @@ fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) -> Option<Candid
         Some(RtcCallIntent::Video) => Some(CallIntent::Video),
         _ => None,
     };
+    let origin: u64 = event.origin_server_ts.get().into();
+    let expires_ts: u64 = event
+        .content
+        .expiration_ts(event.origin_server_ts, None)
+        .get()
+        .into();
     Some(Candidate {
         room_id: room_id.to_owned(),
         event_id: event.event_id,
         sender: event.sender,
         intent,
-        expires_ts: event
-            .content
-            .expiration_ts(event.origin_server_ts, None)
-            .get()
-            .into(),
+        expires_ts: expires_ts.min(origin.saturating_add(MAX_RING_MS)),
+        seen_ts: now,
     })
 }
 
@@ -357,6 +385,59 @@ mod tests {
     }
 
     #[test]
+    fn a_call_started_again_rings_once() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let other = owned_room_id!("!hall:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        rings.observe(
+            me,
+            &room,
+            &raw(ring("$a", "@friend:example.org", "ring", 1_000, 1_000)),
+        );
+        rings.observe(
+            me,
+            &other,
+            &raw(ring("$b", "@friend:example.org", "ring", 1_000, 1_000)),
+        );
+        rings.observe(
+            me,
+            &room,
+            &raw(ring("$c", "@friend:example.org", "ring", 5_000, 5_000)),
+        );
+        let ids: Vec<String> = rings
+            .candidates
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.event_id.to_string())
+            .collect();
+        assert_eq!(ids, ["$b", "$c"]);
+    }
+
+    #[test]
+    fn a_ring_rings_two_minutes_at_most() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let mut long = ring("$a", "@friend:example.org", "ring", 1_000, 1_000);
+        long["content"]["lifetime"] = json!(86_400_000);
+        rings.observe(me, &room, &raw(long));
+        assert_eq!(rings.candidates.lock().unwrap()[0].expires_ts, 121_000);
+    }
+
+    #[test]
+    fn a_decline_is_kept_for_a_ring_read_after_it() {
+        let rings = Rings::default();
+        rings.decline(OwnedEventId::try_from("$late").unwrap());
+        let seen = rings.declined.lock().unwrap()[<&EventId>::try_from("$late").unwrap()];
+        rings.forget_old_declines(seen + MAX_RING_MS - 1);
+        assert_eq!(rings.declined.lock().unwrap().len(), 1);
+        rings.forget_old_declines(seen + MAX_RING_MS);
+        assert!(rings.declined.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_sender_clock_far_off_counts_from_the_homeservers_time() {
         let rings = Rings::default();
         let room = owned_room_id!("!den:example.org");
@@ -391,7 +472,7 @@ mod tests {
                 .declined
                 .lock()
                 .unwrap()
-                .contains(<&EventId>::try_from("$y").unwrap())
+                .contains_key(<&EventId>::try_from("$y").unwrap())
         );
     }
 }
