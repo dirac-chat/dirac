@@ -1,48 +1,153 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 
 // The page of the desktop and Android apps has no file system access: the
 // backend saves files itself, and the Android method that opens what the
 // Save dialog picked (`openPicked` in `backend/host-tauri/android`) is for
-// the backend alone. These tests fail if any capability, permission set or
-// app configuration grants either again, to any window or origin.
+// the backend alone. These tests fail if any capability, permission file or
+// app configuration grants either again, to any window or origin. The files
+// are read as Tauri reads them (JSON or TOML), and the permissions and
+// commands they name are checked, not their text.
 
 const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(join(root, path), 'utf8');
-const files = (dir, suffix) =>
-  readdirSync(join(root, dir))
-    .filter((name) => name.endsWith(suffix))
-    .map((name) => join(dir, name));
 
-const grants = [
-  ...files('src-tauri/capabilities', '.json'),
-  ...files('src-tauri', '.json').filter((path) => /tauri.*\.conf\.json$/.test(path)),
-  'backend/host-tauri/permissions/default.toml',
-  ...readdirSync(join(root, 'src-tauri/plugins')).map(
-    (plugin) => `src-tauri/plugins/${plugin}/permissions/default.toml`
-  ),
-];
+/** Every file under `dir` (relative to the root), with `skip` left out. */
+const walk = (dir, skip = () => false) =>
+  readdirSync(join(root, dir)).flatMap((name) => {
+    const path = join(dir, name);
+    if (skip(path)) return [];
+    return statSync(join(root, path)).isDirectory() ? walk(path, skip) : [path];
+  });
+
+/** A JSON or TOML file, parsed; anything else Tauri reads fails the test. */
+const parse = (path) => {
+  if (path.endsWith('.json')) return JSON.parse(read(path));
+  if (path.endsWith('.toml')) return parseToml(read(path));
+  throw new Error(`${path}: neither JSON nor TOML, which this test cannot read`);
+};
 
 // Every spelling a permission can name the command by: Tauri checks the
 // name a call asks for before it reaches Kotlin's `openPicked`.
 const documentsCommand = /open[-_]?picked/i;
 
-test('no capability or permission set grants the fs plugin or the documents command', () => {
-  assert.ok(grants.length >= 6, grants.join(', '));
-  for (const path of grants) {
-    const text = read(path);
-    assert.doesNotMatch(text, /["'\s]fs:/, `${path} names the fs plugin`);
-    assert.doesNotMatch(text, documentsCommand, `${path} names the documents command`);
-  }
+/** What is wrong with a permission or command `name` granted in `where`. */
+const refusal = (name, where) => {
+  if (typeof name !== 'string') return `${where}: a permission that is not a name`;
+  if (/^fs(:|$)/.test(name)) return `${where} grants the fs plugin (${name})`;
+  if (documentsCommand.test(name)) return `${where} grants the documents command (${name})`;
+  return null;
+};
+
+/** The permissions a capability grants: names, or objects with scopes. */
+const capabilityGrants = (capability, where) =>
+  (capability.permissions ?? []).map((entry) =>
+    refusal(typeof entry === 'string' ? entry : entry?.identifier, where)
+  );
+
+/**
+ * What a plugin's permission file grants: its default set, its sets, and the
+ * commands its permissions allow.
+ */
+const permissionFileGrants = (file, where) => [
+  ...(file.default?.permissions ?? []).map((name) => refusal(name, `${where} [default]`)),
+  ...(file.set ?? []).flatMap((set) =>
+    [set.identifier, ...(set.permissions ?? [])].map((name) =>
+      refusal(name, `${where} set ${set.identifier}`)
+    )
+  ),
+  ...(file.permission ?? []).flatMap((permission) =>
+    [permission.identifier, ...(permission.commands?.allow ?? [])].map((name) =>
+      refusal(name, `${where} permission ${permission.identifier}`)
+    )
+  ),
+];
+
+/** What an app configuration grants in the capabilities it holds inline. */
+const configGrants = (config, where) =>
+  (config.app?.security?.capabilities ?? []).flatMap((capability) =>
+    typeof capability === 'string' ? [] : capabilityGrants(capability, `${where} (inline)`)
+  );
+
+const problems = (grants) => grants.filter(Boolean);
+
+const capabilityFiles = walk('src-tauri/capabilities');
+const configFiles = readdirSync(join(root, 'src-tauri'))
+  .filter((name) => /^tauri.*\.conf\.json$/.test(name))
+  .map((name) => join('src-tauri', name));
+// Every plugin's permission files, not only its default: what the
+// generated command permissions say, and the JSON schema, are not grants.
+const permissionDirs = [
+  'backend/host-tauri/permissions',
+  ...readdirSync(join(root, 'src-tauri/plugins')).map(
+    (plugin) => `src-tauri/plugins/${plugin}/permissions`
+  ),
+].filter((dir) => existsSync(join(root, dir)));
+const permissionFiles = permissionDirs.flatMap((dir) =>
+  walk(dir, (path) => /\/(schemas|autogenerated)$/.test(path))
+);
+
+test('the checks see the grants of TOML capabilities and of any permission file', () => {
+  const toml = parseToml(`
+identifier = "a-window"
+windows = ["main"]
+permissions = ["core:default", "fs:allow-read-file", { identifier = "fs:scope", allow = [{ path = "**" }] }]
+`);
+  assert.equal(problems(capabilityGrants(toml, 'capability')).length, 2);
+  const permissions = parseToml(`
+[default]
+permissions = ["allow-save"]
+
+[[set]]
+identifier = "everything"
+permissions = ["allow-open-picked"]
+
+[[permission]]
+identifier = "allow-documents"
+commands.allow = ["openPicked"]
+`);
+  assert.deepEqual(problems(permissionFileGrants(permissions, 'file')), [
+    'file set everything grants the documents command (allow-open-picked)',
+    'file permission allow-documents grants the documents command (openPicked)',
+  ]);
+  assert.equal(
+    problems(
+      configGrants(
+        { app: { security: { capabilities: ['main', { permissions: ['fs:default'] }] } } },
+        'config'
+      )
+    ).length,
+    1
+  );
+  // A description that names the command grants nothing.
+  assert.deepEqual(
+    problems(permissionFileGrants(parseToml('[default]\ndescription = "no openPicked here"\npermissions = []'), 'file')),
+    []
+  );
+});
+
+test('no capability, permission file or configuration grants the fs plugin or the documents command', () => {
+  assert.ok(capabilityFiles.length >= 2, capabilityFiles.join(', '));
+  assert.ok(configFiles.length >= 1, configFiles.join(', '));
+  assert.ok(permissionFiles.length >= 3, permissionFiles.join(', '));
+  const found = [
+    ...capabilityFiles.flatMap((path) => capabilityGrants(parse(path), path)),
+    ...configFiles.flatMap((path) => configGrants(parse(path), path)),
+    ...permissionFiles.flatMap((path) => permissionFileGrants(parse(path), path)),
+  ];
+  assert.deepEqual(problems(found), []);
 });
 
 test('the backend plugin lists no permission for the documents command', () => {
   assert.doesNotMatch(read('backend/host-tauri/build.rs'), documentsCommand);
-  const generated = files('backend/host-tauri/permissions/autogenerated/commands', '.toml');
+  const generated = walk('backend/host-tauri/permissions/autogenerated/commands');
   assert.ok(generated.length > 0);
-  for (const path of generated) assert.doesNotMatch(read(path), documentsCommand, path);
+  for (const path of generated) {
+    assert.deepEqual(problems(permissionFileGrants(parse(path), path)), [], path);
+  }
 });
 
 test('the apps neither depend on nor register the fs plugin', () => {
