@@ -67,6 +67,9 @@ if (process.env.XDG_CONFIG_HOME) {
     `XDG_DOWNLOAD_DIR="${downloads}"\n`
   );
 }
+// A 64 by 64 blue square, encoded as HEVC in a HEIF container.
+const SKY_HEIC =
+  'AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABKm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABSgAAABYAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAK5pcHJwAAAAkWlwY28AAAB1aHZjQwEBYAAAAJAAAAAAAB7wAPz9+PgAAA8DoAABABhAAQwB//8BYAAAAwCQAAADAAADAB6VmAmhAAEAKEIBAQFgAAADAJAAAAMAAAMAHqAggQWWVmkkyvAWgIAAAAMAgAAADISiAAEAB0QBwXK0IkAAAAAUaXNwZQAAAAAAAABAAAAAQAAAABVpcG1hAAAAAAAAAAEAAQKBAgAAAB5tZGF0AAAAEigBrx2A98+A/8nOjT1H1M2vHw==';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 const session = await wd.session({
@@ -667,30 +670,34 @@ const run = async () => {
   // is an icon on narrow windows and a chip beside the gallery toggle on wide
   // ones; the toggle exists only in the viewer. The click is repeated until
   // the viewer is open, since the picture may still be loading.
-  const viewerDownload = await eventually(
-    () =>
-      js(
-        `const icon = document.querySelector('button[aria-label="Download image"]');
-         if (icon) return icon;
-         const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
-           /^(Hide|Show) Gallery$/.test(b.innerText.trim())
-         );
-         for (let box = toggle?.parentElement; box; box = box.parentElement) {
-           const chip = Array.from(box.querySelectorAll('button')).find(
-             (b) => b.innerText.trim() === 'Download'
+  const saveFromViewer = async (alt) => {
+    const viewerDownload = await eventually(
+      () =>
+        js(
+          `const icon = document.querySelector('button[aria-label="Download image"]');
+           if (icon) return icon;
+           const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
+             /^(Hide|Show) Gallery$/.test(b.innerText.trim())
            );
-           if (chip) return chip;
-         }
-         const img = Array.from(document.querySelectorAll('[data-testid="timeline"] img[alt="sunset.png"]')).pop();
-         if (img) {
-           img.scrollIntoView({ block: 'center' });
-           img.click();
-         }
-         return null;`
-      ),
-    { ...PATIENCE, what: "the viewer's Download control" }
-  );
-  await session.click(elementId(viewerDownload));
+           for (let box = toggle?.parentElement; box; box = box.parentElement) {
+             const chip = Array.from(box.querySelectorAll('button')).find(
+               (b) => b.innerText.trim() === 'Download'
+             );
+             if (chip) return chip;
+           }
+           const img = Array.from(document.querySelectorAll('[data-testid="timeline"] img[alt="' + arguments[0] + '"]')).pop();
+           if (img) {
+             img.scrollIntoView({ block: 'center' });
+             img.click();
+           }
+           return null;`,
+          alt
+        ),
+      { ...PATIENCE, what: "the viewer's Download control" }
+    );
+    await session.click(elementId(viewerDownload));
+  };
+  await saveFromViewer('sunset.png');
   const sunsetSaved = await eventually(
     () => downloaded().find((name) => name.startsWith('sunset')),
     { ...PATIENCE, what: 'the picture saved from the viewer' }
@@ -699,6 +706,32 @@ const run = async () => {
     sha256(readFileSync(join(downloads, sunsetSaved))),
     sha256(sunsetPng),
     'the picture saved from the viewer'
+  );
+
+  // A HEIC picture shows as a JPEG the page makes from it, as the web view
+  // cannot draw HEIC; the viewer saves the picture that was sent, not that
+  // JPEG. The fixture is a 64 by 64 blue square.
+  await reload();
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  const skyHeic = Buffer.from(SKY_HEIC, 'base64');
+  const sky = await friend.upload(skyHeic, 'image/heic');
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.image',
+    body: 'sky.heic',
+    url: sky,
+    info: { w: 64, h: 64, mimetype: 'image/heic', size: skyHeic.length },
+  });
+  await eventually(() => loaded('sky.heic'), { ...PATIENCE, what: 'the HEIC picture' });
+  await saveFromViewer('sky.heic');
+  const skySaved = await eventually(() => downloaded().find((name) => name.startsWith('sky')), {
+    ...PATIENCE,
+    what: 'the HEIC picture saved from the viewer',
+  });
+  assert.equal(
+    sha256(readFileSync(join(downloads, skySaved))),
+    sha256(skyHeic),
+    `the HEIC picture saved from the viewer (${skySaved})`
   );
   await reload();
   await waitFor(`[data-room-id="${talk}"]`);
