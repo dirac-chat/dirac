@@ -12,6 +12,11 @@ export type TimelineRow = {
   newDivider: boolean;
   /** For the end of a poll: the poll, whose final results the row shows. */
   poll?: EventItem;
+  /**
+   * For the first of consecutive pictures shown as one group: the pictures
+   * of the group, this one first. The others have no row of their own.
+   */
+  images?: EventItem[];
 };
 
 export type RowOptions = {
@@ -163,7 +168,10 @@ export const rowForEvent = (
 ): { row: TimelineRow; exact: boolean } | undefined => {
   const index = items.findIndex((entry) => entry.kind === 'event' && entry.eventId === eventId);
   if (index < 0) return undefined;
-  const byId = new Map(rows.map((row) => [row.item.id, row]));
+  // A picture in a group is found in the group's row.
+  const byId = new Map(
+    rows.flatMap((row) => (row.images ?? [row.item]).map((item) => [item.id, row] as const))
+  );
   const own = byId.get(items[index].id);
   if (own) return { row: own, exact: true };
   const after = items.slice(index + 1).find((entry) => byId.has(entry.id));
@@ -180,4 +188,92 @@ export const rowForEvent = (
 export const reachedStart = (items: ReadonlyArray<TimelineItem>): boolean => {
   const first = items[0];
   return first !== undefined && first.kind === 'virtual' && first.v.t === 'timelineStart';
+};
+
+/** How a picture was shown the last time the rows were built. */
+export type ImageRole = 'head' | 'member' | 'single';
+
+export type ImageGroupOptions = {
+  /** The row being edited, which stays a message of its own. */
+  editId?: string;
+  /** In a thread, replies to the thread may join a group. */
+  inThread: boolean;
+  /** How each picture was shown before, by item id. */
+  previousRoles: ReadonlyMap<string, ImageRole>;
+};
+
+/** Pictures sent further apart than this do not form a group. */
+const IMAGE_GROUP_MINUTES = 5;
+
+/**
+ * A picture that may be shown in a group: an image message alone, without a
+ * caption, a reply, an edit or a thread. A picture still being sent, or that
+ * could not be sent, stays on its own until it is sent.
+ */
+const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 'notYet' => {
+  const { body } = item;
+  if (body.t !== 'message' || body.eventType !== 'm.room.message') return 'no';
+  const content = body.content as { msgtype?: unknown; body?: unknown; filename?: unknown };
+  if (content.msgtype !== 'm.image') return 'no';
+  if (typeof content.filename === 'string' && content.filename !== content.body) return 'no';
+  if (item.edited) return 'no';
+  if (!options.inThread && (item.inReplyTo || item.threadSummary)) return 'no';
+  if (item.sendState) return 'notYet';
+  if (item.id === options.editId) return 'notYet';
+  return 'yes';
+};
+
+/**
+ * Shows pictures that one sender sent one after another, a few minutes
+ * apart at most, as one group: the first picture's row holds them all.
+ *
+ * A picture that was shown at the head of a group or on its own does not
+ * become part of an older group that loads above it, so the view does not
+ * jump; `roles` is what to pass as `previousRoles` the next time.
+ */
+export const groupImages = (
+  rows: ReadonlyArray<TimelineRow>,
+  options: ImageGroupOptions
+): { rows: TimelineRow[]; roles: Map<string, ImageRole> } => {
+  const grouped: TimelineRow[] = [];
+  const roles = new Map<string, ImageRole>();
+  let group: TimelineRow[] = [];
+
+  const flush = () => {
+    if (group.length === 1) {
+      roles.set(group[0].item.id, 'single');
+      grouped.push(group[0]);
+    } else if (group.length > 1) {
+      const [head, ...members] = group;
+      roles.set(head.item.id, 'head');
+      members.forEach((row) => roles.set(row.item.id, 'member'));
+      grouped.push({ ...head, images: group.map((row) => row.item) });
+    }
+    group = [];
+  };
+
+  rows.forEach((row) => {
+    const { item } = row;
+    const kind = groupable(item, options);
+    if (kind !== 'yes') {
+      flush();
+      grouped.push(row);
+      return;
+    }
+    const last = group[group.length - 1]?.item;
+    const previousRole = options.previousRoles.get(item.id);
+    const joins =
+      last !== undefined &&
+      last.sender === item.sender &&
+      !row.dayDivider &&
+      !row.newDivider &&
+      inSameDay(last.ts, item.ts) &&
+      minuteDifference(last.ts, item.ts) <= IMAGE_GROUP_MINUTES &&
+      (previousRole === undefined || previousRole === 'member');
+    if (!joins) flush();
+    group.push(row);
+  });
+  flush();
+
+  return { rows: grouped, roles };
 };

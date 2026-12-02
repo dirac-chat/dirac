@@ -457,6 +457,45 @@ const run = async (page) => {
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
 
+  // Pictures someone sends one after another show side by side in one
+  // message, each with its own menu, and open in the same viewer.
+  const sendPicture = async (body, color) =>
+    friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.image',
+      body,
+      url: await friend.upload(png(64, color)),
+      info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
+    });
+  const firstPicture = await sendPicture('dock.png', [40, 40, 200]);
+  const secondPicture = await sendPicture('pier.png', [200, 200, 40]);
+  const group = timeline.getByTestId('image-group');
+  await group.locator('img[alt="pier.png"]').waitFor(PATIENCE);
+  await group.locator('img[alt="dock.png"]').waitFor();
+  assert.equal(await group.count(), 1);
+  assert.equal(await group.locator('[data-image-tile]').count(), 2);
+  // The second picture has no message of its own.
+  assert.equal(
+    await timeline
+      .locator(`[data-message-id="${firstPicture}"]`)
+      .locator('[data-image-tile]')
+      .count(),
+    2
+  );
+  assert.equal(
+    await timeline.locator(`[data-message-id="${secondPicture}"][data-image-tile]`).count(),
+    1
+  );
+  const secondTile = group.locator('[data-image-tile]').nth(1);
+  await secondTile.getByRole('button', { name: 'Image options' }).click();
+  await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await secondTile.locator('img[alt="pier.png"]').click();
+  await closeViewer.waitFor(PATIENCE);
+  await current('pier.png');
+  await inStrip('dock.png').waitFor();
+  await closeViewer.click();
+  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
   // Someone typing is announced, and the announcement goes away.
   await friend.setTyping(talk, true);
   await page.getByText('is typing...').waitFor(PATIENCE);

@@ -1,0 +1,397 @@
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
+import { FocusTrap } from 'focus-trap-react';
+import classNames from 'classnames';
+import { Box, Icon, IconButton, Icons, Line, Menu, MenuItem, RectCords, Text } from 'folds';
+import { EventItem, Focus } from '../../../../backend/protocol.gen';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
+import { IImageContent } from '../../../../types/matrix/common';
+import { stopPropagation } from '../../../utils/keyboard';
+import { UrlPreviewHolder } from '../../../components/url-preview';
+import { MImage, ImageContent, ImageThumbnailPreference } from '../../../components/message';
+import { Image } from '../../../components/media';
+import { ImageViewer } from '../../../components/image-viewer';
+import { EmojiBoard } from '../../../components/emoji-board';
+import { PopOut } from '../../../components/popout';
+import { isInteractivePressTarget, useLongPress } from '../../../hooks/useLongPress';
+import {
+  MessageAllReactionItem,
+  MessageCopyLinkItem,
+  MessageCopyTextItem,
+  MessageDeleteItem,
+  MessageDownloadImageItem,
+  MessageHideMediaItem,
+  MessageHideUserMediaItem,
+  MessagePinItem,
+  MessageReadReceiptItem,
+  MessageReportItem,
+  MessageSourceCodeItem,
+  isLocalEcho,
+} from './Message';
+import { Reactions } from './Reactions';
+import * as css from './CompactedImageGroup.css';
+
+type GroupActions = {
+  roomId: string;
+  focus: Focus;
+  canSendReaction?: boolean;
+  canPinEvent?: boolean;
+  hideReadReceipts?: boolean;
+  showDeveloperTools?: boolean;
+  isPinned: (eventId: string) => boolean;
+  canDelete: (item: EventItem) => boolean;
+  onReply: (item: EventItem) => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
+  onEditId?: (itemId?: string) => void;
+  onPinToggle?: (eventId: string) => void;
+  /** Opens the thread that starts at an event. Absent inside a thread. */
+  onOpenThread?: (eventId: string) => void;
+  outlineAttachment?: boolean;
+  onImageViewerRequest?: (eventId: string, alt: string) => void;
+  thumbnailPreference?: ImageThumbnailPreference;
+  mediaAutoLoad?: boolean;
+};
+
+export type CompactedImageGroupProps = GroupActions & {
+  /** The pictures of the group, the first one first. */
+  items: EventItem[];
+  /** Lays the pictures out in rows instead of one scrolling strip. */
+  wrap?: boolean;
+  /** The item to mark, when it is one of the group's. */
+  highlightedId?: string;
+};
+
+type CompactedImageTileProps = GroupActions & {
+  item: EventItem;
+  /** The first picture's id is already on the message around the group. */
+  head: boolean;
+  highlight?: boolean;
+  tileRef?: (node: HTMLDivElement | null) => void;
+};
+
+/** One picture of a group, with its own reactions and menu. */
+function CompactedImageTile({
+  roomId,
+  focus,
+  item,
+  head,
+  highlight,
+  tileRef,
+  canSendReaction,
+  canPinEvent,
+  hideReadReceipts,
+  showDeveloperTools,
+  isPinned,
+  canDelete,
+  onReply,
+  onReactionToggle,
+  onEditId,
+  onPinToggle,
+  onOpenThread,
+  outlineAttachment,
+  onImageViewerRequest,
+  thumbnailPreference,
+  mediaAutoLoad,
+}: CompactedImageTileProps) {
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+  const { eventId } = item;
+  const content = (item.body.t === 'message' ? item.body.content : {}) as IImageContent;
+  const localEcho = isLocalEcho(item);
+  const redacted = item.body.t === 'redacted';
+  const canReact = !!canSendReaction && !localEcho && !redacted;
+  const canReply = !localEcho && item.canReply;
+  const threadEventId = onOpenThread && canReply && !item.threadRoot ? eventId : undefined;
+  const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
+
+  const longPressHandlers = useLongPress(
+    ({ x, y }) => setMenuAnchor({ x, y, width: 0, height: 0 }),
+    { identity: item.id }
+  );
+
+  if (content.msgtype !== 'm.image') return null;
+
+  const closeMenu = () => {
+    setMenuAnchor(undefined);
+  };
+  const closeEmojiBoard = () => {
+    setEmojiBoardAnchor(undefined);
+  };
+
+  const handleTileContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
+    if (isInteractivePressTarget(evt.target)) return;
+    evt.preventDefault();
+    evt.stopPropagation();
+    setMenuAnchor({ x: evt.clientX, y: evt.clientY, width: 0, height: 0 });
+  };
+
+  const handleAddReactions = () => {
+    const rect = menuAnchor;
+    closeMenu();
+    setTimeout(() => {
+      setEmojiBoardAnchor(rect);
+    }, 100);
+  };
+
+  return (
+    <div
+      ref={tileRef}
+      className={classNames(css.Tile, highlight && css.TileHighlight)}
+      data-image-tile
+      data-item-id={head ? undefined : item.id}
+      data-message-id={head ? undefined : eventId}
+      onContextMenu={handleTileContextMenu}
+      {...longPressHandlers}
+    >
+      <MImage
+        content={content}
+        outlined={outlineAttachment}
+        renderImageContent={(props) => (
+          <ImageContent
+            {...props}
+            autoPlay={mediaAutoLoad}
+            senderId={item.sender}
+            onImageViewerRequest={
+              onImageViewerRequest && eventId
+                ? (alt) => onImageViewerRequest(eventId, alt)
+                : undefined
+            }
+            thumbnailPreference={thumbnailPreference}
+            showDeveloperTools={showDeveloperTools}
+            renderImage={(imgProps) => <Image {...imgProps} />}
+            renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
+          />
+        )}
+      />
+      {item.reactions.length > 0 && (
+        <Reactions
+          className={css.TileReactions}
+          roomId={roomId}
+          item={item}
+          canSendReaction={canSendReaction}
+          onReactionToggle={onReactionToggle}
+        />
+      )}
+      <div className={css.TileOptions}>
+        <PopOut
+          anchor={menuAnchor}
+          position="Bottom"
+          align={menuAnchor?.width === 0 ? 'Start' : 'End'}
+          offset={menuAnchor?.width === 0 ? 0 : undefined}
+          content={
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                onDeactivate: closeMenu,
+                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                allowOutsideClick: drawerAwareAllowOutsideClick,
+                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Menu>
+                <Box direction="Column" gap="100">
+                  {canReact && (
+                    <MenuItem
+                      size="300"
+                      after={<Icon size="100" src={Icons.SmilePlus} />}
+                      radii="300"
+                      onClick={handleAddReactions}
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Add Reaction
+                      </Text>
+                    </MenuItem>
+                  )}
+                  {item.reactions.length > 0 && (
+                    <MessageAllReactionItem roomId={roomId} item={item} onClose={closeMenu} />
+                  )}
+                  {canReply && (
+                    <MenuItem
+                      size="300"
+                      after={<Icon size="100" src={Icons.ReplyArrow} />}
+                      radii="300"
+                      onClick={() => {
+                        onReply(item);
+                        closeMenu();
+                      }}
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Reply
+                      </Text>
+                    </MenuItem>
+                  )}
+                  {threadEventId && (
+                    <MenuItem
+                      size="300"
+                      after={<Icon src={Icons.ThreadPlus} size="100" />}
+                      radii="300"
+                      onClick={() => {
+                        onOpenThread?.(threadEventId);
+                        closeMenu();
+                      }}
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Reply in Thread
+                      </Text>
+                    </MenuItem>
+                  )}
+                  {canEdit && (
+                    <MenuItem
+                      size="300"
+                      after={<Icon size="100" src={Icons.Pencil} />}
+                      radii="300"
+                      onClick={() => {
+                        closeMenu();
+                        setTimeout(() => onEditId?.(item.id), 100);
+                      }}
+                    >
+                      <Text as="span" size="T300" truncate>
+                        Edit Message
+                      </Text>
+                    </MenuItem>
+                  )}
+                  {!localEcho && !hideReadReceipts && (
+                    <MessageReadReceiptItem
+                      roomId={roomId}
+                      focus={focus}
+                      item={item}
+                      onClose={closeMenu}
+                    />
+                  )}
+                  {showDeveloperTools && (
+                    <MessageSourceCodeItem roomId={roomId} item={item} onClose={closeMenu} />
+                  )}
+                  <MessageCopyTextItem item={item} onClose={closeMenu} />
+                  <MessageDownloadImageItem item={item} onClose={closeMenu} />
+                  <MessageHideMediaItem item={item} onClose={closeMenu} />
+                  <MessageHideUserMediaItem item={item} onClose={closeMenu} />
+                  {!localEcho && (
+                    <MessageCopyLinkItem roomId={roomId} item={item} onClose={closeMenu} />
+                  )}
+                  {eventId && canPinEvent && onPinToggle && (
+                    <MessagePinItem
+                      pinned={isPinned(eventId)}
+                      onToggle={() => onPinToggle(eventId)}
+                      onClose={closeMenu}
+                    />
+                  )}
+                </Box>
+                {!localEcho && ((!redacted && canDelete(item)) || !item.isOwn) && (
+                  <>
+                    <Line size="300" />
+                    <Box direction="Column" gap="100">
+                      {!redacted && canDelete(item) && (
+                        <MessageDeleteItem
+                          roomId={roomId}
+                          focus={focus}
+                          item={item}
+                          onClose={closeMenu}
+                        />
+                      )}
+                      {!item.isOwn && (
+                        <MessageReportItem roomId={roomId} item={item} onClose={closeMenu} />
+                      )}
+                    </Box>
+                  </>
+                )}
+              </Menu>
+            </FocusTrap>
+          }
+        >
+          <IconButton
+            variant="SurfaceVariant"
+            size="300"
+            radii="300"
+            onClick={(evt) => {
+              evt.stopPropagation();
+              const target = evt.currentTarget.parentElement?.parentElement ?? evt.currentTarget;
+              setMenuAnchor(target.getBoundingClientRect());
+            }}
+            aria-label="Image options"
+            aria-pressed={!!menuAnchor}
+          >
+            <Icon src={Icons.VerticalDots} size="100" />
+          </IconButton>
+        </PopOut>
+        <PopOut
+          position="Bottom"
+          align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
+          offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}
+          anchor={emojiBoardAnchor}
+          content={
+            <EmojiBoard
+              suggestionContext="reaction"
+              roomId={roomId}
+              returnFocusOnDeactivate={false}
+              allowTextCustomEmoji
+              onEmojiSelect={(key) => {
+                onReactionToggle(item.id, key);
+                closeEmojiBoard();
+              }}
+              onCustomEmojiSelect={(mxc, shortcode) => {
+                onReactionToggle(item.id, mxc, shortcode);
+                closeEmojiBoard();
+              }}
+              requestClose={closeEmojiBoard}
+            />
+          }
+        >
+          <span />
+        </PopOut>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Pictures one sender sent one after another, side by side in one message:
+ * a strip that scrolls sideways, or rows when `wrap` is set.
+ */
+export function CompactedImageGroup({
+  items,
+  wrap,
+  highlightedId,
+  ...actions
+}: CompactedImageGroupProps) {
+  const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const setTileRef = useCallback(
+    (id: string) => (node: HTMLDivElement | null) => {
+      if (node) {
+        tileRefs.current.set(id, node);
+        return;
+      }
+      tileRefs.current.delete(id);
+    },
+    []
+  );
+
+  // A marked picture further along the strip is scrolled into view.
+  useEffect(() => {
+    if (!highlightedId || wrap) return;
+    const tile = tileRefs.current.get(highlightedId);
+    if (!tile) return;
+    requestAnimationFrame(() => {
+      tile.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+  }, [highlightedId, wrap]);
+
+  return (
+    <UrlPreviewHolder className={css.GroupRoot} wrap={wrap} data-testid="image-group">
+      {items.map((item, index) => (
+        <CompactedImageTile
+          key={item.id}
+          item={item}
+          head={index === 0}
+          highlight={item.id === highlightedId}
+          tileRef={setTileRef(item.id)}
+          {...actions}
+        />
+      ))}
+    </UrlPreviewHolder>
+  );
+}

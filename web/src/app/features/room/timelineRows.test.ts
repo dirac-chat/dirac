@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { buildRows, reachedStart, readMarkerIndex, rowForEvent } from './timelineRows';
+import {
+  ImageRole,
+  buildRows,
+  groupImages,
+  reachedStart,
+  readMarkerIndex,
+  rowForEvent,
+} from './timelineRows';
 
 const MINUTE = 60_000;
 // Noon, so that a few minutes either way stay within one day everywhere.
@@ -230,4 +237,153 @@ test('the end of a poll shows once, with the poll, when it is the end that count
     ),
     ['poll']
   );
+});
+
+const picture = (body = 'pic.png', extra: Record<string, unknown> = {}): EventBody => ({
+  t: 'message',
+  eventType: 'm.room.message',
+  content: { msgtype: 'm.image', body, url: 'mxc://test/pic', ...extra },
+});
+const NO_ROLES = new Map<string, ImageRole>();
+const groupsOf = (rows: ReturnType<typeof groupImages>['rows']) =>
+  rows.map((row) => (row.images ? row.images.map((image) => image.id) : row.item.id));
+
+test('pictures one sender sends a few minutes apart show as one group', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 6 * MINUTE, picture()),
+    event('@a:test', NOON + 11 * MINUTE, picture()),
+    event('@b:test', NOON + 11 * MINUTE, picture()),
+    event('@a:test', NOON + 12 * MINUTE, picture()),
+    event('@a:test', NOON + 12 * MINUTE),
+    event('@a:test', NOON + 13 * MINUTE, picture()),
+  ];
+  const ids = items.map((item) => item.id);
+  const { rows, roles } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(rows), [
+    [ids[0], ids[1], ids[2], ids[3]],
+    ids[4],
+    ids[5],
+    ids[6],
+    ids[7],
+  ]);
+  assert.equal(roles.get(ids[0]), 'head');
+  assert.equal(roles.get(ids[3]), 'member');
+  assert.equal(roles.get(ids[4]), 'single');
+  assert.equal(roles.has(ids[6]), false);
+});
+
+test('a picture in a group is found in the group', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 2 * MINUTE, picture()),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, 1);
+  const last = items[2];
+  assert.ok(last.kind === 'event' && last.eventId);
+  assert.deepEqual(rowForEvent(items, rows, last.eventId), { row: rows[0], exact: true });
+});
+
+test('a picture with a caption, a reply, an edit or a thread stays on its own', () => {
+  const plain = () => event('@a:test', NOON, picture());
+  const reply = event('@a:test', NOON, picture());
+  if (reply.kind === 'event') reply.inReplyTo = { eventId: '$x' } as EventItem['inReplyTo'];
+  const edited = event('@a:test', NOON, picture());
+  if (edited.kind === 'event') edited.edited = true;
+  const thread = event('@a:test', NOON, picture());
+  if (thread.kind === 'event') {
+    thread.threadSummary = { count: 1 } as unknown as EventItem['threadSummary'];
+  }
+  const items = [
+    plain(),
+    event('@a:test', NOON, picture('look at this', { filename: 'pic.png' })),
+    plain(),
+    reply,
+    plain(),
+    edited,
+    plain(),
+    thread,
+    plain(),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, items.length);
+  assert.ok(rows.every((row) => !row.images));
+  // A file name equal to the body is no caption.
+  const named = [
+    event('@a:test', NOON, picture('pic.png', { filename: 'pic.png' })),
+    event('@a:test', NOON, picture()),
+  ];
+  assert.equal(
+    groupImages(buildRows(named, SHOW_ALL), { inThread: false, previousRoles: NO_ROLES }).rows
+      .length,
+    1
+  );
+});
+
+test('a group does not cross a day or the new messages line', () => {
+  const items = [
+    event('@a:test', NOON + DAY - 12 * 60 * MINUTE - 2 * MINUTE, picture()),
+    event('@a:test', NOON + DAY - 12 * 60 * MINUTE + MINUTE, picture()),
+    event('@a:test', NOON + DAY, picture()),
+    marker,
+    event('@a:test', NOON + DAY + MINUTE, picture()),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((row) => !row.images));
+});
+
+test('a picture shown on its own or at the head of a group joins no older group', () => {
+  const older = event('@a:test', NOON, picture());
+  const head = event('@a:test', NOON + MINUTE, picture());
+  const member = event('@a:test', NOON + 2 * MINUTE, picture());
+  const first = groupImages(buildRows([head, member], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(first.rows), [[head.id, member.id]]);
+  // An older picture loads above the group: it stays on its own.
+  const second = groupImages(buildRows([older, head, member], SHOW_ALL), {
+    inThread: false,
+    previousRoles: first.roles,
+  });
+  assert.deepEqual(groupsOf(second.rows), [older.id, [head.id, member.id]]);
+});
+
+test('a picture being sent or edited stays on its own, and joins once it is sent', () => {
+  const sent = event('@a:test', NOON, picture());
+  const sending = event('@a:test', NOON + MINUTE, picture());
+  if (sending.kind === 'event') sending.sendState = { t: 'pending' } as EventItem['sendState'];
+  const first = groupImages(buildRows([sent, sending], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(first.rows), [sent.id, sending.id]);
+  const arrived = { ...sending, sendState: undefined };
+  const second = groupImages(buildRows([sent, arrived], SHOW_ALL), {
+    inThread: false,
+    previousRoles: first.roles,
+  });
+  assert.deepEqual(groupsOf(second.rows), [[sent.id, sending.id]]);
+  const editing = groupImages(buildRows([sent, arrived], SHOW_ALL), {
+    inThread: false,
+    editId: sending.id,
+    previousRoles: second.roles,
+  });
+  assert.deepEqual(groupsOf(editing.rows), [sent.id, sending.id]);
 });
