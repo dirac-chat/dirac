@@ -118,31 +118,39 @@ const run = async (page) => {
     PATIENCE
   );
 
-  // An upgraded room links back to the room it replaces, which opens at the
-  // event the homeserver says it ended with, both from the start of the new
-  // room and from its settings.
+  // A room that replaces another links back to it, and the old room opens
+  // at the event the new one names, both from the start of the new room and
+  // from its settings. The test homeservers no longer name that event when
+  // they upgrade a room, but rooms upgraded by older ones do: the new room
+  // is made here with such a creation event.
   await page.keyboard.press('Escape');
   const forge = await me.createRoom({ name: 'Forge', preset: 'private_chat' });
-  await me.send(forge, 'last call before the move');
-  const versions = (await me.get('/capabilities')).capabilities['m.room_versions'];
-  const { replacement_room: newForge } = await me.post(
-    `/rooms/${encodeURIComponent(forge)}/upgrade`,
-    { new_version: versions?.default ?? '10' }
-  );
-  const lastEvent = (await state(newForge, 'm.room.create')).predecessor?.event_id;
+  const lastCall = await me.send(forge, 'last call before the move');
+  for (let n = 1; n <= 40; n += 1) await me.send(forge, `stragglers ${n}`);
+  const newForge = await me.createRoom({
+    name: 'Forge, continued',
+    preset: 'private_chat',
+    creation_content: { predecessor: { room_id: forge, event_id: lastCall } },
+  });
   const openedOld = async () => {
-    await page.getByTestId('room-title').getByText('Forge').waitFor(PATIENCE);
-    await eventually(async () => page.url().includes(encodeURIComponent(forge)), PATIENCE);
-    if (lastEvent) {
-      await eventually(async () => page.url().includes(encodeURIComponent(lastEvent)), PATIENCE);
-      await page.locator(`[data-message-id="${lastEvent}"]`).waitFor(PATIENCE);
-    }
+    await page.getByTestId('room-title').getByText('Forge', { exact: true }).waitFor(PATIENCE);
+    await eventually(async () => page.url().includes(encodeURIComponent(lastCall)), PATIENCE);
+    const row = page.locator(`[data-message-id="${lastCall}"]`);
+    await row.waitFor(PATIENCE);
+    await eventually(
+      () =>
+        row.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return box.bottom > 0 && box.top < window.innerHeight;
+        }),
+      PATIENCE
+    );
   };
   await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
   await button('Open Old Room').click(PATIENCE);
   await openedOld();
   await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
-  await page.getByTestId('room-title').getByText('Forge').waitFor(PATIENCE);
+  await page.getByTestId('room-title').getByText('Forge, continued').waitFor(PATIENCE);
   await button('More options').click();
   await button('Room Settings').click();
   await button('Old Room').click(PATIENCE);

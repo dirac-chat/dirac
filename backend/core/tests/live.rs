@@ -3155,7 +3155,9 @@ async fn state_the_sync_leaves_out_is_fetched() {
 
 /// An upgraded room names the room it replaces, and the event it was
 /// replaced at where the homeserver says which, so that the old room can be
-/// opened there.
+/// opened there. The test homeservers no longer write that event (the spec
+/// keeps it only for older clients), but rooms upgraded by older ones carry
+/// it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upgraded_room_points_at_where_the_old_one_ended() {
     let Some((homeserver, accounts)) = live() else {
@@ -3180,6 +3182,23 @@ async fn an_upgraded_room_points_at_where_the_old_one_ended() {
     let rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
     ui.wait(rooms, "the room", |r| r.keyed.get(&old).map(|_| ()))
         .await;
+    let last_word = ui
+        .request::<p::RawRequest>(
+            Some(&frank),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{old}/send/m.room.message/upgrade-{}",
+                    dirac_core::util::random_id()
+                ),
+                query: None,
+                body: Some(json!({ "msgtype": "m.text", "body": "the last word" })),
+            },
+        )
+        .await["event_id"]
+        .as_str()
+        .expect("the message's event")
+        .to_owned();
 
     // Upgraded to the homeserver's default version.
     let capabilities = raw_get(
@@ -3247,6 +3266,41 @@ async fn an_upgraded_room_points_at_where_the_old_one_ended() {
         (r.value["predecessor"] == old.as_str()
             && r.value["predecessorEventId"].as_str().map(str::to_owned) == written)
             .then_some(())
+    })
+    .await;
+
+    // A room whose creation event names the old room's last event, as older
+    // homeservers wrote it when they upgraded a room.
+    let continued = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Workbench, continued",
+                    "creation_content": {
+                        "predecessor": { "room_id": old, "event_id": last_word },
+                    },
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the continued room", |r| {
+        r.keyed.get(&continued).map(|_| ())
+    })
+    .await;
+    let details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&frank),
+            RoomParams {
+                room_id: continued.clone(),
+            },
+        )
+        .await;
+    ui.wait(details, "the old room's last word", |r| {
+        (r.value["predecessor"] == old.as_str()
+            && r.value["predecessorEventId"] == last_word.as_str())
+        .then_some(())
     })
     .await;
 
