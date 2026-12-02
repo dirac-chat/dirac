@@ -59,6 +59,8 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { aliasOrRoomId, roomAvatarMxc } from '../../state/rooms';
+import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { InviteUserPrompt } from '../../components/invite-user-prompt';
 
 type RoomNavItemMenuProps = {
   room: RoomSummary;
@@ -72,6 +74,11 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const notificationPreferences = useRoomsNotificationPreferencesContext();
     const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
+    // The menu is only there while it is open: the room's power levels are
+    // read for that long.
+    const permissions = useOwnPermissions(useRoomDetails(room.roomId));
+    const canInvite = permissions.action('invite');
+    const [invitePrompt, setInvitePrompt] = useState(false);
 
     const pinnedRooms = usePinnedRooms();
     const { pinRoom, unpinRoom } = usePinnedRoomsActions();
@@ -98,6 +105,10 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       requestClose();
     };
 
+    const handleInvite = () => {
+      setInvitePrompt(true);
+    };
+
     const handleCopyLink = async () => {
       const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
       // A link by room ID only works with servers to reach the room through.
@@ -110,6 +121,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
 
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
+        {invitePrompt && (
+          <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+        )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
             onClick={handleMarkAsRead}
@@ -156,6 +170,20 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               {pinned ? 'Unpin Room' : 'Pin Room'}
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleInvite}
+            variant="Primary"
+            fill="None"
+            size="300"
+            after={<Icon size="100" src={Icons.UserPlus} />}
+            radii="300"
+            aria-pressed={invitePrompt}
+            disabled={!canInvite}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Invite
             </Text>
           </MenuItem>
           <MenuItem

@@ -37,8 +37,9 @@ const run = async (page) => {
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const menuItem = (name) => page.getByRole('button', { name, exact: true }).last();
   // A menu stays open behind the invite prompt it opened: both are closed.
+  // Escape in the prompt's field only clears it, so a click outside closes it.
   const closeInvite = async () => {
-    await page.keyboard.press('Escape');
+    await page.mouse.click(2, 2);
     await page.locator('input[name="userIdInput"]').waitFor({ state: 'detached', ...PATIENCE });
     const invite = page.getByRole('button', { name: 'Invite', exact: true });
     if (await invite.count()) await page.keyboard.press('Escape');
@@ -70,6 +71,7 @@ const run = async (page) => {
     name: 'Cargo',
     topic: 'Holds and crates',
     preset: 'public_chat',
+    power_level_content_override: { invite: 50 },
   });
   await friend.send(cargo, 'crates stacked');
   await me.setState(fleet, 'm.space.child', cargo, { via: [friend.server] });
@@ -240,6 +242,27 @@ const run = async (page) => {
   await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await page.getByText('Space Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+
+  // A room's row in the space's list invites to the room, if the account may.
+  const navRow = (roomId) => page.locator(`div[data-room-id="${roomId}"]`);
+  await navRow(bridge).hover();
+  await button('Room options', navRow(bridge)).click();
+  await menuItem('Invite').click();
+  await page.locator('input[name="userIdInput"]').fill(friend.userId);
+  await page.locator('input[name="userIdInput"]').press('Enter');
+  await eventually(
+    async () => (await stateOf(bridge, 'm.room.member', friend.userId))?.membership === 'invite',
+    PATIENCE
+  );
+  await closeInvite();
+  await navRow(cargo).hover();
+  await button('Room options', navRow(cargo)).click();
+  await menuItem('Mark as Read').waitFor(PATIENCE);
+  assert.ok(await menuItem('Invite').isDisabled(), 'only a moderator may invite to Cargo');
+  const levels = await friend.get(`/rooms/${enc(cargo)}/state/m.room.power_levels/`);
+  await friend.setState(cargo, 'm.room.power_levels', '', { ...levels, invite: 0 });
+  await eventually(async () => menuItem('Invite').isEnabled(), PATIENCE);
+  await page.keyboard.press('Escape');
 
   // With the developer tools turned on, the space's menu opens its timeline.
   await page.evaluate(() => {
