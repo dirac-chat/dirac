@@ -249,9 +249,29 @@ function RecoveryKeyDisplay({
   const [show, setShow] = useState(false);
   const backupOff = useBackupTurnedOff();
 
+  const [saveState, save] = useAsyncCallback<boolean, Error, []>(
+    useCallback(() => {
+      const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
+      return saveFile(blob, 'recovery-key.txt', { secret: true });
+    }, [recoveryKey])
+  );
+  const downloading = saveState.status === AsyncStatus.Loading;
+  // A download that failed holds the dialog until the key is saved or
+  // copied after all: it must not go on as if the key were kept.
+  const [unsaved, setUnsaved] = useState(false);
+  useEffect(() => {
+    if (saveState.status === AsyncStatus.Error) setUnsaved(true);
+    if (saveState.status === AsyncStatus.Success && saveState.data) setUnsaved(false);
+  }, [saveState]);
+
   const handleDownload = () => {
-    const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
-    saveFile(blob, 'recovery-key.txt', { secret: true });
+    if (downloading) return;
+    save().catch(() => undefined);
+  };
+
+  const handleCopy = () => {
+    copyToClipboard(recoveryKey);
+    setUnsaved(false);
   };
 
   return (
@@ -286,17 +306,31 @@ function RecoveryKeyDisplay({
         </Box>
       </Box>
       <Box direction="Column" gap="200">
-        <Button onClick={() => copyToClipboard(recoveryKey)}>
+        <Button onClick={handleCopy}>
           <Text size="B400">Copy</Text>
         </Button>
-        <Button onClick={handleDownload} fill="Soft">
+        <Button
+          onClick={handleDownload}
+          fill="Soft"
+          disabled={downloading}
+          before={downloading && <Spinner size="200" variant="Primary" fill="Soft" />}
+        >
           <Text size="B400">Download</Text>
         </Button>
+        {saveState.status === AsyncStatus.Error && (
+          <Text
+            size="T200"
+            style={{ color: color.Critical.Main }}
+            data-testid="recovery-key-not-saved"
+          >
+            <b>{saveState.error.message}</b> Try again, or copy the Recovery Key.
+          </Text>
+        )}
         <Button
           onClick={onDone}
           variant="Secondary"
           fill="Soft"
-          disabled={saving}
+          disabled={saving || downloading || unsaved}
           before={saving && <Spinner size="200" variant="Secondary" fill="Soft" />}
         >
           <Text size="B400">I Have Saved It</Text>

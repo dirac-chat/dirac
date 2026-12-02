@@ -240,16 +240,23 @@ type RecoveryKeyDisplayProps = {
 };
 function RecoveryKeyDisplay({ recoveryKey }: RecoveryKeyDisplayProps) {
   const [show, setShow] = useState(false);
+  const [saveState, save] = useAsyncCallback<boolean, Error, []>(
+    useCallback(() => {
+      const blob = new Blob([recoveryKey], {
+        type: 'text/plain;charset=us-ascii',
+      });
+      return saveFile(blob, 'recovery-key.txt', { secret: true });
+    }, [recoveryKey])
+  );
+  const saving = saveState.status === AsyncStatus.Loading;
 
   const handleCopy = () => {
     copyToClipboard(recoveryKey);
   };
 
   const handleDownload = () => {
-    const blob = new Blob([recoveryKey], {
-      type: 'text/plain;charset=us-ascii',
-    });
-    saveFile(blob, 'recovery-key.txt', { secret: true });
+    if (saving) return;
+    save().catch(() => undefined);
   };
 
   const safeToDisplayKey = show ? recoveryKey : recoveryKey.replace(/[^\s]/g, '*');
@@ -284,9 +291,23 @@ function RecoveryKeyDisplay({ recoveryKey }: RecoveryKeyDisplayProps) {
         <Button onClick={handleCopy}>
           <Text size="B400">Copy</Text>
         </Button>
-        <Button onClick={handleDownload} fill="Soft">
+        <Button
+          onClick={handleDownload}
+          fill="Soft"
+          disabled={saving}
+          before={saving ? <Spinner size="100" variant="Primary" fill="Soft" /> : undefined}
+        >
           <Text size="B400">Download</Text>
         </Button>
+        {saveState.status === AsyncStatus.Error && (
+          <Text
+            size="T200"
+            style={{ color: color.Critical.Main }}
+            data-testid="recovery-key-not-saved"
+          >
+            <b>{saveState.error.message}</b> Try again, or copy the Recovery Key.
+          </Text>
+        )}
       </Box>
     </Box>
   );

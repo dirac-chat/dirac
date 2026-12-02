@@ -13,6 +13,7 @@
 
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   ftruncateSync,
@@ -856,6 +857,33 @@ const run = async () => {
       ),
     { what: 'the recovery key shown' }
   );
+  // A save that fails says so, and the dialog does not go on as if the key
+  // were kept: the download folder cannot be written for this first try.
+  const beforeFailure = downloaded();
+  chmodSync(downloads, 0o555);
+  try {
+    await clickText('[data-testid="recovery-dialog"] button', 'Download');
+    const notSaved = await eventually(
+      () =>
+        js(
+          `const shown = document.querySelector('[data-testid="recovery-key-not-saved"]');
+           return shown ? shown.innerText : null`
+        ),
+      { ...PATIENCE, what: 'the recovery key not saved said' }
+    );
+    assert.match(notSaved, /^The file was not saved\b.*Try again, or copy the Recovery Key\.$/s);
+    assert.equal(
+      await js(
+        `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+           .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+      ),
+      true,
+      'the dialog can go on after the key was not saved'
+    );
+  } finally {
+    chmodSync(downloads, 0o755);
+  }
+  assert.deepEqual(downloaded(), beforeFailure, 'a failed save left a file');
   const keysBefore = downloaded();
   await clickText('[data-testid="recovery-dialog"] button', 'Download');
   const recoverySaved = await eventually(
