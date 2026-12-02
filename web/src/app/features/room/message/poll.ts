@@ -48,6 +48,41 @@ export const nextSelection = (
   return [...Array.from(current), answerId];
 };
 
+/** Asks the homeserver for the events that refer to a poll: its votes among them. */
+export const pollReferencesRequest = (roomId: string, pollEventId: string) => ({
+  method: 'GET',
+  path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/relations/${encodeURIComponent(
+    pollEventId
+  )}/m.reference`,
+  query: [['limit', '50']] as [string, string][],
+});
+
+const VOTE_TYPES = new Set([
+  'org.matrix.msc3381.poll.response',
+  'm.poll.response',
+  // A vote in an encrypted room: the homeserver cannot tell what it is.
+  'm.room.encrypted',
+]);
+
+/**
+ * Whether the homeserver's page of events referring to a poll may hold a
+ * vote. A timeline holds only the votes it has loaded, so this is what
+ * decides whether the poll may still be changed. A page it cannot read, or
+ * one with more to come, counts as votes.
+ */
+export const mayHaveVotes = (page: unknown): boolean => {
+  if (!page || typeof page !== 'object') return true;
+  const { chunk, next_batch: nextBatch } = page as { chunk?: unknown; next_batch?: unknown };
+  if (!Array.isArray(chunk)) return true;
+  if (typeof nextBatch === 'string') return true;
+  return chunk.some(
+    (event) =>
+      !event ||
+      typeof event !== 'object' ||
+      VOTE_TYPES.has(String((event as { type?: unknown }).type))
+  );
+};
+
 // The Matrix Rust SDK reads polls in the dialect they were proposed in
 // (MSC3381), which is also what other clients write. Votes and the closing
 // event are written in the same dialect, or the SDK would not count them.

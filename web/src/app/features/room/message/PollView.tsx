@@ -1,10 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { PollCreateDialog } from '../../../components/poll-create/PollCreateDialog';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
-import { nextSelection, pollEnd, pollResponse, pollTally } from './poll';
+import {
+  mayHaveVotes,
+  nextSelection,
+  pollEnd,
+  pollReferencesRequest,
+  pollResponse,
+  pollTally,
+} from './poll';
 
 const wrappingTextStyle: React.CSSProperties = {
   minWidth: 0,
@@ -117,7 +124,36 @@ export function PollView({
   };
 
   // Whoever made a poll may change it until the first vote arrives (MSC3381).
-  const canEdit = !ended && isOwn && tally.voters === 0 && !!eventId && !!content;
+  // The timeline holds only the votes it has loaded (a poll opened from a
+  // link shows those around it), so the homeserver confirms there is none.
+  const mayEdit = !ended && isOwn && tally.voters === 0 && !!eventId && !!content;
+  const [noVotesOnServer, setNoVotesOnServer] = useState(false);
+  const askForVotes = useCallback(async (): Promise<boolean> => {
+    if (!eventId) return true;
+    try {
+      return mayHaveVotes(await command('raw.request', pollReferencesRequest(roomId, eventId)));
+    } catch {
+      return true;
+    }
+  }, [command, roomId, eventId]);
+  useEffect(() => {
+    setNoVotesOnServer(false);
+    if (!mayEdit) return undefined;
+    let current = true;
+    askForVotes().then((votes) => {
+      if (current) setNoVotesOnServer(!votes);
+    });
+    return () => {
+      current = false;
+    };
+  }, [mayEdit, askForVotes]);
+  const canEdit = mayEdit && noVotesOnServer;
+  const handleEditClick = async () => {
+    // A vote may have arrived since: ask again.
+    const votes = await askForVotes();
+    setNoVotesOnServer(!votes);
+    if (!votes) setEditOpen(true);
+  };
 
   const voters = votersOf
     ? poll.votes.find((votes) => votes.answerId === votersOf)?.voters ?? []
@@ -259,7 +295,7 @@ export function PollView({
           </Text>
           <Box alignItems="Center" gap="300" shrink="No">
             {canEdit && (
-              <button type="button" onClick={() => setEditOpen(true)} style={linkButtonStyle}>
+              <button type="button" onClick={handleEditClick} style={linkButtonStyle}>
                 <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
                   Edit
                 </Text>

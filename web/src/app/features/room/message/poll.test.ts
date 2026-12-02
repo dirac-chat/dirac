@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PollState } from '../../../../backend/protocol.gen';
-import { nextSelection, pollEnd, pollResponse, pollTally } from './poll';
+import {
+  mayHaveVotes,
+  nextSelection,
+  pollEnd,
+  pollReferencesRequest,
+  pollResponse,
+  pollTally,
+} from './poll';
 
 const ME = '@ada:example.org';
 
@@ -63,4 +70,24 @@ test('closing a poll leaves a line for clients without polls', () => {
   assert.equal(end.content.body, 'Lunch? (poll ended)');
   assert.deepEqual(end.content['org.matrix.msc3381.poll.end'], {});
   assert.deepEqual(end.content['m.relates_to'], { rel_type: 'm.reference', event_id: '$poll' });
+});
+
+test("a poll's references are asked of the homeserver", () => {
+  assert.deepEqual(pollReferencesRequest('!r:example.org', '$p/1'), {
+    method: 'GET',
+    path: '/_matrix/client/v1/rooms/!r%3Aexample.org/relations/%24p%2F1/m.reference',
+    query: [['limit', '50']],
+  });
+});
+
+test('a poll may be changed only while the homeserver knows no vote', () => {
+  assert.equal(mayHaveVotes({ chunk: [] }), false);
+  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.room.message' }] }), false);
+  assert.equal(mayHaveVotes({ chunk: [{ type: 'org.matrix.msc3381.poll.response' }] }), true);
+  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.poll.response' }] }), true);
+  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.room.encrypted' }] }), true);
+  // More than one page, or an answer it cannot read: assume votes.
+  assert.equal(mayHaveVotes({ chunk: [], next_batch: 'next' }), true);
+  assert.equal(mayHaveVotes(null), true);
+  assert.equal(mayHaveVotes({}), true);
 });
