@@ -606,15 +606,15 @@ async fn hold_the_identity(ui: &mut Ui, user: &str, password: &str) {
     .is_ok();
     if !held {
         eprintln!("{user} lost its identity to another device, and resets it");
-        let key = ui
-            .request::<p::CryptoResetIdentity>(
-                Some(user),
-                ResetIdentityParams {
-                    passphrase: None,
-                    password: Some(password.to_owned()),
-                },
-            )
-            .await;
+        let key = answer_passwords::<p::CryptoResetIdentity>(
+            ui,
+            user,
+            ResetIdentityParams { passphrase: None },
+            &[password],
+        )
+        .await
+        .expect("the reset with the password")
+        .0;
         keep_key(ui, user, &key).await;
         ui.wait(
             session,
