@@ -27,6 +27,7 @@ import { useAlive } from '../../../hooks/useAlive';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { BackupInfo, RestoreProgress, RestoredBackup } from '../../../../backend/protocol.gen';
+import { restoreReport } from './restoreReport';
 
 function BackupStatus({ enabled }: { enabled: boolean }) {
   return (
@@ -80,18 +81,13 @@ function BackupTrustInfo({ info }: { info: BackupInfo }) {
 }
 
 function RestoreReport({ restored }: { restored: RestoredBackup }) {
-  const { total, imported, skipped, failed } = restored;
+  const report = restoreReport(restored);
   return (
     <Box direction="Column" data-testid="backup-restored">
-      <Text size="T200">
-        Restored {total} {total === 1 ? 'key' : 'keys'} from the backup: {imported} new, {skipped}{' '}
-        already on this device.
-      </Text>
-      {failed > 0 && (
+      <Text size="T200">{report.restored}</Text>
+      {report.failed && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
-          <b>
-            {failed} {failed === 1 ? 'key' : 'keys'} could not be read.
-          </b>
+          <b>{report.failed}</b>
         </Text>
       )}
     </Box>
