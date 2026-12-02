@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -110,9 +110,9 @@ const run = async (sessions) => {
     name: 'Call corner',
     preset: 'private_chat',
     invite: [callee.userId],
-    // As Dirac creates rooms: every member may join a call.
-    power_level_content_override: { events: { [MEMBER]: 0 } },
   });
+  // As Dirac makes rooms: every member may join a call.
+  await allowCalls(caller, roomId);
   await callee.join(roomId);
   await caller.send(roomId, 'ready when you are');
 
@@ -145,6 +145,34 @@ const run = async (sessions) => {
     signIn(accounts[1], callee.userId),
   ]);
   sessions.push(one, two);
+
+  // A room made in the app lets every member join calls, and keeps every
+  // other power level the homeserver gives a room (the admins' hold on the
+  // power levels, history visibility, encryption, ACLs and upgrades).
+  await one.page.evaluate(() => {
+    window.location.hash = '#/home/create/';
+  });
+  await one.page.locator('input[name="nameInput"]').fill('Made here');
+  await one.page.getByRole('button', { name: 'Create', exact: true }).click();
+  const made = await eventually(
+    async () =>
+      /!([^/]+)/.exec(decodeURIComponent(await one.page.evaluate(() => window.location.hash)))?.[0],
+    PATIENCE
+  );
+  const stateOf = (id, type) => caller.get(`/rooms/${encodeURIComponent(id)}/state/${type}/`);
+  const reference = await caller.createRoom({
+    name: 'Made elsewhere',
+    room_version: (await stateOf(made, 'm.room.create')).room_version,
+  });
+  const [levels, expected] = await Promise.all([
+    stateOf(made, 'm.room.power_levels'),
+    stateOf(reference, 'm.room.power_levels'),
+  ]);
+  assert.deepEqual(levels, {
+    ...expected,
+    events: { ...expected.events, [MEMBER]: expected.users_default ?? 0 },
+  });
+  results.powerLevels = 'as the homeserver gives, members join calls';
 
   const openRoom = async ({ page }) => {
     await page.locator(`[data-room-id="${roomId}"]`).getByText('Call corner').click(PATIENCE);

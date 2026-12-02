@@ -154,12 +154,33 @@ export const createRoomCallState = () => ({
   content: {},
 });
 
-/** Lets every member join the room's calls, which write a call membership of their own. */
-export const createCallPowerLevelsOverride = () => ({
-  events: {
-    [StateEvent.GroupCallMemberPrefix]: 0,
-  },
-});
+type PowerLevelsContent = {
+  events?: Record<string, number>;
+  users_default?: number;
+  [key: string]: unknown;
+};
+
+/**
+ * Lets every member join the room's calls, which write a call membership of
+ * their own. Only that one level is changed, after the room is made: an
+ * `events` map in `power_level_content_override` replaces the homeserver's
+ * whole default map, and with it the levels that keep the power levels,
+ * history visibility, encryption, server ACLs and tombstone for admins.
+ */
+export const allowCallsForMembers = async (command: RunCommand, roomId: string): Promise<void> => {
+  const path = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/${
+    StateEvent.RoomPowerLevels
+  }/`;
+  const content = (await command('raw.request', { method: 'GET', path })) as PowerLevelsContent;
+  const member = StateEvent.GroupCallMemberPrefix;
+  const level = content.users_default ?? 0;
+  if (content.events?.[member] === level) return;
+  await command('raw.request', {
+    method: 'PUT',
+    path,
+    body: { ...content, events: { ...content.events, [member]: level } } as JsonValue,
+  });
+};
 
 export type CreateRoomData = {
   version: string;
@@ -213,8 +234,6 @@ export const createRoom = async (
       data.allowFederation,
       data.additionalCreators
     ),
-    // Every room can have a call, not only voice rooms.
-    power_level_content_override: createCallPowerLevelsOverride(),
     initial_state: initialState,
   };
 
@@ -225,6 +244,15 @@ export const createRoom = async (
   // Dropping what is undefined keeps the request to what was chosen.
   const request = JSON.parse(JSON.stringify(options)) as JsonValue;
   const { roomId } = await command('room.create', { request });
+
+  // Every room can have a call, not only voice rooms. The room stands
+  // without it, so a failure leaves calls to those with the level for them.
+  if (data.type !== RoomType.Space) {
+    await allowCallsForMembers(command, roomId).catch((error) => {
+      // eslint-disable-next-line no-console
+      console.warn('could not let members join calls', error);
+    });
+  }
 
   if (data.parent) {
     try {

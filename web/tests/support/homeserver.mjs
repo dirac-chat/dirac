@@ -148,6 +148,20 @@ export const png = (size, [red, green, blue]) => {
 };
 
 /** Repeats a check until it holds, for what the homeserver learns of late. */
+/**
+ * Lets every member of a room join its calls, as Dirac does for the rooms it
+ * makes: the call membership's level alone is lowered, the rest of the power
+ * levels stay as the homeserver wrote them.
+ */
+export const allowCalls = async (who, roomId) => {
+  const path = `/rooms/${encodeURIComponent(roomId)}/state/m.room.power_levels/`;
+  const levels = await who.get(path);
+  await who.put(path, {
+    ...levels,
+    events: { ...levels.events, 'org.matrix.msc3401.call.member': levels.users_default ?? 0 },
+  });
+};
+
 export const eventually = async (check, { timeout = 30_000, every = 250 } = {}) => {
   const deadline = Date.now() + timeout;
   for (;;) {

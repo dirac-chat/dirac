@@ -5,8 +5,8 @@
 import http from 'node:http';
 
 /**
- * Starts the proxy on `port` and resolves to it once it listens. `focus` is
- * the JWT service's address.
+ * Starts the proxy on `port` and resolves once it listens, to something to
+ * close it with. `focus` is the JWT service's address.
  */
 export const startRtcProxy = ({ homeserver, focus, port }) =>
   new Promise((resolve, reject) => {
@@ -60,5 +60,11 @@ export const startRtcProxy = ({ homeserver, focus, port }) =>
       request.pipe(forward);
     });
     server.on('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve(server));
+    // Closing ends the connections still open too: an app keeps a sync
+    // request open, and the suite would never exit.
+    const close = () => {
+      server.close();
+      server.closeAllConnections();
+    };
+    server.listen(port, '127.0.0.1', () => resolve({ close }));
   });

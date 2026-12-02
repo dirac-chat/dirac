@@ -25,7 +25,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -101,12 +101,9 @@ const longSound = (() => {
 
 const me = await device(homeserver, accounts[0]);
 const friend = await device(homeserver, accounts[1]);
+const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
 // As Dirac makes rooms: every member may join a call.
-const talk = await me.createRoom({
-  name: 'Talk',
-  preset: 'public_chat',
-  power_level_content_override: { events: { [MEMBER]: 0 } },
-});
+await allowCalls(me, talk);
 await friend.join(talk);
 await friend.send(talk, 'morning from the other side');
 
