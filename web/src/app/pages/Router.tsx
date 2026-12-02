@@ -60,6 +60,7 @@ import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
 import { OwnPresence } from '../features/presence/OwnPresence';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
+import { SearchModalRenderer } from '../features/search';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
@@ -206,6 +207,9 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Presence">
                         <OwnPresence />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Search">
+                        <SearchModalRenderer />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Sharing">
                         <ShareTargetManager />

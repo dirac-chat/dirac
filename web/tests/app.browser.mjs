@@ -131,6 +131,35 @@ const run = async (context, page) => {
   await page.goto(`${base}/#/direct/`);
   await row(page, chat).waitFor(PATIENCE);
 
+  // Find Rooms, from the sidebar or with Ctrl+K, finds rooms, spaces and
+  // direct chats by name, narrows to one kind with a prefix, and opens what
+  // is picked: a room of a space inside its space.
+  const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
+  const found = (roomId) => page.locator(`[data-focus-index][data-room-id="${roomId}"]`);
+  await page.goto(`${base}/#/home/`);
+  await page.getByTestId('find-rooms-tab').click();
+  await finder.fill('bench');
+  await found(bench).click();
+  await page.getByTestId('room-title').getByText('Bench').waitFor(PATIENCE);
+  assert.ok(page.url().includes(encodeURIComponent(space)), page.url());
+  await finder.waitFor({ state: 'detached' });
+  await page.keyboard.press('Control+k');
+  await finder.fill('*');
+  await found(space).waitFor(PATIENCE);
+  assert.equal(await found(lounge).count(), 0);
+  await finder.fill('#lounge');
+  await found(lounge).waitFor(PATIENCE);
+  assert.equal(await found(space).count(), 0);
+  await finder.press('Enter');
+  await page.getByTestId('room-title').getByText('Lounge, renamed').waitFor(PATIENCE);
+  await page.keyboard.press('Control+k');
+  await finder.fill(`@${friend.userId.slice(1).split(':')[0]}`);
+  await found(chat).waitFor(PATIENCE);
+  assert.equal(await found(lounge).count(), 0);
+  // The hotkey closes it again.
+  await page.keyboard.press('Control+k');
+  await finder.waitFor({ state: 'detached' });
+
   // A reload restores the session without a login, with the lists in place.
   await page.goto(`${base}/#/home/`);
   await page.reload();
