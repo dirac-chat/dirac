@@ -12,5 +12,8 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
-    tauri_plugin::Builder::new(COMMANDS).build();
+    // The Android side opens what the Save dialog picked (`documents.rs`).
+    tauri_plugin::Builder::new(COMMANDS)
+        .android_path("android")
+        .build();
 }

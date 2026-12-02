@@ -31,8 +31,6 @@ infer = { version = "0.22", default-features = false }
 # is right on Android only since wry 0.57.1 keeps the webview's own skip to
 # the range off a 206 body. This holds the lock files to that version.
 wry = { version = "0.57.1", default-features = false }
-# Opens the `content://` address the Save dialog returns.
-tauri-plugin-fs = "2.7.1"
 
 [build-dependencies]
 tauri-plugin = { version = "~2.7", features = ["build"] }

@@ -28,6 +28,8 @@
 //! page reserved with `reserve_file`, which `save` then writes: the page
 //! never holds it.
 
+#[cfg(target_os = "android")]
+mod documents;
 mod media;
 mod save;
 
@@ -621,6 +623,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let state = HostState::new(host, downloads, shares);
             state.saves.clean();
             app.manage(state);
+            // Writes a document the Save dialog picked (`save.rs`).
+            #[cfg(target_os = "android")]
+            app.manage(documents::Documents::register(&_api)?);
             let config = app.config();
             let origins = config
                 .app

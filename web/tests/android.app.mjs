@@ -236,8 +236,10 @@ const run = async () => {
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
 
-  // The page cannot read or write the app's own directories through the fs
-  // plugin: the backend keeps account data and keys there.
+  // The page cannot read or write any file through the fs plugin, which the
+  // app no longer has, nor open a document through the backend's own
+  // Android side: the backend keeps account data and keys in the app's
+  // directories and saves files itself.
   const probes = await page.evaluate(async () => {
     const { invoke } = window.__TAURI_INTERNALS__;
     const outcome = (p) =>
@@ -265,23 +267,19 @@ const run = async () => {
       saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
       openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+      openPicked: await outcome(
+        invoke('plugin:dirac-host-tauri|openPicked', {
+          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+        })
+      ),
     };
   });
   console.log(`fs probes: ${JSON.stringify(probes)}`);
-  // This release build words a deny and a missing allow alike
-  // ("forbidden path: <path>"); the desktop suite tells them apart.
+  // Every call is refused by the command ACL: the share target copies shared
+  // files for the backend, and the backend saves files.
   for (const [what, result] of Object.entries(probes)) {
-    assert.match(result, /^refused: .*(forbidden|not allowed)/i, `${what}: ${result}`);
+    assert.match(result, /^refused: .*not allowed by ACL/, `${what}: ${result}`);
   }
-  assert.match(probes.exists, /not allowed by ACL/);
-  assert.match(probes.openDialog, /not allowed by ACL/);
-  // The page reads and writes nothing through the fs plugin: the share
-  // target copies shared files for the backend, and the backend saves files.
-  ['readKeys', 'writeData', 'writeConfig', 'writeFileUrl', 'writeContent', 'saveDialog'].forEach(
-    (what) => {
-      assert.match(probes[what], /not allowed by ACL/, `${what}: ${probes[what]}`);
-    }
-  );
 
   // Plain http goes only to the hosts the app's network security config
   // names (scripts/prepare-android.mjs). If wry ever gives up on a media

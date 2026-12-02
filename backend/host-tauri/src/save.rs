@@ -832,12 +832,9 @@ fn write_picked<R: Runtime>(
         // leaves it incomplete, which the user is told.
         #[cfg(target_os = "android")]
         tauri_plugin_dialog::FilePath::Url(url) => {
-            use tauri_plugin_fs::{FsExt, OpenOptions};
-            let mut options = OpenOptions::new();
-            options.read(false).write(true).truncate(true);
             let mut file = app
-                .fs()
-                .open(tauri_plugin_fs::FilePath::Url(url), options)
+                .state::<crate::documents::Documents<R>>()
+                .open_picked(url.as_str())
                 .map_err(|e| format!("opening the file you picked: {e}"))?;
             content.copy_into(&mut file, stopped).map_err(|e| {
                 let why = failure("", e);

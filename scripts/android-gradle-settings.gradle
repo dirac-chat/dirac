@@ -53,7 +53,7 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     // These published Tauri crates reference a consumer file omitted from the
     // package. AGP 8 treated it as empty; materialize that empty file locally.
     def consumerRules = new File(destination, 'consumer-rules.pro')
-    if (descriptor.name in ['tauri-plugin-dialog', 'tauri-plugin-fs', 'tauri-plugin-opener'] &&
+    if (descriptor.name in ['tauri-plugin-dialog', 'tauri-plugin-opener'] &&
         script.contains('consumerProguardFiles("consumer-rules.pro")') && !consumerRules.exists()) {
         consumerRules.setText('# No additional consumer rules in this published Tauri plugin.\n', 'UTF-8')
     }

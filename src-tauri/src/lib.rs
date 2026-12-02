@@ -45,13 +45,11 @@ pub fn run() {
         .plugin(tauri_plugin_http::init());
 
     // Android share-to-chat: the sharetarget plugin queues incoming share
-    // intents and copies their files into the app's cache for the backend;
-    // plugin-fs lets the webview write to what the Save dialog hands over.
+    // intents and copies their files into the app's cache for the backend.
     // The connectivity plugin exposes the metered-network state (+ change
     // events) to the webview.
     #[cfg(target_os = "android")]
     let builder = builder
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_sharetarget::init())
         .plugin(tauri_plugin_connectivity::init());
 
