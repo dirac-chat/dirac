@@ -49,10 +49,20 @@ export const startRingtone = (): (() => void) => {
     });
   };
 
+  // A browser keeps the sound of a page no one has touched yet suspended:
+  // it is asked to play, and plays from the next touch or key on.
+  const resume = () => {
+    if (context.state === 'suspended') context.resume().catch(() => undefined);
+  };
+  const gestures = ['pointerdown', 'keydown'] as const;
+  resume();
+  gestures.forEach((gesture) => window.addEventListener(gesture, resume, true));
+
   round();
   const timer = window.setInterval(round, ROUND_SECONDS * 1000);
   return () => {
     window.clearInterval(timer);
+    gestures.forEach((gesture) => window.removeEventListener(gesture, resume, true));
     context.close().catch(() => undefined);
   };
 };
