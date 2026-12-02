@@ -174,6 +174,48 @@ const run = async () => {
   );
   done.via = true;
 
+  // An edited message shows what it said before, struck through, oldest
+  // first, from its menu. Deleted, it keeps what it said first.
+  const edit = (eventId, body) =>
+    friend.sendEvent(details, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `* ${body}`,
+      'm.new_content': { msgtype: 'm.text', body },
+      'm.relates_to': { rel_type: 'm.replace', event_id: eventId },
+    });
+  const drafted = await friend.send(details, 'version one');
+  await message('version one').waitFor(PATIENCE);
+  await edit(drafted, 'version two');
+  await edit(drafted, 'version three');
+  const latest = message('version three');
+  await latest.getByText('(edited)').waitFor(PATIENCE);
+  await openOptions(latest);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await latest.getByText('version two', { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(await latest.getByText(/^version (one|two)$/).allInnerTexts(), [
+    'version one',
+    'version two',
+  ]);
+  assert.equal(
+    await latest
+      .getByText('version one', { exact: true })
+      .evaluate((node) => getComputedStyle(node).textDecorationLine),
+    'line-through'
+  );
+  await openOptions(latest);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await latest
+    .getByText('version one', { exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await latest.getByText(/^version (one|two)$/).count(), 0);
+  await redact(friend, details, drafted);
+  const gone = deletedRows.filter({ hasNot: page.getByText('wrong gate') });
+  await gone.waitFor(PATIENCE);
+  await openOptions(gone);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await gone.getByText('version one', { exact: true }).waitFor(PATIENCE);
+  done.earlierVersions = true;
+
   // The keys of an encrypted room's history go with an invite: the friend
   // writes in the app before inviting, and the messages they wrote name them
   // as the one who shared their keys. A message written after the join

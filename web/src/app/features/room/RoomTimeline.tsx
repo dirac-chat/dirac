@@ -226,12 +226,28 @@ const keptOf = (item: EventItem) =>
   item.body.t === 'redacted' && item.eventId ? getCachedMessage(item.eventId) : undefined;
 
 /**
- * Keeps the text of a message this device showed, so that it can be shown
- * again after the message is deleted.
+ * What an edited message said before, oldest first: the texts that differ
+ * from what it says now, each once.
+ */
+const previousBodies = (item: EventItem): string[] => {
+  if (item.body.t !== 'message' || item.body.eventType !== 'm.room.message') return [];
+  const current = asObject(item.body.content).body;
+  if (typeof current !== 'string') return [];
+  const bodies: string[] = [];
+  item.previousContents.forEach((content) => {
+    const { body } = asObject(content);
+    if (typeof body === 'string' && body !== current && !bodies.includes(body)) bodies.push(body);
+  });
+  return bodies;
+};
+
+/**
+ * Keeps the text of a message this device showed, as it was sent before any
+ * edit, so that it can be shown again after the message is deleted.
  */
 const keepText = (item: EventItem) => {
   if (item.body.t !== 'message' || !item.eventId) return;
-  const content = asObject(item.body.content);
+  const content = asObject(item.previousContents[0] ?? item.body.content);
   cacheMessage(
     item.eventId,
     typeof content.body === 'string' ? content.body : '',
@@ -239,6 +255,14 @@ const keepText = (item: EventItem) => {
     item.ts,
     typeof content.msgtype === 'string' ? content.msgtype : undefined
   );
+};
+
+/** How the earlier texts of an edited message are shown above it. */
+const EARLIER_TEXT: React.CSSProperties = {
+  color: 'var(--color-text-300, gray)',
+  textDecoration: 'line-through',
+  opacity: 0.6,
+  marginBottom: '2px',
 };
 
 /** The body of a message-like row. */
@@ -282,22 +306,30 @@ const renderMessageBody = (
   if (body.t === 'message') {
     const content = asObject(body.content);
     const getContent = <T,>() => content as T;
+    const earlier = hiddenContentVisible ? previousBodies(item) : [];
     return (
-      <RenderMessageContent
-        roomId={ctx.roomId}
-        displayName={senderName}
-        senderId={item.sender}
-        msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
-        ts={item.ts}
-        edited={item.edited}
-        getContent={getContent}
-        mediaAutoLoad={ctx.mediaAutoLoad}
-        urlPreview={ctx.showUrlPreview}
-        htmlReactParserOptions={ctx.htmlReactParserOptions}
-        linkifyOpts={ctx.linkifyOpts}
-        showDeveloperTools={ctx.showDeveloperTools}
-        outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
-      />
+      <>
+        {earlier.map((text) => (
+          <Text key={text} size="T300" style={EARLIER_TEXT}>
+            {text}
+          </Text>
+        ))}
+        <RenderMessageContent
+          roomId={ctx.roomId}
+          displayName={senderName}
+          senderId={item.sender}
+          msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
+          ts={item.ts}
+          edited={item.edited}
+          getContent={getContent}
+          mediaAutoLoad={ctx.mediaAutoLoad}
+          urlPreview={ctx.showUrlPreview}
+          htmlReactParserOptions={ctx.htmlReactParserOptions}
+          linkifyOpts={ctx.linkifyOpts}
+          showDeveloperTools={ctx.showDeveloperTools}
+          outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
+        />
+      </>
     );
   }
   if (body.t === 'poll') {
@@ -419,7 +451,8 @@ function TimelineRowInner({
     const showReply = !!item.inReplyTo;
     keepText(item);
     const kept = keptOf(item);
-    const canToggleHiddenContent = !!(kept?.body || kept?.msgtype);
+    const canToggleHiddenContent =
+      !!(kept?.body || kept?.msgtype) || previousBodies(item).length > 0;
     return (
       <Message
         data-item-id={item.id}

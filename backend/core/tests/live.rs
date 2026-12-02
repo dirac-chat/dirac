@@ -5639,6 +5639,123 @@ async fn a_thread_keeps_its_replies_together() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An edited message says what it said before its latest edit, oldest
+/// first, and a sender whose name another member could have is flagged.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_message_keeps_what_it_said_before() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The account of `a_thread_keeps_its_replies_together`, which does not
+    // look at the rooms made here.
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let dir = data_dir("drafts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let kim = login(&mut ui, &homeserver, &accounts[2]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Drafts" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&kim), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&kim), send("first draft"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "first draft" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    assert!(
+        messages(&ui.replica(timeline).list)
+            .iter()
+            .all(|(item, _)| item.get("previousContents").is_none()
+                && item.get("senderNameAmbiguous").is_none())
+    );
+    let bodies = |item: &Value| -> Vec<String> {
+        item["previousContents"]
+            .as_array()
+            .map(|contents| {
+                contents
+                    .iter()
+                    .map(|content| content["body"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (body, before) in [
+        ("second draft", vec!["first draft"]),
+        ("final draft", vec!["first draft", "second draft"]),
+    ] {
+        ui.request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                item_id: item_id.clone(),
+                content: json!({ "msgtype": "m.text", "body": body }),
+                mentions: None,
+            },
+        )
+        .await;
+        let shown = ui
+            .wait(timeline, "the edit with what came before", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(item, text)| *text == body && bodies(item) == before)
+                    .map(|(item, _)| (*item).clone())
+            })
+            .await;
+        assert_eq!(shown["edited"], true, "{shown}");
+    }
+
+    // A room name that looks like a user ID could be anyone's.
+    ui.request::<p::RoomSetState>(
+        Some(&kim),
+        SetStateParams {
+            room_id: room_id.clone(),
+            event_type: "m.room.member".to_owned(),
+            state_key: kim.clone(),
+            content: json!({ "membership": "join", "displayname": "@someone:example.org" }),
+        },
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&kim), send("who am I"))
+        .await;
+    ui.wait(timeline, "the sender's name flagged", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "who am I" && item["senderNameAmbiguous"] == true)
+            .map(|_| ())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Sends a text message and waits until the sender's timeline has its event
 /// ID.
 async fn send_text(

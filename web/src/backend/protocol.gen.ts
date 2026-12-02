@@ -456,7 +456,17 @@ id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: Us
  * Who shared the keys to this event with the user when they invited
  * them to the room (MSC4268): the event's authenticity rests on them.
  */
-keyForwarder?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean, 
+keyForwarder?: UserRef, 
+/**
+ * Another member of the room has the same display name as the sender.
+ */
+senderNameAmbiguous: boolean, ts: number, isOwn: boolean, editable: boolean, edited: boolean, 
+/**
+ * What an edited message said before its latest edit, oldest first: its
+ * original content, then the `m.new_content` of each earlier edit by its
+ * sender that this device has. Empty when it was not edited.
+ */
+previousContents: Array<JsonValue>, canReply: boolean, 
 /**
  * A push rule highlighted this event for the user.
  */

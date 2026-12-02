@@ -10,7 +10,9 @@ const message = (formattedBody: string): EventItem => ({
   ts: 1_700_000_000_000,
   isOwn: false,
   editable: false,
+  senderNameAmbiguous: false,
   edited: false,
+  previousContents: [],
   canReply: true,
   highlighted: false,
   body: {

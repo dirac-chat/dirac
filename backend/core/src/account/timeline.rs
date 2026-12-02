@@ -375,6 +375,90 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
         .cloned()
 }
 
+/// What edited messages said before their latest edit, by event ID: the
+/// latest edit it was looked up for, and the contents, oldest first.
+type Earlier = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>)>;
+
+/// The event ID of the latest edit of a message.
+fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
+    item.latest_edit_json()?
+        .get_field::<OwnedEventId>("event_id")
+        .ok()
+        .flatten()
+}
+
+/// What a message said before its latest edit, as `look_up_earlier` found.
+fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
+    let (Some(event_id), Some(edit_id)) = (item.event_id(), latest_edit_id(item)) else {
+        return Vec::new();
+    };
+    earlier
+        .get(event_id)
+        .filter(|(seen, _)| *seen == edit_id)
+        .map(|(_, contents)| contents.clone())
+        .unwrap_or_default()
+}
+
+/// Finds what the edited messages among the items said before their latest
+/// edit: the original content, and the earlier edits by the same sender
+/// that the room's event cache holds. A message is looked up once for each
+/// latest edit it gets.
+async fn look_up_earlier(
+    room: &matrix_sdk::Room,
+    items: &eyeball_im::Vector<Arc<SdkItem>>,
+    earlier: &mut Earlier,
+) {
+    let mut cache = None;
+    for event in items.iter().filter_map(|item| item.as_event()) {
+        let (Some(event_id), Some(edit_id)) = (event.event_id(), latest_edit_id(event)) else {
+            continue;
+        };
+        if earlier
+            .get(event_id)
+            .is_some_and(|(seen, _)| *seen == edit_id)
+        {
+            continue;
+        }
+        if cache.is_none() {
+            cache = Some(crate::util::room_event_cache(room).await);
+        }
+        let Some(Some((cache, _))) = &cache else {
+            return;
+        };
+        let sender = event.sender().as_str();
+        let mut edits: Vec<(u64, Value)> = cache
+            .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|edit| raw_value(edit.raw()))
+            .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
+            .filter_map(|edit| {
+                let ts = edit["origin_server_ts"].as_u64()?;
+                Some((ts, edit.pointer("/content/m.new_content")?.clone()))
+            })
+            .collect();
+        edits.sort_by_key(|(ts, _)| *ts);
+        let original = event
+            .original_json()
+            .and_then(raw_value)
+            .and_then(|original| original.get("content").cloned());
+        let contents = original
+            .into_iter()
+            .chain(edits.into_iter().map(|(_, content)| content))
+            .collect();
+        earlier.insert(event_id.to_owned(), (edit_id, contents));
+    }
+    // Messages that left the timeline are forgotten, now and then.
+    if earlier.len() > 2 * items.len() + 64 {
+        let shown: std::collections::HashSet<OwnedEventId> = items
+            .iter()
+            .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
+            .collect();
+        earlier.retain(|event_id, _| shown.contains(event_id));
+    }
+}
+
 fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
     let results = state.results();
     PollState {
@@ -540,7 +624,13 @@ fn shield(item: &EventTimelineItem) -> Option<Shield> {
 }
 
 impl Active {
-    fn event_item(&self, id: &str, item: &EventTimelineItem, marks: &Marks) -> EventItem {
+    fn event_item(
+        &self,
+        id: &str,
+        item: &EventTimelineItem,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) -> EventItem {
         let txn_id = item.transaction_id().map(|t| t.to_string());
         // A local echo has no JSON of its own; what was sent is remembered.
         let raw = shown_content(item).or_else(|| {
@@ -585,10 +675,15 @@ impl Active {
                         avatar_url: None,
                     })
             }),
+            sender_name_ambiguous: matches!(
+                item.sender_profile(),
+                TimelineDetails::Ready(profile) if profile.display_name_ambiguous
+            ),
             ts: item.timestamp().0.into(),
             is_own: item.is_own(),
             editable: item.is_editable(),
             edited: content.as_message().is_some_and(|m| m.is_edited()),
+            previous_contents: previous_contents(item, earlier),
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
             matched: if item.is_own() {
@@ -657,11 +752,11 @@ impl Active {
         marks.matched(event, &content)
     }
 
-    fn item(&self, item: &SdkItem, marks: &Marks) -> TimelineItem {
+    fn item(&self, item: &SdkItem, marks: &Marks, earlier: &Earlier) -> TimelineItem {
         let id = item.unique_id().0.clone();
         match item.kind() {
             TimelineItemKind::Event(event) => {
-                TimelineItem::Event(Box::new(self.event_item(&id, event, marks)))
+                TimelineItem::Event(Box::new(self.event_item(&id, event, marks, earlier)))
             }
             TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
                 id,
@@ -676,27 +771,35 @@ impl Active {
         }
     }
 
-    fn list_op(&self, diff: VectorDiff<Arc<SdkItem>>, marks: &Marks) -> ListOp<TimelineItem> {
+    fn list_op(
+        &self,
+        diff: VectorDiff<Arc<SdkItem>>,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) -> ListOp<TimelineItem> {
         match diff {
             VectorDiff::Append { values } => ListOp::Append {
-                values: values.iter().map(|i| self.item(i, marks)).collect(),
+                values: values
+                    .iter()
+                    .map(|i| self.item(i, marks, earlier))
+                    .collect(),
             },
             VectorDiff::Clear => ListOp::Clear,
             VectorDiff::PushFront { value } => ListOp::PushFront {
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::PushBack { value } => ListOp::PushBack {
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::PopFront => ListOp::PopFront,
             VectorDiff::PopBack => ListOp::PopBack,
             VectorDiff::Insert { index, value } => ListOp::Insert {
                 index: clamp_u32(index),
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::Set { index, value } => ListOp::Set {
                 index: clamp_u32(index),
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::Remove { index } => ListOp::Remove {
                 index: clamp_u32(index),
@@ -705,7 +808,10 @@ impl Active {
                 length: clamp_u32(length),
             },
             VectorDiff::Reset { values } => ListOp::Reset {
-                values: values.iter().map(|i| self.item(i, marks)).collect(),
+                values: values
+                    .iter()
+                    .map(|i| self.item(i, marks, earlier))
+                    .collect(),
             },
         }
     }
@@ -852,11 +958,13 @@ impl Active {
             }
         };
         let mut marks = marks_now().await;
+        let mut earlier = Earlier::new();
         let (mut items, mut diffs) = timeline.subscribe().await;
+        look_up_earlier(&room, &items, &mut earlier).await;
         emitter.snap(
             &items
                 .iter()
-                .map(|item| self.item(item, &marks))
+                .map(|item| self.item(item, &marks, &earlier))
                 .collect::<Vec<_>>(),
         );
         loop {
@@ -870,10 +978,11 @@ impl Active {
                     for diff in &batch {
                         diff.clone().apply(&mut items);
                     }
+                    look_up_earlier(&room, &items, &mut earlier).await;
                     emitter.diff(
                         &batch
                             .into_iter()
-                            .map(|diff| self.list_op(diff, &marks))
+                            .map(|diff| self.list_op(diff, &marks, &earlier))
                             .collect::<Vec<_>>(),
                     );
                     false
@@ -894,7 +1003,7 @@ impl Active {
                     .filter(|(_, item)| self.mark(item, &marks) != self.mark(item, &now))
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
-                        value: self.item(item, &now),
+                        value: self.item(item, &now, &earlier),
                     })
                     .collect();
                 marks = now;
@@ -1614,9 +1723,11 @@ impl Active {
             .and_then(|info| info.forwarder.as_ref())
             .map(|forwarder| forwarder.user_id.clone());
         let content = TimelineItemContent::from_event(room, event).await?;
-        let sender_profile = Profile::load(room, &sender)
-            .await
-            .map(|profile| loaded_user_ref(sender.as_str(), profile));
+        let profile = Profile::load(room, &sender).await;
+        let sender_name_ambiguous = profile
+            .as_ref()
+            .is_some_and(|profile| profile.display_name_ambiguous);
+        let sender_profile = profile.map(|profile| loaded_user_ref(sender.as_str(), profile));
         let key_forwarder = match key_forwarder {
             Some(forwarder) => Some(match Profile::load(room, &forwarder).await {
                 Some(profile) => loaded_user_ref(forwarder.as_str(), profile),
@@ -1644,9 +1755,13 @@ impl Active {
             sender: sender.to_string(),
             sender_profile,
             key_forwarder,
+            sender_name_ambiguous,
             ts,
             editable: false,
             edited,
+            // A list of events that is not a timeline shows no earlier
+            // versions.
+            previous_contents: Vec::new(),
             can_reply: false,
             highlighted: false,
             matched: None,

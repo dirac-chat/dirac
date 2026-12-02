@@ -73,11 +73,19 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub key_forwarder: Option<UserRef>,
+    /// Another member of the room has the same display name as the sender.
+    #[serde(default)]
+    pub sender_name_ambiguous: bool,
     #[ts(type = "number")]
     pub ts: u64,
     pub is_own: bool,
     pub editable: bool,
     pub edited: bool,
+    /// What an edited message said before its latest edit, oldest first: its
+    /// original content, then the `m.new_content` of each earlier edit by its
+    /// sender that this device has. Empty when it was not edited.
+    #[serde(default)]
+    pub previous_contents: Vec<Json>,
     pub can_reply: bool,
     /// A push rule highlighted this event for the user.
     pub highlighted: bool,
