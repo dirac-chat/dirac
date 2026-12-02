@@ -257,21 +257,20 @@ function RecoveryKeyDisplay({
   );
   const downloading = saveState.status === AsyncStatus.Loading;
   // A download that failed holds the dialog until the key is saved or
-  // copied after all: it must not go on as if the key were kept.
-  const [unsaved, setUnsaved] = useState(false);
-  useEffect(() => {
-    if (saveState.status === AsyncStatus.Error) setUnsaved(true);
-    if (saveState.status === AsyncStatus.Success && saveState.data) setUnsaved(false);
-  }, [saveState]);
+  // copied after all: it must not go on as if the key were kept. Worked out
+  // as it renders, so that the failure never shows with the dialog free.
+  const [copied, setCopied] = useState(false);
+  const unsaved = saveState.status === AsyncStatus.Error && !copied;
 
   const handleDownload = () => {
     if (downloading) return;
+    setCopied(false);
     save().catch(() => undefined);
   };
 
   const handleCopy = () => {
     copyToClipboard(recoveryKey);
-    setUnsaved(false);
+    setCopied(true);
   };
 
   return (
