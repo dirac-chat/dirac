@@ -23,6 +23,7 @@ import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
+import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
 import { NotificationText } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
@@ -239,15 +240,11 @@ export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode =
       if (domNode instanceof DOMText) {
         return <>{scaleSystemEmoji(domNode.data)}</>;
       }
-      if (
-        domNode instanceof Element &&
-        domNode.name === 'span' &&
-        'data-mx-spoiler' in domNode.attribs
-      ) {
-        const reason = domNode.attribs['data-mx-spoiler'];
+      const reason = spoilerReason(domNode);
+      if (reason !== undefined) {
         return (
           <span className={css.Spoiler({ active: true })} title={reason || undefined}>
-            {domToReact(domNode.children as DOMNode[], opts)}
+            {domToReact((domNode as Element).children as DOMNode[], opts)}
           </span>
         );
       }
@@ -283,26 +280,6 @@ export const highlightText = (
     );
   });
 
-/**
- * Recursively extracts and concatenates all text content from an array of ChildNode objects.
- *
- * @param {ChildNode[]} nodes - An array of ChildNode objects to extract text from.
- * @returns {string} The concatenated plain text content of all descendant text nodes.
- */
-const extractTextFromChildren = (nodes: ChildNode[]): string => {
-  let text = '';
-
-  nodes.forEach((node) => {
-    if (node.type === 'text') {
-      text += node.data;
-    } else if (node instanceof Element && node.children) {
-      text += node.name === 'br' ? '\n' : extractTextFromChildren(node.children);
-    }
-  });
-
-  return text;
-};
-
 export function CodeBlock({
   children,
   content,
@@ -310,8 +287,7 @@ export function CodeBlock({
   children: ChildNode[];
   content: ReactNode;
 }) {
-  const code = children[0];
-  const attribs = code instanceof Element && code.name === 'code' ? code.attribs : undefined;
+  const attribs = codeBlockAttribs(children);
   const languageClass = attribs?.class;
   const customLabel = attribs?.['data-label'];
   const language =
@@ -493,9 +469,8 @@ export const getHtmlParser = (
         }
 
         if (name === 'pre') {
-          const code = children[0];
-          const codeProps =
-            code instanceof Element && code.name === 'code' ? attributesToProps(code.attribs) : {};
+          const codeAttribs = codeBlockAttribs(children);
+          const codeProps = codeAttribs ? attributesToProps(codeAttribs) : {};
           return (
             <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
               {children}
