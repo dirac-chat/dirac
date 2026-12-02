@@ -16,6 +16,7 @@ pub mod envelope;
 pub mod events;
 pub mod media;
 pub mod notifications;
+pub mod presence;
 pub mod profile;
 mod redact;
 pub mod rooms;

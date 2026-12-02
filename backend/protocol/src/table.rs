@@ -7,7 +7,8 @@ use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*, notifications::*,
-    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    presence::*, profile::*, rooms::*, session::Session, timeline::*, typescript::Collector,
+    verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -496,4 +497,10 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// The presence of users shown on screen; see `PresenceParams`. While no
+    /// subscription is open, the backend asks the homeserver nothing.
+    "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;
+    /// What the account tells its homeserver about itself; a subscription
+    /// is a visible window (`OwnPresenceParams`).
+    "ownPresence" => OwnPresenceStream(OwnPresenceParams) -> Shape::Value, OwnPresence, Account;
 }

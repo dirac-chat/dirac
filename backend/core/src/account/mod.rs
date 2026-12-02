@@ -18,6 +18,7 @@ mod loopback;
 mod matching;
 mod media;
 mod notifications;
+mod presence;
 mod profile;
 mod raw;
 mod reconcile;
@@ -185,6 +186,8 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The checks of other users' presence, and the account's own.
+    pub presence: presence::Presence,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -482,6 +485,7 @@ impl AccountBackend {
             .ok();
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
+            presence::tell_offline(&active).await;
             stop_sync(&active.sync).await;
             active.stop_tasks();
         }
@@ -881,6 +885,10 @@ impl Inner {
                     active.user_verification_stream(p, emitter).await
                 }
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
+                Subscribe::OwnPresenceStream(p) => {
+                    active.own_presence_stream(p.activity, emitter).await
+                }
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

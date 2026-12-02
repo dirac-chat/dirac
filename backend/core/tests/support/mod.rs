@@ -536,7 +536,7 @@ type Rule = dyn Fn(&Seen<'_>) -> Verdict + Send + Sync;
 /// client that looks for one stays with the proxy.
 pub struct Proxy {
     pub url: String,
-    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    seen: Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
 }
 
 impl Proxy {
@@ -578,12 +578,23 @@ impl Proxy {
     /// How many requests passed whose request line (`POST /path?query`)
     /// contains `part`.
     pub fn count(&self, part: &str) -> usize {
+        self.times(part).len()
+    }
+
+    /// When the requests whose request line contains `part` passed.
+    pub fn times(&self, part: &str) -> Vec<std::time::Instant> {
+        self.lines(part).into_iter().map(|(at, _)| at).collect()
+    }
+
+    /// The request lines that contain `part`, with when they passed.
+    pub fn lines(&self, part: &str) -> Vec<(std::time::Instant, String)> {
         self.seen
             .lock()
             .unwrap()
             .iter()
-            .filter(|line| line.contains(part))
-            .count()
+            .filter(|(_, line)| line.contains(part))
+            .cloned()
+            .collect()
     }
 }
 
@@ -601,7 +612,7 @@ async fn relay(
     mut client: tokio::net::TcpStream,
     upstream: &str,
     rule: &Rule,
-    seen: &std::sync::Mutex<Vec<String>>,
+    seen: &std::sync::Mutex<Vec<(std::time::Instant, String)>>,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -638,7 +649,9 @@ async fn relay(
     let mut parts = line.split(' ');
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
-    seen.lock().unwrap().push(format!("{method} {target}"));
+    seen.lock()
+        .unwrap()
+        .push((std::time::Instant::now(), format!("{method} {target}")));
     if method == "GET" && target.starts_with("/.well-known/") {
         let refusal = serde_json::json!({ "errcode": "M_NOT_FOUND" });
         return client.write_all(&response(404, &refusal)).await;

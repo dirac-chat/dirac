@@ -81,6 +81,11 @@ label?: string,
 order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
 
 /**
+ * What a window showing the account is doing.
+ */
+export type Activity = "active" | "idle";
+
+/**
  * App-level state that is not per account.
  */
 export type AppState = {
@@ -705,6 +710,24 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
 
+/**
+ * What the account last told its homeserver about itself.
+ */
+export type OwnPresence = { presence: PresenceState, 
+/**
+ * The homeserver keeps no presence: nobody sees anyone's, and the
+ * backend no longer asks.
+ */
+disabled: boolean, };
+
+/**
+ * A window's part in the account's own presence: a subscription says the
+ * window is visible, and how it is used. The account is `online` while any
+ * window is active, `unavailable` while windows are visible but idle, and
+ * `offline` once no window is visible or open.
+ */
+export type OwnPresenceParams = { activity: Activity, };
+
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
 export type Paginated = {
@@ -726,6 +749,23 @@ kind: string, maxSelections: number, answers: Array<PollAnswer>,
 votes: Array<PollVotes>, endTs?: number, hasBeenEdited: boolean, };
 
 export type PollVotes = { answerId: string, voters: Array<string>, };
+
+/**
+ * What to keep up to date. A subscription with a room stands for its
+ * member list, open on screen: every joined member is asked about, a few
+ * at a time, and the stream carries each answer. A subscription with
+ * `users` stands for those users shown right now (a profile, the rows of a
+ * list that are in view): they are asked about first, and again while they
+ * are shown. Users the homeserver has not been asked about yet are left out
+ * of the stream until it answers.
+ */
+export type PresenceParams = { roomId?: string, users?: Array<string>, };
+
+/**
+ * A user's presence. `unknown` until the homeserver said, and when it
+ * keeps no presence for the user or does not show it to the account.
+ */
+export type PresenceState = "online" | "unavailable" | "offline" | "unknown";
 
 /**
  * How far an upload got, in units of the backend's choosing: an encrypted
@@ -1481,6 +1521,29 @@ url: string, };
 export type UserParams = { userId: string, };
 
 /**
+ * What the homeserver last said about a user. The `presence` stream is
+ * keyed by `userId`.
+ */
+export type UserPresence = { userId: string, presence: PresenceState, statusMsg?: string, 
+/**
+ * The homeserver counts the user as using a client right now.
+ */
+currentlyActive: boolean, 
+/**
+ * When the user was last active, in milliseconds since the epoch, as
+ * far as the homeserver knows.
+ */
+lastActiveTs?: number, 
+/**
+ * When the homeserver said so, in milliseconds since the epoch.
+ */
+checkedTs: number, 
+/**
+ * The last attempt to ask again failed: this may be out of date.
+ */
+stale: boolean, };
+
+/**
  * A user as shown next to something they did.
  */
 export type UserRef = { userId: string, displayName?: string, avatarUrl?: string, };
@@ -1721,6 +1784,8 @@ export interface Streams {
   'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+  'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
+  'ownPresence': { params: OwnPresenceParams; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -1822,4 +1887,6 @@ export const STREAMS = {
   'roomEvents': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
+  'presence': { scope: 'account', shape: 'keyed', key: 'userId' },
+  'ownPresence': { scope: 'account', shape: 'value' },
 } as const;
