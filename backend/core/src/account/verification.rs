@@ -911,6 +911,20 @@ impl Verifications {
                     return;
                 }
             }
+            // A request it replaces, ours waiting for an answer or an older
+            // one asked of us, is cancelled, so that the other side does not
+            // wait for it.
+            let replaced = flow
+                .as_ref()
+                .filter(|old| incoming && !old.over())
+                .map(|old| old.request.clone());
+            if let Some(replaced) = replaced {
+                spawn(async move {
+                    if let Err(error) = replaced.cancel().await {
+                        tracing::debug!(%error, "could not cancel a request a new one replaced");
+                    }
+                });
+            }
             *flow = Some(Flow {
                 request: request.clone(),
                 sas: None,
