@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,6 +7,7 @@ import {
   checkWebDist,
   FILE_LIMIT,
   filesBySize,
+  headersProblem,
   largest,
   MiB,
   sizeProblem,
@@ -68,6 +69,7 @@ test('prints the five largest files when every file passes', () => {
 
 test('passes a build that fits and refuses one that does not', () => {
   const dir = dist();
+  writeFileSync(join(dir, '_headers'), readFileSync(new URL('../web/public/_headers', import.meta.url)));
   try {
     assert.match(checkWebDist(dir), /module\.wasm/);
     writeFileSync(join(dir, 'assets/huge.wasm'), Buffer.alloc(FILE_LIMIT + 1));
@@ -79,4 +81,30 @@ test('passes a build that fits and refuses one that does not', () => {
     () => checkWebDist(join(dir, 'gone')),
     /empty or missing: build the web client first/
   );
+});
+
+test('the deployed client may not be shown in another site\'s frame', () => {
+  const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  assert.equal(headersProblem(shipped), undefined);
+  // What the deployment adds stays compatible.
+  assert.equal(
+    headersProblem(`${shipped}/assets/*\n  Cache-Control: immutable\n/*\n  X-Robots-Tag: noindex\n`),
+    undefined
+  );
+  assert.match(headersProblem(undefined), /_headers is missing/);
+  assert.match(
+    headersProblem("/assets/*\n  Content-Security-Policy: frame-ancestors 'none'\n"),
+    /does not send Content-Security-Policy: frame-ancestors 'none', X-Frame-Options: DENY/
+  );
+  assert.match(
+    headersProblem("/*\n  Content-Security-Policy: frame-ancestors 'none'\n  X-Frame-Options: DENY\n"),
+    /X-Content-Type-Options: nosniff for/
+  );
+  const dir = dist();
+  try {
+    writeFileSync(join(dir, '_headers'), '/assets/*\n  Cache-Control: immutable\n');
+    assert.throws(() => checkWebDist(dir), /does not send/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

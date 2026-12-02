@@ -1,0 +1,7 @@
+# Headers Cloudflare sends with the deployed web client. The deployment
+# (.github/workflows/web.yml) adds its own rules below these, and
+# scripts/check-web-dist.mjs refuses a build without the ones here.
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff

@@ -82,6 +82,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers.
 - On Android, your sign-in and encryption keys are no longer copied into the phone's backups or onto a new phone, where they would have made a second device with this one's keys. On a new phone you sign in again.
 - In the desktop app on Linux, other users of the computer can no longer read your sign-in and encryption keys: the folder Dirac keeps them in is now yours alone, also when an earlier version made it.
+- Another website can no longer show the Dirac web client inside its own page, where it could trick you into clicking in Dirac without knowing it.
 
 ## [v1.9.3] - 2026-10-02
 

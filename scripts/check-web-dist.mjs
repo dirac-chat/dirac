@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Checks the web client's build output before it is deployed: every file must
-// be under the limit Cloudflare Workers puts on one file. When they all are,
-// prints the largest ones, so growth shows in the build log before it fails.
+// be under the limit Cloudflare Workers puts on one file, and the headers file
+// must keep other sites from showing the client in a frame of theirs, where a
+// page could trick the user into clicking in it. When all is well, prints the
+// largest files, so growth shows in the build log before it fails.
 //
 //   node scripts/check-web-dist.mjs [directory]
 //
 // The directory defaults to web/dist.
 
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,12 +68,51 @@ export function largest(files, count = 5, limit = FILE_LIMIT) {
   ].join('\n');
 }
 
+/** What every page of the deployment must be sent with. */
+export const REQUIRED_HEADERS = [
+  ['Content-Security-Policy', "frame-ancestors 'none'"],
+  ['X-Frame-Options', 'DENY'],
+  ['X-Content-Type-Options', 'nosniff'],
+];
+
+/**
+ * Why a Cloudflare `_headers` file does not send the required headers with
+ * every page (the rule for `/*`), or nothing when it does.
+ */
+export function headersProblem(text) {
+  if (text === undefined) return '_headers is missing: it comes from web/public/_headers.';
+  const rules = new Map();
+  let path;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      path = line.trim();
+      if (!rules.has(path)) rules.set(path, []);
+    } else if (path !== undefined) {
+      const colon = line.indexOf(':');
+      if (colon > 0)
+        rules.get(path).push([line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()]);
+    }
+  }
+  const every = rules.get('/*') ?? [];
+  const missing = REQUIRED_HEADERS.filter(
+    ([name, value]) => !every.some(([n, v]) => n === name.toLowerCase() && v === value)
+  );
+  if (missing.length === 0) return undefined;
+  return `_headers does not send ${missing.map(([n, v]) => `${n}: ${v}`).join(', ')} for /*.`;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
     throw new Error(`${directory} is empty or missing: build the web client first`);
   const problem = sizeProblem(files);
   if (problem) throw new Error(problem);
+  const headers = join(directory, '_headers');
+  const headersError = headersProblem(
+    existsSync(headers) ? readFileSync(headers, 'utf8') : undefined
+  );
+  if (headersError) throw new Error(headersError);
   return largest(files);
 }
 
