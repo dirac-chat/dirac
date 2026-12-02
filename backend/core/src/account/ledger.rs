@@ -1,0 +1,973 @@
+//! Each room's unread state, worked out in one place from one consistent
+//! look at the room.
+//!
+//! # The look
+//!
+//! A room is looked at in a single pass over the events its event cache holds
+//! in memory, newest first, under the lock the SDK holds while it applies a
+//! sync response or a page of history to the room. Inside that pass the
+//! backend also reads the SDK's read receipt for the room (its "latest active"
+//! receipt, which the SDK chooses under the same lock as it changes the
+//! events) and the homeserver's counts. So the events, the receipt they are
+//! counted from and the counts the homeserver sent belong together: the SDK
+//! takes in the homeserver's counts and the account's receipts before it hands
+//! the response's events to the event cache, so what the pass reads of them is
+//! never older than the events it sees. A receipt that is newer than the
+//! events can only mark more as read, which a read does anyway.
+//!
+//! # The ledger
+//!
+//! What the look finds unread is kept per room in a ledger: each unread
+//! message (or edit of a read message that names the user) with what it adds
+//! to the counts, by this device's rules. The counts shown are the sum of the
+//! ledger. Three cases:
+//!
+//! - **Complete**: the look reached the receipt (or a message of the
+//!   account's own, which reads what came before it). Everything after the
+//!   receipt was looked at, so the ledger becomes exactly what the look found.
+//! - **Complete through the ledger**: the look did not reach the receipt, but
+//!   it reached the newest event of the last complete look, for the same
+//!   receipt and the same rules. Everything before that event is in the
+//!   ledger already; everything after it was looked at. The counts are exact
+//!   again, and the history does not have to be fetched back to the receipt:
+//!   only the part a gap in the sync skipped.
+//! - **Behind**: neither (the device was away, a busy room got more than a
+//!   sync brings back, or the SDK unloaded what it held). The SDK unloads the
+//!   events before a gap, but the ledger keeps the messages found before, so
+//!   what is shown is the ledger joined with what the look found. That is no
+//!   more than what is really unread (every entry was found unread, and stays
+//!   until it is read or removed), and it never goes down while the room is
+//!   behind. The history is fetched back to the receipt meanwhile (or to the
+//!   last complete look), and the counts climb as it comes in.
+//!
+//! Entries leave the ledger only for a reason the user can see: the receipt
+//! moved (the room was read, here or elsewhere), a thread's receipt moved or
+//! the account replied in the thread, the message was redacted, edited or
+//! decrypted into something that counts differently, or the rules, the
+//! account's name or the room's power levels changed. So the counts a room
+//! shows never step back without such a reason.
+//!
+//! # The homeserver's counts
+//!
+//! The homeserver's counts are in its own units (its push rules, not this
+//! device's; Tuwunel and Continuwuity count redacted messages and messages
+//! they deliver only with the next sync), so they never raise a count the
+//! events can give. They are used only where the events cannot be had: a
+//! room whose history could not be fetched back to its receipt (more than a
+//! fetch brings, or the receipt is not in the room's history at all), and not
+//! in an encrypted room, where the homeserver counts what it cannot read.
+//!
+//! # One writer per room
+//!
+//! A room is counted under its own lock, and what is counted is published
+//! before the lock is let go, so the counts every consumer reads (the room
+//! list, a room's details, the account's totals, the inbox) come in the order
+//! they were counted, and each change of a room is counted once.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use dirac_protocol::rooms::{ServerUnread, Unread};
+use matrix_sdk::{
+    Room,
+    event_cache::RoomEventCache,
+    executor::spawn,
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        events::{
+            receipt::{ReceiptThread, ReceiptType},
+            relation::RelationType,
+            room::power_levels::RoomPowerLevels,
+        },
+    },
+    sleep::sleep,
+};
+use tokio::sync::{Semaphore, broadcast};
+
+use super::{
+    matching::{Matcher, Me, same_room_notifiers},
+    unread::{
+        self, Counted, Counts, Edit, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied, Tally,
+        latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
+        thread_root, ts_of,
+    },
+};
+use crate::util::clamp_u32;
+
+/// What a room's entries were counted by. When any of it changes, the
+/// entries count for nothing any more.
+#[derive(Clone)]
+struct Basis {
+    rules: Arc<Rules>,
+    name: Option<String>,
+    power: Option<Arc<RoomPowerLevels>>,
+    kind: RoomKind,
+}
+
+impl Basis {
+    fn same(&self, other: &Basis) -> bool {
+        Arc::ptr_eq(&self.rules, &other.rules)
+            && self.name == other.name
+            && same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+            && self.kind == other.kind
+    }
+}
+
+/// Where the room's own timeline was read up to: the SDK's receipt, and the
+/// time of a receipt for the room as a whole on a thread reply, when that is
+/// further on (the SDK only counts from receipts on the room's own
+/// timeline).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Position {
+    receipt: Option<OwnedEventId>,
+    on_reply: Option<u64>,
+}
+
+/// What the room's unread state is made of; see the module's documentation.
+#[derive(Default)]
+pub(crate) struct Ledger {
+    basis: Option<Basis>,
+    position: Option<Position>,
+    /// The unread messages, by event (an edit of a read message by the
+    /// message it edits).
+    entries: HashMap<OwnedEventId, Counted>,
+    /// The newest event when the entries were last complete, for the same
+    /// position and basis.
+    exact_at: Option<OwnedEventId>,
+    /// The homeserver's counts, for a room whose history could not be
+    /// fetched back to its receipt: the highest since the position last
+    /// moved.
+    server: Counts,
+}
+
+/// How far back the room's own timeline was looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// To the receipt.
+    Receipt,
+    /// To a message of the account's own, which reads what came before it.
+    Own,
+    /// To the oldest event held: the room is behind.
+    Held,
+}
+
+/// An event of the room's own timeline, as the look found it.
+struct Entry {
+    ts: Option<u64>,
+    id: Option<OwnedEventId>,
+    tallied: Tallied,
+    revision: Option<(u64, OwnedEventId)>,
+}
+
+/// A reply in a thread, as the look found it.
+struct Reply {
+    id: Option<OwnedEventId>,
+    ts: u64,
+    own: bool,
+    revision: Option<(u64, OwnedEventId)>,
+    counts: Counts,
+}
+
+/// One look at the room; see the module's documentation.
+struct Look {
+    receipt: Option<OwnedEventId>,
+    server: Counts,
+    newest: Option<OwnedEventId>,
+    stop: Stop,
+    /// The look met the newest event of the last complete look.
+    met_exact: bool,
+    /// The room's own timeline, newest first, back to where it stopped.
+    main: Vec<Entry>,
+    replies: BTreeMap<OwnedEventId, Vec<Reply>>,
+    /// The account's receipts for the room as a whole that the look met:
+    /// (time, names a thread reply).
+    found: Vec<(u64, bool)>,
+    /// Entries of the ledger whose events the look met.
+    met: HashSet<OwnedEventId>,
+    /// Events that the redactions the look met remove.
+    redacted: HashSet<OwnedEventId>,
+}
+
+/// Looks at the room once; see the module's documentation. `unthreaded`:
+/// the account's receipts for the room as a whole, whose events the look
+/// tells apart; `known`: the ledger's entries.
+async fn look(
+    room: &Room,
+    cache: &RoomEventCache,
+    tally: &Tally<'_>,
+    unthreaded: &[OwnedEventId],
+    known: &HashSet<OwnedEventId>,
+    exact_at: Option<&EventId>,
+) -> Look {
+    let user = room.own_user_id().as_str();
+    let mut look = Look {
+        receipt: None,
+        server: Counts::default(),
+        newest: None,
+        stop: Stop::Held,
+        met_exact: false,
+        main: Vec::new(),
+        replies: BTreeMap::new(),
+        found: Vec::new(),
+        met: HashSet::new(),
+        redacted: HashSet::new(),
+    };
+    let mut wanted: HashSet<&EventId> = unthreaded.iter().map(AsRef::as_ref).collect();
+    // The edits seen so far, newer than what comes next, by the message they
+    // edit.
+    let mut revisions: HashMap<OwnedEventId, Vec<Revision>> = HashMap::new();
+    let mut first = true;
+    let mut main_done = false;
+    // A receipt for the room as a whole was met: everything older is read,
+    // thread replies too.
+    let mut room_read = false;
+    let mut past = 0;
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if first {
+                first = false;
+                look.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+                look.server = server_counts(room);
+                look.newest = event.event_id().map(ToOwned::to_owned);
+            }
+            if main_done {
+                past += 1;
+                if room_read || past > SCAN_LIMIT {
+                    return Some(());
+                }
+            }
+            let id = event.event_id();
+            if let Some(id) = id
+                && known.contains(id)
+            {
+                look.met.insert(id.to_owned());
+            }
+            let peeked = peek(event);
+            if let Some(id) = id
+                && wanted.remove(id)
+            {
+                room_read = true;
+                if let Some(ts) = peeked.as_ref().and_then(|p| p.origin_server_ts) {
+                    let reply = peeked.as_ref().is_some_and(|p| thread_root(p).is_some());
+                    look.found.push((ts, reply));
+                }
+            }
+            if !main_done && id.is_some() && id == exact_at {
+                look.met_exact = true;
+            }
+            if !main_done && look.receipt.is_some() && id == look.receipt.as_deref() {
+                look.stop = Stop::Receipt;
+                main_done = true;
+                return None;
+            }
+            let peek = peeked?;
+            if let Some(target) = redaction_target(&peek) {
+                look.redacted.insert(target);
+            }
+            if let Some((target, revision)) = Revision::of(event, &peek) {
+                revisions.entry(target).or_default().push(revision);
+            }
+            let bundled = Revision::bundled(&peek);
+            let held = id.and_then(|id| revisions.get(id));
+            let revision = latest_revision(&peek, held.into_iter().flatten().chain(&bundled));
+            let used = revision.map(|r| (r.ts, r.id.clone()));
+            if let Some(root) = thread_root(&peek) {
+                if let Some(ts) = peek.origin_server_ts {
+                    let own = peek.sender == user;
+                    let counts = match tally.event(event, &peek, revision) {
+                        Tallied::Counts(counts) if !own => counts,
+                        _ => Counts::default(),
+                    };
+                    look.replies.entry(root).or_default().push(Reply {
+                        id: id.map(ToOwned::to_owned),
+                        ts,
+                        own,
+                        revision: used,
+                        counts,
+                    });
+                }
+                return None;
+            }
+            if main_done {
+                return None;
+            }
+            if peek.sender == user {
+                look.stop = Stop::Own;
+                main_done = true;
+                return None;
+            }
+            look.main.push(Entry {
+                ts: peek.origin_server_ts,
+                id: id.map(ToOwned::to_owned),
+                tallied: tally.event(event, &peek, revision),
+                revision: used,
+            });
+            None
+        })
+        .await;
+    if first {
+        // Nothing held at all.
+        look.receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+        look.server = server_counts(room);
+    }
+    // A replacement held before the message it replaces (delivered out of
+    // order) was not seen yet when the message was: such a message is
+    // counted again as its latest revision reads.
+    let later = |id: &Option<OwnedEventId>, used: &Option<(u64, OwnedEventId)>| {
+        let held = id.as_ref().and_then(|id| revisions.get(id))?;
+        held.iter()
+            .any(|r| {
+                used.as_ref()
+                    .is_none_or(|(ts, id)| (r.ts, &r.id) > (*ts, id))
+            })
+            .then(|| id.clone())
+            .flatten()
+    };
+    let mut again: Vec<OwnedEventId> = look
+        .main
+        .iter()
+        .filter(|entry| matches!(entry.tallied, Tallied::Counts(_)))
+        .filter_map(|entry| later(&entry.id, &entry.revision))
+        .collect();
+    again.extend(
+        look.replies
+            .values()
+            .flatten()
+            .filter(|reply| !reply.own)
+            .filter_map(|reply| later(&reply.id, &reply.revision)),
+    );
+    for id in again {
+        let Ok(Some(event)) = cache.find_event(&id).await else {
+            continue;
+        };
+        let Some(peek) = peek(&event) else {
+            continue;
+        };
+        let bundled = Revision::bundled(&peek);
+        let held = revisions.get(&id).into_iter().flatten();
+        let revision = latest_revision(&peek, held.chain(&bundled));
+        let Tallied::Counts(counts) = tally.event(&event, &peek, revision) else {
+            continue;
+        };
+        let used = revision.map(|r| (r.ts, r.id.clone()));
+        if let Some(entry) = look
+            .main
+            .iter_mut()
+            .find(|entry| entry.id.as_ref() == Some(&id))
+        {
+            entry.tallied = Tallied::Counts(counts);
+            entry.revision = used.clone();
+        }
+        if let Some(reply) = look
+            .replies
+            .values_mut()
+            .flatten()
+            .find(|reply| reply.id.as_ref() == Some(&id))
+        {
+            reply.counts = counts;
+            reply.revision = used;
+        }
+    }
+    look
+}
+
+/// The account's receipts for the room as a whole, public and private:
+/// their events, and the time read up to by them (as `read_up_to` has it).
+async fn unthreaded(room: &Room, cache: &RoomEventCache) -> (Vec<OwnedEventId>, Option<u64>) {
+    let user = room.own_user_id();
+    let found = futures_util::future::join_all([ReceiptType::Read, ReceiptType::ReadPrivate].map(
+        |kind| async move {
+            room.load_user_receipt(kind, &ReceiptThread::Unthreaded, user)
+                .await
+        },
+    ))
+    .await;
+    let mut ids = Vec::new();
+    let mut read = None;
+    for (event_id, receipt) in found.into_iter().filter_map(|found| found.ok().flatten()) {
+        let event_ts = match cache.find_event(&event_id).await {
+            Ok(Some(event)) => ts_of(&event),
+            _ => None,
+        };
+        read = read.max(event_ts.or(receipt.ts.map(|ts| ts.0.into())));
+        ids.push(event_id);
+    }
+    (ids, read)
+}
+
+/// What one count of a room gives.
+#[derive(Clone, Debug)]
+pub(crate) struct Counting {
+    pub counts: Counts,
+    pub kind: RoomKind,
+    /// The unread messages, oldest first.
+    pub entries: Arc<Vec<Counted>>,
+    /// The room is behind and its history is being fetched.
+    pub behind: bool,
+    pub server: ServerUnread,
+}
+
+/// Where paging a room back stops: at its receipt, at the newest event of
+/// the last complete look, or, for a room without a receipt, at a message of
+/// the account's own.
+#[derive(Clone)]
+struct Target {
+    receipt: Option<OwnedEventId>,
+    exact_at: Option<OwnedEventId>,
+    me: OwnedUserId,
+}
+
+impl Target {
+    async fn reached(&self, cache: &RoomEventCache) -> bool {
+        matches!(
+            cache
+                .rfind_map_event_in_memory_by(|event| {
+                    let id = event.event_id();
+                    if id.is_some()
+                        && (id == self.receipt.as_deref() || id == self.exact_at.as_deref())
+                    {
+                        return Some(());
+                    }
+                    let own = self.receipt.is_none()
+                        && peek(event).is_some_and(|peek| {
+                            peek.sender == self.me.as_str() && thread_root(&peek).is_none()
+                        });
+                    own.then_some(())
+                })
+                .await,
+            Ok(Some(()))
+        )
+    }
+}
+
+/// How many events of history are fetched at most to reach a target.
+const CHASE_EVENTS: usize = 2000;
+/// How many events one page asks for. Homeservers may send fewer.
+const CHASE_PAGE: u16 = 100;
+/// How many pages are asked for at most. Pages can hold no events at all:
+/// the SDK loads what it stored in pieces, one per sync, and a piece can be
+/// empty once the events in it came again with a later page; so the limit
+/// that matters is the one on events.
+const CHASE_PAGES: usize = 200;
+/// How many times paging a room back may fail (the network, say) for the
+/// same receipt in a run. Reaching the target uses up nothing: a busy room
+/// can need its history every few syncs.
+const FAILURES_PER_RECEIPT: u32 = 30;
+/// How many rooms are paged back at once.
+const CHASES_AT_ONCE: usize = 4;
+/// How long a room waits after paging back failed before it is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+
+/// How paging a room back for one receipt went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chase {
+    Running {
+        failures: u32,
+    },
+    Ended {
+        failures: u32,
+    },
+    /// The receipt is further back than a fetch reaches, or not in the
+    /// room's history at all: the homeserver's counts are all there is.
+    GaveUp,
+}
+
+/// Fetches the history of rooms that are behind.
+///
+/// The SDK can do this by itself (automatic back-pagination), but it then
+/// pages back every room without a receipt as well, and with it turned on
+/// thread summaries were seen to go missing; so the backend fetches only
+/// what the counts need.
+/// Per room: the receipt it was last paged back for, and how that went.
+type Chased = Arc<Mutex<HashMap<OwnedRoomId, (Option<OwnedEventId>, Chase)>>>;
+
+struct Chases {
+    chased: Chased,
+    running: Arc<Semaphore>,
+    /// A room whose paging back ended, to be counted again.
+    ended: broadcast::Sender<OwnedRoomId>,
+}
+
+impl Default for Chases {
+    fn default() -> Self {
+        Self {
+            chased: Arc::default(),
+            running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
+            ended: broadcast::channel(64).0,
+        }
+    }
+}
+
+impl Chases {
+    fn gave_up(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
+        matches!(
+            self.chased.lock().unwrap().get(room_id),
+            Some((at, Chase::GaveUp)) if at == receipt
+        )
+    }
+
+    /// Whether the room may be paged back now; marks it as running.
+    fn begin(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
+        let mut chased = self.chased.lock().unwrap();
+        let failures = match chased.get(room_id) {
+            Some((at, chase)) if at == receipt => match *chase {
+                Chase::Running { .. } | Chase::GaveUp => return false,
+                Chase::Ended { failures } if failures >= FAILURES_PER_RECEIPT => return false,
+                Chase::Ended { failures } => failures,
+            },
+            _ => 0,
+        };
+        chased.insert(
+            room_id.to_owned(),
+            (receipt.clone(), Chase::Running { failures }),
+        );
+        true
+    }
+
+    /// Pages the room back until its target is held. It runs again
+    /// whenever the room is behind and not being paged back: a later gap in
+    /// the sync unloads the history again.
+    fn start(&self, room_id: &RoomId, target: Target, cache: RoomEventCache) {
+        if !self.begin(room_id, &target.receipt) {
+            return;
+        }
+        let room_id = room_id.to_owned();
+        let running = self.running.clone();
+        let chased = self.chased.clone();
+        let ended = self.ended.clone();
+        drop(spawn(async move {
+            #[derive(PartialEq)]
+            enum How {
+                Reached,
+                Failed,
+                GaveUp,
+            }
+            let mut how = How::Failed;
+            if let Ok(_permit) = running.acquire_owned().await {
+                how = How::GaveUp;
+                let mut fetched = 0;
+                for _ in 0..CHASE_PAGES {
+                    if target.reached(&cache).await {
+                        how = How::Reached;
+                        break;
+                    }
+                    if fetched >= CHASE_EVENTS {
+                        break;
+                    }
+                    match cache.pagination().run_backwards_once(CHASE_PAGE).await {
+                        Ok(outcome) if !outcome.reached_start => fetched += outcome.events.len(),
+                        Ok(_) => {
+                            // The whole room is held: without a receipt,
+                            // everything in it was counted.
+                            if target.receipt.is_none() {
+                                how = How::Reached;
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, "could not fetch the history the unread counts need");
+                            how = How::Failed;
+                            break;
+                        }
+                    }
+                }
+                if how == How::GaveUp && target.reached(&cache).await {
+                    how = How::Reached;
+                }
+            }
+            if how == How::Failed {
+                // Not again at once: the next sync would start it straight
+                // away, and the tries would be used up before the network
+                // is back.
+                sleep(RETRY_AFTER).await;
+            }
+            {
+                let mut chased = chased.lock().unwrap();
+                if let Some((at, chase)) = chased.get_mut(&room_id)
+                    && *at == target.receipt
+                    && let Chase::Running { failures } = *chase
+                {
+                    *chase = match how {
+                        How::Reached => Chase::Ended { failures },
+                        How::Failed => Chase::Ended {
+                            failures: failures + 1,
+                        },
+                        How::GaveUp => Chase::GaveUp,
+                    };
+                }
+            }
+            let _ = ended.send(room_id);
+        }));
+    }
+}
+
+/// Each room's unread state, for every consumer; see the module's
+/// documentation.
+pub(crate) struct Book {
+    /// What events were found to be by the rules, and the account's names.
+    pub matcher: Matcher,
+    ledgers: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Ledger>>>>,
+    published: Mutex<HashMap<OwnedRoomId, Counting>>,
+    /// A room whose published state changed.
+    changed: broadcast::Sender<OwnedRoomId>,
+    chases: Chases,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            matcher: Matcher::default(),
+            ledgers: Mutex::default(),
+            published: Mutex::default(),
+            changed: broadcast::channel(256).0,
+            chases: Chases::default(),
+        }
+    }
+}
+
+impl Book {
+    fn ledger(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<Ledger>> {
+        self.ledgers
+            .lock()
+            .unwrap()
+            .entry(room_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Rooms whose published state changed.
+    pub fn changes(&self) -> broadcast::Receiver<OwnedRoomId> {
+        self.changed.subscribe()
+    }
+
+    /// Rooms whose history was fetched, to be counted again.
+    pub fn caught_up(&self) -> broadcast::Receiver<OwnedRoomId> {
+        self.chases.ended.subscribe()
+    }
+
+    /// The room's state as last published.
+    pub fn published(&self, room_id: &RoomId) -> Option<Counting> {
+        self.published.lock().unwrap().get(room_id).cloned()
+    }
+
+    /// Forgets a room that is gone.
+    pub fn forget(&self, room_id: &RoomId) {
+        self.ledgers.lock().unwrap().remove(room_id);
+        self.published.lock().unwrap().remove(room_id);
+    }
+
+    /// Counts the room and publishes what it found.
+    pub async fn count(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
+        let ledger = self.ledger(room.room_id());
+        let mut ledger = ledger.lock().await;
+        let counting = self.count_into(room, rules, &mut ledger).await;
+        let changed = {
+            let mut published = self.published.lock().unwrap();
+            let before = published.insert(room.room_id().to_owned(), counting.clone());
+            before.is_none_or(|before| {
+                before.counts != counting.counts
+                    || before.kind != counting.kind
+                    || before.server != counting.server
+                    || before.entries != counting.entries
+            })
+        };
+        if changed {
+            let _ = self.changed.send(room.room_id().to_owned());
+        }
+        counting
+    }
+
+    async fn count_into(&self, room: &Room, rules: &Arc<Rules>, ledger: &mut Ledger) -> Counting {
+        let kind = RoomKind {
+            direct: room.is_direct().await.unwrap_or(false),
+            encrypted: room.encryption_state().is_encrypted(),
+        };
+        let unread = room.unread_notification_counts();
+        let server = ServerUnread {
+            notifications: clamp_u32(unread.notification_count),
+            highlights: clamp_u32(unread.highlight_count),
+        };
+        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            return Counting {
+                counts: sdk_counts(room),
+                kind,
+                entries: Arc::default(),
+                behind: false,
+                server,
+            };
+        };
+        let room_id = room.room_id();
+        let name = self.matcher.name(room).await;
+        let power = self.matcher.power(room).await;
+        let basis = Basis {
+            rules: rules.clone(),
+            name: name.clone(),
+            power: power.clone(),
+            kind,
+        };
+        if !ledger.basis.as_ref().is_some_and(|b| b.same(&basis)) {
+            // Counted by other rules: nothing of it holds.
+            *ledger = Ledger {
+                basis: Some(basis),
+                ..Ledger::default()
+            };
+        }
+        let me = Me {
+            user_id: room.own_user_id(),
+            display_name: name.as_deref(),
+        };
+        let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
+        let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted, power);
+        let (unthreaded, room_read) = unthreaded(room, &cache).await;
+        let known: HashSet<OwnedEventId> = ledger.entries.keys().cloned().collect();
+        let look = look(
+            room,
+            &cache,
+            &tally,
+            &unthreaded,
+            &known,
+            ledger.exact_at.as_deref(),
+        )
+        .await;
+        // The furthest receipt for the room as a whole, when it names a
+        // thread reply: the SDK counts the room's own timeline only from
+        // receipts on that timeline. Its event is held, and the history
+        // after it with it.
+        let on_reply = look
+            .found
+            .iter()
+            .copied()
+            .max_by_key(|&(ts, reply)| (ts, !reply))
+            .and_then(|(ts, reply)| reply.then_some(ts));
+        let position = Position {
+            receipt: look.receipt.clone(),
+            on_reply,
+        };
+        if ledger.position.as_ref() != Some(&position) {
+            // Read here or elsewhere: what was unread in the room's own
+            // timeline is to be found again; the threads go by their own
+            // receipts.
+            ledger.entries.retain(|_, entry| entry.root.is_some());
+            ledger.exact_at = None;
+            ledger.server = Counts::default();
+            ledger.position = Some(position);
+        }
+        let complete = on_reply.is_some() || look.stop != Stop::Held;
+        let exact = complete || look.met_exact;
+
+        // The room's own timeline after the position.
+        let mut found: Vec<Counted> = Vec::new();
+        let mut edits: Vec<Edit> = Vec::new();
+        for entry in look.main {
+            if let Some(read) = on_reply
+                && entry.ts.is_none_or(|ts| ts <= read)
+            {
+                continue;
+            }
+            match entry.tallied {
+                Tallied::Counts(counts) => {
+                    if let Some(id) = entry.id {
+                        found.push(Counted {
+                            id,
+                            root: None,
+                            ts: entry.ts.unwrap_or_default(),
+                            counts,
+                            revision: entry.revision.map(|(_, id)| id),
+                            edit: None,
+                        });
+                    }
+                }
+                Tallied::Edit(edit) => edits.push(edit),
+            }
+        }
+
+        // What the ledger keeps of what the look did not meet: messages of
+        // the room's own timeline while the look did not reach the receipt
+        // (they are older than everything held), thread replies by their
+        // threads' receipts. Nothing a redaction the look met removed.
+        let kept: Vec<Counted> = std::mem::take(&mut ledger.entries)
+            .into_values()
+            .filter(|entry| !look.met.contains(&entry.id))
+            .filter(|entry| !look.redacted.contains(&entry.id))
+            .filter(|entry| entry.root.is_some() || !complete)
+            .collect();
+
+        // Edits: of a message unread itself (found now or kept), nothing; of
+        // a message read before, what they add.
+        let unread_ids: HashSet<OwnedEventId> = found
+            .iter()
+            .chain(&kept)
+            .map(|entry| entry.id.clone())
+            .collect();
+        let mut edited = Vec::new();
+        let kept_targets: HashSet<OwnedEventId> = edits
+            .iter()
+            .map(|edit| edit.target.clone())
+            .filter(|target| kept.iter().any(|entry| entry.id == *target))
+            .collect();
+        tally
+            .edits_of_read(&cache, edits, &unread_ids, &mut edited)
+            .await;
+        found.extend(edited);
+        let mut kept = kept;
+        for entry in kept.iter_mut() {
+            // A message no longer held that a newer edit changed: counted
+            // again as it reads now.
+            if kept_targets.contains(&entry.id)
+                && let Some(counts) = recount(&cache, &tally, &entry.id).await
+            {
+                entry.counts = counts;
+            }
+        }
+
+        // Thread replies, by their threads' receipts.
+        let roots: HashSet<OwnedEventId> = look
+            .replies
+            .keys()
+            .cloned()
+            .chain(kept.iter().filter_map(|entry| entry.root.clone()))
+            .collect();
+        let user = room.own_user_id();
+        let mut reads: HashMap<OwnedEventId, Option<u64>> = HashMap::new();
+        for root in roots {
+            let own_latest = look
+                .replies
+                .get(&root)
+                .into_iter()
+                .flatten()
+                .filter(|reply| reply.own)
+                .map(|reply| reply.ts)
+                .max();
+            let thread_read =
+                read_up_to(room, &cache, &ReceiptThread::Thread(root.clone()), user).await;
+            reads.insert(root, own_latest.max(thread_read).max(room_read));
+        }
+        for (root, replies) in look.replies {
+            let read = reads.get(&root).copied().flatten();
+            for reply in replies {
+                if reply.own || read.is_some_and(|read| reply.ts <= read) {
+                    continue;
+                }
+                if let Some(id) = reply.id {
+                    found.push(Counted {
+                        id,
+                        root: Some(root.clone()),
+                        ts: reply.ts,
+                        counts: reply.counts,
+                        revision: reply.revision.map(|(_, id)| id),
+                        edit: None,
+                    });
+                }
+            }
+        }
+        kept.retain(|entry| match &entry.root {
+            Some(root) => {
+                let read = reads.get(root).copied().flatten();
+                read.is_none_or(|read| entry.ts > read)
+            }
+            None => true,
+        });
+
+        // The look's findings are newer than what the ledger kept.
+        for entry in kept.into_iter().chain(found) {
+            if entry.counts != Counts::default() {
+                ledger.entries.insert(entry.id.clone(), entry);
+            }
+        }
+        if exact {
+            ledger.exact_at = look.newest.clone();
+        }
+        let mut counts = ledger
+            .entries
+            .values()
+            .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
+        let behind = !exact;
+        if behind {
+            let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
+            if !kind.encrypted && self.chases.gave_up(room_id, &receipt) {
+                // The history cannot be had: the homeserver's counts are all
+                // there is.
+                ledger.server = ledger.server.at_least(look.server);
+                counts = counts.at_least(ledger.server);
+            }
+            if !muted {
+                let target = Target {
+                    receipt,
+                    exact_at: ledger.exact_at.clone(),
+                    me: user.to_owned(),
+                };
+                self.chases.start(room_id, target, cache.clone());
+            }
+        }
+        let mut entries: Vec<Counted> = ledger.entries.values().cloned().collect();
+        entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        Counting {
+            counts,
+            kind,
+            entries: Arc::new(entries),
+            behind,
+            server,
+        }
+    }
+}
+
+/// What a message no longer held adds to the counts as it reads now, with
+/// its latest revision.
+async fn recount(cache: &RoomEventCache, tally: &Tally<'_>, id: &EventId) -> Option<Counts> {
+    let (event, related) = cache
+        .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten()?;
+    let original = peek(&event)?;
+    let revisions: Vec<Revision> = related
+        .iter()
+        .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
+        .chain(Revision::bundled(&original))
+        .collect();
+    let revision = latest_revision(&original, &revisions);
+    match tally.event(&event, &original, revision) {
+        Tallied::Counts(counts) => Some(counts),
+        Tallied::Edit(_) => None,
+    }
+}
+
+/// The unread state of a room as the protocol carries it, from a count.
+pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unread {
+    let marked_unread = room.is_marked_unread();
+    let shown = unread::apply(
+        rules,
+        room.room_id().as_str(),
+        counting.kind,
+        counting.counts,
+        marked_unread,
+    );
+    // Which messages count, and how they read: what the list of them shows.
+    let mut hasher = std::hash::DefaultHasher::new();
+    for counted in counting.entries.iter() {
+        (
+            &counted.id,
+            &counted.revision,
+            counted.counts.notifications,
+            counted.counts.mentions,
+        )
+            .hash(&mut hasher);
+    }
+    Unread {
+        listed: hasher.finish() as u32,
+        messages: counting.counts.messages,
+        notifications: shown.notifications,
+        mentions: shown.mentions,
+        muted: shown.muted,
+        local: shown.local,
+        server: counting.server,
+        marked_unread,
+    }
+}
+
+#[cfg(test)]
+mod tests;

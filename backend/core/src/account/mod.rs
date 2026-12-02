@@ -13,6 +13,9 @@ pub use download::{MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
 mod feed;
+// The consumers move onto it in the next step; until then only the tests use it.
+#[allow(dead_code)]
+mod ledger;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod matching;

@@ -1,0 +1,559 @@
+//! Counts, events and receipts delivered in the orders that made earlier
+//! counts step back, through the SDK's own handling of sync responses and
+//! pages of history, against a mocked homeserver. Each test asserts that the
+//! counts a room publishes never go down without a read, a redaction or a
+//! change of the rules in between, and never show more than is unread.
+
+use std::{sync::Arc, time::Duration};
+
+use dirac_protocol::notifications::UnreadRules;
+use matrix_sdk::{
+    Client, ThreadingSupport,
+    config::SyncSettings,
+    ruma::{OwnedRoomId, owned_room_id},
+    test_utils::mocks::MatrixMockServer,
+};
+use serde_json::{Value, json};
+
+use super::{Book, Counting};
+use crate::account::unread::{self, Counts, Rules};
+
+const FRIEND: &str = "@friend:example.org";
+const OTHER: &str = "@other:example.org";
+
+/// Why a count may be lower than the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Nothing that takes anything back: only new messages, counts from the
+    /// homeserver, pages of history.
+    Nothing,
+    /// The room or a thread was read.
+    Read,
+    /// A message was redacted.
+    Redacted,
+}
+
+/// A room on a mocked homeserver, the account's client syncing it, and the
+/// book counting it.
+struct Lab {
+    server: MatrixMockServer,
+    client: Client,
+    room_id: OwnedRoomId,
+    book: Book,
+    rules: Arc<Rules>,
+    pos: u32,
+    ts: u64,
+    /// Every count published, with why it may be lower than the one before.
+    published: Vec<(Counts, Why)>,
+    why: Why,
+    /// Compare with the counts of the earlier computation where the room is
+    /// counted complete.
+    compare: bool,
+}
+
+impl Lab {
+    /// A group room the account has joined, with two others in it.
+    async fn new() -> Self {
+        Self::with_join(true).await
+    }
+
+    /// `new`; `held`: whether the device holds the account's own join,
+    /// which reads what came before it.
+    async fn with_join(held: bool) -> Self {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| {
+                builder.with_threading_support(ThreadingSupport::Enabled {
+                    with_subscriptions: false,
+                })
+            })
+            .build()
+            .await;
+        assert!(client.event_cache().is_some(), "the event cache is on");
+        let mut lab = Lab {
+            server,
+            client,
+            room_id: owned_room_id!("!room:example.org"),
+            book: Book::default(),
+            rules: Arc::new(Rules::new(UnreadRules::default())),
+            pos: 0,
+            ts: 1_000,
+            published: Vec::new(),
+            why: Why::Nothing,
+            compare: true,
+        };
+        let me = lab.me();
+        let state = vec![
+            json!({
+                "type": "m.room.create", "state_key": "", "sender": FRIEND,
+                "event_id": "$create", "origin_server_ts": 1,
+                "content": { "creator": FRIEND, "room_version": "10" },
+            }),
+            json!({
+                "type": "m.room.power_levels", "state_key": "", "sender": FRIEND,
+                "event_id": "$power", "origin_server_ts": 2,
+                "content": { "users": { FRIEND: 100 } },
+            }),
+            member(FRIEND, "$friend-join", 3),
+            member(OTHER, "$other-join", 4),
+            member(&me, "$my-join", 5),
+        ];
+        let room = json!({
+            "summary": { "m.joined_member_count": 3 },
+            "state": { "events": state },
+            "timeline": {
+                "events": if held { vec![member(&me, "$my-join", 5)] } else { vec![] },
+                "limited": false,
+            },
+        });
+        lab.apply(room).await;
+        lab
+    }
+
+    fn me(&self) -> String {
+        self.client.user_id().unwrap().to_string()
+    }
+
+    fn room(&self) -> matrix_sdk::Room {
+        self.client.get_room(&self.room_id).unwrap()
+    }
+
+    /// A message from `sender`, newer than everything made before.
+    fn message_from(&mut self, sender: &str, id: &str, content: Value) -> Value {
+        self.ts += 1_000;
+        json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "sender": sender,
+            "origin_server_ts": self.ts,
+            "room_id": self.room_id,
+            "content": content,
+        })
+    }
+
+    fn message(&mut self, id: &str) -> Value {
+        self.message_from(FRIEND, id, json!({ "msgtype": "m.text", "body": "hello" }))
+    }
+
+    fn mention(&mut self, id: &str) -> Value {
+        let me = self.me();
+        self.message_from(
+            FRIEND,
+            id,
+            json!({
+                "msgtype": "m.text",
+                "body": "look at this",
+                "m.mentions": { "user_ids": [me] },
+            }),
+        )
+    }
+
+    fn reply(&mut self, id: &str, root: &str) -> Value {
+        self.message_from(
+            FRIEND,
+            id,
+            json!({
+                "msgtype": "m.text",
+                "body": "about that",
+                "m.relates_to": {
+                    "rel_type": "m.thread",
+                    "event_id": root,
+                    "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": root },
+                },
+            }),
+        )
+    }
+
+    fn redaction(&mut self, id: &str, target: &str) -> Value {
+        self.ts += 1_000;
+        json!({
+            "type": "m.room.redaction",
+            "event_id": id,
+            "sender": FRIEND,
+            "origin_server_ts": self.ts,
+            "room_id": self.room_id,
+            "redacts": target,
+            "content": { "redacts": target },
+        })
+    }
+
+    /// The account's own receipt on `event_id`, as a sync brings it.
+    fn receipt(&self, event_id: &str, thread: Option<&str>) -> Value {
+        let mut receipt = json!({ "ts": self.ts });
+        if let Some(thread) = thread {
+            receipt["thread_id"] = json!(thread);
+        }
+        json!({
+            "type": "m.receipt",
+            "content": { event_id: { "m.read": { self.me(): receipt } } },
+        })
+    }
+
+    /// Delivers a sync response that brings the room.
+    async fn apply(&mut self, room: Value) {
+        self.pos += 1;
+        self.server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": format!("s{}", self.pos),
+                "rooms": { "join": { self.room_id.as_str(): room } },
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        self.client
+            .sync_once(SyncSettings::default())
+            .await
+            .unwrap();
+    }
+
+    /// A sync that brings these events and the homeserver's counts.
+    async fn sync(&mut self, events: Vec<Value>, server: (u64, u64)) {
+        self.sync_with(events, server, None, None).await;
+    }
+
+    /// A sync that brings these events after a gap (`prev_batch`), the
+    /// homeserver's counts and maybe a receipt.
+    async fn sync_with(
+        &mut self,
+        events: Vec<Value>,
+        server: (u64, u64),
+        gap: Option<&str>,
+        receipt: Option<Value>,
+    ) {
+        let room = json!({
+            "timeline": { "events": events, "limited": gap.is_some(), "prev_batch": gap },
+            "ephemeral": { "events": receipt.into_iter().collect::<Vec<_>>() },
+            "unread_notifications": {
+                "notification_count": server.0,
+                "highlight_count": server.1,
+            },
+        });
+        self.apply(room).await;
+    }
+
+    /// The history before `from`, newest first, ending at `end` (no more
+    /// before it when `None`).
+    async fn history(&self, from: &str, events: Vec<Value>, end: Option<&str>) {
+        self.server
+            .mock_room_messages()
+            .match_from(from)
+            .ok_json(json!({ "start": from, "end": end, "chunk": events, "state": [] }))
+            .mount()
+            .await;
+    }
+
+    /// Counts the room, records what it published, and compares with the
+    /// earlier computation where the room is complete.
+    async fn count(&mut self) -> Counting {
+        let room = self.room();
+        let counting = self.book.count(&room, &self.rules).await;
+        if self.compare && !counting.behind {
+            let old = unread::Chases::default();
+            let kind = counting.kind;
+            let earlier = unread::counts(&room, &old, &self.rules, kind, false).await;
+            assert_eq!(
+                earlier, counting.counts,
+                "the earlier computation counts otherwise"
+            );
+        }
+        self.published.push((
+            counting.counts,
+            std::mem::replace(&mut self.why, Why::Nothing),
+        ));
+        counting
+    }
+
+    /// Counts the room until it is no longer behind, letting its history
+    /// come in.
+    async fn settle(&mut self) -> Counting {
+        let mut caught_up = self.book.caught_up();
+        for _ in 0..50 {
+            let counting = self.count().await;
+            if !counting.behind {
+                return counting;
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
+        }
+        panic!("the room stays behind: {:?}", self.published);
+    }
+
+    /// Asserts that no count went down without a reason.
+    fn assert_never_back(&self) {
+        for pair in self.published.windows(2) {
+            let ((before, _), (after, why)) = (pair[0], pair[1]);
+            if why != Why::Nothing {
+                continue;
+            }
+            assert!(
+                after.messages >= before.messages
+                    && after.notifications >= before.notifications
+                    && after.mentions >= before.mentions,
+                "a count went back without a reason: {:?}",
+                self.published
+            );
+        }
+    }
+}
+
+fn member(user: &str, id: &str, ts: u64) -> Value {
+    json!({
+        "type": "m.room.member", "state_key": user, "sender": user,
+        "event_id": id, "origin_server_ts": ts,
+        "content": { "membership": "join" },
+    })
+}
+
+/// Counts before the room's rules: every message here notifies.
+fn counts(messages: u32, mentions: u32) -> Counts {
+    Counts {
+        messages,
+        notifications: messages,
+        mentions,
+    }
+}
+
+/// Counts that come before their events, after them, unchanged without
+/// events, and ahead of what was delivered: the room shows what its events
+/// say, and never steps back (the 2, 1, 2 of the second review).
+#[tokio::test]
+async fn the_homeservers_count_never_moves_a_count_its_events_give() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let two = lab.message("$two");
+    // Counted ahead: the homeserver counts a message it delivers next time.
+    lab.sync(vec![one, two], (3, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 0));
+    // Unchanged, without events.
+    lab.sync(vec![], (3, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 0));
+    // Lower than what was delivered (a homeserver that lags).
+    lab.sync(vec![], (1, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 0));
+    // The third message, with counts of zero (Synapse).
+    let three = lab.message("$three");
+    lab.sync(vec![three], (0, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+    lab.assert_never_back();
+}
+
+/// A homeserver that counts more than the room holds (a redacted message,
+/// rules of its own) learns nothing that hides the next message's increment.
+#[tokio::test]
+async fn a_count_above_the_rooms_hides_no_later_message() {
+    let mut lab = Lab::new().await;
+    let one = lab.mention("$one");
+    lab.sync(vec![one], (4, 2)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+    lab.sync(vec![], (4, 2)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+    let two = lab.mention("$two");
+    lab.sync(vec![two], (5, 3)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 2));
+    lab.assert_never_back();
+}
+
+/// A redacted unread message takes back only what it added: a mention that
+/// another message carries stays.
+#[tokio::test]
+async fn a_redaction_takes_back_only_its_own_message() {
+    let mut lab = Lab::new().await;
+    let plain = lab.message("$plain");
+    let mention = lab.mention("$mention");
+    lab.sync(vec![plain, mention], (2, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 1));
+    let redaction = lab.redaction("$gone", "$plain");
+    // Tuwunel and Continuwuity keep counting the redacted message.
+    lab.sync(vec![redaction], (2, 1)).await;
+    lab.why = Why::Redacted;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+    lab.assert_never_back();
+}
+
+/// A read on another device of the account comes with counts the homeserver
+/// worked out before it: the room stays read, and nothing comes back.
+#[tokio::test]
+async fn a_read_elsewhere_is_not_undone_by_an_older_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let two = lab.mention("$two");
+    lab.sync(vec![one, two], (2, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 1));
+    // The receipt arrives with the counts from before it.
+    let receipt = lab.receipt("$two", None);
+    lab.sync_with(vec![], (2, 1), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.assert_never_back();
+}
+
+/// After a gap in the sync the SDK unloads what it held; the room keeps
+/// what it counted, adds what the gap brought, and climbs back to the exact
+/// count as the history comes in, with no step back when it is complete.
+#[tokio::test]
+async fn a_gap_keeps_what_was_counted_and_climbs_to_the_exact_count() {
+    let mut lab = Lab::new().await;
+    let mut held = Vec::new();
+    for index in 0..5 {
+        held.push(lab.message(&format!("$held{index}")));
+    }
+    lab.sync(held, (5, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(5, 0));
+    // Ten messages the gap skips, then three that the sync brings, with the
+    // homeserver's count ahead by one it delivers next time.
+    let mut skipped = Vec::new();
+    for index in 0..10 {
+        skipped.push(lab.message(&format!("$skipped{index}")));
+    }
+    let mut after = Vec::new();
+    for index in 0..3 {
+        after.push(lab.message(&format!("$after{index}")));
+    }
+    skipped.reverse();
+    lab.history("gap", skipped, Some("before-gap")).await;
+    lab.history("before-gap", vec![], None).await;
+    lab.sync_with(after, (19, 0), Some("gap"), None).await;
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(18, 0));
+    let last = lab.message("$last");
+    lab.sync(vec![last], (19, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(19, 0));
+    lab.assert_never_back();
+    // While behind, the room never showed less than before the gap.
+    assert!(lab.published.iter().all(|(c, _)| c.messages >= 5));
+}
+
+/// A busy room that gets a gap with every sync recovers its exact count
+/// every time: fetching history that reaches its target uses nothing up.
+#[tokio::test]
+async fn a_busy_room_recovers_after_every_gap() {
+    let mut lab = Lab::new().await;
+    let first = lab.message("$first");
+    lab.sync(vec![first], (1, 0)).await;
+    lab.count().await;
+    let mut total = 1;
+    for round in 0..40 {
+        let skipped = lab.message(&format!("$skipped{round}"));
+        let came = lab.message(&format!("$came{round}"));
+        let gap = format!("gap{round}");
+        let before = format!("before{round}");
+        lab.history(&gap, vec![skipped], Some(&before)).await;
+        lab.history(&before, vec![], None).await;
+        total += 2;
+        lab.sync_with(vec![came], (total, 0), Some(&gap), None)
+            .await;
+        let counting = lab.settle().await;
+        assert_eq!(counting.counts.messages, total as u32, "round {round}");
+    }
+    lab.assert_never_back();
+}
+
+/// A thread reply read in its thread leaves the room's own count where it
+/// was, also while the room is behind.
+#[tokio::test]
+async fn reading_a_thread_leaves_the_rooms_own_count() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let reply = lab.reply("$reply", "$root");
+    let one = lab.message("$one");
+    lab.sync(vec![root, reply, one], (3, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+    // A gap unloads everything; the reply is read in its thread elsewhere.
+    let two = lab.message("$two");
+    lab.history("gap", vec![], None).await;
+    let receipt = lab.receipt("$reply", Some("$root"));
+    lab.sync_with(vec![two], (3, 0), Some("gap"), Some(receipt))
+        .await;
+    lab.why = Why::Read;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts, counts(3, 0));
+    lab.assert_never_back();
+}
+
+/// Without any receipt (Synapse gives no counts), the history is fetched
+/// back to the account's own last event, and the count climbs to it.
+#[tokio::test]
+async fn a_room_without_a_receipt_fetches_its_history() {
+    // A new device: nothing held of the room but what a limited sync brings.
+    let mut lab = Lab::with_join(false).await;
+    let mut older = Vec::new();
+    for index in 0..6 {
+        older.push(lab.message(&format!("$older{index}")));
+    }
+    let newest = lab.message("$newest");
+    older.reverse();
+    let me = lab.me();
+    older.push(json!({
+        "type": "m.room.member", "state_key": me, "sender": me,
+        "event_id": "$my-join", "origin_server_ts": 5, "room_id": lab.room_id,
+        "content": { "membership": "join" },
+    }));
+    lab.history("gap", older, Some("older")).await;
+    lab.history("older", vec![], None).await;
+    lab.sync_with(vec![newest], (0, 0), Some("gap"), None).await;
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(7, 0));
+    lab.assert_never_back();
+}
+
+/// A receipt the history does not reach: the homeserver's count is all
+/// there is, and a count it sends without events shows.
+#[tokio::test]
+async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
+    let mut lab = Lab::new().await;
+    lab.compare = false;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    // What the device stored is gone (as an update of the SDK's stores can
+    // do), and the homeserver's history does not reach back to the receipt.
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let two = lab.message("$two");
+    lab.history("gap", vec![], None).await;
+    lab.sync_with(vec![two], (3, 0), Some("gap"), None).await;
+    let mut caught_up = lab.book.caught_up();
+    assert_eq!(lab.count().await.counts.messages, 1);
+    let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
+    assert_eq!(lab.count().await.counts.messages, 3);
+    // The homeserver counts more, without events.
+    lab.sync(vec![], (5, 0)).await;
+    assert_eq!(lab.count().await.counts.messages, 5);
+    lab.assert_never_back();
+}
+
+/// A thread reply further back than the look at the room goes stays
+/// counted once it was seen.
+#[tokio::test]
+async fn a_thread_reply_far_back_stays_counted() {
+    let mut lab = Lab::new().await;
+    // The earlier computation does not count it.
+    lab.compare = false;
+    let root = lab.message("$root");
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![root, reply], (2, 0)).await;
+    lab.count().await;
+    // The room's own timeline read to the end, many times over the limit.
+    let mut more = Vec::new();
+    for index in 0..(unread::SCAN_LIMIT + 100) {
+        more.push(lab.message(&format!("$more{index}")));
+    }
+    let last = format!("$more{}", unread::SCAN_LIMIT + 99);
+    let receipt = lab.receipt(&last, Some("main"));
+    lab.sync_with(more, (1, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts.messages, 1);
+    lab.assert_never_back();
+}

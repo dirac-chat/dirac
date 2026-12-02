@@ -77,7 +77,7 @@ use crate::{
 };
 
 /// How far back in the events held in memory thread replies are looked for.
-const SCAN_LIMIT: usize = 2000;
+pub(super) const SCAN_LIMIT: usize = 2000;
 
 /// The rules with the rooms looked up by ID and the keywords ready to match.
 #[derive(Debug, Default)]
@@ -114,7 +114,7 @@ impl Rules {
 }
 
 /// What the room is, as far as the rules care.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RoomKind {
     pub direct: bool,
     pub encrypted: bool,
@@ -129,7 +129,7 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
-    fn plus(self, other: Counts) -> Counts {
+    pub(super) fn plus(self, other: Counts) -> Counts {
         Counts {
             messages: self.messages.saturating_add(other.messages),
             notifications: self.notifications.saturating_add(other.notifications),
@@ -137,7 +137,7 @@ impl Counts {
         }
     }
 
-    fn at_least(self, other: Counts) -> Counts {
+    pub(super) fn at_least(self, other: Counts) -> Counts {
         Counts {
             messages: self.messages.max(other.messages),
             notifications: self.notifications.max(other.notifications),
@@ -145,7 +145,7 @@ impl Counts {
         }
     }
 
-    fn minus(self, other: Counts) -> Counts {
+    pub(super) fn minus(self, other: Counts) -> Counts {
         Counts {
             messages: self.messages.saturating_sub(other.messages),
             notifications: self.notifications.saturating_sub(other.notifications),
@@ -240,25 +240,31 @@ pub(crate) fn apply(
 
 /// The fields of an event the thread counts need.
 #[derive(Deserialize)]
-struct Peek {
+pub(super) struct Peek {
     #[serde(rename = "type", default)]
-    kind: String,
+    pub kind: String,
     #[serde(default)]
-    sender: String,
+    pub sender: String,
     #[serde(default)]
-    origin_server_ts: Option<u64>,
+    pub origin_server_ts: Option<u64>,
+    /// What a redaction removes, in room versions before 11.
+    #[serde(default)]
+    pub redacts: Option<String>,
     #[serde(default)]
     state_key: Option<serde::de::IgnoredAny>,
     #[serde(default)]
-    content: PeekContent,
+    pub content: PeekContent,
     #[serde(default)]
-    unsigned: PeekUnsigned,
+    pub unsigned: PeekUnsigned,
 }
 
 #[derive(Default, Deserialize)]
-struct PeekContent {
+pub(super) struct PeekContent {
     #[serde(rename = "m.relates_to", default)]
     relates_to: Option<PeekRelation>,
+    /// What a redaction removes, from room version 11 on.
+    #[serde(default)]
+    redacts: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -270,9 +276,9 @@ struct PeekRelation {
 }
 
 #[derive(Default, Deserialize)]
-struct PeekUnsigned {
+pub(super) struct PeekUnsigned {
     #[serde(default)]
-    redacted_because: Option<serde::de::IgnoredAny>,
+    pub redacted_because: Option<serde::de::IgnoredAny>,
     #[serde(rename = "m.relations", default)]
     relations: Option<PeekRelations>,
 }
@@ -285,11 +291,11 @@ struct PeekRelations {
     replace: Option<serde_json::Value>,
 }
 
-fn peek(event: &TimelineEvent) -> Option<Peek> {
+pub(super) fn peek(event: &TimelineEvent) -> Option<Peek> {
     event.raw().deserialize_as_unchecked::<Peek>().ok()
 }
 
-fn ts_of(event: &TimelineEvent) -> Option<u64> {
+pub(super) fn ts_of(event: &TimelineEvent) -> Option<u64> {
     peek(event).and_then(|p| p.origin_server_ts)
 }
 
@@ -317,7 +323,7 @@ fn is_message(peek: &Peek) -> bool {
 
 /// Whether an event was a message before it was redacted. Tuwunel and
 /// Continuwuity keep counting a redacted message until it is read.
-fn redacted_message(peek: &Peek) -> bool {
+pub(super) fn redacted_message(peek: &Peek) -> bool {
     peek.unsigned.redacted_because.is_some()
         && matches!(
             peek.kind.as_str(),
@@ -329,12 +335,25 @@ fn redacted_message(peek: &Peek) -> bool {
         )
 }
 
-fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
+pub(super) fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
     let relation = peek.content.relates_to.as_ref()?;
     if relation.rel_type.as_deref() != Some("m.thread") {
         return None;
     }
     OwnedEventId::try_from(relation.event_id.as_deref()?).ok()
+}
+
+/// The event a redaction removes, if the event is one.
+pub(super) fn redaction_target(peek: &Peek) -> Option<OwnedEventId> {
+    if peek.kind != "m.room.redaction" {
+        return None;
+    }
+    let target = peek
+        .content
+        .redacts
+        .as_deref()
+        .or(peek.redacts.as_deref())?;
+    OwnedEventId::try_from(target).ok()
 }
 
 /// Counts events by the rules: what each adds to a room's counts.
@@ -354,9 +373,9 @@ pub(crate) struct Tally<'a> {
 }
 
 /// An edit to count once the text before it is found.
-struct Edit {
+pub(super) struct Edit {
     id: OwnedEventId,
-    target: OwnedEventId,
+    pub target: OwnedEventId,
     sender: String,
     ts: u64,
     event_type: String,
@@ -364,7 +383,7 @@ struct Edit {
 }
 
 /// What one event adds to the counts.
-enum Tallied {
+pub(super) enum Tallied {
     Counts(Counts),
     /// An edit, which counts by what it adds to the text before it.
     Edit(Edit),
@@ -394,7 +413,7 @@ impl<'a> Tally<'a> {
         }
     }
 
-    fn counts(&self, traits: Option<&Traits>, message: bool) -> Counts {
+    pub(super) fn counts(&self, traits: Option<&Traits>, message: bool) -> Counts {
         let effect = traits
             .map(|traits| matching::effect(self.rules, self.room_id, self.kind, traits))
             .unwrap_or_default();
@@ -407,7 +426,12 @@ impl<'a> Tally<'a> {
 
     /// What an event someone else sent adds to the counts. A message is
     /// counted as its latest revision (`revision`) reads, if it was edited.
-    fn event(&self, event: &TimelineEvent, peek: &Peek, revision: Option<&Revision>) -> Tallied {
+    pub(super) fn event(
+        &self,
+        event: &TimelineEvent,
+        peek: &Peek,
+        revision: Option<&Revision>,
+    ) -> Tallied {
         let message = is_message(peek);
         if peek.kind == "m.room.encrypted" {
             // Sealed: only the homeserver's push rules know what it is.
@@ -475,13 +499,25 @@ impl<'a> Tally<'a> {
     /// itself (in `counted`) add nothing: the message counts as its latest
     /// revision reads. The edits of one message count once between them,
     /// as the message they change, which goes into `counted`.
-    async fn edits(
+    pub(super) async fn edits(
         &self,
         cache: &RoomEventCache,
         edits: Vec<Edit>,
         counted: &mut Vec<Counted>,
     ) -> Counts {
         let unread: HashSet<OwnedEventId> = counted.iter().map(|c| c.id.clone()).collect();
+        self.edits_of_read(cache, edits, &unread, counted).await
+    }
+
+    /// `edits`, with the messages known to be unread given apart
+    /// (`unread`): edits of those add nothing.
+    pub(super) async fn edits_of_read(
+        &self,
+        cache: &RoomEventCache,
+        edits: Vec<Edit>,
+        unread: &HashSet<OwnedEventId>,
+        counted: &mut Vec<Counted>,
+    ) -> Counts {
         let mut by_target: BTreeMap<OwnedEventId, Vec<Edit>> = BTreeMap::new();
         for edit in edits {
             if !unread.contains(&edit.target) {
@@ -522,6 +558,7 @@ impl<'a> Tally<'a> {
             if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
                 counted.push(Counted {
                     id: target,
+                    root: None,
                     ts: edit.ts,
                     counts: these,
                     revision: Some(edit.id.clone()),
@@ -565,10 +602,10 @@ impl<'a> Tally<'a> {
 }
 
 /// A later revision of a message, as a replacement gives it.
-struct Revision {
-    id: OwnedEventId,
+pub(super) struct Revision {
+    pub id: OwnedEventId,
     sender: String,
-    ts: u64,
+    pub ts: u64,
     kind: String,
     /// What the message reads in this revision: the edit's `m.new_content`.
     content: serde_json::Value,
@@ -577,7 +614,7 @@ struct Revision {
 impl Revision {
     /// The revision an event gives, with the message it edits; `None` when
     /// it is no replacement, or a removed one.
-    fn of(event: &TimelineEvent, peek: &Peek) -> Option<(OwnedEventId, Revision)> {
+    pub(super) fn of(event: &TimelineEvent, peek: &Peek) -> Option<(OwnedEventId, Revision)> {
         let relation = peek.content.relates_to.as_ref()?;
         if relation.rel_type.as_deref() != Some("m.replace")
             || peek.unsigned.redacted_because.is_some()
@@ -606,7 +643,7 @@ impl Revision {
     /// The latest replacement the homeserver bundled with a message, when it
     /// gave it as a whole event, as the SDK shows the message: it need not
     /// be among the events held.
-    fn bundled(original: &Peek) -> Option<Revision> {
+    pub(super) fn bundled(original: &Peek) -> Option<Revision> {
         let replace = original.unsigned.relations.as_ref()?.replace.as_ref()?;
         let raw = serde_json::value::to_raw_value(replace).ok()?;
         let event = TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw));
@@ -648,7 +685,7 @@ fn replaces(original: &Peek, revision: &Revision) -> bool {
 
 /// The revision a message reads as: the latest of those that may replace
 /// it, in the order of the specification.
-fn latest_revision<'r>(
+pub(super) fn latest_revision<'r>(
     original: &Peek,
     revisions: impl IntoIterator<Item = &'r Revision>,
 ) -> Option<&'r Revision> {
@@ -972,7 +1009,7 @@ impl ReadSource for HeldEvents<'_> {
 /// Up to where the account has read, as the time of the last event read: the
 /// later of its public and private receipts of one kind. Times stand in for
 /// positions because the event a receipt names is not always held in memory.
-async fn read_up_to(
+pub(super) async fn read_up_to(
     room: &Room,
     cache: &RoomEventCache,
     thread: &ReceiptThread,
@@ -1037,6 +1074,7 @@ async fn thread_counts(
                 if let Some(id) = reply.id.clone() {
                     counted.push(Counted {
                         id,
+                        root: Some(root.clone()),
                         ts: reply.ts,
                         counts: reply.counts,
                         revision: reply.revision.as_ref().map(|(_, id)| id.clone()),
@@ -1174,6 +1212,7 @@ impl Snapshot {
                     if let Some(id) = id {
                         counted.push(Counted {
                             id,
+                            root: None,
                             ts: ts.unwrap_or_default(),
                             counts: more,
                             revision: revision.map(|(_, id)| id),
@@ -1380,10 +1419,13 @@ pub(crate) async fn counts(
 }
 
 /// A message found unread, with what it adds to the counts.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Counted {
     /// The message; for edits of a message read before, the message they
     /// edit.
     pub id: OwnedEventId,
+    /// The thread it is a reply in.
+    pub root: Option<OwnedEventId>,
     pub ts: u64,
     pub counts: Counts,
     /// The revision it reads as, if it was edited.
@@ -1582,7 +1624,7 @@ fn reads_as(
 }
 
 /// The SDK's counts of the room's own timeline.
-fn sdk_counts(room: &Room) -> Counts {
+pub(super) fn sdk_counts(room: &Room) -> Counts {
     Counts {
         messages: clamp_u32(room.num_unread_messages()),
         notifications: clamp_u32(room.num_unread_notifications()),
@@ -1592,7 +1634,7 @@ fn sdk_counts(room: &Room) -> Counts {
 
 /// The homeserver's counts. Synapse's sliding sync does not give any: they
 /// are always zero there.
-fn server_counts(room: &Room) -> Counts {
+pub(super) fn server_counts(room: &Room) -> Counts {
     let server = room.unread_notification_counts();
     let notifications = clamp_u32(server.notification_count);
     Counts {
@@ -1650,7 +1692,7 @@ pub(crate) async fn unread(room: &Room, rules: &Rules, chases: &Chases, kind: Ro
 /// sync skips events, the SDK puts a gap after what it held and unloads
 /// everything before the gap, and paging back fills the gap before it loads
 /// older events again.
-async fn holds(cache: &RoomEventCache, event_id: &EventId) -> bool {
+pub(super) async fn holds(cache: &RoomEventCache, event_id: &EventId) -> bool {
     matches!(
         cache
             .rfind_map_event_in_memory_by(|event| (event.event_id() == Some(event_id)).then_some(()))

@@ -599,6 +599,7 @@ impl Active {
         };
         let counted = super::unread::Counted {
             id,
+            root: None,
             ts,
             counts: super::unread::Counts::default(),
             revision: None,
