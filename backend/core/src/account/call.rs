@@ -379,14 +379,7 @@ impl Active {
                 )
                 .await;
         }
-        let from_homeserver = asked.as_ref().ok().map(|body| {
-            usable(
-                body.get("rtc_transports")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-        });
+        let from_homeserver = listed(&asked);
         if let Some(transports) = &from_homeserver
             && transports.iter().any(is_livekit)
         {
@@ -395,26 +388,7 @@ impl Active {
                 livekit: true,
             });
         }
-        let from_well_known = usable(self.well_known_foci().await);
-        match (from_homeserver, asked) {
-            (Some(mut transports), _) => {
-                // The homeserver's own come first; `.well-known` adds the
-                // LiveKit transport they lack.
-                transports.extend(from_well_known);
-                let livekit = transports.iter().any(is_livekit);
-                Ok(RtcTransports {
-                    transports,
-                    livekit,
-                })
-            }
-            (None, _) if !from_well_known.is_empty() => Ok(RtcTransports {
-                livekit: from_well_known.iter().any(is_livekit),
-                transports: from_well_known,
-            }),
-            (None, Err(error)) if not_implemented(&error) => Ok(RtcTransports::default()),
-            (None, Err(error)) => Err(error),
-            (None, Ok(_)) => Ok(RtcTransports::default()),
-        }
+        combine(from_homeserver, asked, usable(self.well_known_foci().await))
     }
 
     /// The RTC foci the account's `.well-known` names: on its server name's
@@ -496,6 +470,45 @@ fn checked_avatar(data: &[u8]) -> Result<()> {
 }
 
 /// Whether a homeserver's answer means it has no such endpoint.
+/// The usable transports the homeserver listed, if it answered.
+fn listed(asked: &Result<Value>) -> Option<Vec<Value>> {
+    asked.as_ref().ok().map(|body| {
+        usable(
+            body.get("rtc_transports")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    })
+}
+
+/// The transports to offer when the homeserver lists no LiveKit transport
+/// or failed to answer: its own first, then those of `.well-known`.
+fn combine(
+    from_homeserver: Option<Vec<Value>>,
+    asked: Result<Value>,
+    from_well_known: Vec<Value>,
+) -> Result<RtcTransports> {
+    match (from_homeserver, asked) {
+        (Some(mut transports), _) => {
+            // `.well-known` adds the LiveKit transport they lack.
+            transports.extend(from_well_known);
+            let livekit = transports.iter().any(is_livekit);
+            Ok(RtcTransports {
+                transports,
+                livekit,
+            })
+        }
+        (None, _) if !from_well_known.is_empty() => Ok(RtcTransports {
+            livekit: from_well_known.iter().any(is_livekit),
+            transports: from_well_known,
+        }),
+        (None, Err(error)) if not_implemented(&error) => Ok(RtcTransports::default()),
+        (None, Err(error)) => Err(error),
+        (None, Ok(_)) => Ok(RtcTransports::default()),
+    }
+}
+
 fn not_implemented(error: &BackendError) -> bool {
     error.matrix.as_ref().is_some_and(|matrix| {
         matches!(matrix.status, 404 | 405 | 501) || matrix.errcode == "M_UNRECOGNIZED"
@@ -678,6 +691,57 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed(status: u16) -> BackendError {
+        let mut error = BackendError::internal("the homeserver failed");
+        error.matrix = Some(dirac_protocol::MatrixErrorInfo {
+            errcode: "M_UNKNOWN".to_owned(),
+            status,
+            retry_after_ms: None,
+        });
+        error
+    }
+
+    fn offered(asked: Result<Value>, well_known: Vec<Value>) -> Result<RtcTransports> {
+        combine(listed(&asked), asked, usable(well_known))
+    }
+
+    #[test]
+    fn a_failing_endpoint_falls_back_to_well_known() {
+        let livekit =
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" });
+        let found = offered(Err(failed(500)), vec![livekit.clone()]).unwrap();
+        assert_eq!(found.transports, [livekit]);
+        assert!(found.livekit);
+    }
+
+    #[test]
+    fn an_endpoint_without_livekit_is_merged_with_well_known_after_its_own() {
+        let other = json!({ "type": "other" });
+        let livekit =
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" });
+        let found = offered(
+            Ok(json!({ "rtc_transports": [other.clone()] })),
+            vec![livekit.clone()],
+        )
+        .unwrap();
+        assert_eq!(found.transports, [other, livekit]);
+        assert!(found.livekit);
+    }
+
+    #[test]
+    fn a_missing_endpoint_without_well_known_offers_nothing_and_a_failing_one_fails() {
+        let found = offered(Err(failed(404)), Vec::new()).unwrap();
+        assert!(found.transports.is_empty() && !found.livekit);
+        assert!(offered(Err(failed(502)), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_broken_livekit_entry_is_left_out() {
+        let broken = json!({ "type": "livekit" });
+        let found = offered(Ok(json!({ "rtc_transports": [broken] })), Vec::new()).unwrap();
+        assert!(found.transports.is_empty() && !found.livekit);
+    }
 
     #[test]
     fn a_membership_held_and_given_up_now_counts_and_a_delayed_one_does_not() {
