@@ -211,6 +211,25 @@ const run = async () => {
   );
   await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
 
+  // A backup another device makes since is shown as soon as the menu opens,
+  // though nothing changed in this device's part. Its key is not this
+  // device's, so it offers nothing to restore.
+  const made = await outside.post('/room_keys/version', {
+    algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
+    auth_data: { public_key: '3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o', signatures: {} },
+  });
+  await second.getByTestId('key-backup').getByLabel('Backup Options').click();
+  await second
+    .getByTestId('backup-details')
+    .getByText(`Version: ${made.version}`, { exact: true })
+    .waitFor(PATIENCE);
+  assert.equal(
+    await second.getByRole('button', { name: 'Restore Backup' }).getAttribute('aria-disabled'),
+    'true'
+  );
+  await second.keyboard.press('Escape');
+  await second.getByTestId('backup-details').waitFor({ state: 'detached', ...PATIENCE });
+
   // Both other devices are signed out at once. A homeserver that asks who is
   // there gets the password: a wrong one is refused, the right one goes
   // through.

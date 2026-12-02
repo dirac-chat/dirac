@@ -43,6 +43,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced.
 - The PDF viewer shows Chinese, Japanese and Korean text in PDFs that do not include their own fonts, draws symbols such as checkmarks with the right shapes, and shows the true colors of JPEG 2000 images.
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.

@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Badge,
@@ -149,24 +149,41 @@ export function KeyBackupTile() {
   const waiting = backup?.waiting ?? 0;
   const restore = backup?.restore;
 
-  // The homeserver's backup, read again whenever this device's part changes.
+  // The homeserver's backup, read again whenever this device's part changes,
+  // and when the menu opens: another device may have deleted or replaced it
+  // without this device's part changing. Only the latest answer counts.
   const state = backup?.state;
-  useEffect(() => {
-    command('crypto.backupInfo', {}).then(
-      (latest) => alive() && setInfo(latest),
+  const asked = useRef(0);
+  const [checked, setChecked] = useState(false);
+  const readInfo = useCallback(() => {
+    asked.current += 1;
+    const ask = asked.current;
+    return command('crypto.backupInfo', {}).then(
+      (latest) => {
+        if (alive() && ask === asked.current) {
+          setInfo(latest);
+          setChecked(true);
+        }
+      },
       () => undefined
     );
-  }, [command, alive, state]);
+  }, [command, alive]);
+  useEffect(() => {
+    readInfo();
+  }, [readInfo, state]);
 
   const [restoreState, restoreBackup] = useAsyncCallback(
     useCallback(() => command('crypto.restoreBackup', {}), [command])
   );
   const restoring = restoreState.status === AsyncStatus.Loading || !!restore;
-  // Only a backup the key this device holds opens can be restored.
-  const canRestore = !restoring && info?.keyMatches === true;
+  // Only a backup the key this device holds opens can be restored, as the
+  // homeserver has it since the menu opened.
+  const canRestore = !restoring && checked && info?.keyMatches === true;
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
+    setChecked(false);
+    readInfo();
   };
   const handleRestore = () => {
     setMenuCords(undefined);
