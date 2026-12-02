@@ -71,7 +71,7 @@ const media: MediaClient = {
 const inFlight = new Map<string, () => void>();
 backend.handle('media.upload', async ({ file, mimeType, progress }) => {
   const staged = backend.staged.get(file.id);
-  if (!staged) throw backendError('not_found', 'No such staged file');
+  if (!staged) throw backend.unsupported(`media.upload of an unstaged file ${file.id}`);
   const hold = uploadHold;
   if (hold) heldUploads += 1;
   await new Promise<void>((resolve, reject) => {
@@ -81,7 +81,7 @@ backend.handle('media.upload', async ({ file, mimeType, progress }) => {
       inFlight.set(progress, () => {
         clearTimeout(timer);
         abortedUploads += 1;
-        reject(backendError('cancelled', 'The upload was cancelled'));
+        reject(backendError('cancelled', 'The upload was canceled'));
       });
   }).finally(() => {
     if (progress) inFlight.delete(progress);
