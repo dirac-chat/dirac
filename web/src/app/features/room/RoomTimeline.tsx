@@ -45,6 +45,7 @@ import {
   ImageContent,
   EventContent,
   EventDeveloperInfo,
+  EventPreviewList,
   UtdContent,
 } from '../../components/message';
 import {
@@ -668,16 +669,6 @@ export function RoomTimeline({
     [renderContext, roomId, linkifyOpts, spoilerClickHandler, mentionClickHandler]
   );
 
-  const parseState = useMemo(
-    () =>
-      makeStateEventParser({
-        memberName: nameOf,
-        roomName: (id) => rooms.get(id)?.name,
-        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
-      }),
-    [nameOf, rooms]
-  );
-
   // ---- scrolling
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1074,6 +1065,20 @@ export function RoomTimeline({
       if (targetId) showEvent(targetId);
     },
     [showEvent]
+  );
+
+  // Pins and unpins name the messages they were about; a click shows one.
+  const parseState = useMemo(
+    () =>
+      makeStateEventParser({
+        memberName: nameOf,
+        roomName: (id) => rooms.get(id)?.name,
+        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
+        renderEvents: (eventIds) => (
+          <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
+        ),
+      }),
+    [nameOf, rooms, roomId, handleOpenReply]
   );
 
   const handleJumpToUnread = () => {

@@ -1,34 +1,33 @@
-import React, { MouseEventHandler } from 'react';
-import { Room } from 'matrix-js-sdk';
+import React, { MouseEventHandler, useEffect, useState } from 'react';
 import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
-import { useRoomEvent } from '../../hooks/useRoomEvent';
-import { getEventDisplayBody, getMemberDisplayName, trimReplyFromBody } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import { useCommand } from '../../../backend/hooks';
+import { memberName, useMember } from '../../hooks/useMembers';
+import { previewOfRawEvent } from './eventPreviewText';
 
-const getPreviewText = (
-  room: Room,
-  eventId: string,
-  event: ReturnType<typeof useRoomEvent>
-): { sender?: string; body: string; muted: boolean } => {
-  if (event === undefined) return { body: 'Loading message…', muted: true };
-  if (event === null) return { body: 'Message unavailable', muted: true };
-
-  const senderId = event.getSender() ?? undefined;
-  const sender = senderId
-    ? getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId
-    : undefined;
-
-  if (event.isRedacted()) return { sender, body: 'Message deleted', muted: true };
-
-  const body = getEventDisplayBody(event.getType(), event.getContent<Record<string, unknown>>());
-  if (!body) return { sender, body: 'Message', muted: true };
-
-  return { sender, body: trimReplyFromBody(body), muted: false };
+/** An event of a room as the homeserver has it, loaded once. */
+const useRawEvent = (roomId: string, eventId: string): unknown => {
+  const command = useCommand();
+  const [event, setEvent] = useState<unknown>(undefined);
+  useEffect(() => {
+    let current = true;
+    setEvent(undefined);
+    command('event.raw', { roomId, eventId })
+      .then((raw) => {
+        if (current) setEvent(raw ?? null);
+      })
+      .catch(() => {
+        if (current) setEvent(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [command, roomId, eventId]);
+  return event;
 };
 
 type EventPreviewProps = {
-  room: Room;
+  roomId: string;
   eventId: string;
   icon?: IconSrc;
   onClick?: MouseEventHandler;
@@ -38,9 +37,11 @@ type EventPreviewProps = {
  * Compact, clickable one-line preview of another event in the room.
  * Used by timeline state events (pins) to show *which* message they are about.
  */
-export function EventPreview({ room, eventId, icon, onClick }: EventPreviewProps) {
-  const event = useRoomEvent(room, eventId);
-  const { sender, body, muted } = getPreviewText(room, eventId, event);
+export function EventPreview({ roomId, eventId, icon, onClick }: EventPreviewProps) {
+  const event = useRawEvent(roomId, eventId);
+  const { sender: senderId, body, muted } = previewOfRawEvent(event);
+  const member = useMember(roomId, senderId ?? '');
+  const sender = senderId ? memberName(member, senderId) : undefined;
 
   return (
     <Chip
@@ -64,7 +65,7 @@ export function EventPreview({ room, eventId, icon, onClick }: EventPreviewProps
 }
 
 type EventPreviewListProps = {
-  room: Room;
+  roomId: string;
   eventIds: string[];
   max?: number;
   icon?: IconSrc;
@@ -72,7 +73,7 @@ type EventPreviewListProps = {
 };
 
 export function EventPreviewList({
-  room,
+  roomId,
   eventIds,
   max = 3,
   icon,
@@ -86,7 +87,13 @@ export function EventPreviewList({
   return (
     <Box direction="Column" gap="100" alignItems="Start" style={{ marginTop: toRem(2) }}>
       {shown.map((eventId) => (
-        <EventPreview key={eventId} room={room} eventId={eventId} icon={icon} onClick={onClick} />
+        <EventPreview
+          key={eventId}
+          roomId={roomId}
+          eventId={eventId}
+          icon={icon}
+          onClick={onClick}
+        />
       ))}
       {hidden > 0 && (
         <Text size="T200" priority="300">
