@@ -855,6 +855,41 @@ const run = async () => {
     'the exported keys are readable by others'
   );
 
+  // The account shows online while the window shows, offline while it is
+  // hidden, and online again when it shows.
+  const myPresence = async () =>
+    (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
+  await eventually(async () => (await myPresence()) === 'online', {
+    ...PATIENCE,
+    what: 'the account online',
+  });
+  const windows = execFileSync(xdotool, ['search', '--onlyvisible', '--class', '[Dd]irac'], {
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter(Boolean);
+  assert.ok(windows.length > 0, 'the app window is found');
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowunmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'hidden'"), {
+    what: 'the page hidden with its window',
+  });
+  await eventually(async () => (await myPresence()) === 'offline', {
+    ...PATIENCE,
+    what: 'the account offline while hidden',
+  });
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'visible'"), {
+    what: 'the page shown with its window',
+  });
+  await eventually(async () => (await myPresence()) === 'online', {
+    ...PATIENCE,
+    what: 'the account online again',
+  });
+
   // A reload attaches the page again; the session and the lists are there.
   await reload();
   await waitFor(`[data-room-id="${talk}"]`);

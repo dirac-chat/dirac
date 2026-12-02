@@ -5,6 +5,7 @@
 // accounts, on a homeserver that keeps presence.
 
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 
@@ -22,7 +23,43 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+// The app reaches the homeserver through a proxy that counts its presence
+// requests: the backend runs in a shared worker, whose requests the browser
+// does not report.
+const presenceRequests = [];
+let appHomeserver = '';
+const proxy = http.createServer((request, response) => {
+  if (/\/_matrix\/client\/[^/]+\/presence\//.test(request.url)) {
+    presenceRequests.push({ method: request.method, at: Date.now() });
+  }
+  const target = new URL(request.url, homeserver);
+  // A homeserver that names its address in `.well-known` would send the app
+  // around the proxy: it names the proxy instead.
+  if (request.url.startsWith('/.well-known/matrix/client')) {
+    response.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    });
+    response.end(JSON.stringify({ 'm.homeserver': { base_url: appHomeserver } }));
+    return;
+  }
+  const upstream = http.request(
+    target,
+    { method: request.method, headers: { ...request.headers, host: target.host } },
+    (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    }
+  );
+  upstream.on('error', () => response.destroy());
+  request.pipe(upstream);
+});
+await new Promise((resolve) => {
+  proxy.listen(0, '127.0.0.1', resolve);
+});
+appHomeserver = `http://127.0.0.1:${proxy.address().port}`;
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 // The app asks again about someone shown online every 30 seconds, and about
 // someone offline every two minutes.
@@ -30,8 +67,6 @@ const PRESENCE_PATIENCE = { timeout: 150_000 };
 
 const errors = [];
 const consoleLines = [];
-// The presence requests the app makes, as `GET` or `PUT` with when.
-const presenceRequests = [];
 let friendPresence;
 
 /**
@@ -200,8 +235,13 @@ const run = async (page) => {
   await presenceIn(row(friend.userId), 'unavailable').waitFor(PRESENCE_PATIENCE);
   await presenceIn(profile, 'unavailable').waitFor(PRESENCE_PATIENCE);
   await friendPresence.set('offline');
-  await drawer.getByText('Offline — 1').waitFor(PRESENCE_PATIENCE);
-  assert.equal(await row(friend.userId).locator('[data-presence]').count(), 0);
+  await eventually(
+    async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,
+    PRESENCE_PATIENCE
+  );
+  // They alone are under "Offline": the account itself is still here.
+  await drawer.getByText('Offline — 1').waitFor(PATIENCE);
+  assert.equal(await row(me.userId).locator('[data-presence]').count(), 1);
   await eventually(
     async () => (await profile.locator('[data-presence="unavailable"]').count()) === 0,
     PATIENCE
@@ -297,19 +337,13 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [appHomeserver],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
     })
   );
   const page = await context.newPage();
-  // Requests of the backend's worker are seen on the context.
-  context.on('request', (request) => {
-    if (/\/_matrix\/client\/[^/]+\/presence\//.test(request.url())) {
-      presenceRequests.push({ method: request.method(), at: Date.now() });
-    }
-  });
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   try {
@@ -343,5 +377,7 @@ try {
   await context.close();
 } finally {
   friendPresence?.stop();
+  proxy.close();
+  proxy.closeAllConnections();
   await browser.close();
 }
