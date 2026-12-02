@@ -438,7 +438,7 @@ const run = async (page) => {
     await timeline
       .locator('[data-item-id]')
       // A pin shows the entries it was about; they are not entries.
-      .filter({ hasNot: page.locator('button[data-event-id]') })
+      .filter({ hasNotText: /\b(un)?pinned / })
       .allInnerTexts()
   )
     // The answer quotes an entry; it is not one.

@@ -127,7 +127,19 @@ const run = async (page) => {
   );
 
   // The room's beginning says who created it and when, and invites from there.
-  await timeline.getByText(/^Created by @.+ on \d{1,2} \w+ \d{4} /).waitFor(PATIENCE);
+  const creator =
+    (await me.get(`/profile/${encodeURIComponent(me.userId)}`).catch(() => ({}))).displayname ??
+    nameOf(me);
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const today = await page.evaluate(() => {
+    const now = new Date();
+    return `${now.getDate()} ${now.toLocaleString('en-US', {
+      month: 'long',
+    })} ${now.getFullYear()}`;
+  });
+  await timeline
+    .getByText(new RegExp(`^Created by @${escape(creator)} on ${today} \\d{1,2}:\\d{2}`))
+    .waitFor(PATIENCE);
   await intro.click();
   const inviteInput = page.getByPlaceholder('@username:server');
   await inviteInput.waitFor(PATIENCE);
@@ -198,7 +210,13 @@ const run = async (page) => {
   await me.setState(room, 'm.room.pinned_events', '', { pinned: [second] });
   const pinPreview = timeline.locator(`button[data-event-id="${second}"]`);
   await pinPreview.getByText('second of three').waitFor(PATIENCE);
-  await pinPreview.click();
+  // Unpinning names it too.
+  await me.setState(room, 'm.room.pinned_events', '', { pinned: [] });
+  await message('unpinned a message')
+    .locator(`button[data-event-id="${second}"]`)
+    .getByText('second of three')
+    .waitFor(PATIENCE);
+  await pinPreview.first().click();
   // The message it names is highlighted (class names are readable on the dev
   // server).
   await timeline
