@@ -135,6 +135,19 @@ pub(super) struct IdentityReset {
     /// the new backup then holds too, so that the old one can go.
     #[serde(default)]
     carried: bool,
+    /// What the homeserver said of the old backup before its keys were
+    /// carried: if it says something else later, keys reached it since,
+    /// which the new backup may not hold, and it stays.
+    #[serde(default)]
+    carried_mark: Option<BackupMark>,
+}
+
+/// What the homeserver says of a version of the key backup, which changes
+/// with every key that reaches it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct BackupMark {
+    pub(super) etag: String,
+    pub(super) count: u64,
 }
 
 impl IdentityReset {
@@ -143,6 +156,17 @@ impl IdentityReset {
     /// left then.
     fn key_kept(&self, default_key: Option<&str>) -> bool {
         self.staged.is_some() && self.staged.as_deref() == default_key
+    }
+
+    /// The old key backup to delete, given the backup now in use, `latest`,
+    /// and what the homeserver says of the old one now, `now`: only one whose
+    /// every key was carried, which no key reached since, and which is not
+    /// in use.
+    fn old_backup_to_delete(&self, latest: Option<&str>, now: Option<&BackupMark>) -> Option<&str> {
+        let old_backup = self.old_backup.as_deref()?;
+        let carried = self.carried && self.carried_mark.is_some();
+        (carried && latest != Some(old_backup) && now == self.carried_mark.as_ref())
+            .then_some(old_backup)
     }
 }
 
@@ -423,11 +447,20 @@ impl Active {
         let in_use = backups.state() == BackupState::Enabled;
         let made_already = in_use && current.is_some() && current != reset.old_backup;
         if !made_already {
-            if !reset.carried && reset.old_backup.is_some() && current == reset.old_backup && in_use
+            if let Some(old_backup) = reset.old_backup.clone()
+                && !reset.carried
+                && current.as_deref() == Some(old_backup.as_str())
+                && in_use
             {
+                // Read before the keys are: one that reaches the old backup
+                // while they are moves it.
+                let mark = self.backup_mark(&old_backup).await?;
                 let restored = self.restore_backup().await?;
-                if restored.failed == 0 {
+                let still_current =
+                    self.latest_backup_version().await?.as_deref() == Some(old_backup.as_str());
+                if restored.failed == 0 && mark.is_some() && still_current {
                     reset.carried = true;
+                    reset.carried_mark = mark;
                     self.record_identity_reset(Some(reset)).await?;
                 } else {
                     tracing::warn!(
@@ -448,22 +481,27 @@ impl Active {
     }
 
     /// Deletes the old key backup of a reset, once the new one holds every
-    /// room key it held.
+    /// room key it held. It is read again right before: one that another
+    /// device put a key in since stays, as that key may be in it alone.
     async fn delete_carried_backup(&self, reset: &IdentityReset) -> Result<()> {
-        let Some(old_backup) = reset.old_backup.clone() else {
+        let Some(old_backup) = reset.old_backup.as_deref() else {
             return Ok(());
         };
-        if !reset.carried {
-            tracing::info!(
-                old_backup,
-                "keeping the old key backup, whose keys were not carried"
-            );
+        let latest = self.latest_backup_version().await?;
+        let now = self.backup_mark(old_backup).await?;
+        if now.is_none() {
             return Ok(());
         }
-        if self.latest_backup_version().await? != Some(old_backup.clone()) {
-            self.delete_backup_version(old_backup).await?;
+        match reset.old_backup_to_delete(latest.as_deref(), now.as_ref()) {
+            Some(old_backup) => self.delete_backup_version(old_backup.to_owned()).await,
+            None => {
+                tracing::info!(
+                    old_backup,
+                    "keeping the old key backup, which may hold keys the new one does not"
+                );
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     /// Sets recovery up, with a key backup unless the user turned the
@@ -873,7 +911,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use super::IdentityReset;
+    use super::{BackupMark, IdentityReset};
 
     /// A reset whose new key is the default one is done, also when the run
     /// that kept it stopped before forgetting it.
@@ -888,5 +926,54 @@ mod tests {
         assert!(!reset(Some("new")).key_kept(None), "recovery is off");
         assert!(!reset(None).key_kept(None), "no key was shown yet");
         assert!(!reset(None).key_kept(Some("old")), "no key was shown yet");
+    }
+
+    /// The old key backup goes only as the homeserver had it when its keys
+    /// were carried, and only once it is not the one in use.
+    #[test]
+    fn an_old_backup_goes_only_as_it_was_carried() {
+        let mark = |etag: &str, count| BackupMark {
+            etag: etag.to_owned(),
+            count,
+        };
+        let carried = IdentityReset {
+            old_backup: Some("1".to_owned()),
+            carried: true,
+            carried_mark: Some(mark("e1", 10)),
+            ..IdentityReset::default()
+        };
+        assert_eq!(
+            carried.old_backup_to_delete(Some("2"), Some(&mark("e1", 10))),
+            Some("1")
+        );
+        // Another device put a key in it since.
+        assert_eq!(
+            carried.old_backup_to_delete(Some("2"), Some(&mark("e2", 11))),
+            None
+        );
+        // A key replaced another: the count is the same, the etag is not.
+        assert_eq!(
+            carried.old_backup_to_delete(Some("2"), Some(&mark("e2", 10))),
+            None
+        );
+        // Still the backup in use.
+        assert_eq!(
+            carried.old_backup_to_delete(Some("1"), Some(&mark("e1", 10))),
+            None
+        );
+        // Not carried, or carried before the homeserver was asked.
+        let not_carried = IdentityReset {
+            carried: false,
+            ..carried.clone()
+        };
+        assert_eq!(
+            not_carried.old_backup_to_delete(Some("2"), Some(&mark("e1", 10))),
+            None
+        );
+        let unmarked = IdentityReset {
+            carried_mark: None,
+            ..carried.clone()
+        };
+        assert_eq!(unmarked.old_backup_to_delete(Some("2"), None), None);
     }
 }

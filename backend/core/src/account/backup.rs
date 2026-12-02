@@ -16,14 +16,14 @@ use matrix_sdk::{
         recovery::RecoveryState,
     },
     ruma::api::{
-        client::backup::{delete_backup_version, get_latest_backup_info},
+        client::backup::{delete_backup_version, get_backup_info, get_latest_backup_info},
         error::ErrorKind,
     },
 };
 
 use super::{
     Active,
-    crypto::{key_change_error, recovery_error},
+    crypto::{BackupMark, key_change_error, recovery_error},
 };
 use crate::{
     conn::Emitter,
@@ -117,6 +117,23 @@ impl Active {
             Ok(info) => Ok(Some(info.version)),
             Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
             Err(error) => Err(error.into_backend_error()).context("asking for the key backup"),
+        }
+    }
+
+    /// What the homeserver says of a version of the key backup that changes
+    /// with every key that reaches it, or `None` if the version is gone.
+    pub(super) async fn backup_mark(&self, version: &str) -> Result<Option<BackupMark>> {
+        match self
+            .client
+            .send(get_backup_info::v3::Request::new(version.to_owned()))
+            .await
+        {
+            Ok(info) => Ok(Some(BackupMark {
+                etag: info.etag,
+                count: info.count.into(),
+            })),
+            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
+            Err(error) => Err(error.into_backend_error()).context("asking for the old key backup"),
         }
     }
 
