@@ -1,7 +1,8 @@
 // Drives what the app does about people and rooms beyond the member list:
 // the notice of a room that was replaced, with the text its upgrade left;
-// turning a room into a direct chat with the right person; and blocking a
-// user, whose messages then leave the open room. It needs what the `app`
+// turning a room into a direct chat with the right person; being kicked and
+// banned while looking at a room; upgrading a room through its settings; and
+// blocking a user, whose messages then leave the open room. It needs what the `app`
 // suite needs, and three accounts.
 
 import assert from 'node:assert/strict';
@@ -56,8 +57,37 @@ const run = async (page) => {
   await friend.join(parlor);
   await pause(1500);
   await stranger.join(parlor);
-  const direct = await me.getAccountData('m.direct').catch(() => ({}));
-  await me.setAccountData('m.direct', { ...direct, [stranger.userId]: [parlor] });
+  // Beside it, chats the command must leave as they are: one with someone
+  // else, and an empty list another client left behind.
+  const elsewhere = `@elsewhere:${friend.server}`;
+  const ghost = `@ghost:${friend.server}`;
+  const farAway = `!far-away:${friend.server}`;
+  await me.setAccountData('m.direct', {
+    [stranger.userId]: [parlor],
+    [elsewhere]: [farAway],
+    [ghost]: [],
+  });
+
+  // Two rooms the friend runs, where this account is kicked and banned while
+  // looking at them.
+  const porch = await friend.createRoom({
+    name: 'Porch',
+    preset: 'private_chat',
+    invite: [me.userId],
+  });
+  const gate = await friend.createRoom({
+    name: 'Gate',
+    preset: 'private_chat',
+    invite: [me.userId],
+  });
+  await me.join(porch);
+  await me.join(gate);
+  await friend.send(porch, 'mind the steps');
+  await friend.send(gate, 'gate closes at nine');
+
+  // A room this account upgrades through its settings.
+  const shed = await me.createRoom({ name: 'Shed', preset: 'private_chat' });
+  await me.send(shed, 'tools go here');
 
   // A room where the friend has something to say.
   const yard = await me.createRoom({
@@ -77,8 +107,9 @@ const run = async (page) => {
   // The replaced room says so in the upgrade's own words, and leads on.
   await page.locator(`[data-room-id="${oldHall}"]`).getByText('Old hall').click(PATIENCE);
   await timeline.getByText('last words in the old hall').waitFor(PATIENCE);
-  await page.getByText('We moved next door.', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
+  const tombstoneBar = page.getByTestId('room-tombstone');
+  await tombstoneBar.getByText('We moved next door.', { exact: true }).waitFor(PATIENCE);
+  await tombstoneBar.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
   await page.getByTestId('room-title').getByText('New hall').waitFor(PATIENCE);
 
   // /converttodm makes the room a direct chat with whoever has been in it
@@ -90,18 +121,70 @@ const run = async (page) => {
   await page.getByTestId('room-title').getByText('Parlor').waitFor(PATIENCE);
   const composer = page.locator('[data-editable-name="RoomInput"]');
   await composer.click();
-  await page.keyboard.type('/converttodm');
+  // What is typed before the browser places the caret is dropped; type again
+  // until it is all there, as `say` does.
+  await eventually(async () => {
+    await page.keyboard.type('/converttodm');
+    if ((await composer.innerText()).trim() === '/converttodm') return true;
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    return false;
+  });
   await page.locator('button').getByText('/converttodm', { exact: true }).click(PATIENCE);
   await page.keyboard.press('Enter');
-  await eventually(async () => {
-    const content = await me.getAccountData('m.direct');
-    return content[friend.userId]?.includes(parlor) && !content[stranger.userId]?.includes(parlor);
-  }, PATIENCE);
+  await eventually(
+    async () => (await me.getAccountData('m.direct'))[friend.userId]?.includes(parlor),
+    PATIENCE
+  );
+  assert.deepEqual(await me.getAccountData('m.direct'), {
+    [friend.userId]: [parlor],
+    [elsewhere]: [farAway],
+    [ghost]: [],
+  });
+
+  // Kicked while looking at the room: it leaves the list, and the room turns
+  // into its join screen, as in v1.9.3.
+  const goHome = () =>
+    page.evaluate(() => {
+      window.location.hash = '#/home/';
+    });
+  const removedWhileOpen = async (roomId, name, said, remove) => {
+    await goHome();
+    await page.locator(`[data-room-id="${roomId}"]`).getByText(name).click(PATIENCE);
+    await timeline.getByText(said).waitFor(PATIENCE);
+    await remove();
+    await page.getByText(said).waitFor({ state: 'detached', ...PATIENCE });
+    await page.getByRole('button', { name: 'Join', exact: true }).waitFor(PATIENCE);
+    await page.locator(`[data-room-id="${roomId}"]`).waitFor({ state: 'detached', ...PATIENCE });
+  };
+  await removedWhileOpen(porch, 'Porch', 'mind the steps', () =>
+    friend.post(`/rooms/${encodeURIComponent(porch)}/kick`, {
+      user_id: me.userId,
+      reason: 'too loud',
+    })
+  );
+  await removedWhileOpen(gate, 'Gate', 'gate closes at nine', () =>
+    friend.post(`/rooms/${encodeURIComponent(gate)}/ban`, { user_id: me.userId, reason: 'spam' })
+  );
+
+  // An upgrade through the room's settings: the old room says it was
+  // replaced and leads to the new one, which leads back.
+  await goHome();
+  await page.locator(`[data-room-id="${shed}"]`).getByText('Shed').click(PATIENCE);
+  await timeline.getByText('tools go here').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByText('Room Settings', { exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Upgrade', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Upgrade Room', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Open New Room' }).first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await tombstoneBar.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Open Old Room' }).click(PATIENCE);
+  await timeline.getByText('tools go here').waitFor(PATIENCE);
+  await tombstoneBar.waitFor(PATIENCE);
 
   // A blocked user's messages leave the room that is open.
-  await page.evaluate(() => {
-    window.location.hash = '#/home/';
-  });
+  await goHome();
   await page.locator(`[data-room-id="${yard}"]`).getByText('Yard').click(PATIENCE);
   const noise = timeline.getByText('noise from over the fence');
   await noise.waitFor(PATIENCE);
@@ -158,7 +241,14 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, tombstone: true, convertToDm: true, block: true })
+    JSON.stringify({
+      browser: browserName,
+      tombstone: true,
+      convertToDm: true,
+      removed: true,
+      upgrade: true,
+      block: true,
+    })
   );
   await context.close();
 } finally {
