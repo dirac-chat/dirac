@@ -52,6 +52,7 @@ import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CallEmbedProvider } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
+import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
@@ -183,6 +184,9 @@ export const createRouter = (
                         </ClientLayout>
                         <FeatureErrorBoundary label="Call status">
                           <CallStatusRenderer />
+                        </FeatureErrorBoundary>
+                        <FeatureErrorBoundary label="Incoming calls">
+                          <IncomingCalls />
                         </FeatureErrorBoundary>
                       </CallEmbedProvider>
                       {/* Each client feature gets its own boundary, so one that

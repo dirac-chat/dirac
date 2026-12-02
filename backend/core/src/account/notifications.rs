@@ -157,6 +157,7 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                 continue;
             };
             if event_type != ENCRYPTED {
+                super::rings::observe(active, room_id, event.raw());
                 if let Some(notification) = notice(active, &room, event).await {
                     let _ = active.notifications.send(notification);
                 }
@@ -169,6 +170,7 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                 for _ in 0..KEY_WAIT_TRIES {
                     sleep(KEY_WAIT_STEP).await;
                     if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
+                        super::rings::observe(&active, room.room_id(), event.raw());
                         if let Some(notification) = notice(&active, &room, &event).await {
                             let _ = active.notifications.send(notification);
                         }

@@ -193,6 +193,15 @@ export type CreateRoomParams = {
  */
 request: JsonValue, };
 
+/**
+ * The parameters of `call.decline`.
+ */
+export type DeclineParams = { roomId: string, 
+/**
+ * The ring's event ID.
+ */
+eventId: string, };
+
 export type DeleteDevicesParams = { deviceIds: Array<string>, };
 
 /**
@@ -470,6 +479,28 @@ imported: number,
 total: number, };
 
 export type InReplyTo = { eventId: string, event: Embedded, };
+
+/**
+ * A call someone rings the account for: the `incomingCalls` stream carries
+ * those that ring now.
+ */
+export type IncomingCall = { roomId: string, 
+/**
+ * The ring, as `call.decline` names it.
+ */
+eventId: string, 
+/**
+ * Who rings.
+ */
+sender: string, 
+/**
+ * What the caller means the call for, when they say.
+ */
+intent?: CallIntent, 
+/**
+ * When it stops ringing, in milliseconds since the epoch.
+ */
+expiresTs: number, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
@@ -1734,6 +1765,7 @@ export interface Commands {
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
+  'call.decline': { params: DeclineParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 
@@ -1762,6 +1794,7 @@ export interface Streams {
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
   'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
+  'incomingCalls': { params: Empty; shape: 'value'; item: Array<IncomingCall>; snapshot: Array<IncomingCall>; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -1843,6 +1876,7 @@ export const COMMANDS = {
   'homeserver.features': { scope: 'account' },
   'call.fromWidget': { scope: 'account' },
   'call.transports': { scope: 'account' },
+  'call.decline': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
 
@@ -1865,4 +1899,5 @@ export const STREAMS = {
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
   'call': { scope: 'account', shape: 'value' },
+  'incomingCalls': { scope: 'account', shape: 'value' },
 } as const;

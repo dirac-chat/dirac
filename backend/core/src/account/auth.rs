@@ -1200,6 +1200,7 @@ impl Inner {
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             calls: Default::default(),
+            rings: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1235,6 +1236,10 @@ impl Inner {
             active.clone(),
             live,
             handle,
+        )));
+        active.keep(spawn(super::rings::rings_task(
+            Arc::downgrade(&active),
+            active.rings.clone(),
         )));
         active.sync.start().await;
 

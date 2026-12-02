@@ -463,6 +463,9 @@ commands! {
     "call.fromWidget" => CallFromWidget(FromWidgetParams) -> (), Account;
     /// The RTC transports a call of the account can use.
     "call.transports" => CallTransports(Empty) -> RtcTransports, Account;
+    /// Declines a call that rings: it stops ringing on every device of the
+    /// account's, and the caller learns of it.
+    "call.decline" => CallDecline(DeclineParams) -> (), Account;
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }
 
@@ -507,4 +510,6 @@ streams! {
     /// side. One call per account: fails `conflict` while another connection
     /// has one open.
     "call" => Call(CallParams) -> Shape::Value, CallUpdate, Account;
+    /// The calls that ring the account now, the oldest first.
+    "incomingCalls" => IncomingCalls(Empty) -> Shape::Value, Vec<IncomingCall>, Account;
 }

@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A few emoji have new, clearer names, such as `:person_walking_facing_right:` and `:family_adult_adult_child:`. Their old names, such as `:person_walking_right:` and `:family_aac:`, still find them in the emoji picker and in the composer.
 - Registering on a homeserver that asks for a step Dirac has no form for, such as a code sent to your phone, opens the homeserver's own page for that step instead of saying that registration is not supported.
 - Call from any room or direct chat with the phone button in its header, which shows how many people are in the room's call and joins it. The call opens in place of the room, and the chat button puts the room's messages beside it. Calls in voice rooms work as before. In rooms you create, every member may join a call; elsewhere the room's permissions decide, and the button says when they do not allow it. A newer version of Dirac opened in another tab during a call waits for the call to end instead of ending it.
+- A call in a direct chat rings the other person: a card with the caller shows in every window, with a ringtone and a system notification in one of them, and answers with voice or video or declines. Declining stops the ringing on all your devices and tells the caller. Muted rooms do not ring.
 
 ### Changed
 

@@ -2,7 +2,8 @@
 // real media: each account in a browser profile of its own, with the fake
 // camera and microphone Chromium offers. One starts a call in a room, the
 // other sees it and joins, both get the other's audio and video, and both
-// hang up. It needs what the `app` suite needs, two accounts, and a LiveKit
+// hang up. Then a call in a direct chat rings the other, who declines it
+// once and answers it once. It needs what the `app` suite needs, two accounts, and a LiveKit
 // SFU with its JWT service.
 //
 // The JWT service comes from the homeserver (`/rtc/transports`), or from
@@ -12,9 +13,9 @@
 // started and says why.
 
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { chromium } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -29,67 +30,9 @@ if (!homeserver || accounts.length < 2) {
 const PATIENCE = { timeout: 60_000 };
 const MEMBER = 'org.matrix.msc3401.call.member';
 
-/**
- * The homeserver as the app sees it: with DIRAC_TEST_RTC_FOCUS, a proxy that
- * offers that JWT service as the homeserver's only call transport.
- */
-const startProxy = () =>
-  new Promise((resolve, reject) => {
-    const upstream = new URL(homeserver);
-    const transports = [{ type: 'livekit', livekit_service_url: focus }];
-    const server = http.createServer((request, response) => {
-      const path = request.url ?? '/';
-      const cors = {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      };
-      // Sign-in reads the homeserver's address from here: it stays the
-      // proxy's, and the old way of finding a JWT service finds ours too.
-      if (path.startsWith('/.well-known/matrix/client')) {
-        response.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
-        response.end(
-          JSON.stringify({
-            'm.homeserver': { base_url: `http://127.0.0.1:${proxyPort}` },
-            'org.matrix.msc4143.rtc_foci': transports,
-          })
-        );
-        return;
-      }
-      if (path.startsWith('/_matrix/client/v1/rtc/transports')) {
-        response.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ transports }));
-        return;
-      }
-      if (path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
-        response.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ rtc_transports: transports }));
-        return;
-      }
-      const forward = http.request(
-        {
-          host: upstream.hostname,
-          port: upstream.port,
-          method: request.method,
-          path,
-          headers: { ...request.headers, host: upstream.host },
-        },
-        (answer) => {
-          response.writeHead(answer.statusCode ?? 502, answer.headers);
-          answer.pipe(response);
-        }
-      );
-      forward.on('error', () => {
-        response.writeHead(502);
-        response.end();
-      });
-      request.pipe(forward);
-    });
-    server.on('error', reject);
-    server.listen(proxyPort, '127.0.0.1', () => resolve(server));
-  });
-
-const proxy = focus ? await startProxy() : undefined;
+// With DIRAC_TEST_RTC_FOCUS, the app signs in through a proxy that offers
+// that JWT service as the homeserver's only call transport.
+const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
 const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 
@@ -261,6 +204,69 @@ const run = async (sessions) => {
     PATIENCE
   );
   results.call = 'start, join, media, leave';
+
+  // A call in a direct chat rings the other account: once it declines, and
+  // once it answers.
+  const dmId = await caller.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+  });
+  await callee.join(dmId);
+  await caller.setAccountData('m.direct', { [callee.userId]: [dmId] });
+  await callee.setAccountData('m.direct', { [caller.userId]: [dmId] });
+  await caller.send(dmId, 'calling you');
+  const dmMembership = async (who) => {
+    const state = await caller.get(`/rooms/${encodeURIComponent(dmId)}/state`);
+    return state.filter(
+      (each) =>
+        each.type === MEMBER &&
+        (each.state_key === who.userId || each.state_key.startsWith(`_${who.userId}_`)) &&
+        Object.keys(each.content ?? {}).length > 0
+    );
+  };
+  // Direct chats are not in the home list: open it by its address.
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, dmId);
+  await one.page.getByTestId('timeline').getByText('calling you').waitFor(PATIENCE);
+  // The callee looks at another room meanwhile.
+  const ring = two.page.getByTestId('incoming-calls');
+
+  const hangUp = async (who, page) => {
+    const end = page.getByRole('button', { name: 'End', exact: true }).first();
+    if (await end.isVisible()) await end.click();
+    await eventually(async () => (await dmMembership(who)).length === 0, PATIENCE);
+  };
+
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await ring.waitFor(PATIENCE);
+  await ring.getByRole('button', { name: 'Decline' }).click();
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(
+    async () =>
+      (
+        await caller.latest(dmId, 20)
+      ).some(
+        (event) =>
+          event.sender === callee.userId &&
+          ['org.matrix.msc4310.rtc.decline', 'm.rtc.decline'].includes(event.type)
+      ),
+    PATIENCE
+  );
+  await hangUp(caller, one.page);
+
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await ring.waitFor(PATIENCE);
+  await ring.getByRole('button', { name: 'Voice' }).click();
+  await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  await one.page.getByText('2 Live').waitFor(PATIENCE);
+  await hangUp(caller, one.page);
+  await hangUp(callee, two.page);
+  results.ring = 'decline, answer';
 
   assert.deepEqual(errors, []);
 };

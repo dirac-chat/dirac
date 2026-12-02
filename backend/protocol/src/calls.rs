@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::common::Json;
+use crate::{common::Json, rooms::CallIntent};
 
 /// The parameters of the `call` stream.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -75,4 +75,32 @@ pub struct RtcTransports {
     pub transports: Vec<Json>,
     /// Whether one of them is a LiveKit transport Element Call can use.
     pub livekit: bool,
+}
+
+/// A call someone rings the account for: the `incomingCalls` stream carries
+/// those that ring now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingCall {
+    pub room_id: String,
+    /// The ring, as `call.decline` names it.
+    pub event_id: String,
+    /// Who rings.
+    pub sender: String,
+    /// What the caller means the call for, when they say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent: Option<CallIntent>,
+    /// When it stops ringing, in milliseconds since the epoch.
+    #[ts(type = "number")]
+    pub expires_ts: u64,
+}
+
+/// The parameters of `call.decline`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclineParams {
+    pub room_id: String,
+    /// The ring's event ID.
+    pub event_id: String,
 }
