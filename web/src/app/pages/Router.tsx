@@ -5,7 +5,7 @@ import {
   createBrowserRouter,
   createHashRouter,
   createRoutesFromElements,
-  redirect,
+  replace,
 } from 'react-router-dom';
 
 import { ClientConfig } from '../hooks/useClientConfig';
@@ -104,17 +104,20 @@ export const createRouter = (
       <Route
         index
         loader={() => {
+          // Each guard below takes the place of the page it turns away from,
+          // in the history too: a page Back reaches that only sends the user
+          // on would keep Back from ever leaving the app.
           const active = activeAccount();
-          if (active) return redirect(getLastActivePath(active.account) ?? getHomePath());
+          if (active) return replace(getLastActivePath(active.account) ?? getHomePath());
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
-          return redirect(getLoginPath());
+          return replace(getLoginPath());
         }}
       />
       <Route
         loader={() => {
           if (hasSession()) {
-            return redirect(getHomePath());
+            return replace(getHomePath());
           }
 
           return null;
@@ -160,7 +163,7 @@ export const createRouter = (
               window.location.href
             );
             if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
-            return redirect(getLoginPath());
+            return replace(getLoginPath());
           }
           return null;
         }}
@@ -307,7 +310,7 @@ export const createRouter = (
               loader={({ params }) => {
                 const { spaceIdOrAlias } = params;
                 if (spaceIdOrAlias) {
-                  return redirect(getSpaceLobbyPath(spaceIdOrAlias));
+                  return replace(getSpaceLobbyPath(spaceIdOrAlias));
                 }
                 return null;
               }}
@@ -336,7 +339,7 @@ export const createRouter = (
           {mobile ? null : (
             <Route
               index
-              loader={() => redirect(getInboxNotificationsPath())}
+              loader={() => replace(getInboxNotificationsPath())}
               element={<WelcomePage />}
             />
           )}
@@ -360,7 +363,7 @@ export const createRouter = (
           {mobile ? null : (
             <Route
               index
-              loader={() => redirect(getExploreFeaturedPath())}
+              loader={() => replace(getExploreFeaturedPath())}
               element={<WelcomePage />}
             />
           )}

@@ -14,6 +14,7 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
+import { leaveAuthHistory } from '../authHistory';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -321,7 +322,10 @@ export const useLoginComplete = (
       backend.lastActive = account;
       const afterLoginRedirectUrl = getAfterLoginRedirectPath();
       deleteAfterLoginRedirectPath();
-      navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true });
+      // The app takes the place of the sign-in pages in the history, so
+      // that Back on its first page leaves it. Going back over them may
+      // unmount this page; the navigation happens all the same.
+      leaveAuthHistory(() => navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true }));
     };
     if (switched) {
       backend.client.request('accounts.setActive', { account }).then(

@@ -551,6 +551,37 @@ const run = async () => {
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
 
+  // Back goes back in the app while there is somewhere to go back to, as
+  // from a room to the room list. On the room list it leaves the app, which
+  // stays in the background as after Home: signing in left none of the
+  // sign-in pages in the history, where Back used to land and be sent
+  // straight back to the room list. Opened again, the app shows the room
+  // list as it was, still signed in.
+  const inFront = async () =>
+    (await phone.shell('dumpsys activity activities'))
+      .toString()
+      .split('\n')
+      .some((line) => /ResumedActivity/.test(line) && line.includes(`${pkg}/`));
+  const running = async () => (await phone.shell(`pidof ${pkg}`)).toString().trim();
+  const appProcess = await running();
+  await row.click();
+  await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
+  await page.waitForTimeout(500);
+  await phone.shell('input keyevent 4');
+  await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
+  await row.waitFor(PATIENCE);
+  assert.ok(await inFront(), 'Back from a room left the app');
+  await phone.shell('input keyevent 4');
+  await eventually(async () => !(await inFront()), { timeout: 15_000 });
+  assert.equal(await running(), appProcess, 'leaving the app ended it');
+  await phone.shell(
+    `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
+  );
+  await eventually(inFront, { timeout: 15_000 });
+  assert.equal(await running(), appProcess);
+  await row.waitFor(PATIENCE);
+  await shot('1-room-list-again');
+
   // The page cannot read or write any file through the fs plugin, which the
   // app no longer has, nor open a document through the backend's own
   // Android side: the backend keeps account data and keys in the app's

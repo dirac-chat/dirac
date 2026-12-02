@@ -154,6 +154,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop and Android apps, a link or page that would take Dirac's window to another site no longer shows that site inside Dirac, where nothing tells you which site it is: Dirac opens it in your browser instead, as it does a link you click, and on the desktop asks first while "Warn Before Opening Links" is on. An embedded video's site is shown only inside its message, never as Dirac's whole window.
 - In the desktop app on Windows, every file you save from a message is marked as downloaded from the internet, also when you choose where to save it, so Windows asks before it runs one. Your Recovery Key and exported keys are not marked.
 - In the desktop app, a link clicked with Ctrl, Shift or the middle mouse button opens in your browser as a plain click does, asking first while "Warn Before Opening Links" is on. On Windows it used to open in a window of its own, without asking and without an address bar.
+- On Android, Back on the room list leaves Dirac, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays ready in the background, as after Home, so nothing you changed just before is lost and it opens again where you left it. In a browser, Back after signing in no longer returns to the login page either.
 
 ## [v1.9.3] - 2026-10-02
 

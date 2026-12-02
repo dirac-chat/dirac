@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { Box, Button, Header, Scroll, Spinner, Text, color } from 'folds';
 import {
   Outlet,
@@ -6,6 +6,7 @@ import {
   matchPath,
   useLocation,
   useNavigate,
+  useNavigationType,
   useParams,
 } from 'react-router-dom';
 import classNames from 'classnames';
@@ -25,6 +26,7 @@ import { ServerPicker } from './ServerPicker';
 import { AuthServerProvider } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
+import { leaveAuthFlow, markAuthEntry } from './authHistory';
 
 const currentAuthPath = (pathname: string): string => {
   if (matchPath(LOGIN_PATH, pathname)) {
@@ -75,7 +77,15 @@ export function AuthLayoutError({ message, onRetry }: { message: string; onRetry
 export function AuthLayout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const { server: urlEncodedServer } = useParams();
+
+  // Each sign-in page's history entry is marked, so that signing in can
+  // take them all out of the history (`authHistory.ts`).
+  useLayoutEffect(() => {
+    markAuthEntry(navigationType);
+  }, [location.key, navigationType]);
+  useEffect(() => leaveAuthFlow, []);
 
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);

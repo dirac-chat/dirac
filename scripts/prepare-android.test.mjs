@@ -286,3 +286,28 @@ test('the revocation hosts are those of the verifier component both lock files p
   assert.throws(() => revocationHosts(moved), /take the list from that version/);
   assert.throws(() => revocationHosts('[[package]]\nname = "other"\n'), /missing from Cargo\.lock/);
 });
+
+// MainActivity
+
+test('MainActivity: Back at the root moves the app to the background', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  // The callback is added before Tauri's, which is therefore asked first.
+  assert.match(activity, /moveTaskToBack\(true\)/);
+  assert.ok(activity.indexOf('onBackPressedDispatcher.addCallback(') < activity.indexOf('super.onCreate('));
+  assert.ok(!activity.includes('finish'));
+});
+
+test('MainActivity: replaces an activity that an earlier version of the script wrote', (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    f.activity,
+    'package chat.dirac.dev\r\n\r\nclass MainActivity : TauriActivity() {\r\n  // ViewCompat.setOnApplyWindowInsetsListener(content) { ... }\r\n}\r\n'
+  );
+  prepareAndroid(f.root);
+  const activity = readFileSync(f.activity, 'utf8');
+  assert.ok(activity.startsWith('package chat.dirac.dev\n'));
+  assert.match(activity, /moveTaskToBack\(true\)/);
+  assert.equal(activity.match(/class MainActivity/g).length, 1);
+});

@@ -195,18 +195,29 @@ ${everything}
     }
     writeFileSync(manifestPath, manifest);
   }
-  if (['all', 'manifest', 'activity'].includes(mode)) {
-    const javaDir = join(genDir, 'app/src/main/java');
-    const activities = readdirSync(javaDir, { recursive: true }).filter((path) => /(^|[\\/])MainActivity\.kt$/.test(path));
-    if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
-    const activityPath = join(javaDir, activities[0]);
-    const activity = readFileSync(activityPath, 'utf8');
-    if (!activity.includes('const val RECHECK = "chat.dirac.recheck"')) {
-      const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
-      if (!pkg) throw new Error('MainActivity package declaration missing');
-      writeFileSync(activityPath, `${pkg}
+  if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir);
+}
 
-import android.graphics.Bitmap
+// MainActivity
+//
+// The whole activity is this script's, so it is written as a whole over
+// Tauri's template, or over what an earlier version of this script wrote.
+// Everything about it stays in this block.
+
+function prepareMainActivity(genDir) {
+  const javaDir = join(genDir, 'app/src/main/java');
+  const activities = readdirSync(javaDir, { recursive: true }).filter((path) => /(^|[\\/])MainActivity\.kt$/.test(path));
+  if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
+  const activityPath = join(javaDir, activities[0]);
+  const activity = readFileSync(activityPath, 'utf8');
+  const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
+  if (!pkg) throw new Error('MainActivity package declaration missing');
+  const prepared = `${pkg}\n\n${mainActivity}`;
+  if (activity !== prepared) writeFileSync(activityPath, prepared);
+}
+
+/** MainActivity.kt after its package line. */
+const mainActivity = `import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -219,6 +230,7 @@ import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -226,10 +238,22 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    // Back with nowhere left to go back to in the app puts the app in the
+    // background, as Home does, instead of closing it. Closing ends the
+    // process, which loses what the page stored just before and takes along
+    // the app when it is opened again too soon. Tauri's own Back handler is
+    // added later and so asked first: it goes back in the WebView's history
+    // and hands Back on to this one only when there is none
+    // (scripts/prepare-android.mjs).
+    onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        moveTaskToBack(true)
+      }
+    })
     super.onCreate(savedInstanceState)
 
     // Edge-to-edge makes adjustResize inert. Pad by the IME inset so the
-    // WebView resizes above the keyboard (scripts/prepare-android.mjs).
+    // WebView resizes above the keyboard.
     val content = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -319,10 +343,7 @@ class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClie
 
   override fun onReceivedTitle(view: WebView, title: String) = inner.onReceivedTitle(view, title)
 }
-`);
-    }
-  }
-}
+`;
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
