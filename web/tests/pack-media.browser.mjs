@@ -101,12 +101,17 @@ try {
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await ready();
   await run('reset');
-  await run('delayUploads', 1000);
+  // The upload waits until the suite releases it, so Cancel always reaches it
+  // in flight; released after the cancel, it would finish if not stopped.
+  await run('holdUploads');
   await run('mountPack');
   await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
   await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor();
+  await page.waitForFunction(() => window.packTests.heldUploads() === 1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await page.waitForFunction(() => window.packTests.abortedUploads() > 0);
+  await page.waitForFunction(() => window.packTests.abortedUploads() === 1);
+  await run('releaseUploads');
+  await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor({ state: 'detached' });
   assert.equal((await run('uploads')).length, 0);
   assert.equal(await page.getByRole('button', { name: 'Apply Changes', exact: true }).count(), 0);
   await run('reset');

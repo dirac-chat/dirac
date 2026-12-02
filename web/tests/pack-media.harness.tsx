@@ -36,9 +36,11 @@ import * as resourceModule from '../src/app/utils/media/packMediaResource';
 import * as memoryModule from '../src/app/utils/media-cache';
 import * as diskModule from '../src/app/utils/pack-media-store';
 import {
+  Deferred,
   MockBackend,
   MockBackendProvider,
   backendError,
+  deferred,
   exposeMockBackend,
 } from './support/mockBackend';
 
@@ -50,7 +52,10 @@ const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
 let applied: unknown[] = [];
 let uploadFailure = false;
-let uploadDelay = 40;
+const uploadDelay = 40;
+/** While set, uploads wait for it instead of their delay: the suite releases them. */
+let uploadHold: Deferred<void> | undefined;
+let heldUploads = 0;
 let abortedUploads = 0;
 const backend = new MockBackend({ account: '@test:example.org' });
 // As in the app in a browser: no access token here, the service worker
@@ -67,8 +72,11 @@ const inFlight = new Map<string, () => void>();
 backend.handle('media.upload', async ({ file, mimeType, progress }) => {
   const staged = backend.staged.get(file.id);
   if (!staged) throw backendError('not_found', 'No such staged file');
+  const hold = uploadHold;
+  if (hold) heldUploads += 1;
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, uploadDelay);
+    const timer = hold ? undefined : setTimeout(resolve, uploadDelay);
+    hold?.promise.then(resolve);
     if (progress)
       inFlight.set(progress, () => {
         clearTimeout(timer);
@@ -197,8 +205,13 @@ const api = {
       )
     );
   },
-  delayUploads: (ms: number) => {
-    uploadDelay = ms;
+  holdUploads: () => {
+    uploadHold = deferred();
+  },
+  heldUploads: () => heldUploads,
+  releaseUploads: () => {
+    uploadHold?.resolve();
+    uploadHold = undefined;
   },
   abortedUploads: () => abortedUploads,
   uploads: () => uploads,
@@ -211,7 +224,9 @@ const api = {
     uploads = [];
     applied = [];
     uploadFailure = false;
-    uploadDelay = 40;
+    uploadHold?.resolve();
+    uploadHold = undefined;
+    heldUploads = 0;
     abortedUploads = 0;
     clearMediaCache();
     await clearPackMediaStore();
