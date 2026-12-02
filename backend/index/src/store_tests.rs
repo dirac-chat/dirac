@@ -770,3 +770,88 @@ fn the_file_opens_again() {
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Whether `marker` is anywhere in the bytes of the index's files: the
+/// database, its write-ahead log and its journal.
+fn on_disk(path: &std::path::Path, marker: &str) -> bool {
+    ["", "-wal", "-journal"].iter().any(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        std::fs::read(file)
+            .map(|bytes| bytes.windows(marker.len()).any(|w| w == marker.as_bytes()))
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn deleted_text_leaves_the_files() {
+    for journal in [Journal::Wal, Journal::Truncate] {
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-index-scrub-{}-{journal:?}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("search.sqlite3");
+        let mut index = Index::open(&path, journal).unwrap();
+        // Enough messages around the markers that pages are shared.
+        let filler: Vec<Change> = (0..300)
+            .map(|i| {
+                Change::Message(message(
+                    &format!("$f{i}"),
+                    if i % 2 == 0 { ROOM } else { OTHER },
+                    BOB,
+                    10 + i,
+                    "plain filler words",
+                ))
+            })
+            .collect();
+        apply(&mut index, filler);
+        apply(
+            &mut index,
+            vec![
+                Change::Message(message("$said", ROOM, ALICE, 1_000, "hello zqxbodymark")),
+                Change::Edit(edit("$edit", "$said", ALICE, 1_001, "hello zqxeditmark")),
+                Change::Message(message("$gone", OTHER, ALICE, 1_002, "bye zqxroommark")),
+                Change::Message(message("$last", ROOM, BOB, 1_003, "see zqxresetmark")),
+            ],
+        );
+        for marker in ["zqxbodymark", "zqxeditmark", "zqxroommark", "zqxresetmark"] {
+            assert!(on_disk(&path, marker), "{journal:?} {marker} written");
+        }
+
+        apply(
+            &mut index,
+            vec![Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$said".to_owned(),
+            }],
+        );
+        for marker in ["zqxbodymark", "zqxeditmark"] {
+            assert!(!on_disk(&path, marker), "{journal:?} {marker} redacted");
+        }
+        index
+            .conn
+            .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+            .unwrap();
+        assert_eq!(find(&index, filter("hello")), Vec::<String>::new());
+        assert_eq!(find(&index, filter("filler")).len(), 100);
+        assert!(on_disk(&path, "zqxroommark"), "{journal:?} the rest stays");
+
+        index
+            .handle(Op::Forget {
+                room_id: OTHER.to_owned(),
+            })
+            .unwrap();
+        assert!(!on_disk(&path, "zqxroommark"), "{journal:?} forgotten");
+        assert!(on_disk(&path, "zqxresetmark"), "{journal:?} the rest stays");
+
+        index
+            .conn
+            .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+            .unwrap();
+        index.handle(Op::Reset { keep_picks: true }).unwrap();
+        assert!(!on_disk(&path, "zqxresetmark"), "{journal:?} reset");
+        drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

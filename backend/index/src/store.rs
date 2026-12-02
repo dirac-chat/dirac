@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 /// The most results a page has.
 const PAGE_MAX: u32 = 100;
@@ -230,8 +230,16 @@ impl Index {
             conn.query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "OFF")?;
+        // What is deleted is overwritten, not just let go (see `scrub`).
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let mut index = Self { conn };
         index.migrate()?;
+        // Words of a deleted message leave the word index at once, instead
+        // of at its next merge. The setting is kept in the table.
+        index.conn.execute(
+            "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+            [],
+        )?;
         Ok(index)
     }
 
@@ -242,14 +250,28 @@ impl Index {
         if version == SCHEMA {
             return Ok(());
         }
+        // The word index keeps no text, and is told a message's words when
+        // it is deleted, so that they leave it at once (`unindex`).
+        let fts = format!(
+            "CREATE VIRTUAL TABLE fts USING fts5(text, content='', tokenize='{}');",
+            text::TOKENIZER
+        );
         let tx = self.conn.transaction()?;
         if version == 0 {
             tx.execute_batch(SCHEMA_SQL)?;
-            tx.execute_batch(&format!(
-                "CREATE VIRTUAL TABLE fts USING fts5(text, content='', contentless_delete=1, \
-                 tokenize='{}');",
-                text::TOKENIZER
-            ))?;
+            tx.execute_batch(&fts)?;
+        } else if version == 1 {
+            // Version 1 deleted by tombstones, which left the words behind.
+            tx.execute_batch("DROP TABLE fts")?;
+            tx.execute_batch(&fts)?;
+            let rows: Vec<(i64, String)> = tx
+                .prepare("SELECT id, text FROM messages")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_>>()?;
+            let mut insert = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
+            for (id, text) in rows {
+                insert.execute(params![id, text::normalize(&text)])?;
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()
@@ -417,7 +439,14 @@ impl Index {
             }
             None => {}
         }
-        tx.commit()
+        tx.commit()?;
+        if changes
+            .iter()
+            .any(|change| matches!(change, Change::Redaction { .. }))
+        {
+            self.scrub()?;
+        }
+        Ok(())
     }
 
     // Rooms and history.
@@ -458,11 +487,10 @@ impl Index {
             let ids: Vec<i64> = ids
                 .query_map([room_id], |r| r.get(0))?
                 .collect::<Result<_>>()?;
-            let mut fts = tx.prepare_cached("DELETE FROM fts WHERE rowid = ?1")?;
             let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
             let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
             for id in ids {
-                fts.execute([id])?;
+                unindex(&tx, id)?;
                 mentions.execute([id])?;
                 domains.execute([id])?;
             }
@@ -483,8 +511,17 @@ impl Index {
         }
         rebuild_emoji(&tx)?;
         tx.commit()?;
-        self.conn.execute_batch("PRAGMA incremental_vacuum")?;
-        Ok(())
+        self.scrub()
+    }
+
+    /// Makes what was deleted unreadable in the files: `secure_delete`
+    /// zeroes it in the database's pages, the free pages go, and the
+    /// write-ahead log, which still holds the pages as they were before, is
+    /// written back and emptied. The rollback journal of the web host is
+    /// emptied by every commit.
+    fn scrub(&self) -> Result<()> {
+        self.conn
+            .execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")
     }
 
     fn reset(&mut self, keep_picks: bool) -> Result<()> {
@@ -514,8 +551,7 @@ impl Index {
             tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
         }
         tx.commit()?;
-        self.conn.execute_batch("PRAGMA incremental_vacuum")?;
-        Ok(())
+        self.scrub()
     }
 
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
@@ -1181,8 +1217,6 @@ fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Resu
             .execute([id])?;
         tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?
             .execute([id])?;
-        tx.prepare_cached("DELETE FROM fts WHERE rowid = ?1")?
-            .execute([id])?;
     }
     let mut mention = tx.prepare_cached(
         "INSERT INTO mentions (message, user_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
@@ -1198,6 +1232,21 @@ fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Resu
     }
     tx.prepare_cached("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?
         .execute(params![id, text::normalize(&body.text)])?;
+    Ok(())
+}
+
+/// Takes the message `id`'s words out of the word index, before its row
+/// changes. They must be the words it was given (`write_body`), which the
+/// row's text gives again.
+fn unindex(tx: &Transaction<'_>, id: i64) -> Result<()> {
+    let text: Option<String> = tx
+        .prepare_cached("SELECT text FROM messages WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    if let Some(text) = text {
+        tx.prepare_cached("INSERT INTO fts (fts, rowid, text) VALUES ('delete', ?1, ?2)")?
+            .execute(params![id, text::normalize(&text)])?;
+    }
     Ok(())
 }
 
@@ -1304,6 +1353,7 @@ fn show_body(
     edited_by: Option<&str>,
     edited_ts: Option<u64>,
 ) -> Result<()> {
+    unindex(tx, id)?;
     tx.prepare_cached(
         "UPDATE messages SET msgtype = ?2, content = ?3, text = ?4, mentions_me = ?5, \
          mentions_room = ?6, has_url = ?7, edited_by = ?8, edited_ts = ?9 WHERE id = ?1",
@@ -1538,7 +1588,7 @@ fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
     unseal(tx, event_id)?;
     // A message: it goes with its reactions and edits.
     if let Some(message) = target(tx, event_id)? {
-        tx.execute("DELETE FROM fts WHERE rowid = ?1", [message.id])?;
+        unindex(tx, message.id)?;
         tx.execute("DELETE FROM mentions WHERE message = ?1", [message.id])?;
         tx.execute("DELETE FROM domains WHERE message = ?1", [message.id])?;
         let room: String = tx.query_row(
