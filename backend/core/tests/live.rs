@@ -5704,13 +5704,17 @@ async fn master_key(ui: &mut Ui, account: &str) -> Value {
 /// one that waits beside the key in use comes with a `change`.
 async fn keep_key(ui: &mut Ui, account: &str, key: &p::crypto::RecoveryKey) {
     if let Some(change) = &key.change {
-        ui.request::<p::CryptoKeepRecoveryKey>(
-            Some(account),
-            KeyChangeParams {
-                change: change.clone(),
-            },
-        )
-        .await;
+        // Kept twice, as after an answer that was lost: the second finds the
+        // key in place.
+        for _ in 0..2 {
+            ui.request::<p::CryptoKeepRecoveryKey>(
+                Some(account),
+                KeyChangeParams {
+                    change: change.clone(),
+                },
+            )
+            .await;
+        }
     }
 }
 

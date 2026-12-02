@@ -137,7 +137,31 @@ pub(super) struct IdentityReset {
     carried: bool,
 }
 
+impl IdentityReset {
+    /// Whether the user kept the reset's new recovery key: it is the
+    /// account's default key, `default_key`. Only forgetting the reset is
+    /// left then.
+    fn key_kept(&self, default_key: Option<&str>) -> bool {
+        self.staged.is_some() && self.staged.as_deref() == default_key
+    }
+}
+
 impl Active {
+    /// The ID of the account's default recovery key, as the homeserver has
+    /// it.
+    async fn default_recovery_key(&self) -> Result<Option<String>> {
+        let raw = self
+            .client
+            .encryption()
+            .secret_storage()
+            .fetch_default_key_id()
+            .await
+            .context("reading the account's recovery key")?;
+        Ok(raw
+            .and_then(|raw| raw.deserialize().ok())
+            .map(|content| content.key_id))
+    }
+
     pub(super) async fn recover(&self, params: RecoverParams) -> Result<()> {
         self.client
             .encryption()
@@ -243,6 +267,13 @@ impl Active {
             .await;
         let _resetting = self.resetting.lock().await;
         match self.reset_follow_up().await {
+            Ok(Some(reset)) if self.key_kept(&reset).await => {
+                // The user kept the new key before the last run stopped: the
+                // reset is done.
+                if let Err(error) = self.forget_kept_reset(&reset).await {
+                    tracing::warn!(error = %error.message, "could not forget a finished reset");
+                }
+            }
             Ok(Some(_)) => {
                 self.reset_unfinished.set(true);
                 if let Err(error) = self.sign_this_device().await {
@@ -333,6 +364,10 @@ impl Active {
         mut reset: IdentityReset,
         change: &str,
     ) -> Result<()> {
+        // Kept by an earlier call whose end was not heard.
+        if self.key_kept(&reset).await {
+            return self.forget_kept_reset(&reset).await;
+        }
         let recovery = self.client.encryption().recovery();
         let backup_off = self.backup_turned_off().await?;
         if backup_off {
@@ -348,8 +383,27 @@ impl Active {
             .confirm_key(change)
             .await
             .map_err(key_change_error)?;
-        // The new key is in place: a backup left behind is only clutter.
-        if !backup_off && let Err(error) = self.delete_carried_backup(&reset).await {
+        self.forget_kept_reset(&reset).await
+    }
+
+    /// Whether the user kept the new recovery key of a recorded reset. One
+    /// that cannot be read is not.
+    async fn key_kept(&self, reset: &IdentityReset) -> bool {
+        match self.default_recovery_key().await {
+            Ok(default_key) => reset.key_kept(default_key.as_deref()),
+            Err(error) => {
+                tracing::warn!(error = %error.message, "could not read the default recovery key");
+                false
+            }
+        }
+    }
+
+    /// Forgets a reset whose new recovery key the user kept, after deleting
+    /// the old key backup it carried: one left behind is only clutter.
+    async fn forget_kept_reset(&self, reset: &IdentityReset) -> Result<()> {
+        if !self.backup_turned_off().await?
+            && let Err(error) = self.delete_carried_backup(reset).await
+        {
             tracing::warn!(error = %error.message, "could not delete the old key backup");
         }
         self.record_identity_reset(None).await?;
@@ -814,5 +868,25 @@ impl Active {
             imported: result.imported_count.try_into().unwrap_or(u32::MAX),
             total: result.total_count.try_into().unwrap_or(u32::MAX),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IdentityReset;
+
+    /// A reset whose new key is the default one is done, also when the run
+    /// that kept it stopped before forgetting it.
+    #[test]
+    fn a_reset_is_done_once_its_key_is_the_default() {
+        let reset = |staged: Option<&str>| IdentityReset {
+            staged: staged.map(str::to_owned),
+            ..IdentityReset::default()
+        };
+        assert!(reset(Some("new")).key_kept(Some("new")));
+        assert!(!reset(Some("new")).key_kept(Some("old")), "not kept yet");
+        assert!(!reset(Some("new")).key_kept(None), "recovery is off");
+        assert!(!reset(None).key_kept(None), "no key was shown yet");
+        assert!(!reset(None).key_kept(Some("old")), "no key was shown yet");
     }
 }
