@@ -299,6 +299,7 @@ try {
       assert.equal((await counts())['drawer-action'], 1);
     }
   );
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(`${passed} timeline touch checks passed.`);
 } finally {
   await browser.close();
