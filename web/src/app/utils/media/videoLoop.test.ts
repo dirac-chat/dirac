@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isWebKitGtk } from './videoLoop';
+import { isWebKitGtk, notePause, notePlay, restartVideo } from './videoLoop';
 
 test('only WebKitGTK restarts videos to loop them', () => {
   // The Linux desktop app, and GNOME Web.
@@ -31,4 +31,44 @@ test('only WebKitGTK restarts videos to loop them', () => {
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15'
     )
   );
+});
+
+const fakeVideo = () => {
+  const video = {
+    ended: false,
+    loads: 0,
+    load() {
+      video.loads += 1;
+    },
+    play: () => Promise.resolve(),
+  };
+  return video;
+};
+
+test('a video that ended plays again', () => {
+  const video = fakeVideo();
+  // The end pauses it first: that pause is not the user's.
+  video.ended = true;
+  notePause(video);
+  restartVideo(video);
+  assert.equal(video.loads, 1);
+});
+
+test('a video the user paused stays paused when an ended comes after', () => {
+  const video = fakeVideo();
+  notePause(video);
+  video.ended = true;
+  restartVideo(video);
+  assert.equal(video.loads, 0);
+  // Played again, it loops again.
+  notePlay(video);
+  restartVideo(video);
+  assert.equal(video.loads, 1);
+});
+
+test('a video moved back from its end before its ended came is left playing', () => {
+  const video = fakeVideo();
+  video.ended = false;
+  restartVideo(video);
+  assert.equal(video.loads, 0);
 });

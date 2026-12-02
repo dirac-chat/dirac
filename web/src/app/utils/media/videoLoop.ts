@@ -23,8 +23,31 @@ export const isWebKitGtk = (userAgent: string): boolean =>
 export const loopsByRestart = (): boolean =>
   typeof navigator !== 'undefined' && isWebKitGtk(navigator.userAgent);
 
-/** Plays a video that ended again from its start, by loading it again. */
-export const restartVideo = (video: HTMLVideoElement): void => {
+type Restartable = Pick<HTMLVideoElement, 'ended' | 'load' | 'play'>;
+
+/** Videos the user paused, until they play again. */
+const pausedByUser = new WeakSet<Restartable>();
+
+/**
+ * Notes a video's `pause`: one before its end is the user's, and keeps it
+ * from being played again by an `ended` already on its way.
+ */
+export const notePause = (video: Restartable): void => {
+  if (!video.ended) pausedByUser.add(video);
+};
+
+/** Notes a video's `play`: whatever the user paused plays again. */
+export const notePlay = (video: Restartable): void => {
+  pausedByUser.delete(video);
+};
+
+/**
+ * Plays a video that ended again from its start, by loading it again. One
+ * the user paused, or moved back from its end, before this `ended` came is
+ * left as it is.
+ */
+export const restartVideo = (video: Restartable): void => {
+  if (!video.ended || pausedByUser.has(video)) return;
   video.load();
   video.play().catch(() => undefined);
 };

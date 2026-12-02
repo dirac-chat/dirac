@@ -22,7 +22,7 @@ import {
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
 import { MediaTooLargeError, nativePlayableSrc } from '../../../utils/media/mediaClient';
-import { loopsByRestart, restartVideo } from '../../../utils/media/videoLoop';
+import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -50,6 +50,8 @@ type RenderVideoProps = {
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
   loop: boolean;
   onEnded?: React.ReactEventHandler<HTMLVideoElement>;
+  onPause?: React.ReactEventHandler<HTMLVideoElement>;
+  onPlay?: React.ReactEventHandler<HTMLVideoElement>;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -309,6 +311,9 @@ export const VideoContent = as<'div', VideoContentProps>(
               loop: loops && !loopsByRestart(),
               onEnded:
                 loops && loopsByRestart() ? (evt) => restartVideo(evt.currentTarget) : undefined,
+              onPause:
+                loops && loopsByRestart() ? (evt) => notePause(evt.currentTarget) : undefined,
+              onPlay: loops && loopsByRestart() ? (evt) => notePlay(evt.currentTarget) : undefined,
               controls: true,
             })}
           </Box>

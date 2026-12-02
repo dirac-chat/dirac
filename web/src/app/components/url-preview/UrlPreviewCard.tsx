@@ -43,7 +43,7 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
-import { loopsByRestart, restartVideo } from '../../utils/media/videoLoop';
+import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';
 import {
   getPreviewUrl,
   getTwitterProfileHandle,
@@ -709,7 +709,10 @@ function TwitterVideoFrame({
         restarts
           ? (evt) => {
               const video = evt.currentTarget.contentDocument?.querySelector('video');
-              video?.addEventListener('ended', () => restartVideo(video));
+              if (!video) return;
+              video.addEventListener('pause', () => notePause(video));
+              video.addEventListener('play', () => notePlay(video));
+              video.addEventListener('ended', () => restartVideo(video));
             }
           : undefined
       }
