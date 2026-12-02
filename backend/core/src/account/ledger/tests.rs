@@ -524,6 +524,46 @@ async fn a_room_without_a_receipt_stops_at_the_start() {
     lab.assert_never_back();
 }
 
+/// A limited sync that brings the anchor of the last exact count again, a
+/// new message and a receipt further on: the anchor belonged to the ledger
+/// of the old receipt, so the count is not exact until the history between
+/// the new receipt and the anchor is back.
+#[tokio::test]
+async fn receipt_change_during_limited_sync_keeps_unread_after_receipt() {
+    let mut lab = Lab::new().await;
+    let q = lab.message("$q");
+    let r = lab.message("$r");
+    let u = lab.message("$u");
+    let a = lab.message("$a");
+    lab.sync(vec![q.clone(), r.clone(), u.clone(), a.clone()], (4, 0))
+        .await;
+    lab.count().await;
+    let receipt = lab.receipt("$q", None);
+    lab.sync_with(vec![], (3, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+    let b = lab.message("$b");
+    lab.history("gap", vec![u, r, q], Some("older")).await;
+    let receipt = lab.receipt("$r", None);
+    lab.sync_with(vec![a, b], (3, 0), Some("gap"), Some(receipt))
+        .await;
+    lab.why = Why::Read;
+    let mut caught_up = lab.book.caught_up();
+    for _ in 0..50 {
+        let counting = lab.count().await;
+        assert!(
+            counting.behind || counting.counts == counts(3, 0),
+            "an incomplete count was taken as exact: {:?}",
+            counting.counts
+        );
+        if !counting.behind {
+            return lab.assert_never_back();
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
+    }
+    panic!("the room stays behind: {:?}", lab.published);
+}
+
 /// A receipt the history does not reach: the homeserver's count is all
 /// there is, and a count it sends without events shows.
 #[tokio::test]

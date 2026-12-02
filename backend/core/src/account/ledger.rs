@@ -123,14 +123,14 @@ impl Basis {
     }
 }
 
-/// Where the room's own timeline was read up to: the SDK's receipt, and the
-/// time of a receipt for the room as a whole on a thread reply, when that is
-/// further on (the SDK only counts from receipts on the room's own
-/// timeline).
+/// Where the room was read up to: the SDK's receipt, and the account's
+/// receipts for the room as a whole (which can name a thread reply, which
+/// the SDK does not count from). Taken from the receipts alone, so that it
+/// moves only when they do, not when their events are unloaded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Position {
     receipt: Option<OwnedEventId>,
-    on_reply: Option<u64>,
+    unthreaded: Vec<OwnedEventId>,
 }
 
 /// What the room's unread state is made of; see the module's documentation.
@@ -796,11 +796,13 @@ impl Book {
             .copied()
             .max_by_key(|&(ts, reply)| (ts, !reply))
             .and_then(|(ts, reply)| reply.then_some(ts));
-        let position = Position {
+        let mut position = Position {
             receipt: look.receipt.clone(),
-            on_reply,
+            unthreaded: unthreaded.clone(),
         };
-        if ledger.position.as_ref() != Some(&position) {
+        position.unthreaded.sort();
+        let moved = ledger.position.as_ref() != Some(&position);
+        if moved {
             // Read here or elsewhere: what was unread in the room's own
             // timeline is to be found again; the threads go by their own
             // receipts.
@@ -810,7 +812,9 @@ impl Book {
             ledger.position = Some(position);
         }
         let complete = on_reply.is_some() || look.stop != Stop::Held;
-        let exact = complete || look.met_exact;
+        // The newest event of the last exact count stands for what came
+        // before it only for the receipts it was counted with.
+        let exact = complete || (look.met_exact && !moved);
 
         // The room's own timeline after the position.
         let mut found: Vec<Counted> = Vec::new();
