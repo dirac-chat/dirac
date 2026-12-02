@@ -196,6 +196,25 @@ fn qr_code(qr: &QrVerification) -> Option<QrCode> {
     })
 }
 
+/// Whether what this device knows of a user's verification is shown before
+/// the homeserver is asked: when it takes back a "verified" that is shown.
+fn shows_at_once(last: Option<&UserVerification>, known: &UserVerification) -> bool {
+    !known.verified && last.is_some_and(|last| last.verified)
+}
+
+/// What is shown of a user's verification once the homeserver was asked:
+/// its answer, or what this device knows when it could not be asked, so that
+/// a failed refresh never leaves "verified" standing.
+fn after_refresh(known: UserVerification, fetched: Result<UserVerification>) -> UserVerification {
+    match fetched {
+        Ok(fetched) => fetched,
+        Err(error) => {
+            tracing::debug!(error = %error.message, "could not fetch the user's keys");
+            known
+        }
+    }
+}
+
 /// Whether the account vouches for a user it just verified, read back from
 /// the homeserver: the SDK uploads its signature on their identity but keeps
 /// its copy of the identity as it was until the next key query, which nothing
@@ -1142,6 +1161,7 @@ impl Active {
     ) -> Result<()> {
         let user_id = self.other_user(&params.user_id)?;
         let own = self.user_id.clone();
+        let followed = user_id.clone();
         let identities = self
             .client
             .encryption()
@@ -1152,7 +1172,7 @@ impl Active {
             })?
             .filter(move |update| {
                 let touched = |id| update.new.contains_key(id) || update.changed.contains_key(id);
-                future::ready(touched(&user_id) || touched(&own))
+                future::ready(touched(&followed) || touched(&own))
             })
             .map(|_| ());
         let done = stream::unfold(
@@ -1169,17 +1189,26 @@ impl Active {
         .filter(|done| future::ready(*done))
         .map(|_| ());
         let mut changes = stream::select(boxed(identities), boxed(done));
-        let mut last = None;
-        loop {
-            let value = self
-                .user_verification(UserParams {
-                    user_id: params.user_id.clone(),
-                })
-                .await?;
+        let mut last: Option<UserVerification> = None;
+        let show = |last: &mut Option<UserVerification>, value: UserVerification| {
             if last.as_ref() != Some(&value) {
                 emitter.snap(&value);
-                last = Some(value);
+                *last = Some(value);
             }
+        };
+        loop {
+            let known = self.known_user_verification(&user_id).await?;
+            let value = if known.verified {
+                known
+            } else {
+                // A verification taken back shows at once, before the
+                // homeserver is asked.
+                if shows_at_once(last.as_ref(), &known) {
+                    show(&mut last, known.clone());
+                }
+                after_refresh(known, self.fetched_user_verification(&user_id).await)
+            };
+            show(&mut last, value);
             if changes.next().await.is_none() {
                 return Ok(());
             }
@@ -1189,22 +1218,40 @@ impl Active {
     /// Whether the account vouches for a user's identity.
     pub(super) async fn user_verification(&self, params: UserParams) -> Result<UserVerification> {
         let user_id = self.other_user(&params.user_id)?;
-        let encryption = self.client.encryption();
-        let known = encryption
-            .get_user_identity(&user_id)
+        let known = self.known_user_verification(&user_id).await?;
+        if known.verified {
+            return Ok(known);
+        }
+        self.fetched_user_verification(&user_id).await
+    }
+
+    /// Whether the account vouches for a user's identity, as this device
+    /// knows it.
+    async fn known_user_verification(&self, user_id: &UserId) -> Result<UserVerification> {
+        let known = self
+            .client
+            .encryption()
+            .get_user_identity(user_id)
             .await
             .map_err(|error| {
                 BackendError::internal(format!("reading the user's identity: {error}"))
             })?;
-        // The signature a verification puts on the user's identity is read
-        // back from the homeserver: until then the identity looks unverified.
-        let identity = match known {
-            Some(identity) if identity.is_verified() => Some(identity),
-            _ => encryption
-                .request_user_identity(&user_id)
-                .await
-                .context("fetching the user's keys")?,
-        };
+        Ok(UserVerification {
+            has_identity: known.is_some(),
+            verified: known.is_some_and(|identity| identity.is_verified()),
+        })
+    }
+
+    /// Whether the account vouches for a user's identity, as the homeserver
+    /// has it: the signature a verification puts on the identity is read back
+    /// from there, and until then the identity looks unverified.
+    async fn fetched_user_verification(&self, user_id: &UserId) -> Result<UserVerification> {
+        let identity = self
+            .client
+            .encryption()
+            .request_user_identity(user_id)
+            .await
+            .context("fetching the user's keys")?;
         Ok(UserVerification {
             has_identity: identity.is_some(),
             verified: identity.is_some_and(|identity| identity.is_verified()),
@@ -1286,6 +1333,37 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn vouches(verified: bool) -> UserVerification {
+        UserVerification {
+            has_identity: true,
+            verified,
+        }
+    }
+
+    #[test]
+    fn a_verification_taken_back_shows_before_the_homeserver_is_asked() {
+        assert!(shows_at_once(Some(&vouches(true)), &vouches(false)));
+        // Nothing to take back: the homeserver's answer comes first.
+        assert!(!shows_at_once(None, &vouches(false)));
+        assert!(!shows_at_once(Some(&vouches(false)), &vouches(false)));
+        assert!(!shows_at_once(Some(&vouches(true)), &vouches(true)));
+    }
+
+    #[test]
+    fn a_failed_refresh_leaves_what_the_device_knows() {
+        let failed = Err(BackendError::internal("offline"));
+        assert_eq!(after_refresh(vouches(false), failed), vouches(false));
+        assert_eq!(
+            after_refresh(vouches(false), Ok(vouches(true))),
+            vouches(true)
+        );
+        let gone = UserVerification {
+            has_identity: false,
+            verified: false,
+        };
+        assert_eq!(after_refresh(vouches(false), Ok(gone.clone())), gone);
+    }
 
     fn event(value: serde_json::Value) -> AnySyncMessageLikeEvent {
         Raw::new(&value)

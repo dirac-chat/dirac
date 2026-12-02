@@ -1,8 +1,9 @@
 import React, { useCallback } from 'react';
 import { Chip, Icon, Icons, Spinner, Text } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamStatus, useStreamValue } from '../../../backend/hooks';
 import { hasCamera } from '../../features/verification/qr';
+import { vouchShown } from './vouch';
 
 /**
  * Whether the account vouches for a user, and a way to verify them: the
@@ -14,6 +15,8 @@ export function VerifyChip({ userId }: { userId: string }) {
   const account = useAccount();
   const command = useCommand();
   const state = useStreamValue('userVerification', { userId }, account);
+  const status = useStreamStatus('userVerification', { userId }, account);
+  const shown = vouchShown(state, status);
 
   const [askState, ask] = useAsyncCallback(
     useCallback(
@@ -23,8 +26,8 @@ export function VerifyChip({ userId }: { userId: string }) {
   );
   const asking = askState.status === AsyncStatus.Loading;
 
-  if (!state?.hasIdentity) return null;
-  if (state.verified) {
+  if (!shown) return null;
+  if (shown === 'verified') {
     return (
       <Chip
         variant="Success"
