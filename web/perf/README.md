@@ -23,7 +23,7 @@ localStorage.removeItem('dirac_perf');
 localStorage.removeItem('dirac_perf_salt');
 ```
 
-Logging out clears `localStorage`, which also removes the flag, the log and the salt.
+Logging out of the last signed-in account clears `localStorage`, which also removes the flag, the log and the salt. Logging out of one account while another stays signed in keeps them.
 
 ### What it records
 
@@ -134,7 +134,7 @@ General options:
 | Option | Meaning |
 | --- | --- |
 | `--url <origin>` | where the app is served; default `http://localhost:8080` |
-| `--session <key>` | the `sessions.json` entry the browser signs in as (default `client`) |
+| `--session <key>` | the `sessions.json` entry whose browser profile the run uses (default `client`); see the note on signing in below |
 | `--label <name>` | label in the output file names; default is the command name |
 | `--cpuprofile` | also record a CPU profile (`.cpuprofile`) |
 | `--trace` | also record a browser timeline trace (`.trace.json`) |
@@ -233,4 +233,4 @@ Query plans can differ between the WebAssembly build and native SQLite, so a res
 
 ## SDK console logging
 
-Console output from matrix-js-sdk, which the parts of the client not yet moved to the backend still load, costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out removes the override.
+Console output from matrix-js-sdk, which the parts of the client not yet moved to the backend still load, costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out of the last signed-in account removes the override.
