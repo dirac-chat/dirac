@@ -87,6 +87,9 @@ export class WebTransport implements Transport {
 
   private closed = false;
 
+  /** Whether this tab is in a call: see `hold`. */
+  private holding = false;
+
   constructor(options: WebTransportOptions = {}) {
     this.options = options;
     this.onMessage = () => undefined;
@@ -229,9 +232,23 @@ export class WebTransport implements Transport {
     }
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
-    this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD }));
+    this.lockHeld.then(() => {
+      port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
+      if (this.holding) port.postMessage({ t: 'hold' });
+    });
     this.ports.set(worker, port);
     return port;
+  }
+
+  /**
+   * Asks every worker of this tab to keep running while it is in a call,
+   * also when a newer build of the app starts in another tab, or lets them
+   * go again. A worker stops for the newer build once no tab holds it.
+   */
+  hold(holding: boolean): void {
+    if (this.closed || this.holding === holding) return;
+    this.holding = holding;
+    this.ports.forEach((port) => port.postMessage({ t: holding ? 'hold' : 'release' }));
   }
 
   /**

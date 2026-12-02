@@ -62,11 +62,24 @@ let releaseLock: (() => void) | undefined;
 const giveUpLock = new AbortController();
 
 /**
- * A newer build of the app runs, or is about to: this worker stops for it,
- * and its tabs are told to reload.
+ * Tabs that are in a call. A worker does not stop for a newer build while
+ * one is: the call would end. The newer build waits for the lock meanwhile.
  */
-function supersede() {
+const holds = new Set<TabPort>();
+/** A newer build waits for the tabs in a call to let go. */
+let supersedeWaits = false;
+
+/**
+ * A newer build of the app runs, or is about to: this worker stops for it,
+ * and its tabs are told to reload. Unless `now`, it waits while a tab is in
+ * a call.
+ */
+function supersede(now = false) {
   if (failure?.t === 'updated') return;
+  if (!now && holds.size > 0) {
+    supersedeWaits = true;
+    return;
+  }
   failure = { t: 'updated' };
   tellTabs(failure);
   giveUpLock.abort();
@@ -77,6 +90,15 @@ function supersede() {
     .finally(() => releaseLock?.());
   early.splice(0).forEach((start) => start());
 }
+
+/** A tab left its call, or is gone. */
+const release = (port: TabPort) => {
+  holds.delete(port);
+  if (supersedeWaits && holds.size === 0) {
+    supersedeWaits = false;
+    supersede();
+  }
+};
 
 const attach = (port: TabPort) => {
   const id = nextId;
@@ -124,10 +146,19 @@ const attach = (port: TabPort) => {
       scope.navigator.locks?.request(message.lock, () => {
         ports.delete(port);
         backend?.disconnect(id);
+        release(port);
       });
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) supersede();
+      return;
+    }
+    if (message?.t === 'hold') {
+      holds.add(port);
+      return;
+    }
+    if (message?.t === 'release') {
+      release(port);
       return;
     }
     if (connected) handle(message);
@@ -172,7 +203,8 @@ const announce = () => {
   versions?.postMessage(versionMessage());
 };
 // The stores this worker had open were upgraded by a newer build.
-scope.addEventListener('dirac-store-upgraded', () => supersede());
+// They are closed already: the worker cannot wait for a call to end.
+scope.addEventListener('dirac-store-upgraded', () => supersede(true));
 
 const run = async () => {
   if (failure !== undefined) return;

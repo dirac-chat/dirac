@@ -81,6 +81,15 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
   );
 
+  // A newer version of the app, opened in another tab during a call, waits
+  // for the call to end before it takes over from this one.
+  const inCall = callEmbed !== undefined;
+  useEffect(() => {
+    if (!inCall) return undefined;
+    client.hold(true);
+    return () => client.hold(false);
+  }, [client, inCall]);
+
   // A call that ends, however it ends, is no longer retried.
   useEffect(() => {
     if (!callEmbed) callRetry.cancel();

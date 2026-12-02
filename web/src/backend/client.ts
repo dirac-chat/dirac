@@ -29,6 +29,12 @@ export interface Transport {
    * new transport.
    */
   close?(): void;
+  /**
+   * Keeps the backend running while this window is in a call, or lets it go
+   * again: a newer version of the app, opened meanwhile, waits for the call
+   * to end instead of stopping it.
+   */
+  hold?(holding: boolean): void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -115,6 +121,11 @@ export class BackendClient {
   private readonly eventListeners = new Set<(event: BackendEvent) => void>();
 
   private readonly transport: Transport;
+
+  /** See `Transport.hold`. */
+  hold(holding: boolean): void {
+    this.transport.hold?.(holding);
+  }
 
   constructor(transport: Transport) {
     this.transport = transport;
