@@ -222,22 +222,44 @@ fn after_refresh(known: UserVerification, fetched: Result<UserVerification>) -> 
 /// `userVerification` does, sees it verified. `None` when it vouches, or why
 /// it does not.
 async fn vouches_for(active: Weak<Active>, user_id: &UserId) -> Option<DeviceOnly> {
-    let client = active.upgrade()?.client.clone();
+    let Some(client) = active.upgrade().map(|active| active.client.clone()) else {
+        return Some(DeviceOnly::NotSigned);
+    };
     let encryption = client.encryption();
-    // Without its private key for other users, the account signed nothing.
-    if !encryption
+    let read_back = || async {
+        match encryption.request_user_identity(user_id).await {
+            Ok(identity) => identity.is_some_and(|identity| identity.is_verified()),
+            Err(error) => {
+                tracing::debug!(%error, "could not read the identity back");
+                false
+            }
+        }
+    };
+    // The account may have vouched for them already, from another device.
+    if read_back().await {
+        return None;
+    }
+    // This device signs other users only with the account's key for it, and
+    // only once it trusts the account's identity: keys it made itself that
+    // never became the account's sign nothing.
+    let Some(own) = client.user_id() else {
+        return Some(DeviceOnly::NoUserSigningKey);
+    };
+    let trusted = matches!(
+        encryption.get_user_identity(own).await,
+        Ok(Some(identity)) if identity.is_verified()
+    );
+    let has_key = encryption
         .cross_signing_status()
         .await
-        .is_some_and(|status| status.has_user_signing)
-    {
+        .is_some_and(|status| status.has_user_signing);
+    if !trusted || !has_key {
         return Some(DeviceOnly::NoUserSigningKey);
     }
     for wait in READ_BACK {
         sleep(wait).await;
-        match encryption.request_user_identity(user_id).await {
-            Ok(Some(identity)) if identity.is_verified() => return None,
-            Ok(_) => {}
-            Err(error) => tracing::debug!(%error, "could not read the identity back"),
+        if read_back().await {
+            return None;
         }
     }
     Some(DeviceOnly::NotSigned)

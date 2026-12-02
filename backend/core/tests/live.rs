@@ -543,8 +543,8 @@ async fn two_accounts_talk_and_survive_a_restart() {
 
     hold_the_identity(&mut ui, &alice, &accounts[0].password).await;
     hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
-    users_verify_each_other(&mut ui, &alice, &bob).await;
     an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
+    users_verify_each_other(&mut ui, &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -757,9 +757,10 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     ui.unsubscribe(bob_vouches);
 }
 
-/// A new device of Alice's, not verified itself, verifies Bob. Bob's device
-/// is verified, but the device does not hold the account's key for vouching
-/// for other users: the dialog says so, and not that Bob is verified.
+/// A new device of Alice's, not verified itself, verifies Bob, whom Alice's
+/// account does not vouch for yet. Bob's device is verified, but the device
+/// does not hold the account's key for vouching for other users: the dialog
+/// says so, and not that Bob is verified.
 async fn an_unverified_device_verifies_a_user(
     ui: &mut Ui,
     homeserver: &str,
@@ -849,9 +850,10 @@ async fn an_unverified_device_verifies_a_user(
         .await;
     assert_eq!(ended["phase"], "deviceOnly", "{ended}");
     assert_eq!(ended["deviceOnly"], "noUserSigningKey", "{ended}");
-    // Bob's account vouched for Alice already.
-    ui.wait(bob_flow, "Bob to be done", |r| {
-        (r.value["phase"] == "done").then_some(())
+    // Bob's side ends too, vouching for Alice's identity if the new device
+    // named it.
+    ui.wait(bob_flow, "Bob's side to end", |r| {
+        matches!(r.value["phase"].as_str(), Some("done" | "deviceOnly")).then_some(())
     })
     .await;
     ui.unsubscribe(bob_flow);
