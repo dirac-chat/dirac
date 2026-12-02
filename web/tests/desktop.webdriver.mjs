@@ -28,6 +28,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { HIDE_SECRETS, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -997,7 +998,7 @@ const run = async () => {
     { ...PATIENCE, what: 'the recovery key saved' }
   );
   assert.match(recoverySaved, /^recovery-key \(\d+\)\.txt$/);
-  assert.equal(readFileSync(join(downloads, recoverySaved), 'utf8'), recoveryKey);
+  sameSecret(readFileSync(join(downloads, recoverySaved), 'utf8'), recoveryKey, 'the saved key');
   await clickText('[data-testid="recovery-dialog"] button', 'I Have Saved It');
   await eventually(
     () => js(`return document.querySelector('[data-testid="recovery-dialog"]') ? null : true`),
@@ -1044,6 +1045,7 @@ try {
   await run();
   console.log('desktop app: ok');
 } catch (error) {
+  await js(HIDE_SECRETS).catch(() => undefined);
   await shot('failure').catch(() => undefined);
   const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
   const videos = await js(

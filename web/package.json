@@ -11,7 +11,7 @@
     "start": "vite",
     "build": "vite build",
     "postinstall": "patch-package",
-    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test": "tsx --test \"src/**/*.test.ts\" \"tests/support/*.test.mjs\"",
     "test:emoji-usage": "tsx --test src/app/plugins/emoji-usage.test.ts src/app/hooks/useRecentEmoji.test.ts",
     "test:emoji-usage:browser": "node tests/emoji-usage.browser.mjs",
     "test:message-index": "tsx --test src/app/features/message-index/*.test.ts",

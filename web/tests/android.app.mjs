@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { HIDE_SECRETS, sameSecret, secretMatches } from './support/secrets.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -1046,7 +1047,7 @@ const run = async () => {
   await setup.getByTestId('recovery-key').waitFor(PATIENCE);
   await setup.getByText('Show', { exact: true }).click(PATIENCE);
   const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
-  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
   const keyBefore = await onDevice('recovery-key');
   // The dialog goes on only once the key is kept: not at first, and not
   // when the picker is closed without saving.
@@ -1063,7 +1064,7 @@ const run = async () => {
   await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
   const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
-  assert.equal(await readOnDevice(keySaved.path), recoveryKey);
+  sameSecret(await readOnDevice(keySaved.path), recoveryKey, 'the saved key');
   await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
   await setup.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -1250,6 +1251,7 @@ try {
       : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
   );
 } catch (error) {
+  await page.evaluate(HIDE_SECRETS).catch(() => undefined);
   await shot('failure').catch(() => undefined);
   console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
   throw error;
