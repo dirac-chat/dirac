@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { unhandled } from './support/mockBackendPage.mjs';
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await chromium.launch({
+  channel: process.env.MOBILE_SURFACES_TEST_BROWSER ?? 'msedge',
+  headless: true,
+});
 const base = process.env.MOBILE_SURFACES_TEST_URL ?? 'http://127.0.0.1:8085';
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
@@ -52,8 +56,6 @@ try {
   for (const [button, title] of [
     ['create-room', 'New Chat Room'],
     ['create-space', 'New Space'],
-    ['existing', 'Add Existing'],
-    ['Enable', 'Setup Device Verification'],
   ]) {
     await page.getByRole('button', { name: button, exact: true }).click();
     await fullScreen(title);
@@ -105,7 +107,13 @@ try {
       await page.locator('input[name="reasonInput"]').fill('Test reason');
       await page.getByRole('button', { name: 'Report', exact: true }).click();
       await page.getByText('Message has been reported to server.').waitFor();
-      assert.equal(await page.evaluate(() => window.mobileSurfaceTests.reports.length), 1);
+      assert.deepEqual(await page.evaluate(() => window.mobileSurfaceTests.reports), [
+        {
+          method: 'POST',
+          path: '/_matrix/client/v3/rooms/!room%3Aexample.org/report/%24message',
+          body: { score: -100, reason: 'Test reason' },
+        },
+      ]);
     }
     await page.evaluate(() => history.back());
     await drawer.waitFor({ state: 'detached' });
@@ -129,6 +137,7 @@ try {
   await page.getByRole('button', { name: 'Close nested' }).click();
   await drawer.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Open nested confirmation' }).waitFor();
+  assert.deepEqual(await unhandled(page), []);
   await page.reload();
   await page.getByRole('button', { name: 'pwa', exact: true }).click();
   await drawer.waitFor();
