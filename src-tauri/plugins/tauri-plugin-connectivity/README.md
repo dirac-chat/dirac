@@ -4,8 +4,9 @@ First-party plugin (written for dirac, not vendored from upstream). It answers
 one question — **is the network the device is currently using a metered one?** —
 and pushes an event whenever that answer changes.
 
-This is groundwork for a future "auto-load media only on unmetered networks"
-setting. The plugin deliberately knows nothing about that setting.
+It backs the "Wi-Fi only" choice for loading media automatically, which only
+the Android app offers (`web/src/app/utils/connectivity.ts` is the bridge). The
+plugin deliberately knows nothing about that setting.
 
 ## Surface
 
