@@ -1242,8 +1242,16 @@ try {
   console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
   throw error;
 } finally {
-  await phone.close().catch(() => undefined);
+  // Closing the device connection can hang after a run, which would hold the
+  // emulator until the run's time is up: give it a few seconds, then leave.
+  await Promise.race([
+    phone.close().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, 10_000).unref();
+    }),
+  ]);
   await removeAuthority().catch((error) => {
     console.error(`the test authority is still on the device: ${error.message}`);
   });
 }
+process.exit(process.exitCode ?? 0);
