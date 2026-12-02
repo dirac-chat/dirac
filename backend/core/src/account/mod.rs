@@ -778,12 +778,10 @@ impl Inner {
                 reply::<CryptoExportKeys>(self.active().await?.export_keys(p, &self.host).await?)
             }
             Request::CryptoImportKeys(p) => {
-                let file = match &p.file {
-                    Some(file) => Some(self.host.take_file(&file.id).await.ok_or_else(|| {
+                let file =
+                    self.host.take_file(&p.file.id).await.ok_or_else(|| {
                         BackendError::not_found("the host does not have this file")
-                    })?),
-                    None => None,
-                };
+                    })?;
                 reply::<CryptoImportKeys>(
                     self.active()
                         .await?

@@ -53,11 +53,12 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Err("this host cannot open a browser".to_owned())
     }
 
-    /// Saves a file where the user picks in the system's Save dialog,
-    /// suggesting `name`. `Ok(false)` when the user closed the dialog. Only
-    /// hosts that offer `saveDialog` can.
-    async fn save_file(&self, _name: &str, _data: Vec<u8>) -> Result<bool, String> {
-        Err("this host has no Save dialog".to_owned())
+    /// Leaves a file the backend made for the UI (a key export) in the file
+    /// `id` the host reserved for it, for the host to save where the user
+    /// picks: the UI never holds it. Fails when the host reserved no such
+    /// file, or filled it already. Only the apps reserve files.
+    async fn fill_file(&self, _id: &str, _data: Vec<u8>) -> Result<(), String> {
+        Err("this host keeps no files for the UI".to_owned())
     }
 
     /// Whether the host runs the key derivation of room key exports, the
@@ -101,7 +102,7 @@ pub mod native {
     //! A host that keeps everything under one directory.
 
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         path::PathBuf,
         sync::{Arc, Mutex},
         time::{Duration, Instant},
@@ -123,18 +124,14 @@ pub mod native {
     /// Opens an address in the system's browser.
     pub type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
-    /// Saves a file where the user picks in the system's Save dialog, given
-    /// the name to suggest and the content: `Ok(false)` when the user closed
-    /// the dialog. It may block until the user has picked.
-    pub type Saver = Arc<dyn Fn(String, Vec<u8>) -> Result<bool, String> + Send + Sync>;
-
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
         proxy: Option<String>,
         opener: Option<Opener>,
-        saver: Option<Saver>,
         files: Mutex<HashMap<String, Staged>>,
+        /// Files reserved for the backend to fill (`fill_file`).
+        reserved: Mutex<HashSet<String>>,
     }
 
     impl DirHost {
@@ -144,8 +141,8 @@ pub mod native {
                 device_name: device_name.into(),
                 proxy: None,
                 opener: None,
-                saver: None,
                 files: Mutex::new(HashMap::new()),
+                reserved: Mutex::new(HashSet::new()),
             }
         }
 
@@ -153,13 +150,6 @@ pub mod native {
         /// single sign-on through a loopback address available.
         pub fn with_opener(mut self, opener: Opener) -> Self {
             self.opener = Some(opener);
-            self
-        }
-
-        /// Saves files where the user picks this way, which makes the
-        /// `saveDialog` capability available.
-        pub fn with_saver(mut self, saver: Saver) -> Self {
-            self.saver = Some(saver);
             self
         }
 
@@ -175,6 +165,13 @@ pub mod native {
                 .lock()
                 .unwrap()
                 .insert(id.into(), Staged::Bytes(data));
+        }
+
+        /// Reserves the file `id` for the backend to fill once
+        /// (`Host::fill_file`). Taking it, filled or not, ends the
+        /// reservation.
+        pub fn reserve_file(&self, id: impl Into<String>) {
+            self.reserved.lock().unwrap().insert(id.into());
         }
 
         /// Hands the host a file on disk for a command to name by `id`. It
@@ -224,9 +221,6 @@ pub mod native {
             let mut capabilities = vec![Capability::MediaCache];
             if self.opener.is_some() {
                 capabilities.push(Capability::SsoLoopback);
-            }
-            if self.saver.is_some() {
-                capabilities.push(Capability::SaveDialog);
             }
             capabilities
         }
@@ -291,6 +285,7 @@ pub mod native {
         }
 
         async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
+            self.reserved.lock().unwrap().remove(id);
             let staged = self.files.lock().unwrap().remove(id)?;
             match staged {
                 Staged::Bytes(data) => Some(data),
@@ -309,15 +304,18 @@ pub mod native {
             self.proxy.clone()
         }
 
-        async fn save_file(&self, name: &str, data: Vec<u8>) -> Result<bool, String> {
-            let Some(save) = self.saver.clone() else {
-                return Err("this host has no Save dialog".to_owned());
-            };
-            let name = name.to_owned();
-            // The dialog waits for the user, off the async runtime.
-            tokio::task::spawn_blocking(move || save(name, data))
-                .await
-                .map_err(|error| error.to_string())?
+        async fn fill_file(&self, id: &str, data: Vec<u8>) -> Result<(), String> {
+            // The reservation goes as the file comes, both under its lock:
+            // a file is filled once, and only one that was reserved.
+            let mut reserved = self.reserved.lock().unwrap();
+            if !reserved.remove(id) {
+                return Err(format!("no file {id} was reserved"));
+            }
+            self.files
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), Staged::Bytes(data));
+            Ok(())
         }
 
         fn open_url(&self, url: &str) -> Result<(), String> {
@@ -358,6 +356,36 @@ pub mod native {
             assert_eq!(deleted, Ok(()));
             assert!(!stores.join("slot").exists());
             fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    mod reserved {
+        use super::{DirHost, Host};
+
+        /// The backend fills only a file the host reserved, once, and the
+        /// file is gone once taken.
+        #[tokio::test]
+        async fn only_a_reserved_file_is_filled_once() {
+            let root = std::env::temp_dir().join("dirac-host-reserved-test");
+            let host = DirHost::new(&root, "Dirac test");
+            assert!(host.fill_file("export", b"keys".to_vec()).await.is_err());
+            assert_eq!(host.take_file("export").await, None);
+
+            host.reserve_file("export");
+            host.fill_file("export", b"keys".to_vec()).await.unwrap();
+            assert!(
+                host.fill_file("export", b"other".to_vec()).await.is_err(),
+                "a file is filled once"
+            );
+            assert_eq!(host.take_file("export").await, Some(b"keys".to_vec()));
+            assert_eq!(host.take_file("export").await, None, "taken once");
+
+            // Taking a reserved file that was never filled ends the
+            // reservation too.
+            host.reserve_file("unused");
+            assert_eq!(host.take_file("unused").await, None);
+            assert!(host.fill_file("unused", b"keys".to_vec()).await.is_err());
         }
     }
 }

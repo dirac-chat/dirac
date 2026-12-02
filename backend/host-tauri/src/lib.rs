@@ -23,11 +23,13 @@
 //! backend answers from the account's media cache or its homeserver.
 //!
 //! Files are saved to disk by `begin_download`, `download`, `save` and
-//! `cancel_save` ([`save`]): the page names what to save, never where.
+//! `cancel_save` ([`save`]): the page names what to save, never where. A
+//! file the backend makes for the user (a key export) goes into a file the
+//! page reserved with `reserve_file`, which `save` then writes: the page
+//! never holds it.
 
 mod media;
 mod save;
-mod saver;
 
 use std::{
     collections::HashMap,
@@ -202,6 +204,15 @@ impl HostState {
         dirac_core::host::Host::take_file(self.host.as_ref(), id)
             .await
             .ok_or_else(|| format!("no file {id} was staged"))
+    }
+
+    /// Reserves a file for the backend to fill, which only the window
+    /// connection `owner` may save, and which goes with that connection.
+    fn reserve_file(&self, owner: save::Owner) -> FileRef {
+        let id = self.file_id();
+        self.staged.lock().unwrap().insert(id.clone(), owner);
+        self.host.reserve_file(id.clone());
+        FileRef { id }
     }
 
     /// Forgets the files a window had not finished sending.
@@ -400,6 +411,18 @@ async fn stage<R: Runtime>(
     )
 }
 
+/// Reserves a file for the backend to fill with what it makes for the user
+/// (`crypto.exportKeys` with `into`), for this page alone to `save` as
+/// `staged`. The page never holds what the backend puts there. A reload or
+/// the window's end drops it, filled or not.
+#[tauri::command]
+fn reserve_file<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+) -> Result<FileRef, String> {
+    Ok(state.reserve_file(state.owner(webview.label())?))
+}
+
 /// Makes a handle to download the attachment at `src`, a `dirac-media`
 /// address, with: good for this page and the account's current session
 /// only, and for one download and save. `size` is the size the event gives,
@@ -529,6 +552,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             connect,
             send,
             stage,
+            reserve_file,
             begin_download,
             download,
             save,
@@ -586,13 +610,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                         .opener()
                         .open_url(url, None::<&str>)
                         .map_err(|error| error.to_string())
-                }))
-                .with_saver({
-                    // A key export goes where the user picks in the Save
-                    // dialog, which the backend opens itself.
-                    let app = app.clone();
-                    Arc::new(move |name: String, data: Vec<u8>| saver::save(&app, &name, &data))
-                });
+                }));
             // Downloads wait in the cache until they are saved.
             let downloads = app.path().app_cache_dir()?.join("downloads");
             // Android's share target copies what is shared to the app here

@@ -125,8 +125,7 @@ impl fmt::Debug for ExportKeysParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExportKeysParams")
             .field("passphrase", &HIDDEN)
-            .field("path", &self.path)
-            .field("save_as", &self.save_as)
+            .field("into", &self.into)
             .finish()
     }
 }
@@ -135,7 +134,6 @@ impl fmt::Debug for ExportedKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExportedKeys")
             .field("data", &hidden(&self.data))
-            .field("saved", &self.saved)
             .finish()
     }
 }
@@ -145,7 +143,6 @@ impl fmt::Debug for ImportKeysParams {
         f.debug_struct("ImportKeysParams")
             .field("passphrase", &HIDDEN)
             .field("file", &self.file)
-            .field("path", &self.path)
             .finish()
     }
 }
@@ -348,23 +345,20 @@ mod tests {
                 "{:?}",
                 ExportKeysParams {
                     passphrase: secret.into(),
-                    path: None,
-                    save_as: None,
+                    into: None,
                 }
             ),
             format!(
                 "{:?}",
                 ExportedKeys {
                     data: Some(secret.into()),
-                    saved: None,
                 }
             ),
             format!(
                 "{:?}",
                 ImportKeysParams {
                     passphrase: secret.into(),
-                    file: None,
-                    path: None,
+                    file: crate::media::FileRef { id: "keys".into() },
                 }
             ),
             format!("{:?}", Down::ok(3, json!({ "recoveryKey": secret }))),

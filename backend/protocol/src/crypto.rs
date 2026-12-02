@@ -57,32 +57,24 @@ pub struct ResetIdentityParams {
 pub struct ExportKeysParams {
     /// Protects the export; importing it asks for it again.
     pub passphrase: String,
-    /// Where to write the export, on hosts with a file system. Without it the
-    /// export comes back in the reply.
+    /// Leave the export in this file instead of the reply: one the apps
+    /// reserved for the page (`reserve_file` of `backend/host-tauri`), which
+    /// their `save` then writes where the user picks. The export never
+    /// reaches the UI then. Fails `notFound` when the host reserved no such
+    /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub path: Option<String>,
-    /// Save the export where the user picks in the system's Save dialog,
-    /// suggesting this file name, on hosts that offer `saveDialog`. The
-    /// export never reaches the UI then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub save_as: Option<String>,
+    pub into: Option<FileRef>,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportedKeys {
-    /// The export, when no path was given: the text of a key export file,
-    /// in the format every Matrix client reads.
+    /// The export, without `into`: the text of a key export file, in the
+    /// format every Matrix client reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub data: Option<String>,
-    /// With `saveAs`: whether the export was saved, or the user closed the
-    /// Save dialog.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub saved: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]
@@ -91,13 +83,7 @@ pub struct ImportKeysParams {
     /// The passphrase the export was made with.
     pub passphrase: String,
     /// The key export file, handed to the host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub file: Option<FileRef>,
-    /// The key export file, on hosts with a file system.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub path: Option<String>,
+    pub file: FileRef,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

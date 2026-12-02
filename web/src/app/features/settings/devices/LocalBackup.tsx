@@ -8,9 +8,9 @@ import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { saveFile } from '../../../utils/desktop';
+import { isTauriApp, saveFile } from '../../../utils/desktop';
+import { nativeSaveMade } from '../../../utils/nativeSave';
 import { useAccount, useBackend, useCommand } from '../../../../backend/hooks';
-import { useAppBackend } from '../../../components/BackendLoader';
 import { BackendError } from '../../../../backend/client';
 import { ImportedKeys } from '../../../../backend/protocol.gen';
 
@@ -28,21 +28,19 @@ const EXPORT_NAME = 'dirac-keys.txt';
 
 function ExportKeys() {
   const command = useCommand();
-  const { capabilities } = useAppBackend();
   const alive = useAlive();
-  // The desktop and Android apps write the export themselves, where the user
-  // picks in the Save dialog; the page never holds it.
-  const nativeSave = capabilities.includes('saveDialog');
 
   const [exportState, exportKeys] = useAsyncCallback<boolean, unknown, [string]>(
     useCallback(
       async (passphrase) => {
-        if (nativeSave) {
-          const { saved } = await command('crypto.exportKeys', {
-            passphrase,
-            saveAs: EXPORT_NAME,
-          });
-          return saved === true;
+        // The desktop and Android apps save the export where the user picks
+        // without the page ever holding it.
+        if (isTauriApp()) {
+          const saved = await nativeSaveMade(
+            (into) => command('crypto.exportKeys', { passphrase, into }),
+            EXPORT_NAME
+          );
+          return saved === 'saved';
         }
         const { data } = await command('crypto.exportKeys', { passphrase });
         if (data === undefined) throw new Error('Unexpected Error! The export is missing.');
@@ -52,7 +50,7 @@ function ExportKeys() {
         });
         return saveFile(blob, EXPORT_NAME, { secret: true });
       },
-      [command, nativeSave]
+      [command]
     )
   );
 
@@ -137,7 +135,7 @@ function ExportKeys() {
             </Text>
           </Button>
         </Box>
-        {nativeSave && exportState.status === AsyncStatus.Success && exportState.data && (
+        {isTauriApp() && exportState.status === AsyncStatus.Success && exportState.data && (
           <Text size="T200" data-testid="keys-exported">
             Saved.
           </Text>

@@ -5730,28 +5730,12 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     let account = &accounts[7];
     const PASSPHRASE: &str = "copper kettle on the porch";
 
-    // One device writes in an encrypted room and exports its keys: to a
-    // file, into the reply as the web does, and where the user picks in the
-    // Save dialog as the apps do. Its "dialog" is closed the first time.
+    // One device writes in an encrypted room and exports its keys: into the
+    // reply as the web does, and into a file the host reserved, as the apps
+    // do before they save it where the user picks.
     let first_dir = data_dir("export-first");
-    let saved_path = first_dir.join("saved-keys.txt");
-    let picks = Arc::new(std::sync::Mutex::new(vec![None, Some(saved_path.clone())]));
-    let suggested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let first_host = {
-        let suggested = suggested.clone();
-        DirHost::new(&first_dir, "Dirac test").with_saver(Arc::new(
-            move |name: String, data: Vec<u8>| {
-                suggested.lock().unwrap().push(name);
-                match picks.lock().unwrap().remove(0) {
-                    None => Ok(false),
-                    Some(path) => std::fs::write(path, data)
-                        .map(|()| true)
-                        .map_err(|error| error.to_string()),
-                }
-            },
-        ))
-    };
-    let first_backend = Backend::start(Arc::new(first_host))
+    let first_host = Arc::new(DirHost::new(&first_dir, "Dirac test"));
+    let first_backend = Backend::start(first_host.clone())
         .await
         .expect("backend starts");
     let mut first = Ui::connect(&first_backend);
@@ -5763,67 +5747,44 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             Some(&heidi),
             ExportKeysParams {
                 passphrase: String::new(),
-                path: None,
-                save_as: None,
+                into: None,
             },
         )
         .await
         .expect_err("an export without a passphrase is refused");
     assert_eq!(no_passphrase.code, ErrorCode::BadRequest);
-    let path = first_dir.join("room-keys.txt");
-    let to_file = first
-        .request::<p::CryptoExportKeys>(
-            Some(&heidi),
-            ExportKeysParams {
-                passphrase: PASSPHRASE.to_owned(),
-                path: Some(path.to_string_lossy().into_owned()),
-                save_as: None,
-            },
-        )
-        .await;
-    assert!(to_file.data.is_none());
     const HEADER: &str = "-----BEGIN MEGOLM SESSION DATA-----";
-    let written = std::fs::read_to_string(&path).expect("the export file");
-    assert!(written.starts_with(HEADER), "{written}");
     let exported = first
         .request::<p::CryptoExportKeys>(
             Some(&heidi),
             ExportKeysParams {
                 passphrase: PASSPHRASE.to_owned(),
-                path: None,
-                save_as: None,
+                into: None,
             },
         )
         .await
         .data
         .expect("the export in the reply");
     assert!(exported.starts_with(HEADER), "{exported}");
-    let save_as = || ExportKeysParams {
+    let into = |id: &str| ExportKeysParams {
         passphrase: PASSPHRASE.to_owned(),
-        path: None,
-        save_as: Some("dirac-keys.txt".to_owned()),
+        into: Some(FileRef { id: id.to_owned() }),
     };
-    let dismissed = first
-        .request::<p::CryptoExportKeys>(Some(&heidi), save_as())
+    let unreserved = first
+        .try_request::<p::CryptoExportKeys>(Some(&heidi), into("export"))
+        .await
+        .expect_err("an export into a file nobody reserved is refused");
+    assert_eq!(unreserved.code, ErrorCode::NotFound, "{unreserved:?}");
+    first_host.reserve_file("export");
+    let left = first
+        .request::<p::CryptoExportKeys>(Some(&heidi), into("export"))
         .await;
-    assert_eq!(dismissed.saved, Some(false), "{dismissed:?}");
-    assert!(dismissed.data.is_none());
-    assert!(
-        !saved_path.exists(),
-        "nothing is written when the dialog is closed"
-    );
-    let saved = first
-        .request::<p::CryptoExportKeys>(Some(&heidi), save_as())
-        .await;
-    assert_eq!(saved.saved, Some(true), "{saved:?}");
-    assert!(saved.data.is_none(), "the export never reaches the UI");
-    let saved_export = std::fs::read_to_string(&saved_path).expect("the saved export");
+    assert!(left.data.is_none(), "the export never reaches the UI");
+    let saved_export = dirac_core::host::Host::take_file(first_host.as_ref(), "export")
+        .await
+        .expect("the export in the reserved file");
+    let saved_export = String::from_utf8(saved_export).expect("an export is text");
     assert!(saved_export.starts_with(HEADER), "{saved_export}");
-    assert_eq!(
-        *suggested.lock().unwrap(),
-        ["dirac-keys.txt", "dirac-keys.txt"],
-        "the dialog suggests the name the UI asked for"
-    );
 
     // The first device sets recovery up: a key backup and the secret storage
     // that holds the identity's keys.
@@ -5941,10 +5902,14 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
 
     // A wrong passphrase is the user's mistake; the right one brings the keys
     // in, and the message becomes readable where it stands.
-    let import_from = |passphrase: &str| ImportKeysParams {
-        passphrase: passphrase.to_owned(),
-        file: None,
-        path: Some(saved_path.to_string_lossy().into_owned()),
+    let import_from = |passphrase: &str| {
+        second_host.put_file("saved", saved_export.clone().into_bytes());
+        ImportKeysParams {
+            passphrase: passphrase.to_owned(),
+            file: FileRef {
+                id: "saved".to_owned(),
+            },
+        }
     };
     let refused = second
         .try_request::<p::CryptoImportKeys>(Some(&heidi), import_from("not it"))
@@ -5972,10 +5937,9 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             Some(&heidi),
             ImportKeysParams {
                 passphrase: PASSPHRASE.to_owned(),
-                file: Some(FileRef {
+                file: FileRef {
                     id: "keys".to_owned(),
-                }),
-                path: None,
+                },
             },
         )
         .await;
@@ -5986,10 +5950,9 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             Some(&heidi),
             ImportKeysParams {
                 passphrase: PASSPHRASE.to_owned(),
-                file: Some(FileRef {
+                file: FileRef {
                     id: "notes".to_owned(),
-                }),
-                path: None,
+                },
             },
         )
         .await

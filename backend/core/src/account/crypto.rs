@@ -768,106 +768,46 @@ impl Active {
             return Err(BackendError::bad_request("an export needs a passphrase"));
         }
         let encryption = self.client.encryption();
-        if let Some(name) = params.save_as {
-            let export = if host.derives_key_exports() {
-                encryption
-                    .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
-                    .await
-            } else {
-                encryption
-                    .export_room_keys_to_string(&params.passphrase, |_| true)
-                    .await
-            }
-            .context("exporting the room keys")?;
-            let saved = host
-                .save_file(&name, export.into_bytes())
+        let data = if host.derives_key_exports() {
+            encryption
+                .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
                 .await
-                .map_err(|error| BackendError::internal(format!("saving the export: {error}")))?;
-            return Ok(ExportedKeys {
-                data: None,
-                saved: Some(saved),
-            });
+        } else {
+            encryption
+                .export_room_keys_to_string(&params.passphrase, |_| true)
+                .await
         }
-        match params.path {
-            #[cfg(not(target_family = "wasm"))]
-            Some(path) => {
-                encryption
-                    .export_room_keys(path.into(), &params.passphrase, |_| true)
+        .context("exporting the room keys")?;
+        match params.into {
+            // The apps save it from there; the UI never holds it.
+            Some(file) => {
+                host.fill_file(&file.id, data.into_bytes())
                     .await
-                    .context("exporting the room keys")?;
-                Ok(ExportedKeys {
-                    data: None,
-                    saved: None,
-                })
+                    .map_err(BackendError::not_found)?;
+                Ok(ExportedKeys { data: None })
             }
-            #[cfg(target_family = "wasm")]
-            Some(_) => Err(BackendError::new(
-                ErrorCode::Unsupported,
-                "this host has no file paths",
-            )),
-            None if host.derives_key_exports() => {
-                let data = encryption
-                    .export_room_keys_to_string_with(derivation(host, params.passphrase), |_| true)
-                    .await
-                    .context("exporting the room keys")?;
-                Ok(ExportedKeys {
-                    data: Some(data),
-                    saved: None,
-                })
-            }
-            None => {
-                let data = encryption
-                    .export_room_keys_to_string(&params.passphrase, |_| true)
-                    .await
-                    .context("exporting the room keys")?;
-                Ok(ExportedKeys {
-                    data: Some(data),
-                    saved: None,
-                })
-            }
+            None => Ok(ExportedKeys { data: Some(data) }),
         }
     }
 
-    /// Imports a key export, from the file the host was handed or from a
-    /// path.
+    /// Imports a key export, from the file the host was handed.
     pub(super) async fn import_keys(
         &self,
         params: ImportKeysParams,
-        file: Option<Vec<u8>>,
+        data: Vec<u8>,
         host: &Arc<dyn Host>,
     ) -> Result<ImportedKeys> {
         let encryption = self.client.encryption();
-        let result = match (file, params.path) {
-            (Some(data), _) => {
-                let export = String::from_utf8(data)
-                    .map_err(|_| BackendError::bad_request("not a key export file"))?;
-                if host.derives_key_exports() {
-                    encryption
-                        .import_room_keys_from_string_with(
-                            export,
-                            derivation(host, params.passphrase),
-                        )
-                        .await
-                } else {
-                    encryption
-                        .import_room_keys_from_string(export, &params.passphrase)
-                        .await
-                }
-            }
-            #[cfg(not(target_family = "wasm"))]
-            (None, Some(path)) => {
-                encryption
-                    .import_room_keys(path.into(), &params.passphrase)
-                    .await
-            }
-            #[cfg(target_family = "wasm")]
-            (None, Some(_)) => {
-                return Err(BackendError::new(
-                    ErrorCode::Unsupported,
-                    "this host has no file paths",
-                ));
-            }
-            (None, None) => return Err(BackendError::bad_request("no file to import")),
+        let export = String::from_utf8(data)
+            .map_err(|_| BackendError::bad_request("not a key export file"))?;
+        let result = if host.derives_key_exports() {
+            encryption
+                .import_room_keys_from_string_with(export, derivation(host, params.passphrase))
+                .await
+        } else {
+            encryption
+                .import_room_keys_from_string(export, &params.passphrase)
+                .await
         };
         let result = result.map_err(import_error)?;
         Ok(ImportedKeys {

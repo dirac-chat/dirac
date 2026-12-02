@@ -7,6 +7,7 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-connect`
 - `allow-send`
 - `allow-stage`
+- `allow-reserve-file`
 - `allow-begin-download`
 - `allow-download`
 - `allow-save`
@@ -123,6 +124,32 @@ Enables the download command without any pre-configured scope.
 <td>
 
 Denies the download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-reserve-file`
+
+</td>
+<td>
+
+Enables the reserve_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-reserve-file`
+
+</td>
+<td>
+
+Denies the reserve_file command without any pre-configured scope.
 
 </td>
 </tr>

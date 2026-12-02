@@ -67,9 +67,20 @@ export const nativeCancelSave = (handle: string): Promise<void> =>
   invoke<void>(`${PLUGIN}|cancel_save`, { id: handle });
 
 /**
- * Saves bytes the page holds (a key export, a picture it shows) as `name`. A
+ * Saves the file staged or reserved under `id` as `name`, and drops it. A
  * `secret` (a recovery key, exported keys) is saved readable by the user
  * alone.
+ */
+const saveStaged = (
+  id: string,
+  name: string,
+  destination: NativeDestination,
+  secret: boolean
+): Promise<NativeSaved> =>
+  invoke<NativeSaved>(`${PLUGIN}|save`, { staged: id, name, destination, secret });
+
+/**
+ * Saves bytes the page holds (a picture it shows, a recovery key) as `name`.
  */
 export const nativeSaveBytes = async (
   data: Blob,
@@ -78,5 +89,21 @@ export const nativeSaveBytes = async (
   secret = false
 ): Promise<NativeSaved> => {
   const { id } = await stageNative(data);
-  return invoke<NativeSaved>(`${PLUGIN}|save`, { staged: id, name, destination, secret });
+  return saveStaged(id, name, destination, secret);
+};
+
+/**
+ * Saves what the backend makes for the user (a key export) without the page
+ * ever holding it: `make` hands the backend a file the app reserved for this
+ * page, which the backend fills, and which is then saved as `name`, readable
+ * by the user alone. The reserved file goes with the save, and with a reload
+ * or the window's end.
+ */
+export const nativeSaveMade = async (
+  make: (file: { id: string }) => Promise<unknown>,
+  name: string
+): Promise<NativeSaved> => {
+  const file = await invoke<{ id: string }>(`${PLUGIN}|reserve_file`);
+  await make(file);
+  return saveStaged(file.id, name, 'ask', true);
 };

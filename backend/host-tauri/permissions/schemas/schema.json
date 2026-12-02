@@ -343,6 +343,18 @@
           "markdownDescription": "Denies the download command without any pre-configured scope."
         },
         {
+          "description": "Enables the reserve_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reserve-file",
+          "markdownDescription": "Enables the reserve_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reserve_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reserve-file",
+          "markdownDescription": "Denies the reserve_file command without any pre-configured scope."
+        },
+        {
           "description": "Enables the save command without any pre-configured scope.",
           "type": "string",
           "const": "allow-save",
@@ -403,10 +415,10 @@
           "markdownDescription": "Denies the stage_share command without any pre-configured scope."
         },
         {
-          "description": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-shared-file`\n- `allow-stage-share`",
+          "description": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-shared-file`\n- `allow-stage-share`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-shared-file`\n- `allow-stage-share`"
+          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-shared-file`\n- `allow-stage-share`"
         }
       ]
     }
