@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use dirac_protocol::{
     BackendError,
     rooms::RoomParams,
-    timeline::{EventSummary, RoomThread},
+    timeline::{EventSummary, RoomThread, ThreadUnread},
 };
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
@@ -28,7 +28,11 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Active, rooms::body_from_raw, unread::Touch};
+use super::{
+    Active,
+    rooms::body_from_raw,
+    unread::{self, Counts, RoomKind, Touch},
+};
 use crate::{
     conn::Emitter,
     error::Result,
@@ -258,6 +262,7 @@ async fn refresh(
         root,
         latest: summary(&latest, &latest_edits),
         ts,
+        unread: ThreadUnread::default(),
     });
 }
 
@@ -283,12 +288,24 @@ async fn held_threads(cache: &RoomEventCache) -> BTreeSet<OwnedEventId> {
     found
 }
 
-/// What the stream shows, keyed by root.
-fn shown(threads: &BTreeMap<OwnedEventId, Known>) -> Vec<(String, RoomThread)> {
+/// What the stream shows, keyed by root, with what is unread in each
+/// thread.
+fn shown(
+    threads: &BTreeMap<OwnedEventId, Known>,
+    unread: &BTreeMap<OwnedEventId, Counts>,
+) -> Vec<(String, RoomThread)> {
     threads
-        .values()
-        .filter_map(|known| known.shown.clone())
-        .map(|thread| (thread.root_id.clone(), thread))
+        .iter()
+        .filter_map(|(root, known)| {
+            let mut thread = known.shown.clone()?;
+            if let Some(counts) = unread.get(root) {
+                thread.unread = ThreadUnread {
+                    notifications: counts.notifications,
+                    mentions: counts.mentions,
+                };
+            }
+            Some((thread.root_id.clone(), thread))
+        })
         .collect()
 }
 
@@ -348,8 +365,18 @@ impl Active {
         for (root_id, known) in threads.iter_mut() {
             refresh(&room, &cache, root_id, known, &gone).await;
         }
+        // What is unread, thread by thread: the counts of the room's own
+        // count, worked out again whenever the room's may have changed.
+        let unread_now = async || {
+            let kind = RoomKind {
+                direct: room.is_direct().await.unwrap_or(false),
+                encrypted: room.encryption_state().is_encrypted(),
+            };
+            unread::thread_unread(&room, &self.chases, &self.rules(), kind).await
+        };
+        let mut unread = unread_now().await;
         let mut differ = KeyedDiffer::new();
-        let first = shown(&threads);
+        let first = shown(&threads, &unread);
         differ.reset(first.clone());
         emitter.snap(&first.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
 
@@ -370,6 +397,7 @@ impl Active {
                         return Ok(());
                     }
                     changes.dirty.extend(unreadable(&threads));
+                    changes.counts = true;
                 }
             }
             // Changes come in bursts; one look covers a burst.
@@ -382,20 +410,24 @@ impl Active {
                 mut dirty,
                 all,
                 removed,
+                counts,
             } = changes;
             gone.extend(removed);
             if all {
                 dirty.extend(threads.keys().cloned());
                 dirty.extend(held_threads(&cache).await);
             }
-            if dirty.is_empty() {
+            if dirty.is_empty() && !counts {
                 continue;
             }
             for root_id in dirty {
                 let known = threads.entry(root_id.clone()).or_default();
                 refresh(&room, &cache, &root_id, known, &gone).await;
             }
-            let ops = differ.update(shown(&threads));
+            if counts {
+                unread = unread_now().await;
+            }
+            let ops = differ.update(shown(&threads, &unread));
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
@@ -412,6 +444,8 @@ struct Changes {
     all: bool,
     /// Events that were removed.
     removed: Vec<OwnedEventId>,
+    /// What is unread may have changed.
+    counts: bool,
 }
 
 impl Changes {

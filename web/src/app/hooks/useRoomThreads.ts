@@ -31,7 +31,7 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
           preview: getThreadPreview(thread),
           latestTs: thread.ts,
           latestSenderId: thread.latest.sender,
-          unread: 0,
+          unread: thread.unread.notifications,
         }))
         .sort((a, b) => b.latestTs - a.latestTs),
     [threads, roomId]

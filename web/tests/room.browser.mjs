@@ -287,6 +287,31 @@ const run = async (page) => {
   await threadHeader.waitFor(PATIENCE);
   await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
   await message('only the tests are left').waitFor(PATIENCE);
+  // Staying in the thread reads it: its row counts nothing more.
+  await threadRow
+    .locator('[data-testid="unread-badge"]')
+    .waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  // A reply that comes in while the thread is closed is counted on its row,
+  // and reading the thread clears the count.
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'one more thing',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: question,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: question },
+    },
+  });
+  await threadRow.getByText('one more thing').waitFor(PATIENCE);
+  await threadRow.locator('[data-testid="unread-badge"][data-count="1"]').waitFor(PATIENCE);
+  await threadRow.click();
+  await message('one more thing').waitFor(PATIENCE);
+  await threadRow
+    .locator('[data-testid="unread-badge"]')
+    .waitFor({ state: 'detached', ...PATIENCE });
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
 

@@ -3542,7 +3542,47 @@ async fn a_room_lists_its_threads() {
             .then_some(())
     })
     .await;
+    // Each thread counts its own unread replies: an edit or a removed reply
+    // adds nothing, and reading one thread leaves the other unread.
+    let unread_in = |listed: &Value| listed["unread"]["notifications"].as_u64();
+    ui.wait(threads, "one unread reply in each thread", |r| {
+        (unread_in(r.keyed.get(&first)?) == Some(1) && unread_in(r.keyed.get(&second)?) == Some(1))
+            .then_some(())
+    })
+    .await;
+    let first_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: workshop.clone(),
+                focus: thread(&first),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(first_timeline, "the first thread's replies", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "first answer")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: workshop.clone(),
+            focus: thread(&first),
+            private: false,
+        },
+    )
+    .await;
+    ui.wait(threads, "the first thread read", |r| {
+        (unread_in(r.keyed.get(&first)?) == Some(0)).then_some(())
+    })
+    .await;
+    ui.unsubscribe(first_timeline);
     let listed = &ui.replica(threads).keyed;
+    assert_eq!(unread_in(&listed[&second]), Some(1), "{listed:?}");
     assert_eq!(listed.len(), 2, "{listed:?}");
     assert!(
         listed[&second]["ts"].as_u64() >= listed[&first]["ts"].as_u64(),
@@ -3563,7 +3603,8 @@ async fn a_room_lists_its_threads() {
     ui.wait(vault_threads, "the encrypted thread", |r| {
         let listed = r.keyed.get(&secret)?;
         (summary_text(&listed["root"]) == Some("secret question")
-            && summary_text(&listed["latest"]) == Some("secret answer"))
+            && summary_text(&listed["latest"]) == Some("secret answer")
+            && unread_in(listed) == Some(1))
         .then_some(())
     })
     .await;

@@ -1069,7 +1069,11 @@ latest: EventSummary,
 /**
  * When the thread last had a reply.
  */
-ts: number, };
+ts: number, 
+/**
+ * What is unread in the thread.
+ */
+unread: ThreadUnread, };
 
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel, 
 /**
@@ -1307,6 +1311,13 @@ action?: SsoAction, };
 export type SyncState = "idle" | "running" | "error" | "offline";
 
 export type ThreadSummary = { count: number, latest: Embedded, };
+
+/**
+ * The replies of a thread the account has not read that the push rules have
+ * notify, as the homeserver counts a thread (whatever level the room is set
+ * to; nothing in a muted room), and those among them that highlight.
+ */
+export type ThreadUnread = { notifications: number, mentions: number, };
 
 export type TimelineItem = { "kind": "virtual", id: string, v: VirtualItem, } | { "kind": "event" } & EventItem;
 

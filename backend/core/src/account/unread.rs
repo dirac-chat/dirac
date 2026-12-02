@@ -1005,11 +1005,14 @@ struct Reply {
     revision: Option<(u64, OwnedEventId)>,
     /// What it adds to the counts when it is unread.
     counts: Counts,
+    /// What it adds to its thread's own count when it is unread: whether the
+    /// push rules have it notify or highlight, whatever the room's level.
+    pushed: Counts,
 }
 
 /// Counts the thread replies the account has not read, among those the
 /// look at the room found, and gives the unread ones, with how many unread
-/// replies were redacted. A reply is read when
+/// replies were redacted and the counts of each thread. A reply is read when
 /// it is no later than the room's unthreaded receipt, the thread's own
 /// receipt, or the account's own latest reply in the thread.
 async fn thread_counts(
@@ -1017,11 +1020,12 @@ async fn thread_counts(
     cache: &RoomEventCache,
     threads: BTreeMap<OwnedEventId, Vec<Reply>>,
     counted: &mut Vec<Counted>,
-) -> (Counts, u32) {
+) -> (Counts, u32, BTreeMap<OwnedEventId, Counts>) {
     let mut counts = Counts::default();
     let mut redacted = 0;
+    let mut each = BTreeMap::new();
     if threads.is_empty() {
-        return (counts, redacted);
+        return (counts, redacted, each);
     }
     let user = room.own_user_id();
     // A receipt for the room as a whole covers the thread replies before it.
@@ -1030,9 +1034,11 @@ async fn thread_counts(
         let own_latest = replies.iter().filter(|r| r.own).map(|r| r.ts).max();
         let thread_read = read_up_to(room, cache, &ReceiptThread::Thread(root.clone()), user).await;
         let read = own_latest.max(thread_read).max(room_read);
+        let mut thread = Counts::default();
         for reply in &replies {
             if !reply.own && read.is_none_or(|read| reply.ts > read) {
                 counts = counts.plus(reply.counts);
+                thread = thread.plus(reply.pushed);
                 redacted += u32::from(reply.redacted);
                 if let Some(id) = reply.id.clone() {
                     counted.push(Counted {
@@ -1045,8 +1051,11 @@ async fn thread_counts(
                 }
             }
         }
+        if thread != Counts::default() {
+            each.insert(root, thread);
+        }
     }
-    (counts, redacted)
+    (counts, redacted, each)
 }
 
 /// The account's read receipts for a room as a whole, public and private,
@@ -1267,6 +1276,16 @@ async fn snapshot(
                         Tallied::Counts(counts) if !own => counts,
                         _ => Counts::default(),
                     };
+                    let pushed = if own || peek.unsigned.redacted_because.is_some() {
+                        Counts::default()
+                    } else {
+                        let actions = event.push_actions().unwrap_or_default();
+                        Counts {
+                            messages: 1,
+                            notifications: u32::from(actions.iter().any(|a| a.should_notify())),
+                            mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
+                        }
+                    };
                     snapshot.replies.entry(root).or_default().push(Reply {
                         id: event.event_id().map(ToOwned::to_owned),
                         ts,
@@ -1274,6 +1293,7 @@ async fn snapshot(
                         redacted: redacted_message(&peek),
                         revision: used,
                         counts,
+                        pushed,
                     });
                 }
                 return None;
@@ -1379,6 +1399,38 @@ pub(crate) async fn counts(
     counts_into(room, chases, rules, kind, chase, &mut Vec::new()).await
 }
 
+/// What is unread in each thread of a room, by the event the thread starts
+/// at: the unread replies the push rules have notify or highlight, as the
+/// homeserver counts a thread, whatever level the room is set to. A muted
+/// room counts nothing. Threads with nothing unread are left out; the
+/// replies looked at are those `counts` looks at for the room.
+pub(crate) async fn thread_unread(
+    room: &Room,
+    chases: &Chases,
+    rules: &Rules,
+    kind: RoomKind,
+) -> BTreeMap<OwnedEventId, Counts> {
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return BTreeMap::new();
+    };
+    let name = chases.matcher.name(room).await;
+    let me = Me {
+        user_id: room.own_user_id(),
+        display_name: name.as_deref(),
+    };
+    let room_id = room.room_id();
+    let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
+    if muted {
+        return BTreeMap::new();
+    }
+    let power = chases.matcher.power(room).await;
+    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted, power);
+    let receipts = Receipts::of(room).await;
+    let snapshot = snapshot(room, &cache, &tally, &receipts).await;
+    let (_, _, each) = thread_counts(room, &cache, snapshot.replies, &mut Vec::new()).await;
+    each
+}
+
 /// A message found unread, with what it adds to the counts.
 pub(crate) struct Counted {
     /// The message; for edits of a message read before, the message they
@@ -1418,7 +1470,7 @@ pub(crate) async fn counts_into(
     let receipts = Receipts::of(room).await;
     let mut snapshot = snapshot(room, &cache, &tally, &receipts).await;
     let replies = std::mem::take(&mut snapshot.replies);
-    let (threads, redacted_replies) = thread_counts(room, &cache, replies, counted).await;
+    let (threads, redacted_replies, _) = thread_counts(room, &cache, replies, counted).await;
     let encrypted = room.encryption_state().is_encrypted();
     let newest = snapshot.newest.clone();
     if let Some(read) = snapshot.read_on_thread_reply() {

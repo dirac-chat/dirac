@@ -329,6 +329,18 @@ pub struct RoomThread {
     /// When the thread last had a reply.
     #[ts(type = "number")]
     pub ts: u64,
+    /// What is unread in the thread.
+    pub unread: ThreadUnread,
+}
+
+/// The replies of a thread the account has not read that the push rules have
+/// notify, as the homeserver counts a thread (whatever level the room is set
+/// to; nothing in a muted room), and those among them that highlight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadUnread {
+    pub notifications: u32,
+    pub mentions: u32,
 }
 
 /// An event reduced to what a preview needs.
