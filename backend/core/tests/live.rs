@@ -6568,24 +6568,34 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let taken = unfinished;
 
     // The user turns the key backup off in another client, which deletes
-    // the backup.
-    let (backup, _) = backup_and_recovery(&mut ui, &heidi).await;
-    let backup = backup.as_str().expect("a key backup");
+    // the backup. Backups of earlier resets whose room keys no device could
+    // carry over are still there, and the homeserver would name the newest
+    // of them as the backup: they go too.
     let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
         method: method.to_owned(),
         path,
         query: None,
         body,
     };
-    ui.request::<p::RawRequest>(
-        Some(&heidi),
-        raw(
-            "DELETE",
-            format!("/_matrix/client/v3/room_keys/version/{backup}"),
-            None,
-        ),
-    )
-    .await;
+    let (backup, _) = backup_and_recovery(&mut ui, &heidi).await;
+    assert!(backup.is_string(), "a key backup: {backup}");
+    let mut backup = backup;
+    for _ in 0..10 {
+        let Some(version) = backup.as_str() else {
+            break;
+        };
+        ui.request::<p::RawRequest>(
+            Some(&heidi),
+            raw(
+                "DELETE",
+                format!("/_matrix/client/v3/room_keys/version/{version}"),
+                None,
+            ),
+        )
+        .await;
+        backup = backup_and_recovery(&mut ui, &heidi).await.0;
+    }
+    assert!(backup.is_null(), "every key backup is deleted: {backup}");
     ui.request::<p::RawRequest>(
         Some(&heidi),
         raw(
