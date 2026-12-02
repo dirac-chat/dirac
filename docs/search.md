@@ -10,6 +10,7 @@ Dirac keeps a local full-text index of messages in encrypted rooms, because the 
 - The schema version is 10. Opening a large existing index after a schema upgrade can take a long time. Search waits for it and the interface stays responsive.
 - The upgrade runs in batches of 4,096 rows per transaction. It is idempotent, so it is safe to repeat after an interruption.
 - The index is controlled by the `encryptedSearchIndex` setting, on by default. History backfill is enabled per room.
+- The backend feeds it: what each sync brings for an encrypted room arrives decrypted on the `roomEvents` stream, including events that became readable late, and history is fetched page by page with `room.history`. Messages sent before this device existed are left out unless their room is picked for backfill.
 - Text is normalized the same way when indexing and when querying (NFC, lower case), so full-text candidates agree with JavaScript's case matching.
 
 ## Search behavior

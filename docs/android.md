@@ -1,6 +1,6 @@
 # Android
 
-Dirac for Android is the web client in `web/` running inside the Tauri shell in `src-tauri/`. This document covers what is specific to Android: how the generated project is prepared, the pinned toolchain, the developer workflow on Windows, keyboard and composer behavior, debugging, and the two local plugins.
+Dirac for Android is the web client in `web/` running inside the Tauri shell in `src-tauri/`, with the backend (`backend/host-tauri`) running natively in the app. This document covers what is specific to Android: how the generated project is prepared, the pinned toolchain, the developer workflow on Windows, keyboard and composer behavior, debugging, and the two local plugins.
 
 ## App identities
 
@@ -156,7 +156,7 @@ On phones and tablets the emoji and sticker board takes the keyboard's place ins
 - While the inline board is open, that tap moves the caret but does not focus the editor (`focusOnInlineVoidTap` is off). Focusing would start the board's close hand-off.
 - Mention and emoji wrappers must not carry `contentEditable=false` on the element that holds the caret spacer. Only the visual span is non-editable. Otherwise deleting next to one selects it and drops the keyboard.
 - The editor skips its own key handlers during composition (`isComposing`, key code 229, or the editor's composing state), so shortcuts and submit never interrupt predictive text.
-- Caret jumps with predictive-text keyboards are fixed in the editor library from `slate-react` 0.126. The pinned versions are `slate` 0.126.2, `slate-dom` 0.126.0 and `slate-react` 0.126.4.
+- Caret jumps with predictive-text keyboards are fixed in the editor library from `slate-react` 0.126. The pinned versions are `slate` 0.147.4, `slate-dom` 0.147.3 and `slate-react` 0.147.6.
 
 ### Open bug: caret onto a custom emoji
 
