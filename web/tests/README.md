@@ -37,7 +37,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 
 ## Suites
 
-The `call` suite needs a LiveKit SFU and its JWT service, and runs in Chromium with its fake camera and microphone. Its JWT service is the one the homeserver offers, or the one `DIRAC_TEST_RTC_FOCUS` names: a proxy in front of the homeserver then offers that one instead. Without either it checks only that a call cannot be started.
+The `call` suite needs a LiveKit SFU and its JWT service, and runs in Chromium with its fake camera and microphone. Its JWT service is the one the homeserver offers, or the one `DIRAC_TEST_RTC_FOCUS` names: a proxy in front of the homeserver then offers that one instead. With `DIRAC_TEST_RTC_FOCUS` the proxy also stands in front of that JWT service and turns down the first two token requests, so that the call starts only on a retry with a new Element Call. Without either it checks only that a call cannot be started.
 
 | Suite | Command | Port | Address variable | Other variables |
 | --- | --- | --- | --- | --- |

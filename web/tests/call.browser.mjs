@@ -32,7 +32,9 @@ const MEMBER = 'org.matrix.msc3401.call.member';
 
 // With DIRAC_TEST_RTC_FOCUS, the app signs in through a proxy that offers
 // that JWT service as the homeserver's only call transport.
-const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+const proxy = focus
+  ? await startRtcProxy({ homeserver, focus, port: proxyPort, frontJwt: true })
+  : undefined;
 const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 
@@ -198,11 +200,20 @@ const run = async (sessions) => {
     return;
   }
 
-  // The first account starts the call. It connects once the homeserver took
+  // The first account starts the call, while the JWT service turns down
+  // the first two token requests, as a flaky one does: the start is tried
+  // again with a new Element Call, and connects once the homeserver took
   // its call membership.
+  proxy.refuseTokens(2);
   await callButton(one.page).click(PATIENCE);
   await one.page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
+  await one.page
+    .getByText(/retrying \(attempt [23] of 3\)/)
+    .first()
+    .waitFor(PATIENCE);
   await eventually(async () => (await membership(caller)).length === 1, PATIENCE);
+  assert.equal(proxy.refusalsLeft(), 0);
+  results.retry = 'two token requests refused, connected on a retry';
   // The call bar shows the room and the one person in it.
   await callBar(one.page, 1).waitFor(PATIENCE);
 
@@ -346,7 +357,11 @@ const run = async (sessions) => {
   await hangUp(callee, two.page);
   results.ring = 'decline, answer';
 
-  assert.deepEqual(errors, []);
+  // The token requests turned down on purpose are the only errors.
+  assert.deepEqual(
+    errors.filter((error) => !error.includes('refused by the test')),
+    []
+  );
 };
 
 const sessions = [];
