@@ -191,10 +191,7 @@ try {
   uploads.mode = 'hold';
   const picture = Array.from({ length: 5000 }, (_, i) => (i * 7) % 256);
   const stage = (bytes) =>
-    first.evaluate(
-      ([b, a]) => window.backendHarness.stage(b, 'image/png', a),
-      [bytes, carol]
-    );
+    first.evaluate(([b, a]) => window.backendHarness.stage(b, 'image/png', a), [bytes, carol]);
   const attach = async (filename, bytes) =>
     request(
       first,

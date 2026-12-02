@@ -78,11 +78,7 @@ const splitReply = (content: MsgContent): { content: MsgContent; replyTo?: strin
 };
 
 /** A journal record of an entry, without the files the backend has. */
-const recordOf = (
-  account: string,
-  deviceId: string,
-  entry: MediaOutboxEntry
-): JournalRecord =>
+const recordOf = (account: string, deviceId: string, entry: MediaOutboxEntry): JournalRecord =>
   newJournalRecord(account, deviceId, entry.id, {
     kind: entry.kind,
     roomId: entry.roomId,
