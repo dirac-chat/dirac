@@ -36,8 +36,8 @@ const run = async (page) => {
   // A room with some history from both sides, made before the app starts.
   const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat', topic: 'Anything' });
   await friend.join(talk);
-  await friend.send(talk, 'morning');
-  await me.send(talk, 'hello there');
+  const morning = await friend.send(talk, 'morning');
+  const hello = await me.send(talk, 'hello there');
   const question = await friend.send(talk, 'did the build finish?');
 
   // And a long one, to page through.
@@ -194,6 +194,66 @@ const run = async (page) => {
       await friend.latest(talk, 20)
     ).some((event) => event.type === 'm.reaction' && event.sender === me.userId)
   );
+
+  // The emoji the account reacts with most lead the message toolbar and the
+  // top of a message's menu; joining someone else's reaction counted too.
+  const reactedWith = (eventId, key) =>
+    eventually(async () =>
+      (await friend.latest(talk, 30)).some(
+        (event) =>
+          event.type === 'm.reaction' &&
+          event.sender === me.userId &&
+          event.content['m.relates_to']?.event_id === eventId &&
+          event.content['m.relates_to']?.key === key
+      )
+    );
+  await message('morning').hover();
+  const quick = message('morning').getByRole('button', { name: 'React with tada', exact: true });
+  await quick.waitFor(PATIENCE);
+  await quick.click();
+  await message('morning')
+    .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
+    .waitFor(PATIENCE);
+  await reactedWith(morning, '🎉');
+  await message('hello there').hover();
+  await message('hello there').getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('button', { name: 'tada', exact: true }).click();
+  await message('hello there')
+    .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
+    .waitFor(PATIENCE);
+  await reactedWith(hello, '🎉');
+  // And they lead the emoji board that adds a reaction.
+  await message('still waiting on it').hover();
+  await message('still waiting on it').getByRole('button', { name: 'Add reaction' }).click();
+  const firstRecent = page.locator('[data-group-id="recent_group"] [data-emoji-data]').first();
+  await firstRecent.waitFor(PATIENCE);
+  assert.equal(await firstRecent.getAttribute('data-emoji-data'), '🎉');
+  await firstRecent.click();
+  await message('still waiting on it')
+    .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
+    .waitFor(PATIENCE);
+
+  // The emoji written in messages lead the emoji suggestions of the composer.
+  await composer.click();
+  await page.keyboard.insertText('🚀 liftoff');
+  await page.keyboard.press('Enter');
+  await message('liftoff').waitFor(PATIENCE);
+  await eventually(async () =>
+    (await friend.latest(talk)).some((event) => event.content?.body === '🚀 liftoff')
+  );
+  await composer.click();
+  await eventually(async () => {
+    await page.keyboard.type(':');
+    // The suggestions are buttons that end in a shortcode; the first leads.
+    const first = page
+      .getByRole('button')
+      .filter({ hasText: /:[a-z0-9_+-]+:$/ })
+      .first();
+    const leads =
+      (await first.isVisible()) && (await first.innerText()).trim().endsWith(':rocket:');
+    await page.keyboard.press('Backspace');
+    return leads;
+  });
 
   // Deleting a message removes it for everyone.
   await composer.click();

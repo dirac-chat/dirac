@@ -13,13 +13,11 @@ import { IEmoji, emojis } from '../../../plugins/emoji';
 import { useKeyDown } from '../../../hooks/useKeyDown';
 import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../../plugins/utils';
+import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 
 type EmoticonCompleteHandler = (key: string, shortcode: string) => void;
 
 type EmoticonSearchItem = PackImageReader | IEmoji;
-
-// The recently used emoji have not moved to the backend yet.
-const NO_RECENT: EmoticonSearchItem[] = [];
 
 type EmoticonAutocompleteProps = {
   /** The room whose packs, and whose spaces' packs, are offered. */
@@ -42,7 +40,7 @@ export function EmoticonAutocomplete({
   requestClose,
 }: EmoticonAutocompleteProps) {
   const imagePacks = useRelevantPacks(ImageUsage.Emoticon, roomId);
-  const recentEmoji = NO_RECENT;
+  const recentEmoji = useRecentEmoji(20, 'message', true);
 
   const searchList = useMemo(() => {
     const list: Array<EmoticonSearchItem> = [];

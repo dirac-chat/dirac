@@ -195,7 +195,7 @@ type TimelineRowContext = {
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem) => void;
-  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEditId: (itemId?: string) => void;
   onPinToggle: (eventId: string) => void;
   onOpenThread?: (eventId: string) => void;
@@ -1222,10 +1222,15 @@ export function RoomTimeline({
   );
 
   const handleReactionToggle = useCallback(
-    (itemId: string, key: string, shortcode?: string) => {
-      command('timeline.react', { roomId, focus, itemId, key, shortcode }).catch((error) => {
-        console.error('[RoomTimeline] Failed to react:', error);
-      });
+    (itemId: string, key: string, shortcode?: string, source?: 'join') => {
+      // Joining a reaction someone else gave counts for less among the emoji
+      // the user uses most than choosing one.
+      const join = source === 'join' || undefined;
+      command('timeline.react', { roomId, focus, itemId, key, shortcode, join }).catch(
+        (error) => {
+          console.error('[RoomTimeline] Failed to react:', error);
+        }
+      );
     },
     [command, roomId, focus]
   );

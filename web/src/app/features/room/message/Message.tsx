@@ -13,6 +13,7 @@ import {
   Text,
   as,
   color,
+  config,
 } from 'folds';
 import React, {
   MouseEventHandler,
@@ -82,8 +83,66 @@ import { useAccount, useCommand, useStreamValue } from '../../../../backend/hook
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
+import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
+import { PackMedia } from '../../../components/PackMedia';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
+
+type MessageQuickReactionsProps = {
+  roomId?: string;
+  onReaction: ReactionHandler;
+};
+/** The emoji the user reacts with most, at the top of a message's menu. */
+export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
+  ({ onReaction, roomId, ...props }, ref) => {
+    const recentEmojis = useRecentEmoji(4, 'reaction', true);
+
+    if (recentEmojis.length === 0) return <span />;
+    return (
+      <>
+        <Box
+          style={{ padding: config.space.S200 }}
+          alignItems="Center"
+          justifyContent="Center"
+          gap="200"
+          {...props}
+          ref={ref}
+        >
+          {recentEmojis.map((emoji) => {
+            const isCustom = 'url' in emoji;
+            const key = isCustom ? emoji.url : emoji.unicode;
+            return (
+              <IconButton
+                key={key}
+                className={css.MessageQuickReaction}
+                size="300"
+                variant="SurfaceVariant"
+                radii="Pill"
+                title={emoji.shortcode}
+                aria-label={emoji.shortcode}
+                onClick={() => onReaction(key, emoji.shortcode)}
+              >
+                {isCustom ? (
+                  <PackMedia
+                    interactive={false}
+                    roomId={roomId}
+                    mxc={key}
+                    size={32}
+                    alt={emoji.shortcode}
+                    style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <Text size="T500">{emoji.unicode}</Text>
+                )}
+              </IconButton>
+            );
+          })}
+        </Box>
+        <Line size="300" />
+      </>
+    );
+  }
+);
 
 /**
  * True while an event is a local echo: it has no event ID yet, so anything
@@ -745,7 +804,7 @@ export type MessageProps = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem) => void;
   onEditId?: (itemId?: string) => void;
-  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
   /** Opens the thread that starts at an event. Absent inside a thread. */
   onOpenThread?: (eventId: string) => void;
@@ -846,6 +905,15 @@ export const Message = as<'div', MessageProps>(
     }, [handleAutoRevealChange, isFocusVisible]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+    // The emoji the user reacts with most hold still while the pointer is on
+    // the toolbar or one of its menus is open, so that reacting with one does
+    // not move another under the pointer.
+    const { hoverProps: toolbarHoverProps, isHovered: toolbarHovered } = useHover({});
+    const recentEmojis = useRecentEmoji(
+      3,
+      'reaction',
+      toolbarHovered || isFocusVisible || !!menuAnchor || !!emojiBoardAnchor
+    );
 
     useEffect(
       () => () => {
@@ -1079,8 +1147,43 @@ export const Message = as<'div', MessageProps>(
             })}
             hidden={menuOpenedByTouchRef.current}
           >
-            <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
+            <Menu
+              className={css.MessageOptionsBar}
+              variant="SurfaceVariant"
+              {...toolbarHoverProps}
+            >
               <Box gap="100">
+                {echoCanSendReaction &&
+                  recentEmojis.map((emoji) => {
+                    const isCustom = 'url' in emoji;
+                    const key = isCustom ? emoji.url : emoji.unicode;
+                    return (
+                      <IconButton
+                        key={key}
+                        className={css.MessageInlineReaction}
+                        variant="SurfaceVariant"
+                        size="300"
+                        radii="300"
+                        title={emoji.shortcode}
+                        aria-label={`React with ${emoji.shortcode}`}
+                        onClick={() => onReactionToggle(item.id, key, emoji.shortcode)}
+                      >
+                        {isCustom ? (
+                          <PackMedia
+                            interactive={false}
+                            roomId={roomId}
+                            mxc={key}
+                            size={32}
+                            alt={emoji.shortcode}
+                            loading="lazy"
+                            style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                          />
+                        ) : (
+                          <Text size="T300">{emoji.unicode}</Text>
+                        )}
+                      </IconButton>
+                    );
+                  })}
                 {echoCanSendReaction && (
                   <PopOut
                     position="Bottom"
@@ -1191,6 +1294,15 @@ export const Message = as<'div', MessageProps>(
                             </Box>
                             <Line size="300" />
                           </>
+                        )}
+                        {echoCanSendReaction && (
+                          <MessageQuickReactions
+                            roomId={roomId}
+                            onReaction={(key, shortcode) => {
+                              onReactionToggle(item.id, key, shortcode);
+                              closeMenu();
+                            }}
+                          />
                         )}
                         <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
                           {echoCanSendReaction && (

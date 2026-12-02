@@ -62,6 +62,8 @@ backend.keyed('rooms', {}, [roomSummary({ roomId, name: 'Test room' })]);
 // The emoji board reads the account's packs; this account has none.
 backend.value('accountData', { type: AccountDataEvent.PoniesUserEmotes }, null);
 backend.value('accountData', { type: AccountDataEvent.PoniesEmoteRooms }, null);
+// Its recent emoji, which this account has none of yet.
+backend.value('recentEmoji', {}, { reaction: [], message: [] });
 const item = eventItem({
   id: 'item-1',
   eventId: '$message',

@@ -16,7 +16,7 @@ export type ReactionsProps = {
   roomId: string;
   item: EventItem;
   canSendReaction?: boolean;
-  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
 };
 export const Reactions = as<'div', ReactionsProps>(
   ({ className, roomId, item, canSendReaction, onReactionToggle, ...props }, ref) => {
@@ -62,7 +62,7 @@ export const Reactions = as<'div', ReactionsProps>(
         {reactions.map(({ key, senders, shortcode }) => {
           const isPressed = senders.some((sender) => sender.userId === myUserId);
           const toggle = canSendReaction
-            ? () => onReactionToggle(item.id, key, shortcode)
+            ? () => onReactionToggle(item.id, key, shortcode, 'join')
             : undefined;
           const inspect = () =>
             setViewer({ kind: 'reactions', roomId, item, initialKey: key, touch: true });
