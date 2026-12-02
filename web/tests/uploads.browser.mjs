@@ -293,11 +293,12 @@ const run = async (first) => {
       writeFileSync(path, randomBytes(101 * 1024 * 1024));
       return path;
     };
-    const sendBig = async (name, caption) => {
+    const sendBig = async (names, caption) => {
+      const list = [names].flat();
       const chooser = page.waitForEvent('filechooser');
       await page.getByRole('button', { name: 'Attach' }).click();
-      await (await chooser).setFiles(bigFile(name));
-      await page.getByText(name).first().waitFor(PATIENCE);
+      await (await chooser).setFiles(list.map(bigFile));
+      await page.getByText(list.at(-1)).first().waitFor(PATIENCE);
       await composer.click();
       await page.keyboard.type(caption);
       await page.keyboard.press('Enter');
@@ -432,14 +433,23 @@ const run = async (first) => {
       // What the app had not handed over when it closed goes first at the
       // next start: a message sent before the app has taken that up waits
       // for it. Here another page of the app's origin holds the lock the
-      // takeover waits for.
+      // takeover waits for. Of two files, the first was handed over before
+      // the app closed: the journal trimmed the record, and the takeover
+      // takes it, and the second file must still be read after the restart
+      // (WebKit could not, when the file was in the record rewritten).
       gate.mode = 'hold';
-      await sendBig('recovered.bin', 'from before the restart');
+      await sendBig(['handed-over.bin', 'recovered.bin'], 'from before the restart');
       await card('from before the restart')
         .locator('[data-outbox-state="uploading"]')
         .waitFor(PATIENCE);
       await eventually(() => journalHas('recovered.bin'));
       await eventually(() => gate.holding === 1);
+      const standInsBeforeFirst = gate.standIns;
+      gate.release('stand-in');
+      gate.mode = 'hold';
+      await eventually(() => gate.standIns === standInsBeforeFirst + 1);
+      await eventually(() => gate.holding === 1, { timeout: 120_000 });
+      await eventually(() => journalHas('"issued":1'));
       await context.close();
       gate.drain();
       gate.mode = 'stand-in';
@@ -489,9 +499,13 @@ const run = async (first) => {
       });
       const recoveredOrder = await order();
       assert.ok(
-        isBefore(recoveredOrder, 'from before the restart', 'typed before the recovery'),
+        isBefore(recoveredOrder, 'handed-over.bin', 'recovered.bin') &&
+          isBefore(recoveredOrder, 'recovered.bin', 'from before the restart') &&
+          isBefore(recoveredOrder, 'from before the restart', 'typed before the recovery'),
         JSON.stringify(recoveredOrder)
       );
+      // Each file went up once.
+      assert.equal(gate.standIns, standInsBeforeFirst + 2);
     } finally {
       gate.mode = 'pass';
       rmSync(bigFiles, { recursive: true, force: true });

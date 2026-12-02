@@ -37,6 +37,160 @@ const write = (tab: Journal, account: string, entryId: string, createdAt = Date.
 
 const ids = (records: { entryId: string }[]) => records.map((record) => record.entryId);
 
+const openRaw = (version?: number, upgrade?: (db: IDBDatabase) => void) =>
+  new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('dirac-submissions', version);
+    request.onupgradeneeded = () => upgrade?.(request.result);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+/** The keys in one of the journal's stores, read beside the journal. */
+const keysIn = async (storeName: string): Promise<IDBValidKey[]> => {
+  const db = await openRaw();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction(storeName).objectStore(storeName).getAllKeys();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+};
+
+/** Every value written to the database, by store and way of writing. */
+type Write = { store: string; how: 'add' | 'put' | 'update'; blob: boolean };
+const writes: Write[] = [];
+const holdsBlob = (value: unknown): boolean =>
+  value instanceof Blob ||
+  (typeof value === 'object' && value !== null && Object.values(value).some(holdsBlob));
+const watch = <K extends 'add' | 'put'>(how: K) => {
+  const original = IDBObjectStore.prototype[how];
+  IDBObjectStore.prototype[how] = function watched(this: IDBObjectStore, value, key) {
+    writes.push({ store: this.name, how, blob: holdsBlob(value) });
+    return original.call(this, value, key);
+  };
+};
+watch('add');
+watch('put');
+const originalUpdate = IDBCursor.prototype.update;
+IDBCursor.prototype.update = function watched(this: IDBCursor, value) {
+  const { source } = this;
+  const store = source instanceof IDBIndex ? source.objectStore : source;
+  writes.push({ store: (store as IDBObjectStore).name, how: 'update', blob: holdsBlob(value) });
+  return originalUpdate.call(this, value);
+};
+
+const withFiles = (tab: Journal, account: string, entryId: string, contents: string[]) =>
+  tab.putJournalRecord(
+    tab.newJournalRecord(account, DEVICE, entryId, {
+      kind: 'media',
+      roomId: '!room:example.org',
+      createdAt: Date.now(),
+      txnIds: contents.map((_, index) => `txn-${entryId}-${index}`),
+      issued: 0,
+      files: contents.map((content, index) => ({
+        id: `file-${index}`,
+        blob: new Blob([content], { type: 'text/plain' }),
+        name: `file-${index}.txt`,
+        type: 'text/plain',
+        metadata: { markedAsSpoiler: false },
+      })),
+    })
+  );
+
+const contentsOf = (record: { files: { blob?: Blob }[] }) =>
+  Promise.all(record.files.map((file) => file.blob?.text()));
+
+// First, while the database is not there yet.
+test('a database of the first layout, files inside the records, is dropped', async () => {
+  const old = await openRaw(1, (db) => {
+    db.createObjectStore('submissions', { keyPath: 'key' }).createIndex('account', 'account');
+  });
+  await new Promise<void>((resolve, reject) => {
+    const transaction = old.transaction('submissions', 'readwrite');
+    transaction.objectStore('submissions').put({
+      key: '@old:example.org old',
+      account: '@old:example.org',
+      deviceId: DEVICE,
+      tabId: '',
+      entryId: 'old',
+      kind: 'media',
+      roomId: '!room:example.org',
+      createdAt: Date.now(),
+      txnIds: ['txn-old'],
+      issued: 0,
+      files: [{ id: 'f', blob: new Blob(['old']), name: 'old', type: '', metadata: {} }],
+    });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  old.close();
+  const tab = await openTab();
+  assert.deepEqual(await tab.takeJournalRecords('@old:example.org', DEVICE), []);
+  assert.deepEqual(await keysIn('submissions'), []);
+});
+
+// WebKit cannot read a stored file again, until the browser restarts, once
+// the value holding it was rewritten.
+test('a file is written once, apart from its record, and deleted with it', async () => {
+  writes.length = 0;
+  const account = newAccount();
+  const first = await openTab();
+  await withFiles(first, account, 'files', ['one', 'two', 'three']);
+  await first.markJournalIssued(account, 'files', 1);
+  // The files handed over are gone, the others stay.
+  assert.deepEqual(await keysIn('files'), [
+    [account, 'files', 1],
+    [account, 'files', 2],
+  ]);
+  // Another tab takes the record up, with the files it has left; their
+  // places are kept.
+  await first.releaseJournalRecords(account, () => false);
+  const second = await openTab();
+  const [taken] = await second.takeJournalRecords(account, DEVICE);
+  assert.equal(taken.issued, 1);
+  assert.deepEqual(await contentsOf(taken), [undefined, 'two', 'three']);
+  await second.markJournalIssued(account, 'files', 2);
+  await second.releaseJournalRecords(account, () => false);
+  const [again] = await first.takeJournalRecords(account, DEVICE);
+  assert.deepEqual(await contentsOf(again), [undefined, undefined, 'three']);
+
+  // Withdrawn: the record goes, and its file with it.
+  await first.deleteJournalRecord(account, 'files');
+  assert.deepEqual(await keysIn('files'), []);
+
+  // An account removed takes its files along; another account's stay.
+  const other = newAccount();
+  await withFiles(first, account, 'removed', ['gone']);
+  await withFiles(first, other, 'staying', ['kept']);
+  await first.purgeJournal(account);
+  assert.deepEqual(await keysIn('files'), [[other, 'staying', 0]]);
+  await first.deleteJournalRecord(other, 'staying');
+
+  assert.ok(writes.length > 0);
+  writes.forEach((made) => {
+    if (made.store === 'files') assert.equal(made.how, 'add', JSON.stringify(made));
+    else assert.equal(made.blob, false, `a record holds a file: ${JSON.stringify(made)}`);
+  });
+});
+
+test('a file left without its record is deleted', async () => {
+  const account = newAccount();
+  const tab = await openTab();
+  const db = await openRaw();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('files', 'readwrite');
+    transaction.objectStore('files').add(new Blob(['lost']), [account, 'lost', 0]);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
+  await tab.takeJournalRecords(account, DEVICE);
+  assert.deepEqual(await keysIn('files'), []);
+});
+
 test("a tab that lets go of an account's records leaves them to another tab", async () => {
   const account = newAccount();
   const first = await openTab();
@@ -70,4 +224,30 @@ test('a submission older than seven days is deleted, in any account', async () =
   assert.deepEqual(ids(await tab.takeJournalRecords(account, DEVICE)), ['recent']);
   // The other account's stale record went too; its recent one is left.
   assert.deepEqual(ids(await tab.takeJournalRecords(other, DEVICE)), ['kept']);
+});
+
+test("a stale submission's files go with it", async () => {
+  const account = newAccount();
+  const tab = await openTab();
+  await tab.putJournalRecord(
+    tab.newJournalRecord(account, DEVICE, 'stale', {
+      kind: 'media',
+      roomId: '!room:example.org',
+      createdAt: Date.now() - 8 * DAY,
+      txnIds: ['txn-stale'],
+      issued: 0,
+      files: [
+        {
+          id: 'file',
+          blob: new Blob(['old']),
+          name: 'old.txt',
+          type: 'text/plain',
+          metadata: { markedAsSpoiler: false },
+        },
+      ],
+    })
+  );
+  assert.deepEqual(await keysIn('files'), [[account, 'stale', 0]]);
+  assert.deepEqual(await tab.takeJournalRecords(account, DEVICE), []);
+  assert.deepEqual(await keysIn('files'), []);
 });
