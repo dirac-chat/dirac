@@ -1,0 +1,169 @@
+//! The order in which an accepted update is installed.
+//!
+//! Everything that takes long or can fail (the download, the signature check)
+//! comes before the question whether to lose a message the web client is
+//! still preparing, and that question comes right before what closes the app:
+//! the installer on Windows, the restart elsewhere. A message submitted while
+//! the update downloads is then asked about too.
+//!
+//! Declined on Windows, the downloaded update is dropped: it is only held in
+//! memory, and keeping it for a later quit would run an installer the person
+//! did not ask for at that moment. The update is offered again at the next
+//! start. Declined elsewhere, the update is installed already and takes
+//! effect at the next start.
+#![cfg_attr(debug_assertions, allow(dead_code))]
+
+/// The steps the order is made of, so that tests can follow it.
+pub(crate) trait Steps {
+    type Error;
+
+    /// Downloads the update and checks its signature.
+    async fn download(&mut self) -> Result<Vec<u8>, Self::Error>;
+    /// Whether the web client is still preparing a message.
+    fn sends_in_hand(&self) -> bool;
+    /// Asks whether to go on although that message is then lost.
+    fn confirm(&mut self) -> bool;
+    /// Installs the update. On Windows the installer closes the app.
+    fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error>;
+    fn restart(&mut self);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The installer runs, and has closed the app (Windows).
+    Installing,
+    Restarted,
+    /// Installed; it takes effect at the next start.
+    InstalledForNextStart,
+    /// Downloaded, then dropped; offered again at the next start.
+    Dropped,
+}
+
+/// Goes on only when no message would be lost, or when the person says so.
+fn may_close<S: Steps>(steps: &mut S) -> bool {
+    !steps.sends_in_hand() || steps.confirm()
+}
+
+pub(crate) async fn install<S: Steps>(
+    steps: &mut S,
+    installer_closes_app: bool,
+) -> Result<Outcome, S::Error> {
+    let bytes = steps.download().await?;
+    if installer_closes_app {
+        if !may_close(steps) {
+            return Ok(Outcome::Dropped);
+        }
+        steps.install(bytes)?;
+        return Ok(Outcome::Installing);
+    }
+    steps.install(bytes)?;
+    if !may_close(steps) {
+        return Ok(Outcome::InstalledForNextStart);
+    }
+    steps.restart();
+    Ok(Outcome::Restarted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records the steps; a message is submitted during the download when
+    /// `submitted_while_downloading`.
+    #[derive(Default)]
+    struct Recorded {
+        steps: Vec<&'static str>,
+        in_hand: bool,
+        submitted_while_downloading: bool,
+        answer: bool,
+        download_fails: bool,
+    }
+
+    impl Steps for Recorded {
+        type Error = &'static str;
+
+        async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
+            self.steps.push("download");
+            if self.download_fails {
+                return Err("bad signature");
+            }
+            if self.submitted_while_downloading {
+                self.in_hand = true;
+            }
+            Ok(vec![1, 2, 3])
+        }
+
+        fn sends_in_hand(&self) -> bool {
+            self.in_hand
+        }
+
+        fn confirm(&mut self) -> bool {
+            self.steps.push("ask");
+            self.answer
+        }
+
+        fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
+            assert_eq!(bytes, vec![1, 2, 3]);
+            self.steps.push("install");
+            Ok(())
+        }
+
+        fn restart(&mut self) {
+            self.steps.push("restart");
+        }
+    }
+
+    fn run(steps: &mut Recorded, installer_closes_app: bool) -> Result<Outcome, &'static str> {
+        tauri::async_runtime::block_on(install(steps, installer_closes_app))
+    }
+
+    #[test]
+    fn a_message_submitted_while_downloading_is_asked_about_before_the_installer() {
+        let mut steps = Recorded {
+            submitted_while_downloading: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Dropped));
+        assert_eq!(steps.steps, ["download", "ask"]);
+
+        let mut steps = Recorded {
+            submitted_while_downloading: true,
+            answer: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
+        assert_eq!(steps.steps, ["download", "ask", "install"]);
+    }
+
+    #[test]
+    fn nothing_in_hand_installs_without_asking() {
+        let mut steps = Recorded::default();
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
+        assert_eq!(steps.steps, ["download", "install"]);
+
+        let mut steps = Recorded::default();
+        assert_eq!(run(&mut steps, false), Ok(Outcome::Restarted));
+        assert_eq!(steps.steps, ["download", "install", "restart"]);
+    }
+
+    #[test]
+    fn elsewhere_the_question_comes_before_the_restart() {
+        let mut steps = Recorded {
+            submitted_while_downloading: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, false), Ok(Outcome::InstalledForNextStart));
+        assert_eq!(steps.steps, ["download", "install", "ask"]);
+    }
+
+    #[test]
+    fn a_failed_download_asks_nothing() {
+        let mut steps = Recorded {
+            in_hand: true,
+            download_fails: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Err("bad signature"));
+        assert_eq!(steps.steps, ["download"]);
+    }
+}

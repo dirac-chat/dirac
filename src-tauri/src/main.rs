@@ -7,6 +7,8 @@
 mod desktop;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(desktop)]
+mod update;
 
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -177,34 +179,50 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
         return Ok(());
     }
 
-    // The installer closes the app on Windows: ask before it runs. Declined,
-    // the update is offered again at the next start.
-    #[cfg(target_os = "windows")]
-    if desktop::sends_in_hand(&app) && !desktop::confirm_losing_sends(&app, desktop::Leave::Restart)
-    {
-        return Ok(());
+    // Downloaded and checked first, then asked about a message still being
+    // prepared, right before what closes the app (see `update`).
+    let mut steps = AppUpdate { app, update };
+    update::install(&mut steps, cfg!(target_os = "windows")).await?;
+    Ok(())
+}
+
+#[cfg(all(desktop, not(debug_assertions)))]
+struct AppUpdate {
+    app: tauri::AppHandle,
+    update: tauri_plugin_updater::Update,
+}
+
+#[cfg(all(desktop, not(debug_assertions)))]
+impl update::Steps for AppUpdate {
+    type Error = tauri_plugin_updater::Error;
+
+    async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
+        // Checks the signature too.
+        self.update
+            .download(
+                |chunk_length, content_length| {
+                    eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
+                },
+                || {
+                    eprintln!("update download finished");
+                },
+            )
+            .await
     }
 
-    update
-        .download_and_install(
-            |chunk_length, content_length| {
-                eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
-            },
-            || {
-                eprintln!("update download finished");
-            },
-        )
-        .await?;
-
-    #[cfg(target_os = "windows")]
-    {
-        return Ok(());
+    fn sends_in_hand(&self) -> bool {
+        desktop::sends_in_hand(&self.app)
     }
 
-    // Declined, the update takes effect at the next start.
-    if desktop::sends_in_hand(&app) && !desktop::confirm_losing_sends(&app, desktop::Leave::Restart)
-    {
-        return Ok(());
+    fn confirm(&mut self) -> bool {
+        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart)
     }
-    app.restart();
+
+    fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
+        self.update.install(bytes)
+    }
+
+    fn restart(&mut self) {
+        self.app.restart();
+    }
 }
