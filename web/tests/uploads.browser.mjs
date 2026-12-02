@@ -365,6 +365,59 @@ const run = async (first) => {
       );
       assert.deepEqual(await withBody('kept away'), []);
 
+      // An upload that fails on the way (here the homeserver answers 502) is
+      // tried again by itself, without the user's Retry.
+      const seenBeforeFailure = gate.seen;
+      const standInsBeforeRetry = gate.standIns;
+      gate.mode = 502;
+      await sendBig('flaky.bin', 'up on the second try');
+      await eventually(() => gate.seen > seenBeforeFailure);
+      gate.mode = 'stand-in';
+      await eventually(async () => (await withBody('up on the second try')).length === 1, {
+        timeout: 120_000,
+      });
+      assert.equal(gate.standIns, standInsBeforeRetry + 1);
+      gate.mode = 'pass';
+
+      // A file larger than the homeserver says it takes is not uploaded, and
+      // the answer says it is too large, which the card shows as such. (The
+      // composer keeps such a file from being sent when it knows the limit:
+      // this is for when it did not, so the backend is asked directly.)
+      const seenBeforeHuge = gate.seen;
+      const overLimit = await context.newPage();
+      await overLimit.goto(`${base}/tests/backend.html`);
+      await overLimit.waitForFunction(() => window.backendHarness !== undefined);
+      const refused = await overLimit.evaluate(
+        async ([roomId, account]) => {
+          const backend = window.backendHarness;
+          const type = 'application/octet-stream';
+          const file = await backend.stageSize(201 * 1024 * 1024, type, account);
+          try {
+            await backend.request(
+              'timeline.sendAttachment',
+              {
+                roomId,
+                focus: { t: 'live' },
+                file,
+                filename: 'huge.bin',
+                mimeType: type,
+                content: {},
+                direct: 'over-limit',
+              },
+              account
+            );
+            return 'sent';
+          } catch (error) {
+            return { code: error.code, matrix: error.matrix, message: error.message };
+          }
+        },
+        [room, me.userId]
+      );
+      await overLimit.close();
+      assert.equal(refused?.matrix?.errcode, 'M_TOO_LARGE', JSON.stringify(refused));
+      assert.equal(refused?.matrix?.status, 413, JSON.stringify(refused));
+      assert.equal(gate.seen, seenBeforeHuge, 'a file over the limit was uploaded');
+
       // A takeover of the journal (on coming back to the tab) never brings a
       // cancelled submission back. The app once read the records, asked which
       // tabs are open, and wrote what it read: here the question is held, the

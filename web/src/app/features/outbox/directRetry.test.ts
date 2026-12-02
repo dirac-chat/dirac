@@ -1,0 +1,45 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { BackendError } from '../../../backend/client';
+import { DIRECT_RETRIES, directRetryDelay } from './directRetry';
+
+const matrix = (
+  status: number,
+  errcode = 'M_UNKNOWN',
+  retryAfterMs: number | undefined = undefined
+) =>
+  new BackendError({
+    code: 'matrix',
+    message: 'refused',
+    matrix: { status, errcode, retryAfterMs },
+  });
+
+describe('directRetryDelay', () => {
+  it('tries a lost connection and a failing homeserver again, waiting longer each time', () => {
+    const network = new BackendError({ code: 'network', message: 'offline' });
+    assert.equal(directRetryDelay(network, 0), 2_000);
+    assert.equal(directRetryDelay(network, 1), 4_000);
+    assert.equal(directRetryDelay(matrix(502), 2), 8_000);
+    assert.equal(directRetryDelay(matrix(503), 4), 30_000);
+  });
+
+  it('waits as long as the homeserver asks', () => {
+    assert.equal(directRetryDelay(matrix(429, 'M_LIMIT_EXCEEDED', 45_000), 0), 45_000);
+    assert.equal(directRetryDelay(matrix(429, 'M_LIMIT_EXCEEDED', 100), 1), 4_000);
+  });
+
+  it('stops after the last try', () => {
+    assert.equal(directRetryDelay(matrix(502), DIRECT_RETRIES), undefined);
+  });
+
+  it('never tries again what the homeserver refused or the user cancelled', () => {
+    assert.equal(directRetryDelay(matrix(413, 'M_TOO_LARGE'), 0), undefined);
+    assert.equal(directRetryDelay(matrix(403, 'M_FORBIDDEN'), 0), undefined);
+    assert.equal(
+      directRetryDelay(new BackendError({ code: 'cancelled', message: 'cancelled' }), 0),
+      undefined
+    );
+    assert.equal(directRetryDelay(new Error('anything else'), 0), undefined);
+  });
+});

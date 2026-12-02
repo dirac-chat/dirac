@@ -5,6 +5,7 @@ import { useStore } from 'jotai';
 import { useAccount, useBackend, useCommand, useStreamItem } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import {
+  FileRef,
   Focus,
   JsonValue,
   SendAttachmentParams,
@@ -34,6 +35,7 @@ import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
+import { directRetryDelay } from './directRetry';
 import { isTauriApp, setSendsInHand } from '../../utils/desktop';
 
 /**
@@ -313,22 +315,27 @@ export function OutboxManager() {
       }
       const { file } = item;
       const mimeType = file.type || 'application/octet-stream';
-      const staged = await backend.stage(file, account);
-      if (!wanted()) return false;
       const { thumbnail } = prepared;
-      const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-      if (!wanted()) return false;
-      const params = {
+      type Staged = { file: FileRef; thumbnail?: FileRef };
+      /** Stages the file and its thumbnail for one call: the backend takes what it is given. */
+      const stage = async (): Promise<Staged | undefined> => {
+        const stagedFile = await backend.stage(file, account);
+        if (!wanted()) return undefined;
+        const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
+        if (!wanted()) return undefined;
+        return { file: stagedFile, thumbnail: stagedThumbnail };
+      };
+      const paramsOf = (staged: Staged): SendAttachmentParams => ({
         roomId: entry.roomId,
         focus,
-        file: staged,
+        file: staged.file,
         filename: (body.filename as string | undefined) ?? ('name' in file ? file.name : 'file'),
         mimeType,
         content: body as JsonValue,
         thumbnail:
-          thumbnail && stagedThumbnail
+          thumbnail && staged.thumbnail
             ? {
-                file: stagedThumbnail,
+                file: staged.thumbnail,
                 mimeType: thumbnail.mimeType,
                 width: thumbnail.width,
                 height: thumbnail.height,
@@ -336,29 +343,50 @@ export function OutboxManager() {
             : undefined,
         replyTo,
         txnId,
+      });
+      /**
+       * Uploads the file straight away, and again after an error that may
+       * pass (a lost connection, a failing homeserver). Answers false when
+       * the entry was withdrawn meanwhile.
+       */
+      const direct = async (first: Staged): Promise<boolean> => {
+        let staged = first;
+        for (let retries = 0; ; retries += 1) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await sendDirect(entry, index, paramsOf(staged));
+            return true;
+          } catch (error) {
+            const delay = directRetryDelay(error, retries);
+            if (delay === undefined || !wanted()) throw error;
+            console.warn(`[Outbox] Uploading a file failed, trying again in ${delay} ms:`, error);
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((resolve) => {
+              setTimeout(resolve, delay);
+            });
+            if (!wanted()) return false;
+            // eslint-disable-next-line no-await-in-loop
+            const again = await stage();
+            if (!again) return false;
+            staged = again;
+          }
+        }
       };
+      const staged = await stage();
+      if (!staged) return false;
       try {
         if (!isTauriApp() && file.size > DIRECT_BYTES) {
-          await sendDirect(entry, index, params);
+          if (!(await direct(staged))) return false;
         } else {
           try {
-            await command('timeline.sendAttachment', params);
+            await command('timeline.sendAttachment', paramsOf(staged));
           } catch (error) {
             if (!isStorageRefusal(error)) throw error;
             // The backend took the staged files; they are staged again.
             if (!wanted()) return false;
-            const again = await backend.stage(file, account);
-            if (!wanted()) return false;
-            const againThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-            if (!wanted()) return false;
-            await sendDirect(entry, index, {
-              ...params,
-              file: again,
-              thumbnail:
-                params.thumbnail && againThumbnail
-                  ? { ...params.thumbnail, file: againThumbnail }
-                  : undefined,
-            });
+            const again = await stage();
+            if (!again) return false;
+            if (!(await direct(again))) return false;
           }
         }
       } catch (error) {
