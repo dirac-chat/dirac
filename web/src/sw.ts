@@ -1,6 +1,6 @@
 /// <reference lib="WebWorker" />
 
-import { localMediaId } from './sw-local';
+import { localMediaAccount, localMediaId } from './sw-local';
 
 export type {};
 declare const self: ServiceWorkerGlobalScope;
@@ -157,13 +157,16 @@ self.addEventListener('fetch', (event: FetchEvent) => {
 
   event.respondWith(
     (async () => {
+      const mediaId = localMediaId(url);
+      if (mediaId !== undefined) {
+        // Only the account the address names has the file. With two accounts
+        // on one homeserver, the homeserver alone does not say which.
+        const slot = localMediaAccount(url);
+        return slot ? localMedia(slot, mediaId) : notFound();
+      }
       // An account that just logged in is not in the cached list yet.
       const session =
         sessionFor(url, await loadSessions()) ?? sessionFor(url, await loadSessions(true));
-      const mediaId = localMediaId(url);
-      if (mediaId !== undefined) {
-        return session ? localMedia(session.slot, mediaId) : notFound();
-      }
       if (!session) return fetch(event.request);
 
       const response = await fetch(url, fetchConfig(session.accessToken));

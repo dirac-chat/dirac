@@ -1,3 +1,5 @@
+import { withLocalMediaAccount } from '../../../sw-local';
+
 /**
  * What the media loaders need to know about the account they load for. The
  * access token is absent where the service worker adds it to requests.
@@ -360,15 +362,18 @@ export const mediaUrlMxc = (mx: Pick<MediaClient, 'getHomeserverUrl'>, source: s
  * authorizes its requests; in the desktop and mobile apps the backend serves
  * them.
  */
-export const makeMediaClient = (baseUrl: string, userId: string): MediaClient => {
+export const makeMediaClient = (baseUrl: string, userId: string, slot?: string): MediaClient => {
   const native = nativeMediaBase();
   return {
     getHomeserverUrl: () => baseUrl,
     getUserId: () => userId,
     getAccessToken: () => null,
-    mxcUrlToHttp: (mxcUrl, width, height, resizeMethod, _allowDirectLinks, allowRedirects) =>
-      native
-        ? mxcToNative(native, userId, mxcUrl, width, height, resizeMethod)
-        : mxcToHttp(baseUrl, mxcUrl, width, height, resizeMethod, allowRedirects),
+    mxcUrlToHttp: (mxcUrl, width, height, resizeMethod, _allowDirectLinks, allowRedirects) => {
+      if (native) return mxcToNative(native, userId, mxcUrl, width, height, resizeMethod);
+      const url = mxcToHttp(baseUrl, mxcUrl, width, height, resizeMethod, allowRedirects);
+      // A file the send queue holds is the account's own: the address says
+      // which account, for the service worker to ask the right one.
+      return url && slot ? withLocalMediaAccount(url, slot) : url;
+    },
   };
 };

@@ -28,6 +28,7 @@ import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
   useAccount,
+  useStreamItem,
   useStreamItems,
   useStreamSize,
   useStreamStatus,
@@ -203,9 +204,12 @@ function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const homeserver = session?.homeserver;
+  // Names the account in the addresses of files that are not uploaded yet,
+  // which only its own worker can answer.
+  const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const mediaClient = useMemo(
-    () => (homeserver ? makeMediaClient(homeserver, account) : undefined),
-    [homeserver, account]
+    () => (homeserver && slot ? makeMediaClient(homeserver, account, slot) : undefined),
+    [homeserver, account, slot]
   );
   // Opened here and kept for as long as the client is mounted, so every room
   // list below reads a replica that is already there.
