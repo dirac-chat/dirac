@@ -35,6 +35,12 @@ const run = async (page) => {
 
   // A room with some history from both sides, made before the app starts.
   const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat', topic: 'Anything' });
+  // The room has an emoji pack, whose picture the device keeps.
+  const packPicture = await me.upload(png(16, [0, 120, 255]));
+  await me.put(`/rooms/${encodeURIComponent(talk)}/state/im.ponies.room_emotes/kept`, {
+    pack: { display_name: 'Kept' },
+    images: { wave: { url: packPicture } },
+  });
   await friend.join(talk);
   const morning = await friend.send(talk, 'morning');
   const hello = await me.send(talk, 'hello there');
@@ -195,6 +201,58 @@ const run = async (page) => {
     ).some((event) => event.type === 'm.reaction' && event.sender === me.userId)
   );
 
+  // Two pictures of packs on the device went unused for a month: the room's
+  // pack still shows one, no pack refers to the other.
+  const forgottenPicture = 'mxc://example.org/forgotten-picture';
+  const keptPictures = () =>
+    page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('dirac-pack-media');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const keys = await new Promise((resolve, reject) => {
+        const request = db.transaction('metadata').objectStore('metadata').getAllKeys();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return keys;
+    });
+  await page.evaluate(
+    async ({ keys, bytes }) => {
+      const store = await import('/src/app/utils/pack-media-store.ts');
+      const picture = new Blob([new Uint8Array(bytes)], { type: 'image/png' });
+      const written = await Promise.all(keys.map((key) => store.putPackMedia(key, picture)));
+      if (!written.every(Boolean)) throw new Error(`not stored: ${written}`);
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('dirac-pack-media');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction(['metadata', 'media'], 'readwrite');
+      ['metadata', 'media'].forEach((name) => {
+        const entries = tx.objectStore(name);
+        keys.forEach((key) => {
+          const request = entries.get(key);
+          request.onsuccess = () => {
+            const entry = request.result;
+            if (entry && typeof entry === 'object' && 'lastUsed' in entry) {
+              entries.put({ ...entry, lastUsed: Date.now() - 30 * 24 * 60 * 60 * 1000 }, key);
+            }
+          };
+        });
+      });
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    },
+    { keys: [packPicture, forgottenPicture], bytes: [...png(16, [0, 120, 255])] }
+  );
+  assert.ok((await keptPictures()).includes(forgottenPicture));
+
   // The emoji the account reacts with most lead the message toolbar and the
   // top of a message's menu; joining someone else's reaction counted too.
   const reactedWith = (eventId, key) =>
@@ -232,6 +290,12 @@ const run = async (page) => {
   await message('still waiting on it')
     .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
     .waitFor(PATIENCE);
+  // Once the board has opened, the picture no pack refers to is cleared from
+  // the device, and the pack's own stays.
+  await eventually(async () => {
+    const kept = await keptPictures();
+    return !kept.includes(forgottenPicture) && kept.includes(packPicture);
+  });
 
   // The emoji written in messages lead the emoji suggestions of the composer.
   await composer.click();

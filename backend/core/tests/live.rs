@@ -3994,6 +3994,21 @@ async fn state_the_sync_leaves_out_is_fetched() {
     })
     .await;
 
+    // Asked for state the homeserver must confirm, the command asks it.
+    let confirmed = ui
+        .request::<p::RoomGetState>(
+            Some(&grace),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: PACK.to_owned(),
+                state_key: None,
+                complete: Some(true),
+            },
+        )
+        .await;
+    assert_eq!(confirmed.len(), 1, "{confirmed:?}");
+    assert_eq!(confirmed[0]["state_key"], "cats");
+
     // The stream of the room's packs has it all the same.
     let packs = ui
         .subscribe::<p::RoomState>(
@@ -4017,6 +4032,7 @@ async fn state_the_sync_leaves_out_is_fetched() {
                 room_id: room_id.clone(),
                 event_type: PACK.to_owned(),
                 state_key: None,
+                complete: None,
             },
         )
         .await;
@@ -4278,6 +4294,7 @@ async fn power_level_tags_come_with_the_sync() {
                 room_id: room_id.clone(),
                 event_type: TAGS.to_owned(),
                 state_key: Some(String::new()),
+                complete: None,
             },
         )
         .await;
@@ -4961,6 +4978,7 @@ async fn the_member_list_follows_moderation() {
                 room_id: room_id.clone(),
                 event_type: "m.room.member".to_owned(),
                 state_key: Some(grace.clone()),
+                complete: None,
             },
         )
         .await;
@@ -5781,6 +5799,7 @@ async fn a_time_finds_the_first_event_sent_from_then() {
                 room_id: room_id.clone(),
                 event_type: "m.room.create".to_owned(),
                 state_key: Some(String::new()),
+                complete: None,
             },
         )
         .await;

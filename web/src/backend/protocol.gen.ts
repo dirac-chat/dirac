@@ -531,7 +531,13 @@ export type GetStateParams = { roomId: string, type: string,
 /**
  * One event when set, every event of the type otherwise.
  */
-stateKey?: string, };
+stateKey?: string, 
+/**
+ * Fails, rather than answer from what this device has stored, when the
+ * homeserver cannot be asked for state of a type it does not sync: for
+ * a caller that must not take "none could be read" for "there is none".
+ */
+complete?: boolean, };
 
 /**
  * A kind of content a message can have.

@@ -631,15 +631,33 @@ impl Active {
         event_type: &str,
         max_age_ms: u64,
     ) -> Vec<Value> {
+        self.try_fetch_state_since(room, event_type, max_age_ms, false)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(room_id = %room.room_id(), event_type, %error, "could not fetch room state");
+                Vec::new()
+            })
+    }
+
+    /// Like `fetch_state_since`, saying when the homeserver could not be
+    /// asked. With `strict`, an answer that leaves the room out counts as
+    /// such too, rather than as a room without state of the type.
+    async fn try_fetch_state_since(
+        &self,
+        room: &Room,
+        event_type: &str,
+        max_age_ms: u64,
+        strict: bool,
+    ) -> std::result::Result<Vec<Value>, String> {
         if SYNCED_STATE.contains(&event_type) || room.state() != RoomState::Joined {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let key = (room.room_id().to_owned(), event_type.to_owned());
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         if let Some((at, events)) = self.state_cache.lock().unwrap().get(&key)
             && now.saturating_sub(*at) < max_age_ms
         {
-            return events.clone();
+            return Ok(events.clone());
         }
         // A sync request of its own, for this room and this type alone: the
         // only request that returns the state of one type under every key.
@@ -659,33 +677,33 @@ impl Active {
                 "room_subscriptions": subscriptions,
             })),
         };
-        match self.raw_request(request).await {
-            Ok(response) => {
-                let events: Vec<Value> = response
-                    .pointer(&format!(
-                        "/rooms/{}/required_state",
-                        room_id.replace('~', "~0").replace('/', "~1")
-                    ))
-                    .and_then(Value::as_array)
-                    .map(|events| {
-                        events
-                            .iter()
-                            .filter(|event| event["type"] == event_type)
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.state_cache
-                    .lock()
-                    .unwrap()
-                    .insert(key, (now, events.clone()));
-                events
-            }
-            Err(error) => {
-                tracing::debug!(%room_id, event_type, %error.message, "could not fetch room state");
-                Vec::new()
-            }
+        let response = self
+            .raw_request(request)
+            .await
+            .map_err(|error| error.message)?;
+        let answered = response.pointer(&format!(
+            "/rooms/{}",
+            room_id.replace('~', "~0").replace('/', "~1")
+        ));
+        if strict && answered.is_none() {
+            return Err("the homeserver left the room out of its answer".to_owned());
         }
+        let events: Vec<Value> = answered
+            .and_then(|room| room.get("required_state"))
+            .and_then(Value::as_array)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter(|event| event["type"] == event_type)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.state_cache
+            .lock()
+            .unwrap()
+            .insert(key, (now, events.clone()));
+        Ok(events)
     }
 
     pub(super) async fn typing_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
@@ -1059,7 +1077,15 @@ impl Active {
                 .context("reading room state")?,
         };
         let stored: Vec<Value> = events.iter().filter_map(state_json).collect();
-        let fetched = self.fetch_state(&room, &params.event_type).await;
+        let fetched = if params.complete == Some(true) {
+            self.try_fetch_state_since(&room, &params.event_type, STATE_CACHE_MS, true)
+                .await
+                .map_err(|error| {
+                    BackendError::internal(format!("asking the homeserver for room state: {error}"))
+                })?
+        } else {
+            self.fetch_state(&room, &params.event_type).await
+        };
         let wanted = |event: &Value| {
             params
                 .state_key

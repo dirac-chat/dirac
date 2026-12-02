@@ -30,6 +30,8 @@ import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearc
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
 import { EmojiContext, useRecentEmoji } from '../../hooks/useRecentEmoji';
+import { useReplica } from '../../../backend/hooks';
+import { schedulePackMediaSweep } from '../../utils/pack-media-sweep';
 import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
@@ -386,6 +388,13 @@ export function EmojiBoard({
   const setActiveGroupId = useSetAtom(activeGroupIdAtom);
   const imagePacks = useRelevantPacks(usage, roomId);
   const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks, suggestionContext);
+
+  // Pictures of packs that no account refers to any more are cleared from
+  // the device in an idle moment after the board opens.
+  const replica = useReplica();
+  useEffect(() => {
+    schedulePackMediaSweep(replica);
+  }, [replica]);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
   const renderItem = useItemRenderer(tab);
 

@@ -445,6 +445,12 @@ pub struct GetStateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state_key: Option<String>,
+    /// Fails, rather than answer from what this device has stored, when the
+    /// homeserver cannot be asked for state of a type it does not sync: for
+    /// a caller that must not take "none could be read" for "there is none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub complete: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
