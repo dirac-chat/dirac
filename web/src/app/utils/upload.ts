@@ -8,8 +8,8 @@ export type UploadTask = {
   /** Resolves to the `mxc://` address of the file. */
   promise: Promise<string>;
   /**
-   * Gives up on the upload: the promise rejects with an `AbortError`. Bytes
-   * that are already on their way are not called back.
+   * Gives up on the upload: the backend stops sending it, and the promise
+   * rejects with an `AbortError`.
    */
   cancel(): void;
 };
@@ -36,11 +36,13 @@ export const makeUploader =
   (file, options) => {
     let cancelled = false;
     let abandon: ((reason: unknown) => void) | undefined;
+    // Names the upload, for its progress and for stopping it.
+    const progress = window.crypto.randomUUID();
 
     const upload = async (): Promise<string> => {
       const ref = await backend.stage(file, account);
+      if (cancelled) throw aborted();
       const onProgress = options?.onProgress;
-      const progress = onProgress ? window.crypto.randomUUID() : undefined;
       const stopListening = onProgress
         ? backend.onEvent((event) => {
             if (event.kind !== 'uploadProgress' || event.account !== account) return;
@@ -71,8 +73,11 @@ export const makeUploader =
     return {
       promise,
       cancel: () => {
+        if (cancelled) return;
         cancelled = true;
         abandon?.(aborted());
+        // Stops the request itself; one that has not started yet never does.
+        backend.request('media.cancelUpload', { progress }, account).catch(() => undefined);
       },
     };
   };

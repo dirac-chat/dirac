@@ -79,6 +79,7 @@ import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { useCommand } from '../../../../backend/hooks';
+import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 
@@ -554,11 +555,18 @@ const useEchoActions = (roomId: string, focus: Focus, item: EventItem) => {
       console.error('[Message] Failed to resend event:', error);
     });
   }, [command, roomId, focus, itemId]);
+  const pushNotice = usePushNotice();
   const discard = useCallback(() => {
-    command('timeline.cancel', { roomId, focus, itemId }).catch((error) => {
-      console.error('[Message] Failed to discard pending event:', error);
-    });
-  }, [command, roomId, focus, itemId]);
+    command('timeline.cancel', { roomId, focus, itemId })
+      .then(({ cancelled }) => {
+        // The event was already on its way: it arrives, and the item turns
+        // into the sent message, with its usual Delete.
+        if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
+      })
+      .catch((error) => {
+        console.error('[Message] Failed to discard pending event:', error);
+      });
+  }, [command, roomId, focus, itemId, pushNotice]);
   return { resend, discard };
 };
 
@@ -569,13 +577,14 @@ type EchoProps = {
 };
 function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   const { resend, discard } = useEchoActions(roomId, focus, item);
+  const tooLarge = item.sendState?.t === 'failed' && item.sendState.tooLarge;
 
   return (
     <Box className={css.MessageFailedToSend} alignItems="Center" gap="200">
       <Box alignItems="Center" gap="100" shrink="No">
         <Icon size="50" src={Icons.Warning} />
         <Text as="span" size="T200">
-          Failed to send
+          {tooLarge ? 'Too large for your homeserver' : 'Failed to send'}
         </Text>
       </Box>
       <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
