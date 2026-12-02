@@ -79,9 +79,13 @@ const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
 const STATE_PAUSE: Duration = Duration::from_millis(500);
-/// How many syncs' worth of updates wait for the account's choice to index.
-/// What comes beyond them is fetched again for the picked rooms.
-const HELD_UPDATES: usize = 1000;
+/// How many syncs' worth of updates wait for the index at most: while the
+/// account's choice to index is not known, or the index is slow. What comes
+/// beyond them is fetched again for the picked rooms.
+const QUEUED_UPDATES: usize = 1000;
+/// How many sealed events of the sessions whose keys arrived are read again
+/// at a time.
+const SEALED_PAGE: u32 = 200;
 
 fn now_ms() -> u64 {
     MilliSecondsSinceUnixEpoch::now().get().into()
@@ -649,7 +653,53 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
 }
 
 /// Takes in what each sync brings.
-async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
+/// What the sync brought and the index has not taken in yet, in order.
+#[derive(Default)]
+struct Feed {
+    queue: Mutex<VecDeque<RoomUpdates>>,
+    /// Some updates were let go: the queue was full.
+    lost: std::sync::atomic::AtomicBool,
+    /// The sync is over: nothing more comes.
+    closed: std::sync::atomic::AtomicBool,
+    ready: Notify,
+}
+
+/// Moves what each sync brings into `feed` as it comes: the SDK keeps only
+/// a few syncs' worth for a reader that falls behind, and writing to the
+/// index can take a while.
+async fn drain(feed: &Feed, mut updates: broadcast::Receiver<RoomUpdates>) {
+    use std::sync::atomic::Ordering;
+    loop {
+        match updates.recv().await {
+            Ok(updates) => {
+                let mut queue = feed.queue.lock().unwrap();
+                if queue.len() < QUEUED_UPDATES {
+                    queue.push_back(updates);
+                } else {
+                    feed.lost.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                feed.lost.store(true, Ordering::Relaxed);
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                feed.closed.store(true, Ordering::Relaxed);
+                feed.ready.notify_one();
+                return;
+            }
+        }
+        feed.ready.notify_one();
+    }
+}
+
+async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    let feed = Feed::default();
+    futures_util::join!(drain(&feed, updates), take_in(&active, &feed));
+}
+
+/// Takes in what each sync brings, from `feed`.
+async fn take_in(active: &Arc<Active>, feed: &Feed) {
+    use std::sync::atomic::Ordering;
     let search = &active.search;
     let started = now_ms();
     // Unknown until the crypto store has this device; meanwhile the start
@@ -657,36 +707,31 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
     let mut created = device_creation(&active.client).await;
     *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
     let mut settled = search.settled.subscribe();
-    // What came before the account's choice was known, in order.
-    let mut held: VecDeque<RoomUpdates> = VecDeque::new();
-    let mut lost = false;
     loop {
+        // Until the account's choice is known nothing is written: what comes
+        // meanwhile waits in the feed.
         if !*settled.borrow_and_update() {
             tokio::select! {
-                received = updates.recv() => match received {
-                    Ok(updates) if held.len() < HELD_UPDATES => held.push_back(updates),
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => lost = true,
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
                 changed = settled.changed() => if changed.is_err() { return },
+                () = feed.ready.notified() => if feed.closed.load(Ordering::Relaxed) { return },
             }
             continue;
         }
-        if std::mem::take(&mut lost) && search.indexing() {
-            search.fill_picked().await;
+        // What was let go is fetched for the picked rooms; for the others it
+        // is lost, as it would be on a device that was off.
+        if feed.lost.swap(false, Ordering::Relaxed) {
+            tracing::warn!("the search index fell behind the sync, and missed some of it");
+            if search.indexing() {
+                search.fill_picked().await;
+            }
         }
-        let updates = match held.pop_front() {
-            Some(updates) => updates,
-            None => match updates.recv().await {
-                Ok(updates) => updates,
-                // What was missed is fetched for the picked rooms; for the
-                // others it is lost, as it would be on a device that was off.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    lost = true;
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => return,
-            },
+        let next = feed.queue.lock().unwrap().pop_front();
+        let Some(updates) = next else {
+            if feed.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            feed.ready.notified().await;
+            continue;
         };
         // A room left takes nothing more; its picks and pending work go.
         for room_id in updates.left.keys() {
@@ -1062,16 +1107,35 @@ async fn keys(active: Arc<Active>) {
         if !search.indexing() {
             continue;
         }
-        let op = match sessions {
-            Some(sessions) => Op::SealedOf {
-                session_ids: sessions,
-            },
-            None => Op::SealedToRetry {
-                limit: RETRY_SEALED,
-            },
-        };
-        if let Ok(Reply::Sealed(sealed)) = search.run(op).await {
-            unseal(&active, sealed).await;
+        match sessions {
+            // A page at a time: a key can open many events.
+            Some(sessions) => {
+                let mut after = None;
+                loop {
+                    let op = Op::SealedOf {
+                        session_ids: sessions.clone(),
+                        after: after.clone(),
+                        limit: SEALED_PAGE,
+                    };
+                    let Ok(Reply::Sealed(page)) = search.run(op).await else {
+                        break;
+                    };
+                    let more = page.len() == SEALED_PAGE as usize;
+                    after = page.last().map(|sealed| sealed.event_id.clone());
+                    unseal(&active, page).await;
+                    if !more {
+                        break;
+                    }
+                }
+            }
+            None => {
+                let op = Op::SealedToRetry {
+                    limit: RETRY_SEALED,
+                };
+                if let Ok(Reply::Sealed(sealed)) = search.run(op).await {
+                    unseal(&active, sealed).await;
+                }
+            }
         }
     }
 }
@@ -1213,6 +1277,26 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&walked), ["$late"]);
         assert_eq!((walked.done, walked.token), (true, None));
+    }
+
+    #[tokio::test]
+    async fn the_feed_keeps_what_the_sync_brings_while_the_index_is_busy() {
+        use std::sync::atomic::Ordering;
+        // The SDK keeps a few syncs for a reader that falls behind.
+        let (sync, updates) = broadcast::channel(4);
+        let feed = Feed::default();
+        let syncs = async {
+            for _ in 0..50 {
+                sync.send(RoomUpdates::default()).unwrap();
+                tokio::task::yield_now().await;
+            }
+            drop(sync);
+        };
+        // Nothing takes from the feed meanwhile, as when the index is busy.
+        futures_util::join!(drain(&feed, updates), syncs);
+        assert_eq!(feed.queue.lock().unwrap().len(), 50);
+        assert!(!feed.lost.load(Ordering::Relaxed));
+        assert!(feed.closed.load(Ordering::Relaxed));
     }
 
     #[test]

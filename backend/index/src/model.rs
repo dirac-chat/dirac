@@ -238,11 +238,17 @@ pub enum Op {
         error: String,
         retry_at: u64,
     },
-    /// The sealed events of these sessions.
+    /// The sealed events of these sessions, a page at a time: `limit` at
+    /// most, after the event ID `after`.
     SealedOf {
         session_ids: Vec<String>,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: u32,
     },
-    /// Sealed events to try again: the oldest tried, `limit` at most.
+    /// Sealed events to try again: the oldest tried, `limit` at most. Those
+    /// that waited too long, or too many, are let go first.
     SealedToRetry {
         limit: u32,
     },

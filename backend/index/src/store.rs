@@ -38,7 +38,11 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
+/// How long a sealed event waits for its key at most: milliseconds.
+const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How many sealed events wait at most; beyond that the oldest go.
+const SEALED_MAX: i64 = 100_000;
 
 /// The most results a page has.
 const PAGE_MAX: u32 = 100;
@@ -145,7 +149,8 @@ CREATE TABLE sealed (
     ts INTEGER NOT NULL,
     raw TEXT NOT NULL,
     tried INTEGER NOT NULL DEFAULT 0,
-    tries INTEGER NOT NULL DEFAULT 0
+    tries INTEGER NOT NULL DEFAULT 0,
+    stored INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX sealed_session ON sealed (session_id);
 CREATE INDEX sealed_tried ON sealed (tried);
@@ -281,6 +286,15 @@ impl Index {
         if version == 1 || version == 2 {
             tx.execute_batch(CLOSED_SQL)?;
         }
+        if (1..=3).contains(&version) {
+            // Sealed events wait a limited time from here on, counted from
+            // now for those already waiting.
+            tx.execute_batch(&format!(
+                "ALTER TABLE sealed ADD COLUMN stored INTEGER NOT NULL DEFAULT 0;
+                 UPDATE sealed SET stored = {};",
+                now_ms()
+            ))?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()
     }
@@ -345,8 +359,15 @@ impl Index {
                 )?;
                 Reply::Done
             }
-            Op::SealedOf { session_ids } => Reply::Sealed(self.sealed_of(&session_ids)?),
-            Op::SealedToRetry { limit } => Reply::Sealed(self.sealed_to_retry(limit)?),
+            Op::SealedOf {
+                session_ids,
+                after,
+                limit,
+            } => Reply::Sealed(self.sealed_of(&session_ids, after.as_deref(), limit)?),
+            Op::SealedToRetry { limit } => {
+                self.prune_sealed()?;
+                Reply::Sealed(self.sealed_to_retry(limit)?)
+            }
             Op::SealedTried { event_ids, at } => {
                 let at = (at != 0).then_some(at as i64);
                 let tx = self.conn.transaction()?;
@@ -780,18 +801,51 @@ impl Index {
         })
     }
 
-    fn sealed_of(&self, session_ids: &[String]) -> Result<Vec<Sealed>> {
-        let mut out = Vec::new();
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT event_id, room_id, session_id, ts, raw FROM sealed WHERE session_id = ?1",
-        )?;
-        for session in session_ids {
-            let rows = stmt.query_map([session], sealed_row)?;
-            for row in rows {
-                out.push(row?);
-            }
+    /// The sealed events of these sessions after `after`, `limit` at most,
+    /// in the order of their IDs.
+    fn sealed_of(
+        &self,
+        session_ids: &[String],
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<Sealed>> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(out)
+        let sql = format!(
+            "SELECT event_id, room_id, session_id, ts, raw FROM sealed \
+             WHERE session_id IN ({}) AND event_id > ? ORDER BY event_id LIMIT ?",
+            placeholders(session_ids.len())
+        );
+        let mut bind: Vec<Value> = session_ids.iter().map(|s| Value::from(s.clone())).collect();
+        bind.push(Value::from(after.unwrap_or("").to_owned()));
+        bind.push(Value::from(i64::from(if limit == 0 {
+            u32::MAX
+        } else {
+            limit
+        })));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(rusqlite::params_from_iter(bind), sealed_row)?
+            .collect()
+    }
+
+    /// Lets go of the sealed events that waited too long for their keys, and
+    /// of the oldest beyond the most that wait.
+    fn prune_sealed(&self) -> Result<()> {
+        self.prune_sealed_past(SEALED_MAX_AGE_MS, SEALED_MAX)
+    }
+
+    fn prune_sealed_past(&self, max_age_ms: i64, max: i64) -> Result<()> {
+        self.conn.execute(
+            &format!("DELETE FROM sealed WHERE stored < {} - ?1", now_ms()),
+            [max_age_ms],
+        )?;
+        self.conn.execute(
+            "DELETE FROM sealed WHERE event_id IN (SELECT event_id FROM sealed \
+             ORDER BY ts DESC LIMIT -1 OFFSET ?1)",
+            [max],
+        )?;
+        Ok(())
     }
 
     fn sealed_to_retry(&self, limit: u32) -> Result<Vec<Sealed>> {
@@ -1725,10 +1779,11 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
         return Ok(());
     }
     ensure_room(tx, &sealed.room_id)?;
-    tx.prepare_cached(
-        "INSERT INTO sealed (event_id, room_id, session_id, ts, raw) VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT DO NOTHING",
-    )?
+    tx.prepare_cached(&format!(
+        "INSERT INTO sealed (event_id, room_id, session_id, ts, raw, stored) \
+             VALUES (?1, ?2, ?3, ?4, ?5, {}) ON CONFLICT DO NOTHING",
+        now_ms()
+    ))?
     .execute(params![
         sealed.event_id,
         sealed.room_id,

@@ -873,7 +873,7 @@ fn sealed_events_wait_for_their_keys() {
         ],
     );
     assert_eq!(index.state().unwrap().rooms[0].waiting_for_keys, 2);
-    let of = index.sealed_of(&["s1".to_owned()]).unwrap();
+    let of = index.sealed_of(&["s1".to_owned()], None, 0).unwrap();
     assert_eq!(of.len(), 1);
     assert_eq!(of[0].event_id, "$1");
     // Read at last: it is a message and waits no more.
@@ -898,6 +898,50 @@ fn sealed_events_wait_for_their_keys() {
         }],
     );
     assert!(index.sealed_to_retry(10).unwrap().is_empty());
+}
+
+#[test]
+fn sealed_events_wait_a_while_and_come_a_page_at_a_time() {
+    let mut index = Index::in_memory().unwrap();
+    let sealed = |id: &str, ts: u64| {
+        Change::Sealed(Sealed {
+            event_id: id.to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts,
+            raw: "{}".to_owned(),
+        })
+    };
+    apply(
+        &mut index,
+        (1..=5).map(|n| sealed(&format!("$e{n}"), n)).collect(),
+    );
+    let session = ["s".to_owned()];
+    let first = index.sealed_of(&session, None, 2).unwrap();
+    let second = index
+        .sealed_of(&session, Some(&first[1].event_id), 2)
+        .unwrap();
+    let third = index
+        .sealed_of(&session, Some(&second[1].event_id), 2)
+        .unwrap();
+    let ids_of = |page: &[Sealed]| page.iter().map(|s| s.event_id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids_of(&first), ids(&["$e1", "$e2"]));
+    assert_eq!(ids_of(&second), ids(&["$e3", "$e4"]));
+    assert_eq!(ids_of(&third), ids(&["$e5"]));
+
+    // One waited past the limit: it goes. Of the rest, the newest stay.
+    index
+        .conn
+        .execute("UPDATE sealed SET stored = 0 WHERE event_id = '$e5'", [])
+        .unwrap();
+    index.prune_sealed_past(1_000_000, 2).unwrap();
+    assert_eq!(
+        ids_of(&index.sealed_to_retry(10).unwrap()),
+        ids(&["$e4", "$e3"])
+    );
+    // The limits as they are let both stay.
+    index.handle(Op::SealedToRetry { limit: 10 }).unwrap();
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 2);
 }
 
 /// Requests a worker that went away may have written are asked again of
@@ -1031,6 +1075,37 @@ fn the_file_opens_again() {
     }
     let index = Index::open(&path, Journal::Wal).unwrap();
     assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_index_from_before_the_waiting_limit_opens() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-v3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Sealed(Sealed {
+                event_id: "$1".to_owned(),
+                room_id: ROOM.to_owned(),
+                session_id: "s".to_owned(),
+                ts: 1,
+                raw: "{}".to_owned(),
+            })],
+        );
+        // As schema 3 had it.
+        index
+            .conn
+            .execute_batch("ALTER TABLE sealed DROP COLUMN stored; PRAGMA user_version = 3;")
+            .unwrap();
+    }
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    // It waits from now on, not since the epoch.
+    index.prune_sealed().unwrap();
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
