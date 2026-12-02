@@ -38,8 +38,8 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 
 - A message that cannot be sent stays in the timeline marked as failed, with actions to retry or delete it.
 - Messages written while offline wait for the connection and go out by themselves when it returns.
-- Messages of a room arrive in the order they were sent, files and text alike.
-- A file shows in the timeline as soon as it is sent, with its upload's progress and a way to cancel it. Messages and files still on their way survive a crash or restart and go out by themselves at the next start.
+- Messages sent from one tab arrive in a room in the order they were sent, files and text alike.
+- A file shows in the timeline with its upload's progress and a way to cancel it once it is prepared; very large files in a browser go up from a card above the composer first. Messages and files still on their way, once saved on the device, survive a crash or restart and go out by themselves at the next start. [docs/sending.md](docs/sending.md) has the details and the limits.
 - Several files can be queued at once and rearranged before sending, by dragging or with the keyboard.
 - Text typed with one attachment becomes its caption. Text typed with several attachments is sent as its own message after the last file.
 - Dirac offers to compress large images before upload, and converts HEIC and HEIF photos to JPEG so that every recipient can open them.
