@@ -60,13 +60,10 @@ import { roomPermissions, useRoomsDetails } from '../../hooks/useRoomDetails';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { useSpaceId } from '../../hooks/useSpaceRooms';
 import { useAccount, useCommand } from '../../../backend/hooks';
+import { JsonValue } from '../../../backend/protocol.gen';
 import { aliasOrRoomId } from '../../state/rooms';
 import { useSpaceChildState } from './spaceChildren';
-
-type JoinRulesContent = {
-  join_rule?: string;
-  allow?: Array<{ type?: string; room_id?: string }>;
-};
+import { followsSpaces, JoinRules, moveRoom } from './moveRoom';
 
 /** What the lobby says when a new order could not be saved. */
 const orderFailure = (error: unknown): Error =>
@@ -113,7 +110,7 @@ const useCanDropLobbyItem = (
         'space' in container.item ? container.item.roomId : container.item.parentId;
 
       const draggingOutsideSpace = item.parentId !== containerSpaceId;
-      const restrictedItem = getRoom(item.roomId)?.joinRule === 'restricted';
+      const restrictedItem = followsSpaces(getRoom(item.roomId)?.joinRule);
 
       // check and do not allow restricted room to be dragged outside
       // current space if can't change `m.room.join_rules` `content.allow`
@@ -331,45 +328,6 @@ export function Lobby() {
         if (!containerParentId) return;
         const fromParentId = item.parentId;
 
-        // What the event says beyond via, order and suggested is kept. A
-        // failed read stops the move before anything is written.
-        const fromContents = await childContents(fromParentId);
-        const itemContent = fromContents.get(item.roomId);
-        if (!itemContent) {
-          throw new Error('The room is no longer listed where it was dragged from.');
-        }
-
-        // remove from current space
-        if (fromParentId !== containerParentId) {
-          setChild(fromParentId, item.roomId, {}).catch(() => undefined);
-        }
-
-        if (itemRoom && itemRoom.joinRule === 'restricted' && fromParentId !== containerParentId) {
-          // change join rule allow parameter when dragging
-          // restricted room from one space to another
-          command('room.getState', {
-            roomId: itemRoom.roomId,
-            type: StateEvent.RoomJoinRules,
-            stateKey: '',
-          })
-            .then((events) => {
-              const joinRuleContent = (events[0] as { content?: JoinRulesContent } | undefined)
-                ?.content;
-              if (!joinRuleContent) return undefined;
-              const allow =
-                joinRuleContent.allow?.filter((allowRule) => allowRule.room_id !== fromParentId) ??
-                [];
-              allow.push({ type: 'm.room_membership', room_id: containerParentId });
-              return command('room.setState', {
-                roomId: itemRoom.roomId,
-                type: StateEvent.RoomJoinRules,
-                stateKey: '',
-                content: { ...joinRuleContent, allow },
-              });
-            })
-            .catch(() => undefined);
-        }
-
         // The room leaves its old place: listed twice, the later of its two
         // new orders would win and put it after the others.
         const itemSpaces = Array.from(
@@ -403,29 +361,42 @@ export function Lobby() {
           }))
           .filter((reorder, index) => reorder.item && reorder.orderKey !== currentOrders[index]);
 
-        if (reorders) {
-          const contents =
-            containerParentId === fromParentId
-              ? fromContents
-              : await childContents(containerParentId);
-          const failures = await rateLimitedActions(
-            reorders,
-            async (reorder) => {
-              const stored =
-                reorder.item.roomId === item.roomId
-                  ? itemContent
-                  : contents.get(reorder.item.roomId);
-              // Only the stored event is the whole of it.
-              if (!stored) return;
-              await setChild(containerParentId, reorder.item.roomId, {
-                ...stored,
-                order: reorder.orderKey,
+        const name = (roomId: string) => {
+          const room = getRoom(roomId);
+          return room?.name ? `"${room.name}"` : roomId;
+        };
+        await moveRoom(
+          {
+            readChildren: (parentId) => childContents(parentId, name(parentId)),
+            writeChild: setChild,
+            readJoinRules: async (roomId) => {
+              const events = await command('room.getState', {
+                roomId,
+                type: StateEvent.RoomJoinRules,
+                stateKey: '',
               });
+              return (events[0] as { content?: JoinRules } | undefined)?.content;
             },
-            { stopOnFailure: true }
-          );
-          if (failures.length > 0) throw orderFailure(failures[0].error);
-        }
+            writeJoinRules: (roomId, content) =>
+              command('room.setState', {
+                roomId,
+                type: StateEvent.RoomJoinRules,
+                stateKey: '',
+                content: content as JsonValue,
+              }),
+            name,
+          },
+          {
+            roomId: item.roomId,
+            from: fromParentId,
+            to: containerParentId,
+            joinRule: itemRoom?.joinRule,
+            orders: (reorders ?? []).map((reorder) => ({
+              roomId: reorder.item.roomId,
+              order: reorder.orderKey,
+            })),
+          }
+        );
       },
       [hierarchy, lex, getRoom, command, childContents, setChild]
     )
