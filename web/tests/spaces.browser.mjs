@@ -162,7 +162,11 @@ const run = async (page) => {
     async () => JSON.stringify(await roomOrder()) === JSON.stringify([galley, cargo, bridge]),
     PATIENCE
   );
-  const orders = await Promise.all([galley, cargo, bridge].map((id) => child(fleet, id)));
+  // The new orders are written one after the other.
+  const orders = await eventually(async () => {
+    const found = await Promise.all([galley, cargo, bridge].map((id) => child(fleet, id)));
+    return found.every((content) => typeof content?.order === 'string') && found;
+  }, PATIENCE);
   const keys = orders.map((content) => content.order);
   assert.ok(
     keys.every((key) => typeof key === 'string') && keys[0] < keys[1] && keys[1] < keys[2],
@@ -279,6 +283,58 @@ const run = async (page) => {
   );
   await page.getByTestId('room-title').getByText('Fleet', { exact: true }).waitFor(PATIENCE);
 
+  // A room in two spaces, opened from outside both, opens in the space it
+  // most likely belongs to: the one that shares its prominent people.
+  const raise = async (roomId, userId) => {
+    const current = await me.get(`/rooms/${enc(roomId)}/state/m.room.power_levels/`);
+    await me.setState(roomId, 'm.room.power_levels', '', {
+      ...current,
+      users: { ...current.users, [userId]: 100 },
+    });
+  };
+  const alpha = await me.createRoom({
+    name: 'Alpha',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
+  const beta = await me.createRoom({
+    name: 'Beta',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
+  await raise(alpha, stranger.userId);
+  await raise(beta, friend.userId);
+  const dock = await friend.createRoom({ name: 'Dock', preset: 'public_chat' });
+  const pier = await stranger.createRoom({ name: 'Pier', preset: 'public_chat' });
+  await Promise.all(
+    [alpha, beta].flatMap((space) =>
+      [dock, pier].map((roomId) =>
+        me.setState(space, 'm.space.child', roomId, { via: [me.server] })
+      )
+    )
+  );
+  await me.join(dock);
+  await me.join(pier);
+  const deck = await me.createRoom({ name: 'Deck', preset: 'private_chat' });
+  await me.sendEvent(deck, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Dock and Pier',
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${dock}">Dock</a> and <a href="https://matrix.to/#/${pier}">Pier</a>`,
+  });
+  const opensIn = async (roomId, spaceId) => {
+    await page.goto(`${base}/#/home/${enc(deck)}/`);
+    await page.locator(`button[data-id="${alpha}"]`).waitFor(PATIENCE);
+    await page.locator(`button[data-id="${beta}"]`).waitFor(PATIENCE);
+    await page.getByTestId('timeline').locator(`[data-mention-id="${roomId}"]`).click(PATIENCE);
+    await page.waitForURL(
+      (url) => decodeURIComponent(url.toString()).includes(`/${spaceId}/${roomId}`),
+      PATIENCE
+    );
+  };
+  await opensIn(dock, beta);
+  await opensIn(pier, alpha);
+
   // A space the account is not in opens on what it is, and is joined from
   // there onto its lobby.
   await page.goto(`${base}/#/${enc(harbor)}/`);
@@ -295,7 +351,7 @@ const run = async (page) => {
   await lobby.getByText('Berths for visitors').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
-  return { lobby: true, unjoined: true };
+  return { lobby: true, unjoined: true, bestParent: true };
 };
 
 try {

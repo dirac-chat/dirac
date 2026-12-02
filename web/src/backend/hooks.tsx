@@ -280,6 +280,45 @@ export const useStreamValuesOfMany = <S extends ValueStream>(
   return useSyncExternalStore(subscribe, get);
 };
 
+/**
+ * Reads a value stream once, outside rendering: its value, or the first one
+ * it sends. `undefined` when the stream ends, or sends nothing within `wait`
+ * milliseconds.
+ */
+export const useReadStreamValue = () => {
+  const replica = useReplica();
+  return useCallback(
+    <S extends ValueStream>(
+      stream: S,
+      params: Streams[S]['params'],
+      account: string | undefined,
+      wait = 2000
+    ): Promise<ItemOf<S> | undefined> => {
+      const store = replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>;
+      replica.retain(store);
+      return new Promise((resolve) => {
+        let done = false;
+        let stop = () => undefined as void;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          stop();
+          replica.release(store);
+          resolve(store.get());
+        };
+        timer = setTimeout(finish, wait);
+        stop = store.subscribe(() => {
+          if (store.status !== 'loading') finish();
+        });
+        if (store.status !== 'loading') finish();
+      });
+    },
+    [replica]
+  );
+};
+
 /** How many items a keyed stream has. Re-renders only when the count changes. */
 export const useStreamSize = <S extends KeyedStream>(
   stream: S,
