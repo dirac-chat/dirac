@@ -17,7 +17,8 @@ const previewOf = (body: EventBody): ReactNode => {
   switch (body.t) {
     case 'message':
     case 'sticker':
-    case 'poll': {
+    case 'poll':
+    case 'pollEnd': {
       const content =
         body.content && typeof body.content === 'object' && !Array.isArray(body.content)
           ? (body.content as Record<string, unknown>)

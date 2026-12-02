@@ -32,6 +32,7 @@ import { useRoomDetails } from '../../../hooks/useRoomDetails';
 import { memberName, useMember, useMemberLookup } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useMessageParsing } from '../useMessageParsing';
+import { getEventDisplayBody } from '../../../utils/room';
 
 const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
@@ -149,6 +150,13 @@ const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryR
     );
   }
   if (body.t === 'poll') return <PollSummary poll={body.poll} />;
+  if (body.t === 'pollEnd') {
+    return (
+      <Text size="T400">
+        {getEventDisplayBody(body.eventType, asObject(body.content)) || 'Poll ended'}
+      </Text>
+    );
+  }
   if (body.t === 'other' || body.t === 'failedToParse') {
     return (
       <Box grow="Yes" direction="Column">

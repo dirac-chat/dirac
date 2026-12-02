@@ -25,6 +25,7 @@ import {
   MessageEvent,
   RoomToParents,
   RoomType,
+  StablePollEnd,
   StablePollStart,
   StateEvent,
   UnreadInfo,
@@ -204,7 +205,12 @@ export const isNotificationEvent = (mEvent: MatrixEvent, includeThreads = false)
   ) {
     return false;
   }
-  if (!includeThreads && relationType === RelationType.Thread && wireRelation?.is_falling_back === true) return false;
+  if (
+    !includeThreads &&
+    relationType === RelationType.Thread &&
+    wireRelation?.is_falling_back === true
+  )
+    return false;
 
   return true;
 };
@@ -432,6 +438,10 @@ export const getEventDisplayBody = (
         : undefined;
 
     return questionText ? `Poll: ${questionText}` : 'Poll';
+  }
+
+  if (eventType === MessageEvent.PollEnd || eventType === StablePollEnd) {
+    return getExtensibleText(content) ?? 'Poll ended';
   }
 
   if (eventType === MessageEvent.Sticker) return 'Sticker';
