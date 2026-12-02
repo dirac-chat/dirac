@@ -5,6 +5,8 @@ The Matrix side of Dirac: [matrix-rust-sdk](https://github.com/matrix-org/matrix
 | Crate | What it is |
 | --- | --- |
 | `protocol` | The message envelope, every payload type, and the tables of commands and streams. Generates the TypeScript the UI imports. |
+| `index` | The message search index: SQLite with full-text search, its schema, and how text becomes words. No SDK; the same code natively and in the browser. |
+| `index-web` | The search index for the web host: `index` on SQLite compiled to WebAssembly, in the browser's private file system. A module of its own, loaded by a dedicated worker. |
 | `core` | The backend itself: the account registry, and per account the SDK client, its sync and the handlers. No host dependencies; builds for native targets and for `wasm32`. |
 | `host-web` | The web host: `core` compiled to WebAssembly, running in workers that every tab shares. One hub worker holds the account registry; each account has a worker of its own. |
 | `host-tauri` | The host of the desktop and mobile apps: a Tauri plugin that runs `core` in the app's own process. A window talks to it with the commands `connect` (passing a channel that the backend's messages arrive on, in batches; the answer numbers the connection) and `send` (which names that number, so that messages from a page that has since reloaded go nowhere); media loads from its `dirac-media` scheme, and files are saved with `begin_download`, `download` and `save` (see "Saving files"). `src-tauri` registers it. |
@@ -24,6 +26,35 @@ Every account has a *slot*, a random name that is fixed before login. It names t
 Run them in this directory. The app shell (`src-tauri`) builds `host-tauri` with the toolchain of the repository root, which must stay the same version as this one's. On Linux, `host-tauri` needs the GTK and WebKitGTK development packages that Tauri needs (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`).
 
 The web package's module ships without the names of its functions, which would be nearly half of it. A panic in the browser still logs its message and where in the source it happened, but the stack trace shows `wasm-function[N]` in place of each name. A `--fast` build keeps the names. The function numbers are the same in a build of the same commit with names, so such a build can read a trace from the shipped module. The build fails when the shipped module is over 24 MiB, a little under the 25 MiB that Cloudflare Workers, where the web client is deployed, accepts for one file.
+
+## Search index
+
+Each account keeps an index of the messages it can read, for searching encrypted rooms, which the homeserver cannot read, and the rooms the user picks. It is one SQLite database with an FTS5 table, in the account's stores: `search.sqlite3` in its data directory on native hosts, and on the web a pool of files of its own in the origin's private file system (`.dirac-search/<slot>`, through `sqlite-wasm-vfs`'s `sahpool`). SQLite opens such files only through handles that a dedicated worker may hold, and the backend runs in shared workers, so on the web the index is a module of its own (`index-web`): one tab, chosen by the Web Lock `dirac-index-<slot>`, runs it in a dedicated worker and hands the account's worker a port to it; when that tab closes, the next one takes the lock and the account's worker sends again what was not answered. Natively it runs on a thread of its own. Both get the same `dirac_index::model::Op`s. It is deleted with the account's stores, and has their protection: none of its own.
+
+What goes in:
+
+- Every message, sticker and poll of an encrypted room as a sync brings it, decrypted, with reactions, edits and redactions. What a new device's first syncs bring that was sent before the device existed is the room's history, not news, and goes in only for a picked room.
+- The whole history of a room the user picks (`search.pickRoom`), fetched backwards page by page straight from the homeserver (never from the SDK's event cache), and the stretch a sync skipped (`limited`) in a picked room. Where it got to is written with each page, so a restart goes on from there. A failure is tried again after 30 s, doubling up to an hour, and shows in the room's state.
+- An event that cannot be read yet is kept as it came and read again when a key of its session arrives, and every five minutes, so a key from the backup or a late share brings it in.
+
+An edit counts only from the message's sender, the latest one wins in whichever order they arrive, and a redacted edit gives back what was said before. A redacted message goes with its reactions and edits. Unencrypted rooms go in when picked; the UI does not offer them yet.
+
+Words are whole words as SQLite's `unicode61` tokenizer finds them, without diacritics and case; text in Chinese, Japanese, Korean, Thai and other scripts written without spaces is cut into single characters, so a word there is found anywhere inside a longer run. A search asks for every word as a phrase. Pages are 100 results at most, newest, oldest or best first, with a cursor. A message's row ID follows its timestamp, and FTS5 lists a word's hits in row ID order, so a page newest or oldest first reads about one page of hits, whenever the history came in; a hit in a room that was not asked for costs one look in a narrow index of IDs and rooms. A count and a page best first read every hit of the words. There is no cap on the index's size beyond Matrix's 64 KiB per event; the measurements below give the cost of a message.
+
+`index/examples/bench.rs` and `web/perf/search-index.browser.mjs` fill an index with the same synthetic rooms and time what the UI asks of it. On 2026-12-02, with 300,000 messages in one room and 30,000 in another, fed as history in pages of 100 (median of five runs; native and in headless Chromium on the same Linux machine):
+
+| | Native | Web |
+| --- | --- | --- |
+| Filling, per message | 78 µs | 0.95 ms |
+| Size on disk, per message (a body of about 200 characters) | 516 bytes | the same pages |
+| Page of 20, a word in one message in a thousand | 0.3 ms | 2.9 ms |
+| Page of 20, a word in every other message, newest or oldest first | 5.4 ms, 0.3 ms | 19.6 ms, 2.1 ms |
+| The next page of it | 0.3 ms | 2.5 ms |
+| Count of it (150,000) | 83 ms | 122 ms |
+| Page of 20 of it, best first | 276 ms | 915 ms |
+| Page of 20 by sender, or mentioning the user, no words | 0.1 ms | 2.5 ms |
+
+The web host fills more slowly because each page is a transaction written through to the private file system; it does so in its own worker, at the pace the homeserver hands out history.
 
 ## Live tests
 

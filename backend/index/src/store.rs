@@ -65,6 +65,9 @@ CREATE TABLE rooms (
     turn INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TABLE messages (
+    -- In the order of the timestamps (see `message_id`), which is the order
+    -- the word index lists its hits in: newest first or oldest first reads
+    -- one page of hits, not all of them.
     id INTEGER PRIMARY KEY,
     event_id TEXT NOT NULL UNIQUE,
     room_id TEXT NOT NULL,
@@ -86,7 +89,9 @@ CREATE TABLE messages (
     -- The original body, JSON, once edited.
     original TEXT
 );
-CREATE INDEX messages_room_ts ON messages (room_id, ts, event_id);
+CREATE INDEX messages_room_ts ON messages (room_id, ts);
+-- What a word search reads of each hit before it knows the hit is wanted.
+CREATE INDEX messages_hits ON messages (id, room_id);
 CREATE INDEX messages_room_sender ON messages (room_id, sender, ts);
 CREATE INDEX messages_mentions_me ON messages (room_id, ts) WHERE mentions_me = 1;
 CREATE TABLE mentions (
@@ -775,6 +780,13 @@ impl Index {
         let rank = params.order == SearchOrder::Rank && fts.is_some();
         let oldest = params.order == SearchOrder::Oldest;
         let mut offset = 0i64;
+        // A word search lists hits in the order of their ids, which is the
+        // order of their timestamps; other searches use the timestamps.
+        let key = if fts.is_some() {
+            "fts.rowid"
+        } else {
+            "(m.ts, m.id)"
+        };
         if rank {
             offset = params
                 .cursor
@@ -782,35 +794,48 @@ impl Index {
                 .and_then(|c| c.strip_prefix("o:"))
                 .and_then(|o| o.parse().ok())
                 .unwrap_or(0);
-        } else if let Some((ts, event_id)) = params.cursor.as_deref().and_then(parse_cursor) {
-            sql.push(format!(
-                "(m.ts, m.event_id) {} (?, ?)",
-                if oldest { ">" } else { "<" }
-            ));
-            bind.push(Value::Integer(ts as i64));
-            bind.push(Value::Text(event_id));
+        } else if let Some((ts, id)) = params.cursor.as_deref().and_then(parse_cursor) {
+            let op = if oldest { ">" } else { "<" };
+            if fts.is_some() {
+                sql.push(format!("{key} {op} ?"));
+            } else {
+                sql.push(format!("{key} {op} (?, ?)"));
+                bind.push(Value::Integer(ts as i64));
+            }
+            bind.push(Value::Integer(id));
         }
         let from = match &fts {
             Some(query) => {
                 sql.insert(0, "fts MATCH ?".to_owned());
                 bind.insert(0, Value::Text(query.clone()));
-                "fts JOIN messages m ON m.id = fts.rowid"
+                FTS_FROM
             }
             None => "messages m",
         };
-        let order = if rank {
-            "bm25(fts), m.ts DESC, m.event_id DESC"
-        } else if oldest {
-            "m.ts ASC, m.event_id ASC"
-        } else {
-            "m.ts DESC, m.event_id DESC"
+        let order = match (fts.is_some(), oldest) {
+            (true, false) => "fts.rowid DESC",
+            (true, true) => "fts.rowid ASC",
+            (false, false) => "m.ts DESC, m.id DESC",
+            (false, true) => "m.ts ASC, m.id ASC",
         };
         bind.push(Value::Integer(limit + 1));
         bind.push(Value::Integer(offset));
-        let query = format!(
-            "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
-            sql.join(" AND ")
-        );
+        let query = if rank {
+            // Ranks the hits by what the index holds of them, then reads
+            // only the page's messages.
+            format!(
+                "SELECT {} FROM (SELECT fts.rowid AS hit, bm25(fts) AS score FROM {FTS_FROM} \
+                 WHERE {} ORDER BY score, fts.rowid DESC LIMIT ? OFFSET ?) h \
+                 JOIN messages o ON o.id = h.hit ORDER BY h.score, o.id DESC",
+                MESSAGE_COLUMNS.replace("m.", "o."),
+                sql.join(" AND ")
+            )
+        } else {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
+                sql.join(" AND ")
+            )
+        };
         let mut stmt = self.conn.prepare(&query)?;
         let mut rows = stmt
             .query_map(params_from_iter(bind), Row::read)?
@@ -819,7 +844,7 @@ impl Index {
         rows.truncate(limit as usize);
         let next = match rows.last() {
             Some(_) if more && rank => Some(format!("o:{}", offset + limit)),
-            Some(last) if more => Some(format!("t:{}:{}", last.ts, last.event_id)),
+            Some(last) if more => Some(format!("t:{}:{}", last.ts, last.id)),
             _ => None,
         };
         let forced: Vec<String> = params
@@ -840,7 +865,7 @@ impl Index {
             Some(query) => {
                 sql.insert(0, "fts MATCH ?".to_owned());
                 bind.insert(0, Value::Text(query));
-                "fts JOIN messages m ON m.id = fts.rowid"
+                FTS_FROM
             }
             None => "messages m",
         };
@@ -997,11 +1022,16 @@ impl Index {
     }
 }
 
+/// The messages a word search finds, joined through the narrow index so
+/// that a hit that is not wanted costs little; the word index goes first.
+const FTS_FROM: &str = "fts CROSS JOIN messages m INDEXED BY messages_hits ON m.id = fts.rowid";
+
 const MESSAGE_COLUMNS: &str = "m.id, m.event_id, m.room_id, m.sender, m.ts, m.event_type, \
      m.content, m.edited_by, m.original";
 
 /// A message as a search reads it.
 struct Row {
+    id: i64,
     event_id: String,
     room_id: String,
     sender: String,
@@ -1015,6 +1045,7 @@ struct Row {
 impl Row {
     fn read(r: &rusqlite::Row<'_>) -> Result<Self> {
         Ok(Self {
+            id: r.get(0)?,
             event_id: r.get(1)?,
             room_id: r.get(2)?,
             sender: r.get(3)?,
@@ -1052,10 +1083,30 @@ impl Row {
     }
 }
 
-fn parse_cursor(cursor: &str) -> Option<(u64, String)> {
+fn parse_cursor(cursor: &str) -> Option<(u64, i64)> {
     let rest = cursor.strip_prefix("t:")?;
-    let (ts, event_id) = rest.split_once(':')?;
-    Some((ts.parse().ok()?, event_id.to_owned()))
+    let (ts, id) = rest.split_once(':')?;
+    Some((ts.parse().ok()?, id.parse().ok()?))
+}
+
+/// The bits of a message id below its timestamp: room for 4096 messages
+/// in the same millisecond before one takes the next millisecond's.
+const ID_SLOTS: u32 = 12;
+
+/// A free id for a message sent at `ts`, in the order of the timestamps.
+/// Timestamps past 2^51 ms (some 71,000 years) share the last ids.
+fn message_id(tx: &Transaction<'_>, ts: u64) -> Result<i64> {
+    let base = (ts.min((1 << (63 - ID_SLOTS)) - 1) << ID_SLOTS) as i64;
+    let mut id: i64 = tx
+        .prepare_cached(
+            "SELECT COALESCE(MAX(id) + 1, ?1) FROM messages WHERE id >= ?1 AND id < ?1 + ?2",
+        )?
+        .query_row(params![base, 1i64 << ID_SLOTS], |r| r.get(0))?;
+    let mut taken = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)")?;
+    while taken.query_row([id], |r| r.get::<_, bool>(0))? {
+        id += 1;
+    }
+    Ok(id)
 }
 
 fn sealed_row(r: &rusqlite::Row<'_>) -> Result<Sealed> {
@@ -1213,11 +1264,13 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
         ),
         None => (&message.body, None, None, None),
     };
+    let id = message_id(tx, message.ts)?;
     tx.prepare_cached(
         "INSERT INTO messages (event_id, room_id, sender, ts, event_type, kind, msgtype, \
          thread_root, reply_to, content, text, mentions_me, mentions_room, has_url, \
-         edited_by, edited_ts, original) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         edited_by, edited_ts, original, id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18)",
     )?
     .execute(params![
         message.event_id,
@@ -1237,8 +1290,8 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
         edited_by,
         edited_ts,
         original,
+        id,
     ])?;
-    let id = tx.last_insert_rowid();
     write_body(tx, id, body, false)?;
     count_in(tx, &message.room_id, message.ts)
 }

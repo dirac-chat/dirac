@@ -326,7 +326,7 @@ fn pages_follow_on_in_every_order() {
     let mut index = Index::in_memory().unwrap();
     let mut changes = Vec::new();
     for i in 0..25u64 {
-        // Pairs share a time, so the event ID breaks the tie.
+        // Pairs share a time.
         let text = if i % 2 == 0 {
             "apple apple apple"
         } else {
@@ -341,13 +341,19 @@ fn pages_follow_on_in_every_order() {
         )));
     }
     apply(&mut index, changes);
-    for order in [SearchOrder::Newest, SearchOrder::Oldest, SearchOrder::Rank] {
+    for (order, terms) in [
+        (SearchOrder::Newest, "apple"),
+        (SearchOrder::Oldest, "apple"),
+        (SearchOrder::Rank, "apple"),
+        (SearchOrder::Newest, ""),
+        (SearchOrder::Oldest, ""),
+    ] {
         let mut seen = Vec::new();
         let mut cursor = None;
         loop {
             let page = index
                 .search(&SearchParams {
-                    filter: filter("apple"),
+                    filter: filter(terms),
                     order,
                     limit: 7,
                     cursor: cursor.take(),
@@ -379,6 +385,51 @@ fn pages_follow_on_in_every_order() {
                     .all(|id| { id[2..].parse::<u32>().unwrap() % 2 == 0 })
             ),
         }
+    }
+}
+
+#[test]
+fn history_that_comes_later_still_sorts_by_time() {
+    let mut index = Index::in_memory().unwrap();
+    // New messages first, then the history before them, then one from a
+    // clock far in the future.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$c", ROOM, ALICE, 3_000, "tea")),
+            Change::Message(message("$d", ROOM, ALICE, 4_000, "tea")),
+        ],
+    );
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$a", ROOM, ALICE, 1_000, "tea")),
+            Change::Message(message("$b", ROOM, ALICE, 3_000, "tea")),
+            // The largest time a Matrix event can carry.
+            Change::Message(message("$z", ROOM, ALICE, (1 << 53) - 1, "tea")),
+        ],
+    );
+    for terms in ["tea", ""] {
+        assert_eq!(
+            find(&index, filter(terms))[..4],
+            // Of two messages of the same millisecond, the one indexed later
+            // counts as the later.
+            ids(&["$z", "$d", "$b", "$c"])[..],
+            "{terms:?}"
+        );
+        let oldest = index
+            .search(&SearchParams {
+                filter: filter(terms),
+                order: SearchOrder::Oldest,
+                limit: 3,
+                cursor: None,
+            })
+            .unwrap();
+        assert_eq!(
+            oldest.results[0].event["event_id"],
+            json!("$a"),
+            "{terms:?}"
+        );
     }
 }
 
