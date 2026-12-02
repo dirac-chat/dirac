@@ -82,8 +82,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers.
 - On Android, your sign-in and encryption keys are no longer copied into the phone's backups or onto a new phone, where they would have made a second device with this one's keys. On a new phone you sign in again.
 - In the desktop app on Linux, other users of the computer can no longer read your sign-in and encryption keys: the folder Dirac keeps them in is now yours alone, also when an earlier version made it.
+- On Android, a share from another app can no longer hand Dirac one of Dirac's own files to send: Dirac refuses such a file, and when nothing else is left in the share, it says "That file cannot be shared into Dirac" instead of opening without a word.
+- On Android, Dirac's data is no longer copied into the phone's backups or onto a new phone, where your sign-in and encryption keys would have made a second device with this one's keys. On a new phone, or after restoring a backup, you sign in again, and settings kept only on the phone and messages still waiting to be sent are not there.
+- In the desktop app on Linux and macOS, other users of the computer can no longer read Dirac's desktop settings, which hold your proxy and its password if you set one, also when an earlier version wrote them. The folder in which Dirac now keeps your sign-in and encryption keys can be read only by you as well.
 - Another website can no longer show the Dirac web client inside its own page, where it could trick you into clicking in Dirac without knowing it.
-- On Android, a file shared to Dirac that is larger than 256 MB, or that never finishes arriving, is refused after a short while instead of filling the phone's storage. Dirac also leaves at least 1 GB free when it takes a shared file.
+- On Android, a file shared to Dirac that is larger than 256 MB, or that takes longer than 30 seconds to arrive, is left out of the share instead of filling the phone's storage. Dirac also leaves at least 1 GB free when it takes a shared file.
+- On Android, Dirac can no longer be inspected or controlled from a computer over USB debugging. Only test builds can.
 
 ## [v1.9.3] - 2026-10-02
 
