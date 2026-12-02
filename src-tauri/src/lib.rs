@@ -73,16 +73,17 @@ fn dev_server_capability(dev_url: &str) -> String {
     capability.to_string()
 }
 
-/// The identifier of the app users install.
-const PRODUCTION_IDENTIFIER: &str = "chat.dirac";
+/// The identifier of the test build, which installs beside the app users
+/// install (`tauri.dev.conf.json`).
+const TEST_IDENTIFIER: &str = "chat.dirac.dev";
 
 /// Whether a computer the phone is connected to (USB or wireless debugging)
-/// may attach to the app's webview, as the Android suite does. Not the app
-/// users install: whoever attaches can do all the page can, with every
-/// account's session and keys.
+/// may attach to the app's webview, as the Android suite does. Only the test
+/// build may: whoever attaches can do all the page can, with every account's
+/// session and keys, so any other build, whatever it is called, keeps it shut.
 #[cfg_attr(not(mobile), allow(dead_code))]
 fn webview_inspectable(identifier: &str) -> bool {
-    identifier != PRODUCTION_IDENTIFIER
+    identifier == TEST_IDENTIFIER
 }
 
 #[cfg(test)]
@@ -91,11 +92,24 @@ mod tests {
 
     #[test]
     fn only_test_builds_let_a_computer_attach_to_the_webview() {
-        assert!(!webview_inspectable("chat.dirac"));
         assert!(webview_inspectable("chat.dirac.dev"));
-        // The production identifier is the one the app is built with.
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(config["identifier"], PRODUCTION_IDENTIFIER);
+        for other in [
+            "chat.dirac",
+            "chat.dirac.beta",
+            "chat.dirac.dev2",
+            "Chat.Dirac.Dev",
+            "",
+        ] {
+            assert!(!webview_inspectable(other), "{other}");
+        }
+        // The app users install is not the test build, which is the one the
+        // dev configuration builds.
+        let config = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let production = config(include_str!("../tauri.conf.json"));
+        assert!(!webview_inspectable(
+            production["identifier"].as_str().unwrap()
+        ));
+        let test = config(include_str!("../tauri.dev.conf.json"));
+        assert_eq!(test["identifier"], TEST_IDENTIFIER);
     }
 }
