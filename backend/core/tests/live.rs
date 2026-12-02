@@ -2180,6 +2180,21 @@ async fn a_new_device_is_verified_by_another() {
         &ivan,
     )
     .await;
+    // The second device was asked too: it says that another device took
+    // the request up.
+    let third_request = third.replica(third_flow).value["flowId"].clone();
+    second
+        .wait(
+            second_flow,
+            "the second to say the request was answered",
+            |r| {
+                (r.value["flowId"] == third_request
+                    && r.value["phase"] == "cancelled"
+                    && r.value["endedElsewhere"] == "answered")
+                    .then_some(())
+            },
+        )
+        .await;
     third
         .wait(third_session, "the third device to be verified", |r| {
             ready(r, "enabled", true)
