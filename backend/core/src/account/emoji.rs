@@ -339,21 +339,36 @@ fn read_ops(value: &Value) -> Vec<Op> {
 }
 
 /// Drops what is too old to count, then, oldest first, what does not fit.
-/// A removal stays until it is old: dropped early, it could bring back a
-/// use another device's journal still holds.
-fn compact(ops: &mut Vec<Op>, now: u64) {
+/// A removal stays while any journal (this one, or `others`) still holds a
+/// use of its source from before it: dropped early, it could bring back that
+/// use. Without one it has nothing left to take back, and goes, so that
+/// removals cannot crowd out the uses they are there for.
+fn compact(ops: &mut Vec<Op>, now: u64, others: &[&Op]) {
     ops.retain(|op| op.at.saturating_add(KEPT_MS) >= now);
     ops.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    let anchored = |ops: &mut Vec<Op>| {
+        let mut first_use: HashMap<String, u64> = HashMap::new();
+        for op in ops.iter().chain(others.iter().copied()) {
+            if op.act != Act::Remove {
+                first_use
+                    .entry(op.source.clone())
+                    .and_modify(|at| *at = (*at).min(op.at))
+                    .or_insert(op.at);
+            }
+        }
+        ops.retain(|op| {
+            op.act != Act::Remove || first_use.get(&op.source).is_some_and(|at| *at <= op.at)
+        });
+    };
+    anchored(ops);
     let size = |op: &Op| serde_json::to_vec(op).map_or(0, |json| json.len() + 1);
     let mut total: usize = ops.iter().map(size).sum();
-    let mut index = 0;
-    while total > JOURNAL_BYTES && index < ops.len() {
-        if ops[index].act == Act::Remove {
-            index += 1;
-        } else {
-            total -= size(&ops.remove(index));
-        }
+    while total > JOURNAL_BYTES && !ops.is_empty() {
+        // Uses go first, oldest first; a removal only once no use is left.
+        let index = ops.iter().position(|op| op.act != Act::Remove).unwrap_or(0);
+        total -= size(&ops.remove(index));
     }
+    anchored(ops);
 }
 
 /// What the journals together say, as the emoji the user uses most.
@@ -527,10 +542,20 @@ impl State {
             return false;
         }
         self.own.push(op);
-        compact(&mut self.own, now);
+        let others: Vec<&Op> = self.others.values().flatten().collect();
+        compact(&mut self.own, now, &others);
         self.dirty = true;
         self.generation += 1;
         true
+    }
+
+    /// Whether any journal holds a use of a source: one a removal would
+    /// take back.
+    fn counted(&self, source: &str) -> bool {
+        self.own
+            .iter()
+            .chain(self.others.values().flatten())
+            .any(|op| op.source == source && op.act != Act::Remove)
     }
 
     /// Whether any journal says that a source was learned.
@@ -543,15 +568,20 @@ impl State {
 
     fn learn(&mut self, pending: Pending, event_id: &str, now: u64) -> bool {
         match pending {
-            Pending::Redaction { redacts } => self.push(
-                Op {
-                    id: event_id.to_owned(),
-                    at: now,
-                    source: redacts,
-                    act: Act::Remove,
-                },
-                now,
-            ),
+            // Only what was learned is taken back: a moderator's removals of
+            // other people's messages have nothing to take back.
+            Pending::Redaction { redacts } => {
+                self.counted(&redacts)
+                    && self.push(
+                        Op {
+                            id: event_id.to_owned(),
+                            at: now,
+                            source: redacts,
+                            act: Act::Remove,
+                        },
+                        now,
+                    )
+            }
             Pending::ReactToLocal {
                 room,
                 key,
@@ -831,6 +861,9 @@ impl Usage {
                 return;
             };
             let source = reaction_source(event_id, &used.key);
+            if !state.counted(&source) {
+                return;
+            }
             let id = format!("withdrawn {source} {now}");
             state.push(
                 Op {
@@ -1421,12 +1454,57 @@ mod tests {
                 &["👍"],
             ));
         }
-        compact(&mut ops, now);
+        // Another device's journal still holds the use the removal takes
+        // back.
+        let elsewhere = add("$e", now - 20 * DAY_MS, "$gone", Kind::Message, &["🙈"]);
+        compact(&mut ops, now, &[&elsewhere]);
         assert!(!ops.iter().any(|op| op.id == "$ancient"));
         assert!(ops.iter().any(|op| op.id == "$r"));
         assert!(ops.iter().any(|op| op.id == "$m01999"));
         assert!(!ops.iter().any(|op| op.id == "$m00000"));
         assert!(serde_json::to_vec(&ops).unwrap().len() <= JOURNAL_BYTES + 2);
+    }
+
+    #[test]
+    fn removals_cannot_crowd_out_what_is_learned() {
+        let now = 800 * DAY_MS;
+        let mut state = State::default();
+        // Hundreds of deletions and withdrawn reactions of things never
+        // learned here, as a moderator's would be: none is kept.
+        for i in 0..300u64 {
+            state.push(
+                Op {
+                    id: format!("$redaction{i:03}"),
+                    at: now - 300 + i,
+                    source: format!("$someone_elses_message_with_a_long_event_id_{i:03}"),
+                    act: Act::Remove,
+                },
+                now,
+            );
+        }
+        assert!(state.own.is_empty());
+        // Hundreds of learned messages, each deleted again: the removals
+        // stay with their uses, and still fit with what comes after.
+        for i in 0..300u64 {
+            let source = format!("$learned_and_deleted_message_with_a_long_id_{i:03}");
+            state.push(
+                add(&source, now - 600 + 2 * i, &source, Kind::Message, &["🙈"]),
+                now,
+            );
+            state.push(
+                Op {
+                    id: format!("$deletion{i:03}"),
+                    at: now - 599 + 2 * i,
+                    source,
+                    act: Act::Remove,
+                },
+                now,
+            );
+        }
+        state.push(add("$new", now, "$new", Kind::Message, &["🎉"]), now);
+        assert!(state.own.iter().any(|op| op.id == "$new"));
+        assert!(serde_json::to_vec(&state.own).unwrap().len() <= JOURNAL_BYTES + 2);
+        assert_eq!(keys(&rank(&state.own, now).message), ["🎉"]);
     }
 
     #[test]
