@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await chromium.launch({
+  channel: process.env.SETTINGS_NAV_TEST_BROWSER ?? 'msedge',
+  headless: true,
+});
 const base = process.env.SETTINGS_NAV_TEST_URL ?? 'http://127.0.0.1:8086';
 const errors = [];
 try {

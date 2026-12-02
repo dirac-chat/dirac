@@ -39,6 +39,29 @@ jobs:
       - name: Web client unit tests
         run: npm test --prefix web
 
+  harness-suites:
+    # The browser suites that need neither a homeserver nor the backend
+    # package; tests/harness-suites.mjs lists them. Chrome comes with the
+    # runner image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Harness suites
+        env:
+          HARNESS_BROWSER: chrome
+        run: node tests/harness-suites.mjs
+
   backend:
     runs-on: ubuntu-24.04
     defaults:

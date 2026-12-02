@@ -6,7 +6,7 @@ A harness page whose components talk to the backend mounts them on the mock back
 
 Several suites without a homeserver fail on `master`: at least `avatar-media`, `message-edit`, `mobile-surfaces`, `notification-highlights`, `pack-management`, `pack-media`, `recent-mentions`, `search-settings`, `settings-navigation` and `timeline-touch`. Most of their harness pages still mount components against a mocked matrix-js-sdk client, which the components no longer use since they moved onto the backend.
 
-These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
+`node tests/harness-suites.mjs` runs the harness suites that need neither a homeserver nor the backend package, one after another, on a dev server it starts itself (`HARNESS_PORT`, by default 8099), in the browser that `HARNESS_BROWSER` names (by default `msedge`); suite names as arguments run only those. The Checks workflow runs it on every push and pull request, in Chrome. The other suites do not run in CI: run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
 `npm run typecheck` checks the harness pages under the app's own settings (`tsconfig.harness.json`) and the suites as JavaScript (`tsconfig.suites.json`, with `suites.d.ts` for what the pages put on `window`), so a page or suite that no longer fits the app fails in CI. Three harness pages that are being rebuilt are left out until then; `tsconfig.harness.json` lists them.
 
@@ -45,12 +45,12 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | avatar-media | `npm run test:avatar-media:browser` | 8087 | `AVATAR_TEST_URL` | `AVATAR_TEST_BROWSER` |
 | backend | `node tests/backend.browser.mjs` | 8096 (and a free port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | bundles | `node tests/bundles.browser.mjs` | 8096, and the next two | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `BUNDLES_PORT`, `BUNDLES_PROXY_PORT` |
-| client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | |
+| client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | `CLIENT_LAYOUT_TEST_BROWSER` |
 | crypto | `node tests/crypto.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | desktop | `node tests/desktop.webdriver.mjs` | 4444 (tauri-driver) | `WEBDRIVER_URL` | `DIRAC_APP`, `DIRAC_APP_DEV_URL`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_APP_LOG`, `DESKTOP_TEST_SCREENSHOTS`, `XDOTOOL`, `DIRAC_TRACE`, `DIRAC_HANG_DIAG` |
 | editor | `npm run test:editor:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
 | emoji-usage | `npm run test:emoji-usage:browser` | 8089 | `EMOJI_TEST_URL` | `EMOJI_TEST_BROWSER` |
-| error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | |
+| error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | `ERROR_BOUNDARY_TEST_BROWSER` |
 | inbox | `node tests/inbox.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
 | join | `node tests/join.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
@@ -77,7 +77,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 | search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
 | senders | `node tests/senders.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `ROOM_TEST_SCREENSHOT` |
 | settings | `node tests/settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
-| settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | |
+| settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | `SETTINGS_NAV_TEST_BROWSER` |
 | sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
 | uia-fallback | `node tests/uia-fallback.browser.mjs` | 8096 | `UIA_TEST_URL` | `UIA_TEST_BROWSER` |
