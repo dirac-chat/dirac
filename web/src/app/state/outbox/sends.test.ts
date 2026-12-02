@@ -96,14 +96,16 @@ test('sticker without a reply: bare sticker with an empty m.mentions', () => {
   assert.deepEqual(content, { ...sticker, 'm.mentions': {} });
 });
 
-test('sticker reply: in_reply_to the draft and mentions its sender', () => {
+test('sticker reply: mentions its sender, and leaves the relation to the backend', () => {
   const content = buildStickerSend(sticker, reply, ME);
-  assert.deepEqual(content['m.relates_to'], { 'm.in_reply_to': { event_id: '$reply' } });
+  // Inside a thread the backend writes the thread's relation only where the
+  // content has none of its own.
+  assert.equal(content['m.relates_to'], undefined);
   assert.deepEqual(content['m.mentions'], { user_ids: ['@them:example.org'] });
 });
 
 test('sticker reply to self: no self-mention', () => {
   const content = buildStickerSend(sticker, selfReply, ME);
-  assert.deepEqual(content['m.relates_to'], { 'm.in_reply_to': { event_id: '$mine' } });
+  assert.equal(content['m.relates_to'], undefined);
   assert.deepEqual(content['m.mentions'], {});
 });

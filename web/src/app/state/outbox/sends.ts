@@ -80,9 +80,10 @@ export const buildOutboxSendContents = (
 };
 
 /**
- * Build an `m.sticker` send with the same reply shape as a composer text
- * send: the reply relation and the replied-to sender's mention when a reply
- * draft is open. `m.mentions` is always set (empty when nobody is mentioned)
+ * Build the content of an `m.sticker` send with the same reply shape as a
+ * composer text send: the replied-to sender's mention when a reply draft is
+ * open (the reply itself goes to the backend beside the content, as
+ * `replyTo`). `m.mentions` is always set (empty when nobody is mentioned)
  * so the sticker's label never falls back to the legacy body-matching push
  * rules.
  */
@@ -100,12 +101,7 @@ export const buildStickerSend = (
       false
     ),
   };
-  if (replyDraft) {
-    content['m.relates_to'] = {
-      'm.in_reply_to': {
-        event_id: replyDraft.eventId,
-      },
-    };
-  }
+  // The reply itself is not part of the content: the backend relates the
+  // sticker to what it answers, inside the thread when it is sent into one.
   return content;
 };

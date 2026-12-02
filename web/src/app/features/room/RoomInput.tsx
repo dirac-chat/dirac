@@ -925,7 +925,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         replyDraft,
         ownUserId
       );
-      sendMessage(content as Record<string, JsonValue>, undefined, 'm.sticker');
+      sendMessage(content as Record<string, JsonValue>, replyDraft?.eventId, 'm.sticker');
       onSent?.();
       setReplyDraft(undefined);
     };

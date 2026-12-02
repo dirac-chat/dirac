@@ -70,6 +70,19 @@ const run = async (page) => {
   const workshop = await me.createRoom({ name: 'Workshop', preset: 'public_chat' });
   await friend.join(workshop);
   await friend.send(workshop, 'what are you making?');
+  // A sticker of the user's own, to send later on.
+  const plank = await me.upload(png(64, [150, 110, 60]));
+  await me.setAccountData('im.ponies.user_emotes', {
+    pack: { display_name: 'Shop', usage: ['sticker'] },
+    images: {
+      plank: {
+        url: plank,
+        body: 'a plank',
+        usage: ['sticker'],
+        info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
+      },
+    },
+  });
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -164,6 +177,47 @@ const run = async (page) => {
   await board.waitFor({ state: 'detached', ...PATIENCE });
   await page.setViewportSize({ width: 1280, height: 720 });
   done.uploadBoardHeight = true;
+
+  // A sticker sent as a reply inside a thread goes into the thread.
+  const asked = await friend.send(workshop, 'which plank?');
+  const starter = timeline.locator(`[data-message-id="${asked}"]`);
+  await starter.waitFor(PATIENCE);
+  await starter.hover();
+  await starter.getByRole('button', { name: 'Reply in thread' }).click();
+  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  const answer = await friend.sendEvent(workshop, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'the long one, surely',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: asked,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: asked },
+    },
+  });
+  const answerRow = message('the long one, surely');
+  await answerRow.waitFor(PATIENCE);
+  await answerRow.hover();
+  await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await page.getByRole('button', { name: 'Stickers', exact: true }).click();
+  await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
+  const sticker = await eventually(async () =>
+    (
+      await friend.latest(workshop, 20)
+    ).find((event) => event.type === 'm.sticker' && event.sender === me.userId)
+  );
+  const relation = sticker.content['m.relates_to'] ?? {};
+  assert.equal(
+    relation.rel_type,
+    'm.thread',
+    `the sticker left the thread: ${JSON.stringify(relation)}`
+  );
+  assert.equal(relation.event_id, asked);
+  assert.equal(relation['m.in_reply_to']?.event_id, answer);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
+  done.stickerReplyInThread = true;
 
   assert.deepEqual(errors, []);
 };
