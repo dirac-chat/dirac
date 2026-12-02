@@ -232,10 +232,18 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 class MainActivity : TauriActivity() {
+  private var webView: WebView? = null
+  private var insetsScript: ScriptHandler? = null
+  private var insetsJs: String? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     // Back with nowhere left to go back to in the app puts the app in the
@@ -253,13 +261,45 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
 
     // Edge-to-edge makes adjustResize inert. Pad by the IME inset so the
-    // WebView resizes above the keyboard.
+    // WebView resizes above the keyboard. The system bars and the display
+    // cutout are left to the page, which keeps clear of them.
     val content = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       view.setPadding(0, 0, 0, ime)
+      showInsets(
+        insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      )
       insets
     }
+  }
+
+  // The WebView's env(safe-area-inset-*) follows the display cutout alone,
+  // which leaves the status bar over the page in landscape. The page gets
+  // the system bars and the cutout together, in CSS pixels, as the
+  // --android-inset-top, -right, -bottom and -left properties of its root
+  // element, on every page it loads and whenever they change.
+  private fun showInsets(bars: Insets) {
+    val density = resources.displayMetrics.density
+    val sides = listOf("top" to bars.top, "right" to bars.right, "bottom" to bars.bottom, "left" to bars.left)
+    val js = "(function(){var e=document.documentElement;if(!e)return;" +
+      sides.joinToString("") { (side, px) -> "e.style.setProperty('--android-inset-\$side','\${px / density}px');" } +
+      "})();"
+    if (js == insetsJs) return
+    insetsJs = js
+    webView?.let { applyInsets(it, js) }
+  }
+
+  private fun applyInsets(webView: WebView, js: String) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      insetsScript?.remove()
+      insetsScript = WebViewCompat.addDocumentStartJavaScript(
+        webView,
+        js,
+        setOf("http://tauri.localhost", "https://tauri.localhost")
+      )
+    }
+    webView.evaluateJavascript(js, null)
   }
 
   // The app decides a capture request before Android's own prompt, whose
@@ -267,6 +307,8 @@ class MainActivity : TauriActivity() {
   // webview's client is set right after this; it is wrapped once it is.
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    this.webView = webView
+    insetsJs?.let { applyInsets(webView, it) }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     webView.post {
       val inner = webView.webChromeClient ?: return@post

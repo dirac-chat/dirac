@@ -566,12 +566,26 @@ const run = async () => {
   const appProcess = await running();
   await row.click();
   await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
+  // With the keyboard up, Back would only close the keyboard.
+  await page.evaluate(() => document.activeElement?.blur());
+  await eventually(
+    async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
+    { timeout: 15_000 }
+  );
   await page.waitForTimeout(500);
   await phone.shell('input keyevent 4');
   await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
   await row.waitFor(PATIENCE);
   assert.ok(await inFront(), 'Back from a room left the app');
+  const history = () =>
+    page.evaluate(
+      () =>
+        `${window.history.length} ${window.location.hash} ${JSON.stringify(window.history.state)}`
+    );
+  console.log(`history before leaving: ${await history()}`);
   await phone.shell('input keyevent 4');
+  await page.waitForTimeout(1000);
+  if (await inFront()) console.log(`history after Back: ${await history()}`);
   await eventually(async () => !(await inFront()), { timeout: 15_000 });
   assert.equal(await running(), appProcess, 'leaving the app ended it');
   await phone.shell(
@@ -581,6 +595,85 @@ const run = async () => {
   assert.equal(await running(), appProcess);
   await row.waitFor(PATIENCE);
   await shot('1-room-list-again');
+
+  // In both orientations the app keeps clear of the status bar, the
+  // navigation bar and the camera cutout that Android reports to it, also
+  // after a reload. Landscape used to have the status bar and the cutout
+  // over the app: the WebView's own safe-area insets follow the cutout alone.
+  const edges = () =>
+    page.evaluate(() => {
+      const sides = ['top', 'right', 'bottom', 'left'];
+      const root = getComputedStyle(document.documentElement);
+      const reported = Object.fromEntries(
+        sides.map((side) => [side, parseFloat(root.getPropertyValue(`--android-inset-${side}`))])
+      );
+      const probe = document.createElement('div');
+      probe.style.cssText =
+        'position:fixed;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';
+      document.body.append(probe);
+      const padding = getComputedStyle(probe);
+      const env = {
+        top: parseFloat(padding.paddingTop),
+        right: parseFloat(padding.paddingRight),
+        bottom: parseFloat(padding.paddingBottom),
+        left: parseFloat(padding.paddingLeft),
+      };
+      probe.remove();
+      const app = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      const header = Array.from(document.querySelectorAll('header')).find(
+        (element) => element.getBoundingClientRect().height > 0
+      );
+      return {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        reported,
+        env,
+        app: { top: app.top, right: app.right, left: app.left },
+        header: header && header.getBoundingClientRect().top,
+      };
+    });
+  const keepsClear = async (name, landscape) => {
+    const seen = await edges();
+    console.log(`edges ${name}: ${JSON.stringify(seen)}`);
+    assert.equal(seen.width > seen.height, landscape, name);
+    ['top', 'right', 'bottom', 'left'].forEach((side) =>
+      assert.ok(Number.isFinite(seen.reported[side]), `${name}: no ${side} inset reported`)
+    );
+    // The status bar is reported in both orientations.
+    assert.ok(seen.reported.top > 0, name);
+    const clear = (side) => Math.max(seen.reported[side], seen.env[side]) - 0.5;
+    assert.ok(seen.app.top >= clear('top'), `${name}: the app is under the status bar`);
+    assert.ok(seen.header >= clear('top'), `${name}: the header is under the status bar`);
+    assert.ok(seen.app.left >= clear('left'), `${name}: the app is under the left edge`);
+    assert.ok(
+      seen.app.right <= seen.width - clear('right'),
+      `${name}: the app is under the right edge`
+    );
+    if (shots) writeFileSync(join(shots, `2-${name}.png`), await phone.screenshot());
+    return seen;
+  };
+  const turn = async (rotation) => {
+    await phone.shell('settings put system accelerometer_rotation 0');
+    await phone.shell(`settings put system user_rotation ${rotation}`);
+    await eventually(
+      async () =>
+        (await page.evaluate(() => window.innerWidth > window.innerHeight)) === (rotation === 1),
+      { timeout: 15_000 }
+    );
+    await page.waitForTimeout(1500);
+  };
+  await turn(0);
+  await keepsClear('portrait', false);
+  await turn(1);
+  const landscape = await keepsClear('landscape', true);
+  // A cutout or a navigation bar lies along a side in landscape.
+  assert.ok(landscape.reported.left + landscape.reported.right > 0);
+  await page.reload();
+  await row.waitFor(PATIENCE);
+  await page.waitForTimeout(1500);
+  await keepsClear('landscape-reloaded', true);
+  await turn(0);
+  await keepsClear('portrait-again', false);
 
   // The page cannot read or write any file through the fs plugin, which the
   // app no longer has, nor open a document through the backend's own

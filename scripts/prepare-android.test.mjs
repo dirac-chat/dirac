@@ -299,6 +299,20 @@ test('MainActivity: Back at the root moves the app to the background', (t) => {
   assert.ok(!activity.includes('finish'));
 });
 
+test('MainActivity: the page gets the system bars and the cutout', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  // On every page it loads and whenever they change; the keyboard stays
+  // the activity's padding.
+  assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+  assert.match(activity, /Type\.systemBars\(\) or WindowInsetsCompat\.Type\.displayCutout\(\)/);
+  assert.match(activity, /--android-inset-\$side/);
+  assert.match(activity, /addDocumentStartJavaScript\(/);
+  assert.match(activity, /evaluateJavascript\(js, null\)/);
+  assert.match(activity, /override fun onWebViewCreate\(webView: WebView\)/);
+});
+
 test('MainActivity: replaces an activity that an earlier version of the script wrote', (t) => {
   const f = fixture(t);
   writeFileSync(

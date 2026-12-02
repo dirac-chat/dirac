@@ -30,8 +30,8 @@ export const ModalFullScreen = style({
   minHeight: '100%',
   maxHeight: '100%',
   borderRadius: 0,
-  paddingTop: 'env(safe-area-inset-top, 0px)',
-  paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-  paddingLeft: 'env(safe-area-inset-left, 0px)',
-  paddingRight: 'env(safe-area-inset-right, 0px)',
+  paddingTop: 'var(--safe-area-top)',
+  paddingBottom: 'var(--safe-area-bottom)',
+  paddingLeft: 'var(--safe-area-left)',
+  paddingRight: 'var(--safe-area-right)',
 });

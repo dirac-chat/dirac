@@ -61,6 +61,27 @@ body[data-platform='android'] {
 }
 
 /*
+ * The edges of the screen the app keeps clear of. The Android WebView's env()
+ * values follow the display cutout alone, so in landscape the status bar
+ * covered the app; the app's activity also reports the system bars, as
+ * --android-inset-* on the root element (scripts/prepare-android.mjs). The
+ * bottom stays the cutout's alone, as the app always drew under the gesture
+ * bar there.
+ */
+:root {
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+}
+
+body[data-platform='android'] {
+  --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
+  --safe-area-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
+  --safe-area-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
+}
+
+/*
  * Safe-area insets live on #root, not <body>. When a drawer opens, vaul's modal
  * Radix dialog locks scroll via react-remove-scroll, which rewrites body padding
  * (it measures margin-top — 0 here — and re-emits padding-top: 0 onto
@@ -73,11 +94,13 @@ body[data-platform='android'] {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--safe-area-top);
 }
 
 body[data-platform='android'] > #root {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-right: var(--safe-area-right);
+  padding-bottom: var(--safe-area-bottom);
+  padding-left: var(--safe-area-left);
 }
 
 *,

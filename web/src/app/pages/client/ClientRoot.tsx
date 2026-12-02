@@ -81,7 +81,7 @@ function ClientRootOptions() {
     <IconButton
       style={{
         position: 'absolute',
-        top: `calc(env(safe-area-inset-top, 0px) + ${config.space.S100})`,
+        top: `calc(var(--safe-area-top) + ${config.space.S100})`,
         right: config.space.S100,
       }}
       variant="Background"

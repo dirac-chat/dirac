@@ -35,7 +35,7 @@ export const DrawerContent = style({
 
   // Bottom sheet should never exceed the visible viewport, and should sit
   // above the Android safe-area inset at the bottom of the screen.
-  maxHeight: `calc(100dvh - ${config.space.S700} - env(safe-area-inset-top, 0px))`,
+  maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
 });
 
 // vaul injects its own geometry for [data-vaul-handle] (32x5px bar, centered,
@@ -65,7 +65,7 @@ export const DrawerBody = style({
   overscrollBehavior: 'contain',
   // Respect the bottom safe-area inset so the last action isn't clipped by
   // the Android gesture bar / home indicator.
-  paddingBottom: `max(${config.space.S200}, env(safe-area-inset-bottom, 0px))`,
+  paddingBottom: `max(${config.space.S200}, var(--safe-area-bottom))`,
 });
 
 // Children passed into the drawer (folds Menu surfaces, etc.) should stretch
