@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { buildRows, reachedStart, readMarkerIndex, rowForEvent } from './timelineRows';
+import { buildRows, reachedStart, readMarkerIndex, rowForEvent, sentContent } from './timelineRows';
 
 const MINUTE = 60_000;
 // Noon, so that a few minutes either way stay within one day everywhere.
@@ -195,4 +195,22 @@ test('a deleted message keeps its row when its text was kept', () => {
   // Without a kept text, a deleted message shows only with hidden events.
   assert.equal(buildRows([kept, forgotten], SHOW_ALL).length, 0);
   assert.equal(buildRows([kept, forgotten], { ...SHOW_ALL, showHidden: true }).length, 2);
+});
+
+test('a message is kept as it was sent, never as an edit made later', () => {
+  const sent = { msgtype: 'm.text', body: 'version one' };
+  const latest = { msgtype: 'm.text', body: 'version three' };
+  const item = (fields: Partial<EventItem>): EventItem => {
+    const made = event('@friend:test', 1) as EventItem & { kind: 'event' };
+    return {
+      ...made,
+      body: { t: 'message', eventType: 'm.room.message', content: latest },
+      ...fields,
+    };
+  };
+  assert.deepEqual(sentContent(item({})), latest);
+  assert.deepEqual(sentContent(item({ edited: true, previousContents: [sent] })), sent);
+  // Edited, but what it said first is not known yet: nothing to keep.
+  assert.equal(sentContent(item({ edited: true })), undefined);
+  assert.equal(sentContent(item({ body: { t: 'redacted' } })), undefined);
 });

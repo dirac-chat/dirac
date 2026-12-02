@@ -422,14 +422,17 @@ async fn look_up_earlier(
         if cache.is_none() {
             cache = Some(crate::util::room_event_cache(room).await);
         }
-        let Some(Some((cache, _))) = &cache else {
-            return;
+        // Without an event cache only the original is known, and it is
+        // still what the message said first.
+        let relations = match &cache {
+            Some(Some((cache, _))) => cache
+                .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
+                .await
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
         let sender = event.sender().as_str();
-        let mut edits: Vec<(u64, Value)> = cache
-            .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
-            .await
-            .unwrap_or_default()
+        let mut edits: Vec<(u64, Value)> = relations
             .iter()
             .filter_map(|edit| raw_value(edit.raw()))
             .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())

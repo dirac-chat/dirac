@@ -87,7 +87,7 @@ import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
-import { TimelineRow, buildRows, reachedStart, rowForEvent } from './timelineRows';
+import { TimelineRow, buildRows, reachedStart, rowForEvent, sentContent } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
@@ -248,8 +248,9 @@ const previousBodies = (item: EventItem): string[] => {
  * edit, so that it can be shown again after the message is deleted.
  */
 const keepText = (account: string, item: EventItem) => {
-  if (item.body.t !== 'message' || !item.eventId) return;
-  const content = asObject(item.previousContents[0] ?? item.body.content);
+  const sent = sentContent(item);
+  if (sent === undefined || !item.eventId) return;
+  const content = asObject(sent);
   cacheMessage(
     account,
     item.eventId,
