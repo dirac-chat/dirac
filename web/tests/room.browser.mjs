@@ -434,7 +434,13 @@ const run = async (page) => {
     { timeout: 90_000, every: 400 }
   );
   // Every entry is there once, in order.
-  const entries = (await timeline.locator('[data-item-id]').allInnerTexts())
+  const entries = (
+    await timeline
+      .locator('[data-item-id]')
+      // A pin shows the entries it was about; they are not entries.
+      .filter({ hasNot: page.locator('button[data-event-id]') })
+      .allInnerTexts()
+  )
     // The answer quotes an entry; it is not one.
     .filter((row) => !row.includes('a look back'))
     .map((row) => /entry (\d+)/.exec(row)?.[1])
