@@ -554,13 +554,19 @@ impl Verifications {
 
     /// Takes in the requests the account's other devices and other users
     /// send.
+    ///
+    /// The client holds its handlers for as long as it lives, and what is
+    /// followed here holds the client: the handlers hold this weakly, or
+    /// the client, and the stores it keeps open, would outlive the account.
     pub fn listen(self: &Arc<Self>, client: &Client) {
         // Another user asks in a room, addressed to the account.
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
-            let this = this.clone();
+            let this = this.upgrade();
             async move {
-                if is_request_to(&client, &event) {
+                if let Some(this) = this
+                    && is_request_to(&client, &event)
+                {
                     this.take_room_request(&client, &event).await;
                 }
             }
@@ -569,11 +575,12 @@ impl Verifications {
         // The sync gives a room that was just joined only its latest event,
         // the join, so a request sent to the room before it never comes that
         // way. It is looked for among the room's latest events.
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(
             move |event: OriginalSyncRoomMemberEvent, room: Room, client: Client| {
-                let this = this.clone();
+                let this = this.upgrade();
                 async move {
+                    let Some(this) = this else { return };
                     let joined = client.user_id() == Some(&*event.state_key)
                         && matches!(
                             event.membership_change(),
@@ -594,11 +601,12 @@ impl Verifications {
             },
         );
 
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
-                let this = this.clone();
+                let this = this.upgrade();
                 async move {
+                    let Some(this) = this else { return };
                     let request = client
                         .encryption()
                         .get_verification_request(&event.sender, &event.content.transaction_id)
