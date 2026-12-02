@@ -137,12 +137,59 @@ impl<K: std::hash::Hash + Eq + Clone> Remembered<K> {
         self.0.remove(key);
     }
 
+    /// Whether the key is remembered still.
+    fn contains(&mut self, key: &K) -> bool {
+        let now = now();
+        self.0.retain(|_, deadline| *deadline > now);
+        self.0.contains_key(key)
+    }
+
     /// The keys remembered still.
     fn current(&mut self) -> Vec<K> {
         let now = now();
         self.0.retain(|_, deadline| *deadline > now);
         self.0.keys().cloned().collect()
     }
+}
+
+/// The requests from other users and devices this device has shown, by the
+/// user who asked and the request's flow ID, for as long as they could be
+/// answered: whatever replaced or ended them since, they are never shown
+/// again.
+struct Shown(Remembered<(OwnedUserId, String)>);
+
+impl Shown {
+    /// Whether an incoming request may be shown, and if it may, remembers it
+    /// as shown. One shown before never is. One the SDK announced, which can
+    /// come late, because its room key or the keys of its device came only
+    /// later, is shown only if it is not older than the request on display,
+    /// `displayed`: when each was sent, in milliseconds since the epoch, as
+    /// far as their events say.
+    fn admit(
+        &mut self,
+        key: (OwnedUserId, String),
+        sent: Option<u64>,
+        announced: bool,
+        displayed: Option<u64>,
+    ) -> bool {
+        if self.0.contains(&key) {
+            return false;
+        }
+        if announced
+            && let (Some(sent), Some(displayed)) = (sent, displayed)
+            && sent < displayed
+        {
+            return false;
+        }
+        self.0
+            .insert(key, sent.unwrap_or_else(now) + REQUEST_LIFETIME)
+    }
+}
+
+/// When a request was sent, in milliseconds since the epoch, if its event
+/// says.
+fn sent_at(request: &VerificationRequest) -> Option<u64> {
+    request.sent_at().map(|at| at.get().into())
 }
 
 /// Whether the event cancels or ends the verification the request with the
@@ -407,6 +454,8 @@ pub(crate) struct Verifications {
     /// taken yet, or an event that could not be read yet: they are looked
     /// through again when room keys or device keys arrive.
     look_again: Mutex<Remembered<OwnedRoomId>>,
+    /// The requests from others shown so far, see `Shown`.
+    shown: Mutex<Shown>,
 }
 
 impl Verifications {
@@ -419,6 +468,7 @@ impl Verifications {
             joins_looked_at: Mutex::new(Remembered::new()),
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
+            shown: Mutex::new(Shown(Remembered::new())),
         })
     }
 
@@ -452,8 +502,8 @@ impl Verifications {
             let this = self.clone();
             spawn(async move {
                 sleep(ANNOUNCED_SETTLE).await;
-                if !request.we_started() && !request.is_done() && !request.is_cancelled() {
-                    this.follow(request, true, false);
+                if !request.we_started() {
+                    this.follow_announced_request(request);
                 }
             });
         }
@@ -722,6 +772,21 @@ impl Verifications {
     /// Makes a request the account's verification and reports on it until
     /// it is over.
     fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool, can_scan: bool) {
+        self.follow_from(request, incoming, can_scan, false);
+    }
+
+    /// `follow` for a request the SDK announced, see `Shown::admit`.
+    fn follow_announced_request(self: &Arc<Self>, request: VerificationRequest) {
+        self.follow_from(request, true, false, true);
+    }
+
+    fn follow_from(
+        self: &Arc<Self>,
+        request: VerificationRequest,
+        incoming: bool,
+        can_scan: bool,
+        announced: bool,
+    ) {
         {
             let mut flow = self.flow.lock().unwrap();
             // A verification the user is in the middle of is not pushed
@@ -737,6 +802,26 @@ impl Verifications {
                     .is_some_and(|flow| flow.request.flow_id() == request.flow_id())
             {
                 return;
+            }
+            if incoming {
+                // One cancelled or done before it could be shown asks
+                // nothing.
+                if request.is_cancelled() || request.is_done() {
+                    return;
+                }
+                let key = (
+                    request.other_user_id().to_owned(),
+                    request.flow_id().to_owned(),
+                );
+                let displayed = flow.as_ref().and_then(|flow| sent_at(&flow.request));
+                let admitted =
+                    self.shown
+                        .lock()
+                        .unwrap()
+                        .admit(key, sent_at(&request), announced, displayed);
+                if !admitted {
+                    return;
+                }
             }
             *flow = Some(Flow {
                 request: request.clone(),
@@ -1600,6 +1685,52 @@ mod tests {
         let mut v = ended(VerificationPhase::Requested);
         unless_ended(&mut v, ready);
         assert_eq!(v.phase, VerificationPhase::Ready);
+    }
+
+    /// Bob's request A is shown, then his request B replaces it. A's late
+    /// announcement shows nothing, and neither does one of an older request
+    /// never shown; a newer one is shown.
+    #[test]
+    fn a_late_announcement_never_brings_an_older_request_back() {
+        let bob = matrix_sdk::ruma::user_id!("@bob:example.org");
+        let key = |flow: &str| (bob.to_owned(), flow.to_owned());
+        let mut shown = Shown(Remembered::new());
+        let now = now();
+        let (a, b) = (now - 20_000, now - 10_000);
+
+        assert!(shown.admit(key("A"), Some(a), false, None), "A is shown");
+        assert!(
+            shown.admit(key("B"), Some(b), false, Some(a)),
+            "B replaces A"
+        );
+        assert!(
+            !shown.admit(key("A"), Some(a), true, Some(b)),
+            "A's announcement does not bring it back"
+        );
+        assert!(
+            !shown.admit(key("A"), Some(a), false, Some(b)),
+            "nor does A coming again any other way"
+        );
+        assert!(
+            !shown.admit(key("B"), Some(b), true, Some(b)),
+            "B's own announcement asks nothing more"
+        );
+        assert!(
+            !shown.admit(key("C"), Some(now - 15_000), true, Some(b)),
+            "an older request never shown is not shown over B"
+        );
+        assert!(
+            shown.admit(key("D"), Some(now), true, Some(b)),
+            "a newer one is"
+        );
+        // Another user's request with the same flow ID is another request.
+        let carol = matrix_sdk::ruma::user_id!("@carol:example.org");
+        assert!(shown.admit(
+            (carol.to_owned(), "A".to_owned()),
+            Some(now),
+            false,
+            Some(now)
+        ));
     }
 
     #[test]
