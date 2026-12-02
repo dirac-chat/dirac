@@ -99,6 +99,7 @@ fn main() {
                 changes,
                 heads: Vec::new(),
                 progress: None,
+                joined: Vec::new(),
             })
             .expect("a page");
         i += PAGE;

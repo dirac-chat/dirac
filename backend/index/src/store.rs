@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 
 /// The most results a page has.
 const PAGE_MAX: u32 = 100;
@@ -159,6 +159,10 @@ CREATE TABLE gaps (
 CREATE INDEX gaps_room ON gaps (room_id);
 ";
 
+/// Rooms the account left: they take no changes but redactions until a sync
+/// says the account is in them again.
+const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY) WITHOUT ROWID;";
+
 /// How the database keeps its journal: write-ahead where the file system
 /// allows it (not in a browser's private file system).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +264,7 @@ impl Index {
         if version == 0 {
             tx.execute_batch(SCHEMA_SQL)?;
             tx.execute_batch(&fts)?;
+            tx.execute_batch(CLOSED_SQL)?;
         } else if version == 1 {
             // Version 1 deleted by tombstones, which left the words behind.
             tx.execute_batch("DROP TABLE fts")?;
@@ -273,6 +278,9 @@ impl Index {
                 insert.execute(params![id, text::normalize(&text)])?;
             }
         }
+        if version == 1 || version == 2 {
+            tx.execute_batch(CLOSED_SQL)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()
     }
@@ -283,14 +291,22 @@ impl Index {
             Op::State => Reply::State(self.state()?),
             Op::SetEnabled(enabled) => {
                 self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                if !enabled {
+                    self.next_epoch()?;
+                }
                 Reply::Done
             }
             Op::Apply {
                 changes,
                 heads,
                 progress,
+                joined,
             } => {
-                self.apply(&changes, &heads, progress.as_ref())?;
+                self.apply_in(&changes, &heads, progress.as_ref(), &joined)?;
+                Reply::Done
+            }
+            Op::Leave { room_id, forget } => {
+                self.leave(&room_id, forget)?;
                 Reply::Done
             }
             Op::Picked => Reply::Rooms(self.picked()?),
@@ -376,6 +392,20 @@ impl Index {
 
     // Changes.
 
+    /// The epoch jobs are handed out in (see [`Job`]).
+    fn epoch(&self) -> Result<u64> {
+        Ok(self
+            .meta("epoch")?
+            .and_then(|e| e.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Calls off every job handed out so far.
+    fn next_epoch(&self) -> Result<()> {
+        let next = self.epoch()? + 1;
+        self.set_meta("epoch", &next.to_string())
+    }
+
     /// Applies what happened, and where fetching got to, at once.
     pub fn apply(
         &mut self,
@@ -383,8 +413,57 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
     ) -> Result<()> {
+        self.apply_in(changes, heads, progress, &[])
+    }
+
+    fn apply_in(
+        &mut self,
+        changes: &[Change],
+        heads: &[Head],
+        progress: Option<&Progress>,
+        joined: &[String],
+    ) -> Result<()> {
+        let epoch = self.epoch()?;
+        let enabled = self.enabled()?;
         let tx = self.conn.transaction()?;
+        // A page of a job called off since it was handed out is dropped
+        // whole: its room was un-picked, forgotten or left, the index reset
+        // or turned off.
+        let current = match progress {
+            None => true,
+            Some(Progress::Back { room_id, epoch: e, .. }) => {
+                *e == epoch
+                    && tx
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1                              AND picked = 1 AND back_state < 2)",
+                            [room_id],
+                            |r| r.get::<_, bool>(0),
+                        )?
+            }
+            Some(Progress::Gap { id, epoch: e, .. }) => {
+                *e == epoch
+                    && tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM gaps g JOIN rooms r                          ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1)",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+            }
+        };
+        if !current {
+            return Ok(());
+        }
+        for room in joined {
+            tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1")?
+                .execute([room])?;
+        }
         for change in changes {
+            // While indexing is off, and in a room the account left, only
+            // what removes text is taken.
+            if !matches!(change, Change::Redaction { .. })
+                && (!enabled || is_closed(&tx, change_room(change))?)
+            {
+                continue;
+            }
             match change {
                 Change::Message(message) => add_message(&tx, message)?,
                 Change::Reaction(reaction) => add_reaction(&tx, reaction)?,
@@ -408,6 +487,7 @@ impl Index {
                 room_id,
                 token,
                 done,
+                ..
             }) => {
                 tx.execute(
                     "UPDATE rooms SET back_token = ?2, back_state = ?3, failures = 0, \
@@ -416,7 +496,9 @@ impl Index {
                     params![room_id, token, if *done { 2 } else { 1 }],
                 )?;
             }
-            Some(Progress::Gap { id, token, done }) => {
+            Some(Progress::Gap {
+                id, token, done, ..
+            }) => {
                 let room: Option<String> = tx
                     .query_row("SELECT room_id FROM gaps WHERE id = ?1", [id], |r| r.get(0))
                     .optional()?;
@@ -471,13 +553,31 @@ impl Index {
             // where the index had the room complete.
             insert_gap(&tx, room_id, None)?;
         }
-        tx.commit()
+        tx.commit()?;
+        self.next_epoch()
     }
 
     fn add_gap(&mut self, room_id: &str, token: Option<&str>) -> Result<()> {
         let tx = self.conn.transaction()?;
         insert_gap(&tx, room_id, token)?;
         tx.commit()
+    }
+
+    /// The account left `room_id`, or forgot it with `forget`.
+    fn leave(&mut self, room_id: &str, forget: bool) -> Result<()> {
+        if forget {
+            self.forget(room_id)?;
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO closed (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+            [room_id],
+        )?;
+        tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
+        tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
+        tx.execute("DELETE FROM sealed WHERE room_id = ?1", [room_id])?;
+        tx.commit()?;
+        self.next_epoch()
     }
 
     fn forget(&mut self, room_id: &str) -> Result<()> {
@@ -511,6 +611,7 @@ impl Index {
         }
         rebuild_emoji(&tx)?;
         tx.commit()?;
+        self.next_epoch()?;
         self.scrub()
     }
 
@@ -551,10 +652,12 @@ impl Index {
             tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
         }
         tx.commit()?;
+        self.next_epoch()?;
         self.scrub()
     }
 
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
+        let epoch = self.epoch()?;
         let gap = self
             .conn
             .query_row(
@@ -569,6 +672,7 @@ impl Index {
                         token: r.get(2)?,
                         stop_event: r.get(3)?,
                         stop_ts: r.get::<_, i64>(4)? as u64,
+                        epoch,
                     })
                 },
             )
@@ -586,6 +690,7 @@ impl Index {
                     Ok(Job::Back {
                         room_id: r.get(0)?,
                         token: r.get(1)?,
+                        epoch,
                     })
                 },
             )
@@ -1233,6 +1338,24 @@ fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Resu
     tx.prepare_cached("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?
         .execute(params![id, text::normalize(&body.text)])?;
     Ok(())
+}
+
+/// The room a change is about; for a stand-alone `Unsealed`, none.
+fn change_room(change: &Change) -> &str {
+    match change {
+        Change::Message(m) => &m.room_id,
+        Change::Reaction(r) => &r.room_id,
+        Change::Edit(e) => &e.room_id,
+        Change::Redaction { room_id, .. } => room_id,
+        Change::Sealed(s) => &s.room_id,
+        Change::Unsealed { .. } => "",
+    }
+}
+
+/// Whether the account left the room (`Op::Leave`).
+fn is_closed(tx: &Transaction<'_>, room_id: &str) -> Result<bool> {
+    tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM closed WHERE room_id = ?1)")?
+        .query_row([room_id], |r| r.get(0))
 }
 
 /// Takes the message `id`'s words out of the word index, before its row

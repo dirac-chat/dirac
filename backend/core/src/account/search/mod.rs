@@ -323,7 +323,13 @@ impl SearchIndex {
         self.picked.lock().unwrap().iter().cloned().collect()
     }
 
-    async fn apply(&self, changes: Vec<Change>, heads: Vec<Head>, progress: Option<Progress>) {
+    async fn apply(
+        &self,
+        changes: Vec<Change>,
+        heads: Vec<Head>,
+        progress: Option<Progress>,
+        joined: Vec<String>,
+    ) {
         if changes.is_empty() && heads.is_empty() && progress.is_none() {
             return;
         }
@@ -332,6 +338,7 @@ impl SearchIndex {
                 changes,
                 heads,
                 progress,
+                joined,
             })
             .await
         {
@@ -402,21 +409,38 @@ fn unexpected() -> BackendError {
 
 // Commands and the stream.
 impl Active {
-    pub(crate) async fn search_messages(&self, params: SearchParams) -> Result<SearchPage> {
+    /// Of `rooms`, those the account is in: nothing of another room is
+    /// searched, whatever the caller asks for.
+    fn joined_only(&self, rooms: Vec<String>) -> Vec<String> {
+        rooms
+            .into_iter()
+            .filter(|room_id| {
+                matrix_sdk::ruma::RoomId::parse(room_id.as_str())
+                    .ok()
+                    .and_then(|id| self.client.get_room(&id))
+                    .is_some_and(|room| room.state() == RoomState::Joined)
+            })
+            .collect()
+    }
+
+    pub(crate) async fn search_messages(&self, mut params: SearchParams) -> Result<SearchPage> {
+        params.filter.rooms = self.joined_only(params.filter.rooms);
         match self.search.run(Op::Search(params)).await? {
             Reply::Page(page) => Ok(page),
             _ => Err(unexpected()),
         }
     }
 
-    pub(crate) async fn search_count(&self, filter: SearchFilter) -> Result<u64> {
+    pub(crate) async fn search_count(&self, mut filter: SearchFilter) -> Result<u64> {
+        filter.rooms = self.joined_only(filter.rooms);
         match self.search.run(Op::Count(filter)).await? {
             Reply::Count(n) => Ok(n),
             _ => Err(unexpected()),
         }
     }
 
-    pub(crate) async fn search_suggest(&self, params: SuggestParams) -> Result<Vec<String>> {
+    pub(crate) async fn search_suggest(&self, mut params: SuggestParams) -> Result<Vec<String>> {
+        params.rooms = self.joined_only(params.rooms);
         match self.search.run(Op::Suggest(params)).await? {
             Reply::Strings(list) => Ok(list),
             _ => Err(unexpected()),
@@ -431,6 +455,9 @@ impl Active {
     }
 
     pub(crate) async fn search_message(&self, params: MessageParams) -> Result<Option<SearchHit>> {
+        if self.joined_only(vec![params.room_id.clone()]).is_empty() {
+            return Ok(None);
+        }
         match self.search.run(Op::Message(params)).await? {
             Reply::Hit(hit) => Ok(hit),
             _ => Err(unexpected()),
@@ -454,6 +481,18 @@ impl Active {
             }
         }
         self.search.wake.notify_one();
+        Ok(())
+    }
+
+    /// The account forgot `room_id`: what the index has of it goes.
+    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> Result<()> {
+        self.search
+            .change(Op::Leave {
+                room_id: room_id.to_owned(),
+                forget: true,
+            })
+            .await?;
+        self.search.picked.lock().unwrap().remove(room_id);
         Ok(())
     }
 
@@ -572,6 +611,16 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
             }
             Err(broadcast::error::RecvError::Closed) => return,
         };
+        // A room left takes nothing more; its picks and pending work go.
+        for room_id in updates.left.keys() {
+            let _ = search
+                .change(Op::Leave {
+                    room_id: room_id.to_string(),
+                    forget: false,
+                })
+                .await;
+            search.picked.lock().unwrap().remove(room_id.as_str());
+        }
         if !search.is_enabled() {
             continue;
         }
@@ -580,9 +629,11 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
         }
         let mut changes = Vec::new();
         let mut heads = Vec::new();
+        let mut joined = Vec::new();
         let mut gaps = false;
         for (room_id, update) in updates.joined {
             let room_id = room_id.as_str();
+            joined.push(room_id.to_owned());
             let picked = search.is_picked(room_id);
             if !picked {
                 let Some(room) = active.client.get_room(&update_room_id(room_id)) else {
@@ -628,7 +679,7 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
                 changes.push(change);
             }
         }
-        search.apply(changes, heads, None).await;
+        search.apply(changes, heads, None, joined).await;
         if gaps {
             search.wake.notify_one();
         }
@@ -692,9 +743,18 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 
 /// Fetches one page of a job.
 async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
-    let (room_id, token) = match job {
-        Job::Back { room_id, token } => (room_id, token),
-        Job::Gap { room_id, token, .. } => (room_id, token),
+    let (room_id, token, epoch) = match job {
+        Job::Back {
+            room_id,
+            token,
+            epoch,
+        } => (room_id, token, *epoch),
+        Job::Gap {
+            room_id,
+            token,
+            epoch,
+            ..
+        } => (room_id, token, *epoch),
     };
     let room = active.client.get_room(&update_room_id(room_id));
     if let Some(error) = not_there(room.as_ref()) {
@@ -721,6 +781,7 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
                 room_id: room_id.clone(),
                 token: if ended { None } else { messages.end.clone() },
                 done: ended,
+                epoch,
             }
         }
         Job::Gap {
@@ -746,12 +807,18 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
                 id: *id,
                 token: if done { None } else { messages.end.clone() },
                 done,
+                epoch,
             }
         }
     };
     active
         .search
-        .apply(changes, head.into_iter().collect(), Some(progress))
+        .apply(
+            changes,
+            head.into_iter().collect(),
+            Some(progress),
+            Vec::new(),
+        )
         .await;
     Ok(())
 }
@@ -836,7 +903,10 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>) {
             None => still.push(event.event_id),
         }
     }
-    active.search.apply(changes, Vec::new(), None).await;
+    active
+        .search
+        .apply(changes, Vec::new(), None, Vec::new())
+        .await;
     if !still.is_empty() {
         let _ = active
             .search

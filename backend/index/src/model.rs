@@ -126,12 +126,17 @@ pub enum Progress {
         /// Where the next page starts; `None` with `done`.
         token: Option<String>,
         done: bool,
+        /// The job's epoch (see [`Job`]).
+        #[serde(default)]
+        epoch: u64,
     },
     /// A stretch of a room that a sync skipped, being filled.
     Gap {
         id: i64,
         token: Option<String>,
         done: bool,
+        #[serde(default)]
+        epoch: u64,
     },
 }
 
@@ -144,7 +149,10 @@ pub struct Head {
     pub ts: u64,
 }
 
-/// A stretch of history to fetch.
+/// A stretch of history to fetch. `epoch` is the index's when it handed
+/// the job out: a pick, a forgotten or left room, a reset or turning
+/// indexing off moves it on, and a page of a job from an earlier epoch is
+/// not written (`Progress`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Job {
@@ -152,6 +160,8 @@ pub enum Job {
         room_id: String,
         /// `None` for the first page, from the room's newest event.
         token: Option<String>,
+        #[serde(default)]
+        epoch: u64,
     },
     Gap {
         id: i64,
@@ -161,6 +171,8 @@ pub enum Job {
         /// The event to stop at: the newest the index had before.
         stop_event: String,
         stop_ts: u64,
+        #[serde(default)]
+        epoch: u64,
     },
 }
 
@@ -181,11 +193,18 @@ pub enum Op {
     /// Whether indexing is on, and the state of the rooms.
     State,
     SetEnabled(bool),
+    /// Writes what happened, all of it or, for a page of a job that was
+    /// called off since, none. Only redactions are written for a room the
+    /// account left, or while indexing is off.
     Apply {
         changes: Vec<Change>,
         /// Heads of picked rooms that move forward.
         heads: Vec<Head>,
         progress: Option<Progress>,
+        /// Rooms the sync says the account is in: a room left before and
+        /// joined again takes changes again.
+        #[serde(default)]
+        joined: Vec<String>,
     },
     /// The rooms picked for their history.
     Picked,
@@ -195,6 +214,13 @@ pub enum Op {
     },
     Forget {
         room_id: String,
+    },
+    /// The account left the room: it is no longer picked, and takes no
+    /// more changes. What is indexed of it stays unless `forget`, which
+    /// deletes it.
+    Leave {
+        room_id: String,
+        forget: bool,
     },
     Reset {
         keep_picks: bool,

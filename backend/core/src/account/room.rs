@@ -787,10 +787,10 @@ impl Active {
     }
 
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .forget()
-            .await
-            .context("forgetting the room")
+        let room = self.room(&params.room_id)?;
+        room.forget().await.context("forgetting the room")?;
+        // Nothing of a forgotten room stays searchable on this device.
+        self.search_room_forgotten(room.room_id().as_str()).await
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {

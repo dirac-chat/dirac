@@ -434,6 +434,114 @@ fn history_that_comes_later_still_sorts_by_time() {
 }
 
 #[test]
+fn called_off_pages_and_left_rooms_write_nothing() {
+    let mut index = Index::in_memory().unwrap();
+    let page = |id: &str, epoch: u64| Op::Apply {
+        changes: vec![Change::Message(message(id, ROOM, ALICE, 5, "late page"))],
+        heads: Vec::new(),
+        progress: Some(Progress::Back {
+            room_id: ROOM.to_owned(),
+            token: Some("t".to_owned()),
+            done: false,
+            epoch,
+        }),
+        joined: Vec::new(),
+    };
+    let epoch_of = |job: Option<Job>| match job {
+        Some(Job::Back { epoch, .. } | Job::Gap { epoch, .. }) => epoch,
+        None => panic!("a job"),
+    };
+    // Un-picked while its page was fetched.
+    index.pick(ROOM, true).unwrap();
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.pick(ROOM, false).unwrap();
+    index.handle(page("$1", epoch)).unwrap();
+    // Reset, keeping the pick, while its page was fetched.
+    index.pick(ROOM, true).unwrap();
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(Op::Reset { keep_picks: true }).unwrap();
+    index.handle(page("$2", epoch)).unwrap();
+    // Turned off while its page was fetched.
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(Op::SetEnabled(false)).unwrap();
+    index.handle(Op::SetEnabled(true)).unwrap();
+    index.handle(page("$3", epoch)).unwrap();
+    assert_eq!(find(&index, filter("late")), Vec::<String>::new());
+    // A page of the job as it stands is written.
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(page("$4", epoch)).unwrap();
+    assert_eq!(find(&index, filter("late")), ids(&["$4"]));
+
+    // While indexing is off, only redactions are taken.
+    index.handle(Op::SetEnabled(false)).unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$5", ROOM, ALICE, 6, "while off")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$4".to_owned(),
+            },
+        ],
+    );
+    index.handle(Op::SetEnabled(true)).unwrap();
+    assert_eq!(find(&index, filter("off")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("late")), Vec::<String>::new());
+
+    // A room left takes nothing more until a sync has the account in it.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$6",
+            OTHER,
+            BOB,
+            7,
+            "before leaving",
+        ))],
+    );
+    index
+        .handle(Op::Leave {
+            room_id: OTHER.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$7",
+            OTHER,
+            BOB,
+            8,
+            "after leaving",
+        ))],
+    );
+    assert_eq!(find(&index, filter("leaving")), ids(&["$6"]));
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message(
+                "$8",
+                OTHER,
+                BOB,
+                9,
+                "back leaving",
+            ))],
+            heads: Vec::new(),
+            progress: None,
+            joined: vec![OTHER.to_owned()],
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("leaving")), ids(&["$8", "$6"]));
+    // Forgotten: all of it goes.
+    index
+        .handle(Op::Leave {
+            room_id: OTHER.to_owned(),
+            forget: true,
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("leaving")), Vec::<String>::new());
+}
+
+#[test]
 fn results_carry_their_reactions() {
     let mut index = Index::in_memory().unwrap();
     let mut changes = vec![Change::Message(message("$1", ROOM, ALICE, 1, "hello"))];
@@ -567,7 +675,8 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
         index.next_job(0).unwrap(),
         Some(Job::Back {
             room_id: ROOM.to_owned(),
-            token: None
+            token: None,
+            epoch: 1,
         })
     );
     index
@@ -584,6 +693,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
                 room_id: ROOM.to_owned(),
                 token: Some("t1".to_owned()),
                 done: false,
+                epoch: 1,
             }),
         )
         .unwrap();
@@ -616,6 +726,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
                 id,
                 token: None,
                 done: true,
+                epoch: 1,
             }),
         )
         .unwrap();
@@ -637,7 +748,8 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
         index.next_job(100).unwrap(),
         Some(Job::Back {
             room_id: ROOM.to_owned(),
-            token: Some("t1".to_owned())
+            token: Some("t1".to_owned()),
+            epoch: 1,
         })
     );
     index
@@ -648,6 +760,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
                 room_id: ROOM.to_owned(),
                 token: None,
                 done: true,
+                epoch: 1,
             }),
         )
         .unwrap();
@@ -745,6 +858,7 @@ fn forget_reset_and_the_switch() {
     index.reset(false).unwrap();
     assert!(index.picked().unwrap().is_empty());
     // The words of removed messages are gone too.
+    index.handle(Op::SetEnabled(true)).unwrap();
     apply(
         &mut index,
         vec![Change::Message(message("$3", ROOM, ALICE, 3, "three"))],

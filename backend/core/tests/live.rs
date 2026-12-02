@@ -8309,10 +8309,43 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     search_until(
         &mut ui,
         &me,
-        in_open,
+        in_open.clone(),
         &["an open letter"],
         "the open room's history",
     )
+    .await;
+
+    // A room left is not searched, whoever asks for it; a room forgotten
+    // leaves the index.
+    ui.request::<p::RoomLeave>(
+        Some(&me),
+        RoomParams {
+            room_id: open_room.clone(),
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open.clone(),
+        &[],
+        "the left room unsearched",
+    )
+    .await;
+    ui.request::<p::RoomForget>(
+        Some(&me),
+        RoomParams {
+            room_id: open_room.clone(),
+        },
+    )
+    .await;
+    ui.wait(index, "the forgotten room to leave the index", |r| {
+        (!r.value["rooms"]
+            .as_array()?
+            .iter()
+            .any(|room| room["roomId"] == open_room.as_str()))
+        .then_some(())
+    })
     .await;
 
     // The index lives with the account's stores and goes with them.
