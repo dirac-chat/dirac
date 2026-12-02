@@ -44,6 +44,12 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    env:
+      # Debug information is most of what these builds write, and nothing here
+      # reads it: with it the runner's disk filled up before the cache was
+      # saved. A failing test still names its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
