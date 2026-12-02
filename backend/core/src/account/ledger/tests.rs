@@ -735,7 +735,7 @@ fn a_fetch_is_never_refused_for_good() {
     for failures in 0..100 {
         assert_eq!(chases.begin(&room_id, &receipt), Some(failures));
         assert_eq!(chases.begin(&room_id, &receipt), None, "twice at once");
-        Chases::finish(&chases.chased, &room_id, &receipt, How::Failed);
+        Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
         assert!(chases.stuck(&room_id, &receipt));
     }
     // A run that fetched history without reaching the target is no failure,
@@ -746,17 +746,29 @@ fn a_fetch_is_never_refused_for_good() {
         &room_id,
         &receipt,
         How::Short { fetched: 2000 },
+        false,
     );
     assert!(chases.stuck(&room_id, &receipt));
     assert_eq!(chases.begin(&room_id, &receipt), Some(100));
-    Chases::finish(&chases.chased, &room_id, &receipt, How::Reached);
+    Chases::finish(&chases.chased, &room_id, &receipt, How::Reached, false);
     assert!(!chases.stuck(&room_id, &receipt));
     // A new receipt starts afresh, and a run for the old one records
     // nothing.
     assert_eq!(chases.begin(&room_id, &other), Some(0));
-    Chases::finish(&chases.chased, &room_id, &receipt, How::Failed);
+    Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
     assert!(!chases.stuck(&room_id, &other));
     assert_eq!(chases.begin(&room_id, &other), None);
+    // A failure makes the room stuck at once, while it waits to try again.
+    Chases::finish(&chases.chased, &room_id, &other, How::Failed, true);
+    assert!(chases.stuck(&room_id, &other));
+    assert_eq!(
+        chases.begin(&room_id, &other),
+        None,
+        "tried again while waiting"
+    );
+    Chases::finish(&chases.chased, &room_id, &other, How::Waited, false);
+    assert!(chases.stuck(&room_id, &other));
+    assert_eq!(chases.begin(&room_id, &other), Some(1));
 }
 
 #[test]

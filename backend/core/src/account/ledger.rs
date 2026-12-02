@@ -621,24 +621,37 @@ impl Chases {
                 }
             }
             if how.failed() {
-                // Not again at once: the next sync would start it straight
+                // Stuck from now (the homeserver's counts stand in), but not
+                // tried again at once: the next sync would start it straight
                 // away, over and over while the network is gone.
+                Self::finish(&chased, &room_id, &target.receipt, how, true);
+                let _ = ended.send(room_id.clone());
                 sleep(backoff(retry, failures + 1)).await;
+                Self::finish(&chased, &room_id, &target.receipt, How::Waited, false);
+            } else {
+                Self::finish(&chased, &room_id, &target.receipt, how, false);
             }
-            Self::finish(&chased, &room_id, &target.receipt, how);
             let _ = ended.send(room_id);
         }));
     }
 
     /// Records how a run of paging back for the receipt went, unless the
-    /// room has moved on to another receipt meanwhile.
-    fn finish(chased: &Chased, room_id: &RoomId, receipt: &Option<OwnedEventId>, how: How) {
+    /// room has moved on to another receipt meanwhile; `waiting`: the run
+    /// waits before the room may be paged back again.
+    fn finish(
+        chased: &Chased,
+        room_id: &RoomId,
+        receipt: &Option<OwnedEventId>,
+        how: How,
+        waiting: bool,
+    ) {
         let mut chased = chased.lock().unwrap();
         if let Some((at, chase)) = chased.get_mut(room_id)
             && at == receipt
         {
-            chase.running = false;
+            chase.running = waiting;
             match how {
+                How::Waited => {}
                 How::Reached => *chase = Chase::default(),
                 How::Short { .. } | How::Failed => {
                     chase.stuck = true;
@@ -667,6 +680,8 @@ enum How {
     /// A run's worth of history fetched (`fetched` events) without reaching
     /// the target. With history fetched the next run goes on at once.
     Short { fetched: usize },
+    /// The wait after a failure is over.
+    Waited,
 }
 
 impl How {
