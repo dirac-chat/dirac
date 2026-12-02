@@ -825,8 +825,12 @@ impl Verifications {
                         return;
                     }
                 };
+                // A request that ended stays ended: a code this device shows
+                // is still started when a code it scanned ended the request.
                 if !this.while_current_qr(&request, &key, || {
-                    this.update(&request, change);
+                    if !request.is_cancelled() && !request.is_done() {
+                        this.update(&request, change);
+                    }
                 }) {
                     return;
                 }

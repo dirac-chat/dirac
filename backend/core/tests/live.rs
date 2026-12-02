@@ -2256,8 +2256,10 @@ fn scan(code: &serde_json::Value) -> Vec<u8> {
     data
 }
 
-/// The scanner asks, and scans the shower's code with one byte of its first
-/// key changed, as a device standing between the two would show it.
+/// The scanner asks, and scans the shower's code with its two keys swapped,
+/// as a device standing between the two would show it. Both offer to scan,
+/// so the scanner shows a code too, which must not bring the verification
+/// back once it stopped.
 async fn refuse_a_forged_qr_code(
     (shower, shower_flow): (&mut Ui, u32),
     (scanner, scanner_flow): (&mut Ui, u32),
@@ -2283,7 +2285,7 @@ async fn refuse_a_forged_qr_code(
             Some(ivan),
             AcceptVerificationParams {
                 flow_id: flow_id.clone(),
-                can_scan: false,
+                can_scan: true,
             },
         )
         .await;
@@ -2345,6 +2347,19 @@ async fn refuse_a_forged_qr_code(
     shower
         .wait(shower_flow, "the shower to be told", mismatched(false))
         .await;
+    // The code the scanner showed does not bring it back.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    // A reply comes after every update sent before it.
+    scanner
+        .request::<p::AppHello>(
+            None,
+            HelloParams {
+                protocol_version: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+    let after = scanner.replica(scanner_flow).value.clone();
+    assert_eq!(after["phase"], "cancelled", "{after}");
 }
 
 /// Two devices of the account that can both scan verify each other, and the
