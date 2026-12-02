@@ -295,9 +295,10 @@ impl Active {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
         // A turn off that stopped half way is finished, whatever state it
-        // left recovery in.
-        if recovery.disabling().await.map_err(recovery_error)? {
-            return recovery.resume_disable().await.map_err(recovery_error);
+        // left recovery in, unless another client set recovery up since: that
+        // is turned off as any other.
+        if recovery.resume_disable().await.map_err(recovery_error)? {
+            return Ok(());
         }
         match recovery.state() {
             RecoveryState::Disabled => return Ok(()),
