@@ -314,11 +314,13 @@ try {
   uploads.mode = 'pass';
 
   // The progress of an upload comes in steps as the bytes go, not at the
-  // end only.
+  // end only. The gate slows the body down by reading it slowly, and about
+  // 10 MB fit in the sockets' buffers before that holds anything back: the
+  // file is larger by enough for several steps after them.
   uploads.mode = 'slow';
-  uploads.rate = 2 * 1024 * 1024;
+  uploads.rate = 1024 * 1024;
   const big = await first.evaluate(
-    ([a]) => window.backendHarness.stageSize(12 * 1024 * 1024, 'application/octet-stream', a),
+    ([a]) => window.backendHarness.stageSize(16 * 1024 * 1024, 'application/octet-stream', a),
     [carol]
   );
   await request(
