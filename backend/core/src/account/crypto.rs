@@ -48,15 +48,27 @@ pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
     }
 }
 
-/// A failure to keep or drop a change of recovery key.
+/// A failure to keep or drop a change of recovery key. `not_found` means the
+/// key the user was shown opens nothing, and never will; the message says
+/// why, in a sentence for the user.
 pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
+    let gone = |message: &str| BackendError::new(ErrorCode::NotFound, message);
     match error {
         // Another change of key, in another window, or a restart, settled
-        // this one first: the key it brought opens nothing.
-        RecoveryError::NoKeyChange => BackendError::new(
-            ErrorCode::NotFound,
-            "this Recovery Key was replaced by a change of key made elsewhere, and does not \
-             work; do not rely on it",
+        // this one first.
+        RecoveryError::NoKeyChange => gone(
+            "A change of key made in another window replaced it. Discard any copy you saved, \
+             and finish that change or change the key again.",
+        ),
+        // Both drop the change before they are returned.
+        RecoveryError::StagedKeyIncomplete => gone(
+            "It could not read everything your old Recovery Key does, so the old key stays in \
+             use. Discard any copy you saved, and change the key again.",
+        ),
+        RecoveryError::BackupChangedElsewhere => gone(
+            "Your key backup changed on another device meanwhile, so the old Recovery Key stays \
+             in use. Discard any copy you saved, and verify this device again before you change \
+             the key.",
         ),
         other => recovery_error(other),
     }

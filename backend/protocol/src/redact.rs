@@ -108,6 +108,7 @@ impl fmt::Debug for RecoveryKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecoveryKey")
             .field("recovery_key", &HIDDEN)
+            .field("change", &self.change)
             .finish()
     }
 }
@@ -333,7 +334,8 @@ mod tests {
             format!(
                 "{:?}",
                 RecoveryKey {
-                    recovery_key: secret.into()
+                    recovery_key: secret.into(),
+                    change: None,
                 }
             ),
             format!(

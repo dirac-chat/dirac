@@ -428,9 +428,8 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
         <RecoveryDialog title="Change Recovery Key" onClose={onClose} testId="change-recovery-key">
           <Box direction="Column" gap="400">
             <Text size="T300" data-testid="recovery-key-replaced">
-              <b>This Recovery Key does not work: do not rely on it.</b> A change of key made in
-              another window replaced it. Discard any copy you saved, and finish that change, or
-              change the key again.
+              <b>This Recovery Key does not work: do not rely on it.</b>{' '}
+              {failed instanceof Error && failed.message}
             </Text>
             <Button onClick={onClose} variant="Secondary" fill="Soft">
               <Text size="B400">Close</Text>

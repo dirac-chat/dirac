@@ -360,10 +360,12 @@ commands! {
     "crypto.changeRecoveryKey" => CryptoChangeRecoveryKey(EnableRecoveryParams) -> RecoveryKey, Account;
     /// Puts the key of the change `crypto.changeRecoveryKey` returned in
     /// place of the old one, which stops opening recovery. Fails `not_found`
-    /// when that change no longer waits: another change of key, made in
-    /// another window or after a restart, replaced it, and the key it brought
-    /// opens nothing. Any other failure leaves the change waiting; the
-    /// command can be sent again.
+    /// when the key it brought opens nothing and never will, with a message
+    /// for the user that says why: another change of key, made in another
+    /// window or after a restart, replaced it; or it does not read every
+    /// secret the old key does, or the key backup changed since, and the
+    /// change was dropped, so the old key stays. Any other failure leaves the
+    /// change waiting; the command can be sent again.
     "crypto.keepRecoveryKey" => CryptoKeepRecoveryKey(KeyChangeParams) -> (), Account;
     /// Drops the key of the change `crypto.changeRecoveryKey` returned; the
     /// key in use stays. Fails `not_found` as `crypto.keepRecoveryKey` does:
