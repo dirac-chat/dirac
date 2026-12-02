@@ -235,6 +235,8 @@ type StreamFactory = (params: unknown, account: string | undefined) => AnyFixtur
 export type MockBackendOptions = {
   /** The account the page acts as. */
   account?: string;
+  /** The account's own display name, as the account switcher has it. */
+  displayName?: string;
   capabilities?: Capability[];
   /** How long a command or stream message takes to arrive, in milliseconds. */
   latency?: number;
@@ -295,6 +297,7 @@ export class MockBackend {
       userId: this.account,
       deviceId: 'MOCKDEVICE',
       homeserver: 'https://matrix.example.org',
+      displayName: options.displayName,
       order: 0,
       sync: 'running',
       unread: { notifications: 0, mentions: 0 },
