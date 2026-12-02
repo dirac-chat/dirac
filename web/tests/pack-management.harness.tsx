@@ -29,14 +29,21 @@ import { AccountDataEvent } from '../src/types/matrix/accountData';
 import { useAccount, useStreamItem, useStreamValue } from '../src/backend/hooks';
 import type { JsonValue, RoomStateEvent } from '../src/backend/protocol.gen';
 import {
-  KeyedFixture,
+  Deferred,
   MockBackend,
   MockBackendProvider,
   ValueFixture,
   backendError,
+  deferred,
   fixtureMediaClient,
 } from './support/mockBackend';
-import { roomDetails, roomSummary } from './support/fixtures';
+import {
+  EmoteRoomsContent,
+  PackContent,
+  PowerLevelsContent,
+  roomDetails,
+  roomSummary,
+} from './support/fixtures';
 
 const root = createRoot(document.getElementById('root')!);
 document.documentElement.classList.add(configClass, varsClass);
@@ -45,9 +52,17 @@ const roomId = '!packs:example.org';
 const userId = '@me:example.org';
 const CLIENT_API = '/_matrix/client/v3';
 
+// What the page writes is the app's JSON; what the harness sets is typed.
 type Write =
   | { kind: 'room'; key: string; content: JsonValue }
   | { kind: 'account'; type: string; content: JsonValue };
+
+type StateContent =
+  | PackContent
+  | PowerLevelsContent
+  | { room_version: string }
+  | Record<string, never>;
+type AccountContent = PackContent | EmoteRoomsContent;
 
 /** One homeserver and the backend in front of it; a new one per mount. */
 class World {
@@ -64,7 +79,11 @@ class World {
 
   failure: string | undefined;
 
-  delay = 0;
+  /** While set, reads of the room's state wait for it: the suite releases them. */
+  held: Deferred<void> | undefined;
+
+  /** Reads of the room's state that have reached the hold. */
+  heldReads = 0;
 
   private version = 0;
 
@@ -75,7 +94,11 @@ class World {
     const summary = roomSummary({ roomId, name: 'Test space' });
     backend.keyed('rooms', {}, [summary]);
     const powerLevels = { users: { [userId]: editable ? 100 : 0 } };
-    this.details = backend.value('room', { roomId }, roomDetails(summary, { version: '10', powerLevels }));
+    this.details = backend.value(
+      'room',
+      { roomId },
+      roomDetails(summary, { version: '10', powerLevels })
+    );
     backend.onStream('roomState', (params, _account, b) =>
       params.roomId === roomId
         ? b.keyed('roomState', params, Array.from(this.eventsOf(params.type).values()))
@@ -88,31 +111,38 @@ class World {
       return fixture;
     });
     backend.handle('raw.request', async ({ method, path }) => {
-      if (method !== 'GET') throw backendError('bad_request', `Not played: ${method} ${path}`);
-      const stateMatch = path.match(/^\/_matrix\/client\/v3\/rooms\/([^/]+)\/state\/([^/]+)\/([^/]*)$/);
+      if (method !== 'GET') throw backend.unsupported(`raw.request ${method} ${path}`);
+      const stateMatch = path.match(
+        /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/state\/([^/]+)\/([^/]*)$/
+      );
       if (stateMatch) {
-        await new Promise((resolve) => setTimeout(resolve, this.delay));
+        if (this.held) {
+          this.heldReads += 1;
+          await this.held.promise;
+        }
         const [, room, type, key] = stateMatch.map(decodeURIComponent);
         const event = room === roomId ? this.eventsOf(type).get(key) : undefined;
         if (!event) throw this.notFound();
         return event.content;
       }
-      const accountMatch = path.match(/^\/_matrix\/client\/v3\/user\/([^/]+)\/account_data\/([^/]+)$/);
+      const accountMatch = path.match(
+        /^\/_matrix\/client\/v3\/user\/([^/]+)\/account_data\/([^/]+)$/
+      );
       if (accountMatch) {
         const content = this.accountData.get(decodeURIComponent(accountMatch[2]));
         if (content === undefined) throw this.notFound();
         return content;
       }
-      throw backendError('bad_request', `Not played: ${method} ${path.replace(CLIENT_API, '')}`);
+      throw backend.unsupported(`raw.request ${method} ${path.replace(CLIENT_API, '')}`);
     });
     backend.handle('room.setState', async ({ roomId: room, type, stateKey, content }) => {
-      if (room !== roomId) throw backendError('not_found', 'No such room');
+      if (room !== roomId) throw backend.unsupported(`room.setState in ${room}`);
       if (this.failure === stateKey) throw new Error(`Simulated failure: ${stateKey}`);
       this.writes.push({ kind: 'room', key: stateKey, content });
       return { eventId: this.setState(type, stateKey, content).eventId ?? '' };
     });
     backend.handle('account.setData', async ({ type, content, roomId: room }) => {
-      if (room) throw backendError('bad_request', 'Room account data is not played here');
+      if (room) throw backend.unsupported(`account.setData in ${room}`);
       if (this.failure === type) throw new Error('Simulated account failure');
       this.writes.push({ kind: 'account', type, content });
       this.setAccount(type, content);
@@ -145,7 +175,7 @@ class World {
   }
 
   /** Changes the room's state on the homeserver; `sync` also tells the device. */
-  setState(type: string, key: string, content: JsonValue, sync = true): RoomStateEvent {
+  setState(type: string, key: string, content: StateContent, sync = true): RoomStateEvent {
     const event: RoomStateEvent = {
       stateKey: key,
       eventId: `$state${this.version}`,
@@ -156,8 +186,7 @@ class World {
     this.version += 1;
     this.eventsOf(type).set(key, event);
     if (sync) {
-      const fixture = this.backend.fixture('roomState', { roomId, type });
-      (fixture as KeyedFixture<'roomState'> | undefined)?.upsert(event);
+      this.backend.fixture('roomState', { roomId, type })?.upsert(event);
       if (type === StateEvent.RoomPowerLevels) {
         this.details.set({ ...this.details.get(), powerLevels: content });
       }
@@ -165,7 +194,7 @@ class World {
     return event;
   }
 
-  setAccount(type: string, content: JsonValue) {
+  setAccount(type: string, content: AccountContent) {
     this.accountData.set(type, content);
     this.accountFixtures.get(type)?.set(content);
   }
@@ -173,10 +202,24 @@ class World {
 
 let world: World | undefined;
 let instance = 0;
+/** What the worlds before the current one could not answer. */
+const earlier: string[] = [];
 
 function RelevantPacks() {
   const packs = useRelevantPacks(ImageUsage.Emoticon, roomId);
   return <output data-testid="relevant">{packs.map((p) => p.meta.name).join(',')}</output>;
+}
+
+/**
+ * The user's power level as the page's `room` stream has it. The pack's
+ * permission comes from the same stream, so once this shows the level the
+ * pack view has it too.
+ */
+function PowerProbe() {
+  const account = useAccount();
+  const details = useStreamValue('room', { roomId }, account);
+  const users = (details?.powerLevels as PowerLevelsContent | undefined)?.users;
+  return <output data-testid="power">{users?.[account] ?? 'none'}</output>;
 }
 
 /** The room's settings context, from the `room` stream as its settings get it. */
@@ -185,7 +228,9 @@ function SettingsRoom({ children }: { children: ReactNode }) {
   const details = useStreamValue('room', { roomId }, account);
   const summary = useStreamItem('rooms', {}, account, roomId);
   if (!details || !summary) return null;
-  return <SettingsRoomProvider value={{ roomId, summary, details }}>{children}</SettingsRoomProvider>;
+  return (
+    <SettingsRoomProvider value={{ roomId, summary, details }}>{children}</SettingsRoomProvider>
+  );
 }
 
 function App({ mode }: { mode: string }) {
@@ -223,11 +268,12 @@ function App({ mode }: { mode: string }) {
       {closed && <output data-testid="closed">Returned to packs</output>}
       {content}
       <RelevantPacks />
+      <PowerProbe />
     </div>
   );
 }
 
-const content = (name: string): JsonValue => ({
+const content = (name: string): PackContent => ({
   pack: { display_name: name },
   images: { cat: { url: 'mxc://example.org/cat' } },
 });
@@ -239,6 +285,7 @@ const current = (): World => {
 
 const api = {
   mount(mode = 'room', editable = true) {
+    if (world) earlier.push(...world.backend.unhandled);
     world = new World(editable);
     world.setState(StateEvent.RoomCreate, '', { room_version: '10' }, false);
     world.setState(
@@ -269,12 +316,19 @@ const api = {
     );
   },
   writes: () => current().writes,
-  unhandled: () => current().backend.unhandled.slice(),
+  unhandled: () => [...earlier, ...current().backend.unhandled],
   fail: (key?: string) => {
     current().failure = key;
   },
-  delay: (ms: number) => {
-    current().delay = ms;
+  /** Holds reads of the room's state until `release`. */
+  hold: () => {
+    current().held = deferred();
+    current().heldReads = 0;
+  },
+  heldReads: () => current().heldReads,
+  release: () => {
+    current().held?.resolve();
+    current().held = undefined;
   },
   remoteDelete: (key = '') => current().setState(StateEvent.PoniesRoomEmotes, key, {}),
   remoteChange: (key = '', sync = true) =>
